@@ -1,0 +1,155 @@
+package main
+
+import (
+	"fmt"
+
+	"github.com/aws/aws-cdk-go/awscdk/v2"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awsapigatewayv2"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awsapigatewayv2integrations"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awscloudfront"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awscloudfrontorigins"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awsdynamodb"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awslambda"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awslogs"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awss3"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awss3deployment"
+	"github.com/aws/constructs-go/constructs/v10"
+	"github.com/aws/jsii-runtime-go"
+)
+
+// StackProps configures the ReadyBorrow stack.
+type StackProps struct {
+	// Stage is "dev" or "prod".
+	Stage string
+	// Version is exposed to the API as VERSION; defaults to "dev".
+	Version string
+	// APIAssetPath is the directory holding the Lambda "bootstrap" binary.
+	APIAssetPath string
+	// WebAssetPath is the directory holding the built web app.
+	WebAssetPath string
+}
+
+// ValidateStage returns an error unless stage is dev or prod.
+func ValidateStage(stage string) error {
+	if stage != "dev" && stage != "prod" {
+		return fmt.Errorf("invalid stage %q: pass -c stage=dev or -c stage=prod", stage)
+	}
+	return nil
+}
+
+// NewSiteStack builds the ReadyBorrow-<stage> stack. It panics on an invalid stage.
+func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
+	if err := ValidateStage(p.Stage); err != nil {
+		panic(err)
+	}
+	version := p.Version
+	if version == "" {
+		version = "dev"
+	}
+	isProd := p.Stage == "prod"
+
+	removal := awscdk.RemovalPolicy_DESTROY
+	if isProd {
+		removal = awscdk.RemovalPolicy_RETAIN
+	}
+
+	stack := awscdk.NewStack(scope, jsii.String("ReadyBorrow-"+p.Stage), &awscdk.StackProps{})
+
+	table := awsdynamodb.NewTable(stack, jsii.String("Table"), &awsdynamodb.TableProps{
+		PartitionKey:        &awsdynamodb.Attribute{Name: jsii.String("pk"), Type: awsdynamodb.AttributeType_STRING},
+		SortKey:             &awsdynamodb.Attribute{Name: jsii.String("sk"), Type: awsdynamodb.AttributeType_STRING},
+		BillingMode:         awsdynamodb.BillingMode_PAY_PER_REQUEST,
+		TimeToLiveAttribute: jsii.String("ttl"),
+		PointInTimeRecoverySpecification: &awsdynamodb.PointInTimeRecoverySpecification{
+			PointInTimeRecoveryEnabled: jsii.Bool(isProd),
+		},
+		RemovalPolicy: removal,
+	})
+
+	logGroup := awslogs.NewLogGroup(stack, jsii.String("ApiLogGroup"), &awslogs.LogGroupProps{
+		Retention:     awslogs.RetentionDays_TWO_WEEKS,
+		RemovalPolicy: removal,
+	})
+
+	fn := awslambda.NewFunction(stack, jsii.String("ApiFunction"), &awslambda.FunctionProps{
+		Runtime:      awslambda.Runtime_PROVIDED_AL2023(),
+		Architecture: awslambda.Architecture_ARM_64(),
+		Handler:      jsii.String("bootstrap"),
+		Code:         awslambda.Code_FromAsset(jsii.String(p.APIAssetPath), nil),
+		MemorySize:   jsii.Number(256),
+		Timeout:      awscdk.Duration_Seconds(jsii.Number(10)),
+		LogGroup:     logGroup,
+		Environment: &map[string]*string{
+			"STAGE":      jsii.String(p.Stage),
+			"TABLE_NAME": table.TableName(),
+			"VERSION":    jsii.String(version),
+		},
+	})
+	table.GrantReadWriteData(fn)
+
+	api := awsapigatewayv2.NewHttpApi(stack, jsii.String("HttpApi"), &awsapigatewayv2.HttpApiProps{
+		ApiName: jsii.String("ReadyBorrow-" + p.Stage),
+	})
+	api.AddRoutes(&awsapigatewayv2.AddRoutesOptions{
+		Path:    jsii.String("/api/{proxy+}"),
+		Methods: &[]awsapigatewayv2.HttpMethod{awsapigatewayv2.HttpMethod_ANY},
+		Integration: awsapigatewayv2integrations.NewHttpLambdaIntegration(
+			jsii.String("ApiIntegration"), fn,
+			&awsapigatewayv2integrations.HttpLambdaIntegrationProps{
+				PayloadFormatVersion: awsapigatewayv2.PayloadFormatVersion_VERSION_2_0(),
+			}),
+	})
+	// The L2 default stage has no throttling option, so set it on the CfnStage (D14).
+	cfnStage := api.DefaultStage().Node().DefaultChild().(awsapigatewayv2.CfnStage)
+	cfnStage.SetDefaultRouteSettings(&awsapigatewayv2.CfnStage_RouteSettingsProperty{
+		ThrottlingRateLimit:  jsii.Number(10),
+		ThrottlingBurstLimit: jsii.Number(20),
+	})
+
+	bucket := awss3.NewBucket(stack, jsii.String("SiteBucket"), &awss3.BucketProps{
+		BlockPublicAccess: awss3.BlockPublicAccess_BLOCK_ALL(),
+		EnforceSSL:        jsii.Bool(true),
+		RemovalPolicy:     removal,
+		AutoDeleteObjects: jsii.Bool(!isProd),
+	})
+
+	// api.ApiEndpoint() is "https://<id>.execute-api.<region>.amazonaws.com"; the host is element 2.
+	apiDomain := awscdk.Fn_Select(jsii.Number(2), awscdk.Fn_Split(jsii.String("/"), api.ApiEndpoint(), nil))
+	apiOrigin := awscloudfrontorigins.NewHttpOrigin(apiDomain, &awscloudfrontorigins.HttpOriginProps{
+		ProtocolPolicy: awscloudfront.OriginProtocolPolicy_HTTPS_ONLY,
+	})
+
+	// No error-response mapping (no SPA fallback): API 403/404 must reach the client unchanged.
+	dist := awscloudfront.NewDistribution(stack, jsii.String("Distribution"), &awscloudfront.DistributionProps{
+		DefaultRootObject: jsii.String("index.html"),
+		DefaultBehavior: &awscloudfront.BehaviorOptions{
+			Origin:               awscloudfrontorigins.S3BucketOrigin_WithOriginAccessControl(bucket, nil),
+			ViewerProtocolPolicy: awscloudfront.ViewerProtocolPolicy_REDIRECT_TO_HTTPS,
+		},
+		AdditionalBehaviors: &map[string]*awscloudfront.BehaviorOptions{
+			"/api/*": {
+				Origin:               apiOrigin,
+				ViewerProtocolPolicy: awscloudfront.ViewerProtocolPolicy_REDIRECT_TO_HTTPS,
+				AllowedMethods:       awscloudfront.AllowedMethods_ALLOW_ALL(),
+				CachePolicy:          awscloudfront.CachePolicy_CACHING_DISABLED(),
+				OriginRequestPolicy:  awscloudfront.OriginRequestPolicy_ALL_VIEWER_EXCEPT_HOST_HEADER(),
+			},
+		},
+	})
+
+	awss3deployment.NewBucketDeployment(stack, jsii.String("SiteDeployment"), &awss3deployment.BucketDeploymentProps{
+		Sources:           &[]awss3deployment.ISource{awss3deployment.Source_Asset(jsii.String(p.WebAssetPath), nil)},
+		DestinationBucket: bucket,
+		Distribution:      dist,
+		DistributionPaths: &[]*string{jsii.String("/*")},
+	})
+
+	awscdk.NewCfnOutput(stack, jsii.String("SiteUrl"), &awscdk.CfnOutputProps{
+		Value: jsii.String("https://" + *dist.DistributionDomainName()),
+	})
+	awscdk.NewCfnOutput(stack, jsii.String("ApiUrl"), &awscdk.CfnOutputProps{
+		Value: api.ApiEndpoint(),
+	})
+
+	return stack
+}

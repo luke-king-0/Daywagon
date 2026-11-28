@@ -1,7 +1,7 @@
-.PHONY: test lint build dev test-api lint-api build-api dev-api test-web lint-web build-web dev-web
+.PHONY: test lint build dev test-api lint-api build-api dev-api test-web lint-web build-web dev-web test-infra lint-infra synth deploy-dev destroy-dev
 
-test: test-api test-web
-lint: lint-api lint-web
+test: test-api test-web test-infra
+lint: lint-api lint-web lint-infra
 build: build-api build-web
 dev:
 	$(MAKE) -j2 dev-api dev-web
@@ -10,6 +10,13 @@ dev:
 web/node_modules: web/package-lock.json
 	cd web && npm ci
 	touch web/node_modules
+
+infra/node_modules: infra/package-lock.json
+	cd infra && npm ci
+	touch infra/node_modules
+
+# Only selects the synth stage; deploy-dev/destroy-dev are fixed to dev by name.
+STAGE ?= dev
 
 test-api:
 	cd api && go test -race ./...
@@ -36,3 +43,22 @@ build-web: web/node_modules
 
 dev-web: web/node_modules
 	cd web && npm run dev
+
+# Tests synth against temp asset dirs, so they don't need `make build`. Package `.` only: node_modules holds stray .go files.
+test-infra:
+	cd infra && go test .
+
+lint-infra:
+	cd infra && golangci-lint run --config ../api/.golangci.yml .
+	cd infra && test -z "$$(gofmt -l *.go)" || { gofmt -d *.go; exit 1; }
+
+# Offline: no AWS credentials or lookups needed.
+synth: build infra/node_modules
+	cd infra && npx cdk synth -c stage=$(STAGE) --quiet
+
+# Founder-run only. Agents never run deploy or teardown.
+deploy-dev: build infra/node_modules
+	cd infra && npx cdk deploy ReadyBorrow-dev -c stage=dev
+
+destroy-dev: build infra/node_modules
+	cd infra && npx cdk destroy ReadyBorrow-dev -c stage=dev
