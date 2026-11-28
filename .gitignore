@@ -1,0 +1,10 @@
+dist/
+node_modules/
+cdk.out/
+.env
+.env.*
+*.zip
+coverage/
+coverage.out
+*.coverprofile
+.DS_Store
