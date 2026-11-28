@@ -32,5 +32,12 @@ func main() {
 		WebAssetPath: "../web/dist",
 	})
 
+	// Account-wide, deployed once. Synth never needs the email; `make deploy-account` requires ALERT_EMAIL.
+	alertEmail, _ := app.Node().TryGetContext(jsii.String("alertEmail")).(string)
+	if alertEmail == "" {
+		alertEmail = "alertEmail-context-not-set"
+	}
+	NewAccountStack(app, AccountStackProps{AlertEmail: alertEmail})
+
 	app.Synth(nil)
 }

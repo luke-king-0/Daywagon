@@ -1,4 +1,4 @@
-.PHONY: test lint build dev test-api lint-api build-api dev-api test-web lint-web build-web dev-web test-infra lint-infra synth deploy-dev destroy-dev
+.PHONY: test lint build dev test-api lint-api build-api dev-api test-web lint-web build-web dev-web test-infra lint-infra synth deploy-dev destroy-dev deploy-account
 
 test: test-api test-web test-infra
 lint: lint-api lint-web lint-infra
@@ -62,3 +62,8 @@ deploy-dev: build infra/node_modules
 
 destroy-dev: build infra/node_modules
 	cd infra && npx cdk destroy ReadyBorrow-dev -c stage=dev
+
+# Founder-run only. Account-wide budget and cost guardrails; deploy once. Usage: make deploy-account ALERT_EMAIL=<address>
+deploy-account: infra/node_modules
+	@test -n "$(ALERT_EMAIL)" || { echo "deploy-account: ALERT_EMAIL is required, e.g. make deploy-account ALERT_EMAIL=<address>" >&2; exit 1; }
+	cd infra && npx cdk deploy ReadyBorrow-account -c stage=dev -c alertEmail=$(ALERT_EMAIL)
