@@ -298,10 +298,6 @@ html {
   order: 4;
 }
 
-.dates-wrap {
-  order: 5;
-}
-
 /* Address fields */
 .card-plain {
   display: flex;
@@ -855,10 +851,6 @@ label,
 }
 
 /* Date picker */
-.dates-wrap {
-  scroll-margin-top: 12px;
-}
-
 .dates {
   display: flex;
   flex-direction: column;
@@ -868,12 +860,6 @@ label,
   border-radius: var(--radius-16);
   padding: var(--space-16);
   box-shadow: var(--shadow-card);
-}
-
-.dates h2 {
-  margin: 0;
-  font-family: var(--display);
-  font-size: var(--fs-20);
 }
 
 .dp-step {
@@ -972,8 +958,54 @@ label,
   color: var(--fg);
 }
 
-/* Sticky bottom bar (phone only) */
+/* Step flow */
+.step-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  max-width: 640px;
+  margin: 0 auto;
+  padding-top: var(--space-12);
+}
+
+.step-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+}
+
+.step-back {
+  min-height: 44px;
+  padding: 0 var(--space-12) 0 0;
+  border: 0;
+  background: none;
+  color: var(--blue);
+  font-weight: 600;
+  font-size: var(--fs-15);
+}
+
+.step-progress {
+  margin: 0;
+  font-size: var(--fs-13);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.step-title {
+  margin: 0;
+  font-family: var(--display);
+  font-size: var(--fs-24);
+}
+
+.hero h1:focus,
+.step-title:focus {
+  outline: none;
+}
+
+/* Sticky bottom bar, the one action of the current step */
 .sticky-bar {
+  flex-wrap: wrap;
   position: fixed;
   left: 0;
   right: 0;
@@ -1000,6 +1032,14 @@ label,
   font-family: var(--display);
   font-size: var(--fs-22);
   color: var(--fg);
+}
+
+.bar-help {
+  order: -1;
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--fs-13);
+  color: var(--muted);
 }
 
 .sticky-bar .cta {
@@ -1325,10 +1365,6 @@ label,
     padding: 0 var(--space-32) 40px;
   }
 
-  .page.has-bar {
-    padding-bottom: 40px;
-  }
-
   .hero h1 {
     font-size: var(--fs-40);
     letter-spacing: -0.8px;
@@ -1369,8 +1405,7 @@ label,
 
   .map-box,
   .helper,
-  .price-card,
-  .dates-wrap {
+  .price-card {
     order: 0;
   }
 
@@ -1380,7 +1415,11 @@ label,
   }
 
   .sticky-bar {
-    display: none;
+    justify-content: center;
+  }
+
+  .sticky-bar .cta {
+    flex: 0 1 360px;
   }
 }
 

@@ -6,11 +6,8 @@ import {
   RequestError,
   track,
   type AvailabilityDay,
-  type Quote,
   type QuoteRequest,
 } from './api';
-import { BookingForm } from './BookingForm';
-import { FALLBACK_PRICING } from './pricing';
 import {
   addDays,
   formatClock,
@@ -36,7 +33,7 @@ const NO_PICKUPS =
 const LOAD_FAILED =
   "We couldn't load open dates right now. Try again in a moment.";
 
-interface Choice {
+export interface Choice {
   date: string;
   windowId: string;
   label: string;
@@ -137,32 +134,28 @@ function DayList(props: {
   );
 }
 
-interface Props {
+interface SelectionInput {
   plan: QuoteRequest['plan'];
   planDays: number;
   selfReturn: boolean;
   addOns: QuoteRequest['addOns'];
-  // The chosen addresses, for the booking. pickupPlaceId is unused on self-return.
-  dropoffPlaceId: string;
-  pickupPlaceId?: string;
-  quote: Quote;
-  depositCents: number;
-  termsVersion?: string;
+  // Availability is only fetched while the dates step is showing.
+  active: boolean;
+  // When this changes (addresses, plan, self-return or packs), the selection and any hold are dropped.
+  resetKey: string;
 }
 
-// The parent remounts this (by key) when the addresses, plan, self-return or packs change, which clears the
-// selection and any hold. A server-side hold simply expires.
-export function DatePicker({
+// The date selection and the hold, owned by the quote page so they outlive the dates step: going back from the
+// booking details keeps the hold, and the sticky bar can act on it. A server-side hold that is dropped is released;
+// one that is simply abandoned expires on the server.
+export function useDateSelection({
   plan,
   planDays,
   selfReturn,
   addOns,
-  dropoffPlaceId,
-  pickupPlaceId,
-  quote,
-  depositCents,
-  termsVersion,
-}: Props) {
+  active,
+  resetKey,
+}: SelectionInput) {
   const [days, setDays] = useState<AvailabilityDay[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [reload, setReload] = useState(0);
@@ -174,12 +167,25 @@ export function DatePicker({
   const [now, setNow] = useState(Date.now());
   const [holding, setHolding] = useState(false);
   const [notice, setNotice] = useState('');
-  const [booking, setBooking] = useState(false);
-  // Set just before the redirect to checkout, so the unmount that follows keeps the hold for the booking.
+  // Set just before the redirect to checkout, so the release that follows keeps the hold for the booking.
   const keepHold = useRef(false);
 
   const { bigTotes, smallTotes, dollies } = addOns;
+
+  // New addresses, plan, self-return or packs: start over. Dropping the hold releases it (see below).
   useEffect(() => {
+    setDays(null);
+    setDrop(null);
+    setPick(null);
+    setHold(null);
+    setNotice('');
+  }, [resetKey]);
+
+  useEffect(() => {
+    if (!active) return;
+    // Fresh data on every entry (and retry): never show the last list or error as live while this loads.
+    setDays(null);
+    setLoadFailed(false);
     const ctrl = new AbortController();
     const from = todayInNewYork();
     getAvailability(
@@ -198,9 +204,9 @@ export function DatePicker({
       },
     );
     return () => ctrl.abort();
-  }, [bigTotes, smallTotes, dollies, reload]);
+  }, [active, bigTotes, smallTotes, dollies, reload]);
 
-  // Give the stock back when the hold is dropped (Change dates, expiry), or the picker goes away or its plan or packs
+  // Give the stock back when the hold is dropped (Change dates, expiry, leaving for the quote), or the plan or packs
   // change. Not once the booking is on its way to checkout: that hold now belongs to the booking. Fire and forget: a
   // failed release only leaves the hold to expire on the server.
   const holdId = hold?.id;
@@ -212,8 +218,8 @@ export function DatePicker({
     };
   }, [holdId, plan, bigTotes, smallTotes, dollies]);
 
-  // Back from checkout through the browser's back-forward cache the page comes back as it was, with this picker still
-  // mounted. The hold now belongs to the form again, so leaving must release it as usual.
+  // Back from checkout through the browser's back-forward cache the page comes back as it was. The hold now belongs
+  // to the form again, so leaving must release it as usual.
   useEffect(() => {
     const restored = (e: PageTransitionEvent) => {
       if (e.persisted) keepHold.current = false;
@@ -230,7 +236,6 @@ export function DatePicker({
       setNow(t);
       if (t >= holdExpiresAt) {
         setHold(null);
-        setBooking(false);
         setDrop(null);
         setPick(null);
         setNotice(EXPIRED);
@@ -267,9 +272,26 @@ export function DatePicker({
     setPick(null);
     setNotice('');
   };
+  const choosePick = (c: Choice) => {
+    setPick(c);
+    setNotice('');
+  };
 
-  const submit = async () => {
-    if (!drop || !pick || holding) return;
+  // Drops the selection and any hold, and asks for fresh availability.
+  const startOver = (message = '') => {
+    setHold(null);
+    setDrop(null);
+    setPick(null);
+    setNotice(message);
+    setReload((r) => r + 1);
+  };
+
+  // True when the dates are held. If the page has moved on by the time the hold lands (isStale), the new hold is
+  // released at once instead of kept.
+  const submit = async (
+    isStale: () => boolean = () => false,
+  ): Promise<boolean> => {
+    if (!drop || !pick || holding) return false;
     setHolding(true);
     setNotice('');
     try {
@@ -282,10 +304,15 @@ export function DatePicker({
         selfReturn,
         addOns: { bigTotes, smallTotes, dollies },
       });
+      if (isStale()) {
+        releaseHold(h.holdId).catch(() => {});
+        return false;
+      }
       const expiresAt = Date.parse(h.expiresAt);
       setNow(Date.now());
       setHold({ id: h.holdId, expiresAt });
       track('hold_created');
+      return true;
     } catch (err) {
       if (err instanceof RequestError && err.status === 409) {
         setNotice(TAKEN);
@@ -295,6 +322,7 @@ export function DatePicker({
       } else {
         setNotice(HOLD_FAILED);
       }
+      return false;
     } finally {
       setHolding(false);
     }
@@ -309,24 +337,66 @@ export function DatePicker({
         : '')
     : '';
 
-  const status = hold
-    ? `Held for 30 minutes (until ${formatClock(hold.expiresAt)}).`
-    : notice;
+  return {
+    selfReturn,
+    days,
+    loadFailed,
+    retryLoad: () => setReload((r) => r + 1),
+    drop,
+    pick,
+    hold,
+    now,
+    holding,
+    notice,
+    summary,
+    dropOptions,
+    pickOptions,
+    anyPickup,
+    canHold: drop !== null && pick !== null && !holding,
+    chooseDrop,
+    choosePick,
+    submit,
+    changeDates: () => startOver(),
+    holdLost: startOver,
+    keepForCheckout: () => {
+      keepHold.current = true;
+    },
+    status: hold
+      ? `Held for 30 minutes (until ${formatClock(hold.expiresAt)}).`
+      : notice,
+  };
+}
 
+export type DateSelection = ReturnType<typeof useDateSelection>;
+
+// The held trip and the time left, shown on the dates and details steps.
+export function HeldSummary({ sel }: { sel: DateSelection }) {
+  if (!sel.hold) return null;
+  return (
+    <>
+      <p class="dp-summary">{sel.summary}</p>
+      <p class="dp-countdown" role="timer">
+        {formatCountdown(sel.hold.expiresAt - sel.now)} left
+      </p>
+    </>
+  );
+}
+
+// Step 2: the lists of days, or the held trip. The hold itself is made by the step's action in the sticky bar.
+export function DatePicker({ sel }: { sel: DateSelection }) {
+  const { days, hold, drop, pick, selfReturn, summary, status, loadFailed } =
+    sel;
   return (
     <section class="dates" id="dates" aria-label="Delivery dates">
-      <h2>Pick your dates</h2>
-      {days === null && !loadFailed && <p class="dp-note">Loading dates…</p>}
-      {days === null && loadFailed && (
+      {days === null && !loadFailed && !hold && (
+        <p class="dp-note">Loading dates…</p>
+      )}
+      {days === null && loadFailed && !hold && (
         <>
           <p class="error-box" role="alert">
             {LOAD_FAILED}
           </p>
-          <button
-            type="button"
-            class="dp-secondary"
-            onClick={() => setReload((r) => r + 1)}
-          >
+          <button type="button" class="dp-secondary" onClick={sel.retryLoad}>
             Try again
           </button>
         </>
@@ -334,15 +404,15 @@ export function DatePicker({
       {days !== null && !hold && (
         <>
           <h3 class="dp-step">1. Drop-off day</h3>
-          {dropOptions.length === 0 ? (
+          {sel.dropOptions.length === 0 ? (
             <p class="dp-note">No drop-off days are open right now.</p>
           ) : (
             <DayList
               id="dp-drop"
               verb="Drop-off"
-              options={dropOptions}
+              options={sel.dropOptions}
               chosen={drop}
-              onChoose={chooseDrop}
+              onChoose={sel.chooseDrop}
             />
           )}
           {drop && (
@@ -350,17 +420,14 @@ export function DatePicker({
               <h3 class="dp-step">
                 2. {selfReturn ? 'Return by' : 'Pickup day'}
               </h3>
-              {anyPickup ? (
+              {sel.anyPickup ? (
                 <DayList
                   id="dp-pick"
                   verb={selfReturn ? 'Return by' : 'Pickup'}
-                  options={pickOptions}
+                  options={sel.pickOptions}
                   chosen={pick}
                   dayOnly={selfReturn}
-                  onChoose={(c) => {
-                    setPick(c);
-                    setNotice('');
-                  }}
+                  onChoose={sel.choosePick}
                 />
               ) : (
                 <p class="dp-note">{NO_PICKUPS}</p>
@@ -368,73 +435,14 @@ export function DatePicker({
             </>
           )}
           {summary && <p class="dp-summary">{summary}</p>}
-          <button
-            type="button"
-            class="cta"
-            disabled={!drop || !pick || holding}
-            onClick={submit}
-          >
-            {holding ? 'Holding…' : 'Hold these dates'}
-          </button>
         </>
       )}
       {hold && (
         <>
-          <p class="dp-summary">{summary}</p>
-          <p class="dp-countdown" role="timer">
-            {formatCountdown(hold.expiresAt - now)} left
-          </p>
-          <button
-            type="button"
-            class="dp-secondary"
-            onClick={() => {
-              setHold(null);
-              setBooking(false);
-              setDrop(null);
-              setPick(null);
-              setReload((r) => r + 1);
-            }}
-          >
+          <HeldSummary sel={sel} />
+          <button type="button" class="dp-secondary" onClick={sel.changeDates}>
             Change dates
           </button>
-          {!booking && (
-            <button type="button" class="cta" onClick={() => setBooking(true)}>
-              Continue to booking
-            </button>
-          )}
-          {booking && drop && pick && (
-            <BookingForm
-              request={{
-                holdId: hold.id,
-                plan,
-                selfReturn,
-                addOns: { bigTotes, smallTotes, dollies },
-                dropoff: { placeId: dropoffPlaceId },
-                ...(!selfReturn && pickupPlaceId
-                  ? { pickup: { placeId: pickupPlaceId } }
-                  : {}),
-                dropoffDate: drop.date,
-                dropoffWindow: drop.windowId,
-                pickupDate: pick.date,
-                pickupWindow: pick.windowId,
-              }}
-              summary={summary}
-              quote={quote}
-              depositCents={depositCents}
-              termsVersion={termsVersion ?? FALLBACK_PRICING.termsVersion}
-              onRedirect={() => {
-                keepHold.current = true;
-              }}
-              onHoldLost={(message) => {
-                setHold(null);
-                setBooking(false);
-                setDrop(null);
-                setPick(null);
-                setNotice(message);
-                setReload((r) => r + 1);
-              }}
-            />
-          )}
         </>
       )}
       <p

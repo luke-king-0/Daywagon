@@ -1,0 +1,564 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/preact';
+import { App } from './App';
+import { resetTracking } from './api';
+import { resetSource } from './source';
+
+vi.mock('./map', () => ({
+  createMap: () => ({ setTrips() {}, fitToContent() {}, destroy() {} }),
+}));
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status });
+
+const QUOTE = {
+  lines: [],
+  trips: [],
+  subtotalCents: 15700,
+  taxCents: 0,
+  totalCents: 15700,
+  depositCents: 2500,
+  dueLaterCents: 13200,
+  needsReview: false,
+  pricingVersion: 'v1',
+};
+
+const DAYS = Array.from({ length: 25 }, (_, i) => {
+  const date = `2026-12-${String(3 + i).padStart(2, '0')}`;
+  const sat = new Date(`${date}T12:00:00Z`).getUTCDay() === 6;
+  return {
+    date,
+    windows: sat
+      ? [
+          { id: 'sat-am', label: 'Sat 8–11 AM' },
+          { id: 'sat-pm', label: 'Sat 1–4 PM' },
+        ]
+      : [],
+    available: sat,
+    fits: true,
+    pickupFits: true,
+  };
+});
+
+const PLACES: Record<string, { label: string; lat: number; lng: number }> = {
+  d1: { label: '10 Drop St, Batavia', lat: 39.07, lng: -84.17 },
+  p1: { label: '20 Pick Rd, Mt Orab', lat: 39.02, lng: -83.92 },
+};
+
+const assign = vi.fn();
+const scrollTo = vi.fn();
+
+// Every API call the flow makes. A booking error code makes /api/bookings answer 409 with it.
+// A gate holds a response back until the test opens it, to act while a request is pending.
+const gate = () => {
+  let open!: () => void;
+  const wait = new Promise<void>((r) => (open = r));
+  return { wait, open };
+};
+type Gate = ReturnType<typeof gate>;
+
+function stub(
+  opts: {
+    bookingError?: string;
+    gates?: Partial<Record<'avail' | 'hold' | 'booking', Gate>>;
+  } = {},
+) {
+  const gates = opts.gates ?? {};
+  const later = <T,>(g: Gate | undefined, r: T) =>
+    g ? g.wait.then(() => r) : Promise.resolve(r);
+  const calls: { url: string; method?: string }[] = [];
+  const f = vi.fn((url: string, init?: RequestInit) => {
+    calls.push({ url, method: init?.method });
+    if (url === '/api/events')
+      return Promise.resolve(new Response(null, { status: 204 }));
+    if (url === '/api/pricing') return Promise.resolve(json({}, 503));
+    if (url === '/api/map-config') return Promise.resolve(json({}, 503));
+    if (url.startsWith('/api/places/suggest')) {
+      const q = new URL(url, 'http://x').searchParams.get('q') ?? '';
+      const id = q.startsWith('pick') ? 'p1' : 'd1';
+      return Promise.resolve(
+        json({ suggestions: [{ placeId: id, label: PLACES[id].label }] }),
+      );
+    }
+    if (url.startsWith('/api/places/')) {
+      const id = url.slice('/api/places/'.length);
+      return Promise.resolve(json({ placeId: id, ...PLACES[id] }));
+    }
+    if (url === '/api/quote') return Promise.resolve(json(QUOTE));
+    if (url.startsWith('/api/availability'))
+      return later(gates.avail, json({ days: DAYS }));
+    if (url === '/api/holds')
+      return later(
+        gates.hold,
+        json({ holdId: 'h1', expiresAt: '2099-01-01T00:00:00Z' }, 201),
+      );
+    if (url.startsWith('/api/holds/'))
+      return Promise.resolve(new Response(null, { status: 204 }));
+    if (url === '/api/bookings')
+      return later(
+        gates.booking,
+        opts.bookingError
+          ? json({ error: opts.bookingError }, 409)
+          : json(
+              { bookingId: 'b1', checkoutUrl: 'https://pay.example/s' },
+              201,
+            ),
+      );
+    return Promise.reject(new Error(`unexpected ${url}`));
+  });
+  vi.stubGlobal('fetch', f);
+  // Live getters, so the URL the app pushes is the one it reads back; only assign is faked.
+  const real = window.location;
+  vi.stubGlobal('location', {
+    get href() {
+      return real.href;
+    },
+    get pathname() {
+      return real.pathname;
+    },
+    get search() {
+      return real.search;
+    },
+    get hash() {
+      return real.hash;
+    },
+    get origin() {
+      return real.origin;
+    },
+    assign,
+  });
+  return { f, calls };
+}
+
+const releases = (calls: { url: string; method?: string }[]) =>
+  calls.filter((c) => c.method === 'DELETE' && c.url === '/api/holds/h1');
+
+const DROP = "Drop-off address (where you're moving from)";
+const PICK = "Pickup address (where you're moving to)";
+
+async function pick(label: string, typed: string) {
+  fireEvent.input(screen.getByLabelText(label), { target: { value: typed } });
+  fireEvent.click(await screen.findByRole('option'));
+  await waitFor(() =>
+    expect((screen.getByLabelText(label) as HTMLInputElement).value).not.toBe(
+      typed,
+    ),
+  );
+}
+
+// The step's own primary buttons: the page and the sticky bar, not the landing sections' waitlist form.
+const primary = () => [
+  ...document.querySelectorAll('main button.cta, .sticky-bar button.cta'),
+];
+const step = () => new URLSearchParams(window.location.search).get('step');
+const heading = (name: string | RegExp) =>
+  screen.getByRole('heading', { name });
+
+async function toDates() {
+  await pick(DROP, 'drop st');
+  await pick(PICK, 'pick rd');
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Pick delivery dates' }),
+  );
+  await screen.findByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' });
+}
+
+function chooseDates() {
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' }),
+  );
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Pickup Sat Dec 12, 1–4 PM' }),
+  );
+}
+
+async function toDetails() {
+  await toDates();
+  chooseDates();
+  fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
+  await screen.findByRole('form', { name: 'Booking details' });
+}
+
+const goBackInBrowser = async (expected: string | null) => {
+  window.history.back();
+  await waitFor(() => expect(step()).toBe(expected));
+};
+
+beforeEach(() => {
+  vi.stubGlobal('scrollTo', scrollTo);
+});
+
+afterEach(async () => {
+  cleanup();
+  resetTracking();
+  resetSource();
+  sessionStorage.clear();
+  assign.mockReset();
+  scrollTo.mockReset();
+  // unmount releases run on a later tick; let them land on this test's stub, not the next one's
+  await new Promise((r) => setTimeout(r, 20));
+  vi.unstubAllGlobals();
+  window.history.replaceState(null, '', '/');
+});
+
+function fillContact() {
+  const form = within(screen.getByRole('form', { name: 'Booking details' }));
+  fireEvent.input(form.getByLabelText('Full name'), {
+    target: { value: 'Pat Lee' },
+  });
+  fireEvent.input(form.getByLabelText('Mobile phone'), {
+    target: { value: '(513) 555-0142' },
+  });
+  fireEvent.input(form.getByLabelText('Email'), {
+    target: { value: 'pat@example.com' },
+  });
+  fireEvent.click(form.getByLabelText('I agree to the rental terms'));
+}
+
+describe('step flow', () => {
+  it('shows the landing sections and one primary button on step 1', async () => {
+    stub();
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    expect(primary()).toHaveLength(1);
+    expect(document.querySelector('.site-header .nav-quote')).toBeTruthy();
+    expect(document.getElementById('how-it-works')).toBeTruthy();
+    expect(screen.queryByText(/Step \d of 3/)).toBeNull();
+  });
+
+  it('pushes ?step=dates, shows progress and Back, hides the landing, and focuses the heading', async () => {
+    window.history.replaceState(null, '', '/?utm_source=fb');
+    stub();
+    render(<App />);
+    await toDates();
+    expect(step()).toBe('dates');
+    // other parameters survive
+    expect(window.location.search).toContain('utm_source=fb');
+    expect(screen.getByText('Step 2 of 3 · Dates')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Back/ })).toBeTruthy();
+    expect(document.getElementById('how-it-works')).toBeNull();
+    expect(document.activeElement).toBe(heading('Pick your dates'));
+    expect(scrollTo).toHaveBeenCalledWith(0, 0);
+  });
+
+  it('has one primary button on step 2: Hold these dates, disabled and explained until both days are chosen', async () => {
+    stub();
+    render(<App />);
+    await toDates();
+    expect(primary()).toHaveLength(1);
+    expect(document.querySelector('.site-header .nav-quote')).toBeNull();
+    const hold = screen.getByRole('button', {
+      name: 'Hold these dates',
+    }) as HTMLButtonElement;
+    expect(hold.disabled).toBe(true);
+    const help = document.getElementById(
+      hold.getAttribute('aria-describedby')!,
+    )!;
+    expect(help.textContent).toBe('Pick a drop-off day to hold your dates.');
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' }),
+    );
+    expect(hold.disabled).toBe(true);
+    expect(help.textContent).toBe('Pick a pickup day to hold your dates.');
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Pickup Sat Dec 12, 1–4 PM' }),
+    );
+    expect(hold.disabled).toBe(false);
+    expect(hold.hasAttribute('aria-describedby')).toBe(false);
+  });
+
+  it('holds the dates from the bar and moves to step 3 with one primary button', async () => {
+    const { calls } = stub();
+    render(<App />);
+    await toDetails();
+    expect(calls.filter((c) => c.url === '/api/holds')).toHaveLength(1);
+    expect(step()).toBe('details');
+    expect(screen.getByText('Step 3 of 3 · Your details')).toBeTruthy();
+    expect(document.activeElement).toBe(heading('Your details'));
+    expect(primary()).toHaveLength(1);
+    expect(primary()[0].textContent).toBe('Pay $25 deposit');
+    // the header's green Get a quote link is not a second primary button here
+    expect(document.querySelector('.site-header .nav-quote')).toBeNull();
+    // the button is outside the form and tied to it by the form attribute
+    const form = screen.getByRole('form', { name: 'Booking details' });
+    expect(form.contains(primary()[0])).toBe(false);
+    expect(primary()[0].getAttribute('form')).toBe(form.id);
+    expect(screen.getByRole('timer')).toBeTruthy();
+  });
+
+  it('submits the booking from the sticky bar', async () => {
+    const { calls } = stub();
+    render(<App />);
+    await toDetails();
+    const form = within(screen.getByRole('form', { name: 'Booking details' }));
+    fireEvent.input(form.getByLabelText('Full name'), {
+      target: { value: 'Pat Lee' },
+    });
+    fireEvent.input(form.getByLabelText('Mobile phone'), {
+      target: { value: '(513) 555-0142' },
+    });
+    fireEvent.input(form.getByLabelText('Email'), {
+      target: { value: 'pat@example.com' },
+    });
+    fireEvent.click(form.getByLabelText('I agree to the rental terms'));
+    fireEvent.click(screen.getByRole('button', { name: 'Pay $25 deposit' }));
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith('https://pay.example/s'),
+    );
+    expect(calls.filter((c) => c.url === '/api/bookings')).toHaveLength(1);
+    await waitFor(() =>
+      expect(
+        (
+          screen.getByRole('button', {
+            name: 'Starting checkout…',
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(true),
+    );
+  });
+
+  it('keeps the hold when going back from details to dates, and forward works', async () => {
+    const { calls } = stub();
+    render(<App />);
+    await toDetails();
+    await goBackInBrowser('dates');
+    expect(screen.getByText('Step 2 of 3 · Dates')).toBeTruthy();
+    // still held: the timer and Change dates show, and the bar offers to continue
+    expect(screen.getByRole('timer')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Change dates' })).toBeTruthy();
+    expect(primary()).toHaveLength(1);
+    expect(primary()[0].textContent).toBe('Continue to details');
+    expect(releases(calls)).toHaveLength(0);
+
+    window.history.forward();
+    await screen.findByRole('form', { name: 'Booking details' });
+    expect(step()).toBe('details');
+    expect(releases(calls)).toHaveLength(0);
+  });
+
+  it('keeps the typed details and the terms tick across Back and return, and clears them on the quote step', async () => {
+    stub();
+    render(<App />);
+    await toDetails();
+    const fill = () => {
+      const form = within(
+        screen.getByRole('form', { name: 'Booking details' }),
+      );
+      fireEvent.input(form.getByLabelText('Full name'), {
+        target: { value: 'Pat Lee' },
+      });
+      fireEvent.input(form.getByLabelText('Mobile phone'), {
+        target: { value: '5135550142' },
+      });
+      fireEvent.input(form.getByLabelText('Notes (optional)'), {
+        target: { value: 'Gate code 42' },
+      });
+      fireEvent.click(form.getByLabelText('I agree to the rental terms'));
+    };
+    fill();
+    await goBackInBrowser('dates');
+    window.history.forward();
+    await screen.findByRole('form', { name: 'Booking details' });
+    const val = (l: string) =>
+      (screen.getByLabelText(l) as HTMLInputElement).value;
+    expect(val('Full name')).toBe('Pat Lee');
+    expect(val('Mobile phone')).toBe('5135550142');
+    expect(val('Notes (optional)')).toBe('Gate code 42');
+    expect(
+      (screen.getByLabelText('I agree to the rental terms') as HTMLInputElement)
+        .checked,
+    ).toBe(true);
+
+    // abandoning the quote clears them
+    await goBackInBrowser('dates');
+    await goBackInBrowser(null);
+    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    window.history.forward();
+    await screen.findByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' });
+    // the list is refetched on re-entry, so retry until the fresh one is there
+    await waitFor(() => chooseDates());
+    fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
+    await screen.findByRole('form', { name: 'Booking details' });
+    expect(val('Full name')).toBe('');
+    expect(
+      (screen.getByLabelText('I agree to the rental terms') as HTMLInputElement)
+        .checked,
+    ).toBe(false);
+  });
+
+  it('goes back from dates to the quote with its state intact, releasing a live hold', async () => {
+    const { calls } = stub();
+    render(<App />);
+    await toDetails();
+    await goBackInBrowser('dates');
+    await goBackInBrowser(null);
+    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    expect(document.getElementById('how-it-works')).toBeTruthy();
+    expect((screen.getByLabelText(DROP) as HTMLInputElement).value).toBe(
+      PLACES.d1.label,
+    );
+    expect((screen.getByLabelText(PICK) as HTMLInputElement).value).toBe(
+      PLACES.p1.label,
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole('heading', { level: 1 }),
+      ),
+    );
+    await waitFor(() => expect(releases(calls)).toHaveLength(1));
+    // forward to the dates shows a fresh selection, not the old hold
+    window.history.forward();
+    await screen.findByRole('button', { name: 'Hold these dates' });
+    expect(
+      (
+        await screen.findByRole('button', {
+          name: 'Drop-off Sat Dec 5, 8–11 AM',
+        })
+      ).getAttribute('aria-pressed'),
+    ).toBe('false');
+  });
+
+  it('the Back control steps back like the browser button', async () => {
+    const { calls } = stub();
+    render(<App />);
+    await toDetails();
+    fireEvent.click(screen.getByRole('button', { name: /Back/ }));
+    await waitFor(() => expect(step()).toBe('dates'));
+    expect(releases(calls)).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: /Back/ }));
+    await waitFor(() => expect(step()).toBeNull());
+    await waitFor(() => expect(releases(calls)).toHaveLength(1));
+    expect(
+      screen.getByRole('button', { name: 'Pick delivery dates' }),
+    ).toBeTruthy();
+  });
+
+  it('falls back to step 1 for ?step without a quote, keeping other parameters', async () => {
+    window.history.replaceState(null, '', '/?step=details&utm_source=fb');
+    stub();
+    render(<App />);
+    expect(document.getElementById('how-it-works')).toBeTruthy();
+    expect(screen.queryByText(/Step \d of 3/)).toBeNull();
+    await waitFor(() => expect(step()).toBeNull());
+    expect(window.location.search).toBe('?utm_source=fb');
+  });
+
+  it('returns to the dates with a notice when the booking finds the hold gone', async () => {
+    stub({ bookingError: 'hold_expired' });
+    render(<App />);
+    await toDetails();
+    const form = within(screen.getByRole('form', { name: 'Booking details' }));
+    fireEvent.input(form.getByLabelText('Full name'), {
+      target: { value: 'Pat Lee' },
+    });
+    fireEvent.input(form.getByLabelText('Mobile phone'), {
+      target: { value: '(513) 555-0142' },
+    });
+    fireEvent.input(form.getByLabelText('Email'), {
+      target: { value: 'pat@example.com' },
+    });
+    fireEvent.click(form.getByLabelText('I agree to the rental terms'));
+    fireEvent.click(screen.getByRole('button', { name: 'Pay $25 deposit' }));
+    expect(
+      (await screen.findAllByText('Your hold ran out. Pick your dates again.'))
+        .length,
+    ).toBeGreaterThan(0);
+    await waitFor(() => expect(step()).toBe('dates'));
+    expect(screen.getByText('Step 2 of 3 · Dates')).toBeTruthy();
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Hold these dates',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    // the details entry was stepped over, not duplicated: one Back reaches the quote
+    fireEvent.click(screen.getByRole('button', { name: /Back/ }));
+    await waitFor(() => expect(step()).toBeNull());
+    await screen.findByRole('button', { name: 'Pick delivery dates' });
+  });
+
+  it('releases a hold that lands after the customer went back to the quote', async () => {
+    const hold = gate();
+    const { calls } = stub({ gates: { hold } });
+    render(<App />);
+    await toDates();
+    chooseDates();
+    fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
+    await screen.findByRole('button', { name: 'Holding…' });
+    fireEvent.click(screen.getByRole('button', { name: /Back/ }));
+    await waitFor(() => expect(step()).toBeNull());
+    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    hold.open();
+    await waitFor(() => expect(releases(calls)).toHaveLength(1));
+    // not pulled forward to the details
+    expect(step()).toBeNull();
+    expect(screen.queryByRole('form', { name: 'Booking details' })).toBeNull();
+  });
+
+  it('keeps what was typed while the booking request was pending when terms_changed comes back', async () => {
+    const booking = gate();
+    stub({ bookingError: 'terms_changed', gates: { booking } });
+    render(<App />);
+    await toDetails();
+    fillContact();
+    fireEvent.click(screen.getByRole('button', { name: 'Pay $25 deposit' }));
+    await screen.findByRole('button', { name: 'Starting checkout…' });
+    fireEvent.input(screen.getByLabelText('Notes (optional)'), {
+      target: { value: 'typed meanwhile' },
+    });
+    booking.open();
+    await screen.findByText(/rental terms have changed/);
+    expect(
+      (screen.getByLabelText('Notes (optional)') as HTMLInputElement).value,
+    ).toBe('typed meanwhile');
+    expect((screen.getByLabelText('Full name') as HTMLInputElement).value).toBe(
+      'Pat Lee',
+    );
+  });
+
+  it('shows Loading dates until fresh availability lands when the step is re-entered', async () => {
+    const gates: Parameters<typeof stub>[0] = { gates: {} };
+    stub(gates);
+    render(<App />);
+    await toDates();
+    fireEvent.click(screen.getByRole('button', { name: /Back/ }));
+    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    const avail = gate();
+    gates.gates!.avail = avail;
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Pick delivery dates' }),
+    );
+    await screen.findByText('Loading dates…');
+    expect(
+      screen.queryByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' }),
+    ).toBeNull();
+    avail.open();
+    await screen.findByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' });
+  });
+
+  it('leaves the state alone when an in-page #anchor is followed on step 1', async () => {
+    stub();
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    window.history.pushState(null, '', '/#faq');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    expect((screen.getByLabelText(DROP) as HTMLInputElement).value).toBe(
+      PLACES.d1.label,
+    );
+    expect(
+      screen.getByRole('button', { name: 'Pick delivery dates' }),
+    ).toBeTruthy();
+  });
+});

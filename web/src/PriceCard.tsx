@@ -78,7 +78,7 @@ function TripStrip({ quote, pricing }: { quote: Quote; pricing: Pricing }) {
   );
 }
 
-// Shown only once a quote exists, so it is always enabled.
+// The step 1 action in the sticky bar. Shown only once a quote exists, so it is always enabled.
 export function Cta(props: { needsReview: boolean; onClick: () => void }) {
   return (
     <button type="button" class="cta" onClick={props.onClick}>
@@ -93,7 +93,6 @@ interface Props {
   errorCode: string | null;
   errorStatus: number;
   pricing: Pricing;
-  onPickDates: () => void;
 }
 
 export function PriceCard({
@@ -102,7 +101,6 @@ export function PriceCard({
   errorCode,
   errorStatus,
   pricing,
-  onPickDates,
 }: Props) {
   return (
     <section class="price-card" id="price" aria-label="Your price">
@@ -149,7 +147,6 @@ export function PriceCard({
               within a day. Your card is saved, not charged, until we do.
             </p>
           )}
-          <Cta needsReview={quote.needsReview} onClick={onPickDates} />
           <p class="due">
             {quote.needsReview
               ? 'Nothing is charged until we confirm.'

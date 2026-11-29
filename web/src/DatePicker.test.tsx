@@ -8,8 +8,8 @@ import {
   within,
 } from '@testing-library/preact';
 import { App } from './App';
-import { DatePicker } from './DatePicker';
-import type { AvailabilityDay, Quote } from './api';
+import { DatePicker, useDateSelection } from './DatePicker';
+import type { AvailabilityDay, QuoteRequest } from './api';
 
 vi.mock('./map', () => ({
   createMap: () => ({ setTrips() {}, fitToContent() {}, destroy() {} }),
@@ -19,24 +19,6 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status });
 
 const NO_ADD_ONS = { bigTotes: 0, smallTotes: 0, dollies: 0 };
-
-const QUOTE: Quote = {
-  lines: [],
-  trips: [],
-  subtotalCents: 15700,
-  taxCents: 0,
-  totalCents: 15700,
-  depositCents: 2500,
-  dueLaterCents: 13200,
-  needsReview: false,
-  pricingVersion: 'v1',
-};
-const BOOKING_PROPS = {
-  dropoffPlaceId: 'd1',
-  pickupPlaceId: 'p1',
-  quote: QUOTE,
-  depositCents: 2500,
-};
 
 // 2026-12-03 (Thu) through 2026-12-27 (Sun). Saturdays have two windows, Sundays one, other days none.
 function makeDays(
@@ -96,14 +78,41 @@ const releaseCalls = (f: ReturnType<typeof stub>) =>
 const availCalls = (f: ReturnType<typeof stub>) =>
   f.mock.calls.filter(([u]) => String(u).startsWith('/api/availability'));
 
+// The dates step as the quote page wires it: the selection hook, the picker, and the hold action the sticky bar
+// carries there.
+function Harness(props: {
+  plan: QuoteRequest['plan'];
+  planDays: number;
+  selfReturn: boolean;
+}) {
+  const sel = useDateSelection({
+    plan: props.plan,
+    planDays: props.planDays,
+    selfReturn: props.selfReturn,
+    addOns: NO_ADD_ONS,
+    active: true,
+    resetKey: '',
+  });
+  return (
+    <>
+      <DatePicker sel={sel} />
+      <button
+        type="button"
+        disabled={!sel.canHold}
+        onClick={() => void sel.submit()}
+      >
+        Hold these dates
+      </button>
+    </>
+  );
+}
+
 function picker(over: { selfReturn?: boolean; planDays?: number } = {}) {
   return render(
-    <DatePicker
+    <Harness
       plan={over.planDays === 14 ? '2w' : '1w'}
       planDays={over.planDays ?? 7}
       selfReturn={over.selfReturn ?? false}
-      addOns={NO_ADD_ONS}
-      {...BOOKING_PROPS}
     />,
   );
 }
@@ -327,9 +336,8 @@ describe('date picker', () => {
         json({ holdId: 'h1', expiresAt: '2026-12-01T15:42:00Z' }, 201),
       );
     });
-    const props = { selfReturn: false, addOns: NO_ADD_ONS, ...BOOKING_PROPS };
     const { rerender } = render(
-      <DatePicker plan="1w" planDays={7} {...props} />,
+      <Harness plan="1w" planDays={7} selfReturn={false} />,
     );
     await pickDropSat5();
     fireEvent.click(
@@ -337,7 +345,7 @@ describe('date picker', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
     await screen.findByRole('timer');
-    rerender(<DatePicker plan="2w" planDays={14} {...props} />);
+    rerender(<Harness plan="2w" planDays={14} selfReturn={false} />);
     await waitFor(() => expect(releaseCalls(f)).toHaveLength(1));
     expect(screen.getByRole('timer')).toBeTruthy();
   });
@@ -517,9 +525,10 @@ describe('quote page dates', () => {
     ).toBeNull();
     await quoted();
     expect(card().textContent).not.toContain('Booking opens soon');
-    const cta = within(card()).getByRole('button', {
-      name: 'Pick delivery dates',
-    });
+    expect(
+      within(card()).queryByRole('button', { name: 'Pick delivery dates' }),
+    ).toBeNull();
+    const cta = screen.getByRole('button', { name: 'Pick delivery dates' });
     expect(cta.hasAttribute('disabled')).toBe(false);
     expect(screen.queryByRole('region', { name: 'Delivery dates' })).toBeNull();
     fireEvent.click(cta);
@@ -533,9 +542,7 @@ describe('quote page dates', () => {
     render(<App />);
     await quoted();
     expect(
-      within(card()).getByRole('button', {
-        name: "Pick dates (we'll confirm)",
-      }),
+      screen.getByRole('button', { name: "Pick dates (we'll confirm)" }),
     ).toBeTruthy();
   });
 
@@ -544,7 +551,7 @@ describe('quote page dates', () => {
     render(<App />);
     await quoted();
     fireEvent.click(
-      within(card()).getByRole('button', { name: 'Pick delivery dates' }),
+      screen.getByRole('button', { name: 'Pick delivery dates' }),
     );
     await pickDropSat5();
     expect(
@@ -552,8 +559,16 @@ describe('quote page dates', () => {
         .getByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' })
         .getAttribute('aria-pressed'),
     ).toBe('true');
+    // packs are changed on the quote step, so go back to it and forward again
+    fireEvent.click(screen.getByRole('button', { name: /Back/ }));
     fireEvent.click(
-      screen.getByRole('button', { name: /Add 10 big totes|Add 5 big totes/ }),
+      await screen.findByRole('button', {
+        name: /Add 10 big totes|Add 5 big totes/,
+      }),
+    );
+    await screen.findAllByText('$148.73');
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Pick delivery dates' }),
     );
     await waitFor(() => expect(availCalls(f as never)).toHaveLength(2));
     const url = new URL(String(availCalls(f as never)[1][0]), 'http://x');

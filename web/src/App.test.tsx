@@ -227,15 +227,13 @@ describe('quote page', () => {
       '$25.00 today · $142.60 charged on drop-off day',
     );
     expect(c.textContent).not.toContain('Booking opens soon');
+    // the sticky bar holds the step's one action; the price card has none of its own
     expect(
-      within(c)
-        .getByRole('button', { name: 'Pick delivery dates' })
-        .hasAttribute('disabled'),
-    ).toBe(false);
-    // the phone bar appears once a quote exists
-    expect(
-      screen.getAllByRole('button', { name: 'Pick delivery dates' }),
-    ).toHaveLength(2);
+      within(c).queryByRole('button', { name: 'Pick delivery dates' }),
+    ).toBeNull();
+    const bar = screen.getAllByRole('button', { name: 'Pick delivery dates' });
+    expect(bar).toHaveLength(1);
+    expect(bar[0].hasAttribute('disabled')).toBe(false);
   });
 
   it('self-return hides pickup, sends selfReturn and shows the return row', async () => {

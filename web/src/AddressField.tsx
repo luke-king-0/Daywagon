@@ -26,7 +26,8 @@ interface Props {
 // A labelled address input with debounced suggestions in a listbox. Choosing a suggestion resolves it to
 // coordinates and reports {placeId, label, lat, lng}; editing the text reports null.
 export function AddressField({ id, label, tone, value, onChange }: Props) {
-  const [text, setText] = useState('');
+  // Starts from the picked address, so the field comes back as it was when the page returns to the quote step.
+  const [text, setText] = useState(value?.label ?? '');
   const [term, setTerm] = useState('');
   const [lookup, setLookup] = useState<Lookup>('idle');
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);

@@ -7,8 +7,15 @@ import {
   screen,
   waitFor,
 } from '@testing-library/preact';
-import { DatePicker } from './DatePicker';
-import { validate } from './BookingForm';
+import { useState } from 'preact/hooks';
+import { DatePicker, useDateSelection } from './DatePicker';
+import {
+  BookingForm,
+  BookingSubmit,
+  EMPTY_DRAFT,
+  IDLE_SUBMIT,
+  validate,
+} from './BookingForm';
 import { resetTracking, type Quote } from './api';
 import { TERMS_VERSION } from './pricing';
 import { resetSource } from './source';
@@ -78,19 +85,82 @@ const releaseCalls = (f: ReturnType<typeof stub>) =>
 
 const assign = vi.fn();
 
+// The quote page's steps 2 and 3 in miniature: the date selection with its hold button, then, once the dates are
+// held, the booking form with its pay button outside the form, as in the sticky bar.
+function Flow(props: {
+  quote: Quote;
+  selfReturn: boolean;
+  termsVersion: string;
+}) {
+  const sel = useDateSelection({
+    plan: '1w',
+    planDays: 7,
+    selfReturn: props.selfReturn,
+    addOns: ADD_ONS,
+    active: true,
+    resetKey: '',
+  });
+  const [state, setState] = useState(IDLE_SUBMIT);
+  const [draft, setDraft] = useState(EMPTY_DRAFT);
+  const d = sel.drop;
+  const p = sel.pick;
+  return (
+    <>
+      {sel.hold && d && p ? (
+        <>
+          <BookingForm
+            formId="booking-form"
+            draft={draft}
+            onDraft={setDraft}
+            onSubmitState={setState}
+            request={{
+              holdId: sel.hold.id,
+              plan: '1w',
+              selfReturn: props.selfReturn,
+              addOns: ADD_ONS,
+              dropoff: { placeId: 'd1' },
+              ...(props.selfReturn ? {} : { pickup: { placeId: 'p1' } }),
+              dropoffDate: d.date,
+              dropoffWindow: d.windowId,
+              pickupDate: p.date,
+              pickupWindow: p.windowId,
+            }}
+            summary={sel.summary}
+            quote={props.quote}
+            depositCents={2500}
+            termsVersion={props.termsVersion}
+            onRedirect={sel.keepForCheckout}
+            onHoldLost={sel.holdLost}
+          />
+          <BookingSubmit
+            formId="booking-form"
+            quote={props.quote}
+            state={state}
+          />
+        </>
+      ) : (
+        <>
+          <DatePicker sel={sel} />
+          <button
+            type="button"
+            disabled={!sel.canHold}
+            onClick={() => void sel.submit()}
+          >
+            Hold these dates
+          </button>
+        </>
+      )}
+    </>
+  );
+}
+
 async function openForm(
   over: { quote?: Quote; selfReturn?: boolean; termsVersion?: string } = {},
 ) {
   const view = render(
-    <DatePicker
-      plan="1w"
-      planDays={7}
-      selfReturn={over.selfReturn ?? false}
-      addOns={ADD_ONS}
-      dropoffPlaceId="d1"
-      pickupPlaceId="p1"
+    <Flow
       quote={over.quote ?? QUOTE}
-      depositCents={2500}
+      selfReturn={over.selfReturn ?? false}
       termsVersion={over.termsVersion ?? TERMS_VERSION}
     />,
   );
@@ -105,9 +175,7 @@ async function openForm(
     }),
   );
   fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
-  fireEvent.click(
-    await screen.findByRole('button', { name: 'Continue to booking' }),
-  );
+  await screen.findByRole('form', { name: 'Booking details' });
   return view;
 }
 
@@ -379,11 +447,14 @@ describe('booking form', () => {
       pay();
       expect((await screen.findByRole('alert')).textContent).toBe(text);
       expect(assign).not.toHaveBeenCalled();
-      expect(
-        screen
-          .getByRole('button', { name: /Pay \$25 deposit/ })
-          .hasAttribute('disabled'),
-      ).toBe(false);
+      // the bar's button follows the form's state a render later
+      await waitFor(() =>
+        expect(
+          screen
+            .getByRole('button', { name: /Pay \$25 deposit/ })
+            .hasAttribute('disabled'),
+        ).toBe(false),
+      );
     },
   );
 
@@ -397,11 +468,13 @@ describe('booking form', () => {
       "We couldn't start checkout. Try again in a moment.",
     );
     expect(assign).not.toHaveBeenCalled();
-    expect(
-      screen
-        .getByRole('button', { name: /Pay \$25 deposit/ })
-        .hasAttribute('disabled'),
-    ).toBe(false);
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole('button', { name: /Pay \$25 deposit/ })
+          .hasAttribute('disabled'),
+      ).toBe(false),
+    );
   });
 
   it('keeps the button disabled after success, while the page leaves for checkout', async () => {
