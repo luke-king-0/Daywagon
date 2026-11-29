@@ -222,6 +222,83 @@ func TestDistribution(t *testing.T) {
 	}))
 }
 
+func TestSecurityHeaders(t *testing.T) {
+	tpl := synth(t, "dev")
+	policyID := tpl.GetResourceId(jsii.String("AWS::CloudFront::ResponseHeadersPolicy"), m(map[string]any{}))
+	tpl.ResourceCountIs(jsii.String("AWS::CloudFront::ResponseHeadersPolicy"), jsii.Number(1))
+	tpl.HasResourceProperties(jsii.String("AWS::CloudFront::ResponseHeadersPolicy"), m(map[string]any{
+		"ResponseHeadersPolicyConfig": map[string]any{
+			"SecurityHeadersConfig": map[string]any{
+				"StrictTransportSecurity": map[string]any{"AccessControlMaxAgeSec": 31536000, "IncludeSubdomains": true, "Override": true},
+				"ContentTypeOptions":      map[string]any{"Override": true},
+				"ReferrerPolicy":          map[string]any{"ReferrerPolicy": "strict-origin-when-cross-origin", "Override": true},
+				"FrameOptions":            map[string]any{"FrameOption": "DENY", "Override": true},
+				"ContentSecurityPolicy":   map[string]any{"Override": true},
+			},
+		},
+	}))
+
+	// The CSP is a Fn::Join because the Location host carries the stack region; flatten it for substring checks.
+	var doc map[string]any
+	raw, err := json.Marshal(tpl.ToJSON())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var csp string
+	for _, r := range doc["Resources"].(map[string]any) {
+		res := r.(map[string]any)
+		if res["Type"] != "AWS::CloudFront::ResponseHeadersPolicy" {
+			continue
+		}
+		cfg := res["Properties"].(map[string]any)["ResponseHeadersPolicyConfig"].(map[string]any)
+		joined := cfg["SecurityHeadersConfig"].(map[string]any)["ContentSecurityPolicy"].(map[string]any)["ContentSecurityPolicy"]
+		for _, part := range joined.(map[string]any)["Fn::Join"].([]any)[1].([]any) {
+			if s, ok := part.(string); ok {
+				csp += s
+			} else {
+				csp += "<region>"
+			}
+		}
+	}
+	for _, want := range []string{
+		"default-src 'self'",
+		"style-src 'self' https://fonts.googleapis.com;",
+		"font-src https://fonts.gstatic.com;",
+		"img-src 'self' data: blob: https://maps.geo.<region>.amazonaws.com;",
+		"connect-src 'self' https://maps.geo.<region>.amazonaws.com;",
+		"worker-src 'self' blob:",
+		"frame-ancestors 'none'",
+		"base-uri 'self'",
+		"form-action 'self'",
+	} {
+		if !strings.Contains(csp, want) {
+			t.Errorf("CSP %q is missing %q", csp, want)
+		}
+	}
+	for _, bad := range []string{"unsafe-eval", "unsafe-inline", "stripe"} {
+		if strings.Contains(csp, bad) {
+			t.Errorf("CSP %q must not contain %q", csp, bad)
+		}
+	}
+
+	tpl.HasResourceProperties(jsii.String("AWS::CloudFront::Distribution"), m(map[string]any{
+		"DistributionConfig": map[string]any{
+			"DefaultCacheBehavior": assertions.Match_ObjectLike(m(map[string]any{
+				"ResponseHeadersPolicyId": map[string]any{"Ref": *policyID},
+			})),
+			"CacheBehaviors": []any{
+				assertions.Match_ObjectLike(m(map[string]any{
+					"PathPattern":             "/api/*",
+					"ResponseHeadersPolicyId": map[string]any{"Ref": *policyID},
+				})),
+			},
+		},
+	}))
+}
+
 func TestOutputs(t *testing.T) {
 	tpl := synth(t, "dev")
 	tpl.HasOutput(jsii.String("SiteUrl"), m(map[string]any{}))
