@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"time"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
@@ -67,6 +68,8 @@ type Booking struct {
 	Quote      pricing.Result
 	// SessionID is the Checkout session, set by SetSession.
 	SessionID string
+	// CardSaved is true once a setup-mode Checkout has saved the card.
+	CardSaved bool
 	CreatedAt string
 }
 
@@ -81,7 +84,17 @@ type Store interface {
 	SetStatus(ctx context.Context, id, from, to string) error
 	// SetSession records the Checkout session id. An unknown id returns ErrNotFound.
 	SetSession(ctx context.Context, id, sessionID string) error
+	// MarkCardSaved sets CardSaved on a setup-mode booking. It is idempotent. An unknown id returns ErrNotFound.
+	MarkCardSaved(ctx context.Context, id string) error
+	// MarkEvent records a webhook event id with a 30 day ttl. It returns first=false when the event was already
+	// recorded, which means it was or is being handled.
+	MarkEvent(ctx context.Context, eventID string) (first bool, err error)
+	// UnmarkEvent deletes the marker, so a retried delivery is processed again. Deleting a missing marker is fine.
+	UnmarkEvent(ctx context.Context, eventID string) error
 }
+
+// eventTTL is how long a webhook event marker lives. Stripe retries for up to 3 days.
+const eventTTL = 30 * 24 * time.Hour
 
 // ValidID reports whether id has the shape every store generates: 32 lowercase hex digits.
 func ValidID(id string) bool { return stock.ValidID(id) }

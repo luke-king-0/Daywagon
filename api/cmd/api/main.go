@@ -26,6 +26,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/demand"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/httpapi"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/mapkey"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/routes"
@@ -42,7 +43,7 @@ const (
 func main() {
 	cfg := config.Load()
 	provider, routeProvider, keys, demandLog, holdStore, pay, bookingStore := newAWSClients(cfg)
-	handler := httpapi.NewRouter(cfg, provider, routeProvider, keys, demandLog, holdStore, pay, bookingStore)
+	handler := httpapi.NewRouter(cfg, provider, routeProvider, keys, demandLog, holdStore, pay, bookingStore, notify.Noop{})
 
 	if os.Getenv("AWS_LAMBDA_RUNTIME_API") != "" {
 		lambda.Start(httpadapter.NewV2(handler).ProxyWithContext)

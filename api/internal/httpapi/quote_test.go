@@ -62,7 +62,7 @@ func (f *fakeRoutes) Route(_ context.Context, from, to pricing.Point) (routes.Ro
 func postQuoteWith(rp routes.Provider, rec demand.Recorder, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(body))
-	NewRouter(config.Config{Hub: testHub}, nil, rp, nil, rec, nil, nil, nil).ServeHTTP(w, r)
+	NewRouter(config.Config{Hub: testHub}, nil, rp, nil, rec, nil, nil, nil, nil).ServeHTTP(w, r)
 	return w
 }
 
@@ -340,7 +340,7 @@ func TestQuoteNilRecorder(t *testing.T) {
 
 func TestQuoteGetIs405(t *testing.T) {
 	w := httptest.NewRecorder()
-	NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/quote", nil))
+	NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/quote", nil))
 	if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != http.MethodPost || errCode(t, w) != "method_not_allowed" {
 		t.Fatalf("status = %d, allow = %q", w.Code, w.Header().Get("Allow"))
 	}

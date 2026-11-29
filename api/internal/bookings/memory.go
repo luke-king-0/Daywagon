@@ -10,12 +10,13 @@ import (
 type Memory struct {
 	mu       sync.Mutex
 	bookings map[string]Booking
+	events   map[string]struct{}
 	now      func() time.Time
 }
 
 // NewMemory returns an empty store.
 func NewMemory() *Memory {
-	return &Memory{bookings: map[string]Booking{}, now: time.Now}
+	return &Memory{bookings: map[string]Booking{}, events: map[string]struct{}{}, now: time.Now}
 }
 
 // Create implements Store.
@@ -67,5 +68,37 @@ func (m *Memory) SetSession(_ context.Context, id, sessionID string) error {
 	}
 	b.SessionID = sessionID
 	m.bookings[id] = b
+	return nil
+}
+
+// MarkCardSaved implements Store.
+func (m *Memory) MarkCardSaved(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.bookings[id]
+	if !ok {
+		return ErrNotFound
+	}
+	b.CardSaved = true
+	m.bookings[id] = b
+	return nil
+}
+
+// MarkEvent implements Store.
+func (m *Memory) MarkEvent(_ context.Context, eventID string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.events[eventID]; ok {
+		return false, nil
+	}
+	m.events[eventID] = struct{}{}
+	return true, nil
+}
+
+// UnmarkEvent implements Store.
+func (m *Memory) UnmarkEvent(_ context.Context, eventID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.events, eventID)
 	return nil
 }

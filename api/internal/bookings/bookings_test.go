@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -97,6 +98,38 @@ func testStore(t *testing.T, mk storeFactory) {
 	if err := s.SetSession(ctx, "ffffffffffffffffffffffffffffffff", "cs_2"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown session = %v", err)
 	}
+
+	if got, _ := s.Get(ctx, id2); got.CardSaved {
+		t.Error("cardSaved set before marking")
+	}
+	for range 2 { // idempotent
+		if err := s.MarkCardSaved(ctx, id2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, _ := s.Get(ctx, id2); !got.CardSaved {
+		t.Error("cardSaved not set")
+	}
+	if err := s.MarkCardSaved(ctx, "ffffffffffffffffffffffffffffffff"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown card saved = %v", err)
+	}
+
+	first, err := s.MarkEvent(ctx, "evt_1")
+	if err != nil || !first {
+		t.Fatalf("first mark = %v %v", first, err)
+	}
+	if first, err = s.MarkEvent(ctx, "evt_1"); err != nil || first {
+		t.Fatalf("duplicate mark = %v %v", first, err)
+	}
+	if err := s.UnmarkEvent(ctx, "evt_1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UnmarkEvent(ctx, "evt_never"); err != nil {
+		t.Fatal(err)
+	}
+	if first, err = s.MarkEvent(ctx, "evt_1"); err != nil || !first {
+		t.Fatalf("mark after unmark = %v %v", first, err)
+	}
 }
 
 func TestMemory(t *testing.T) { testStore(t, func(*testing.T) Store { return NewMemory() }) }
@@ -107,6 +140,7 @@ type fakeDDB struct {
 	puts  []*dynamodb.PutItemInput
 	ups   []*dynamodb.UpdateItemInput
 	gets  []*dynamodb.GetItemInput
+	dels  []*dynamodb.DeleteItemInput
 }
 
 func (f *fakeDDB) k(key map[string]types.AttributeValue) string {
@@ -145,8 +179,16 @@ func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ 
 		it["status"] = in.ExpressionAttributeValues[":to"]
 	case "SET sessionId = :s":
 		it["sessionId"] = in.ExpressionAttributeValues[":s"]
+	case "SET cardSaved = :t":
+		it["cardSaved"] = in.ExpressionAttributeValues[":t"]
 	}
 	return &dynamodb.UpdateItemOutput{}, nil
+}
+
+func (f *fakeDDB) DeleteItem(_ context.Context, in *dynamodb.DeleteItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
+	f.dels = append(f.dels, in)
+	delete(f.items, f.k(in.Key))
+	return &dynamodb.DeleteItemOutput{}, nil
 }
 
 func newTestAWS(f *fakeDDB) *AWS {
@@ -206,6 +248,29 @@ func TestAWSShape(t *testing.T) {
 	}
 }
 
+func TestAWSEventShape(t *testing.T) {
+	f := &fakeDDB{}
+	a := newTestAWS(f)
+	if _, err := a.MarkEvent(ctx, "evt_9"); err != nil {
+		t.Fatal(err)
+	}
+	p := f.puts[0]
+	if *p.ConditionExpression != "attribute_not_exists(pk)" || p.Item["pk"].(*types.AttributeValueMemberS).Value != "EVENT#evt_9" ||
+		p.Item["sk"].(*types.AttributeValueMemberS).Value != "EVENT" {
+		t.Errorf("put = %+v", p)
+	}
+	want := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC).Add(30 * 24 * time.Hour).Unix()
+	if got := p.Item["ttl"].(*types.AttributeValueMemberN).Value; got != strconv.FormatInt(want, 10) {
+		t.Errorf("ttl = %s, want %d", got, want)
+	}
+	if err := a.UnmarkEvent(ctx, "evt_9"); err != nil {
+		t.Fatal(err)
+	}
+	if k := f.dels[0].Key; k["pk"].(*types.AttributeValueMemberS).Value != "EVENT#evt_9" || k["sk"].(*types.AttributeValueMemberS).Value != "EVENT" {
+		t.Errorf("delete key = %v", k)
+	}
+}
+
 func TestAWSErrors(t *testing.T) {
 	boom := errors.New("boom")
 	a := newAWS(errClient{boom}, "tbl")
@@ -220,6 +285,15 @@ func TestAWSErrors(t *testing.T) {
 	}
 	if err := a.SetSession(ctx, "x", "s"); !errors.Is(err, boom) {
 		t.Errorf("set session = %v", err)
+	}
+	if err := a.MarkCardSaved(ctx, "x"); !errors.Is(err, boom) {
+		t.Errorf("mark card saved = %v", err)
+	}
+	if _, err := a.MarkEvent(ctx, "e"); !errors.Is(err, boom) {
+		t.Errorf("mark event = %v", err)
+	}
+	if err := a.UnmarkEvent(ctx, "e"); !errors.Is(err, boom) {
+		t.Errorf("unmark event = %v", err)
 	}
 	rerr := errors.New("rand")
 	a = newAWS(&fakeDDB{}, "tbl")
@@ -237,6 +311,10 @@ func TestAWSErrors(t *testing.T) {
 }
 
 type errClient struct{ err error }
+
+func (e errClient) DeleteItem(context.Context, *dynamodb.DeleteItemInput, ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
+	return nil, e.err
+}
 
 func (e errClient) PutItem(context.Context, *dynamodb.PutItemInput, ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
 	return nil, e.err

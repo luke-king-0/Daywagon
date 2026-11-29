@@ -15,6 +15,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/demand"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/mapkey"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/routes"
@@ -25,8 +26,12 @@ import (
 // provider, routeProvider and keys may be nil, in which case the places, quote and map-config endpoints answer 503.
 // demandLog may be nil, in which case quotes are not logged.
 // holdStore may be nil, in which case the availability and hold endpoints answer 503.
-// pay and bookingStore may be nil, in which case the booking endpoints answer 503 payments_unavailable.
-func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes.Provider, keys mapkey.Source, demandLog demand.Recorder, holdStore stock.Store, pay payments.Checkout, bookingStore bookings.Store) http.Handler {
+// pay and bookingStore may be nil, in which case the booking and webhook endpoints answer 503 payments_unavailable.
+// notifier may be nil, in which case notify.Noop is used.
+func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes.Provider, keys mapkey.Source, demandLog demand.Recorder, holdStore stock.Store, pay payments.Checkout, bookingStore bookings.Store, notifier notify.Notifier) http.Handler {
+	if notifier == nil {
+		notifier = notify.Noop{}
+	}
 	r := chi.NewRouter()
 	// no RealIP: chi marks it deprecated (spoofable X-Forwarded-For), and nothing reads the client IP yet.
 	r.Use(middleware.RequestID, middleware.Recoverer)
@@ -43,6 +48,7 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		r.Delete("/holds/{id}", releaseHold(holdStore))
 		r.Post("/bookings", createBooking(cfg, provider, routeProvider, holdStore, pay, bookingStore))
 		r.Get("/bookings/{id}", getBooking(bookingStore))
+		r.Post("/stripe/webhook", stripeWebhook(pay, bookingStore, holdStore, notifier))
 	})
 
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {

@@ -19,6 +19,8 @@ import (
 const (
 	bookingPrefix = "BOOKING#"
 	bookingSK     = "BOOKING"
+	eventPrefix   = "EVENT#"
+	eventSK       = "EVENT"
 )
 
 // client is the slice of the DynamoDB client we use.
@@ -26,6 +28,7 @@ type client interface {
 	PutItem(ctx context.Context, in *dynamodb.PutItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error)
 	GetItem(ctx context.Context, in *dynamodb.GetItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error)
 	UpdateItem(ctx context.Context, in *dynamodb.UpdateItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error)
+	DeleteItem(ctx context.Context, in *dynamodb.DeleteItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error)
 }
 
 // AWS is a Store backed by DynamoDB, one item per booking at pk=BOOKING#<id>, sk=BOOKING.
@@ -140,6 +143,51 @@ func (a *AWS) SetSession(ctx context.Context, id, sessionID string) error {
 	return err
 }
 
+// MarkCardSaved sets cardSaved on an existing booking.
+func (a *AWS) MarkCardSaved(ctx context.Context, id string) error {
+	_, err := a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:           &a.table,
+		Key:                 key(id),
+		UpdateExpression:    ptr("SET cardSaved = :t"),
+		ConditionExpression: ptr("attribute_exists(pk)"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":t": &types.AttributeValueMemberBOOL{Value: true},
+		},
+	})
+	var ccf *types.ConditionalCheckFailedException
+	if errors.As(err, &ccf) {
+		return ErrNotFound
+	}
+	return err
+}
+
+// MarkEvent writes pk=EVENT#<id>, sk=EVENT with a 30 day ttl, only if it does not exist.
+func (a *AWS) MarkEvent(ctx context.Context, eventID string) (bool, error) {
+	_, err := a.c.PutItem(ctx, &dynamodb.PutItemInput{
+		TableName: &a.table,
+		Item: map[string]types.AttributeValue{
+			"pk":  str(eventPrefix + eventID),
+			"sk":  str(eventSK),
+			"ttl": num(a.now().Add(eventTTL).Unix()),
+		},
+		ConditionExpression: ptr("attribute_not_exists(pk)"),
+	})
+	var ccf *types.ConditionalCheckFailedException
+	if errors.As(err, &ccf) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// UnmarkEvent deletes the event marker.
+func (a *AWS) UnmarkEvent(ctx context.Context, eventID string) error {
+	_, err := a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+		TableName: &a.table,
+		Key:       map[string]types.AttributeValue{"pk": str(eventPrefix + eventID), "sk": str(eventSK)},
+	})
+	return err
+}
+
 func decode(it map[string]types.AttributeValue) (Booking, error) {
 	var b Booking
 	s := func(k string) string {
@@ -158,6 +206,9 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 		Plan:          s("plan"),
 	}
 	b.SessionID, b.CreatedAt = s("sessionId"), s("createdAt")
+	if v, ok := it["cardSaved"].(*types.AttributeValueMemberBOOL); ok {
+		b.CardSaved = v.Value
+	}
 	if v, ok := it["selfReturn"].(*types.AttributeValueMemberBOOL); ok {
 		b.SelfReturn = v.Value
 	}
