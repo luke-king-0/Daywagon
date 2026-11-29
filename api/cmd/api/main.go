@@ -46,10 +46,12 @@ const (
 
 func main() {
 	cfg := config.Load()
-	provider, routeProvider, keys, demandLog, holdStore, pay, bookingStore, counter, waitlistStore := newAWSClients(cfg)
-	handler := httpapi.NewRouter(cfg, provider, routeProvider, keys, demandLog, holdStore, pay, bookingStore, notify.Noop{}, counter, waitlistStore)
-
-	if os.Getenv("AWS_LAMBDA_RUNTIME_API") != "" {
+	isLambda := os.Getenv("AWS_LAMBDA_RUNTIME_API") != ""
+	if !isLambda {
+		cfg.OriginVerifyParam = ""
+	}
+	handler := newAPIHandler(cfg)
+	if isLambda {
 		lambda.Start(httpadapter.NewV2(handler).ProxyWithContext)
 		return
 	}
@@ -59,15 +61,14 @@ func main() {
 	}
 }
 
-// newAWSClients returns nils when AWS config fails, so the places, quote, map-config, payments, events and waitlist endpoints answer 503
-// and /api/health still works. The demand recorder and hold store are nil without a table, so quotes still work locally.
-func newAWSClients(cfg config.Config) (places.Provider, routes.Provider, mapkey.Source, demand.Recorder, stock.Store, payments.Checkout, bookings.Store, funnel.Counter, waitlist.Store) {
+func newAPIHandler(cfg config.Config) http.Handler {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx)
 	if err != nil {
 		slog.Error("aws config failed, places, routes, map, payments, funnel counts and waitlist disabled", "err", err)
-		return nil, nil, nil, nil, nil, nil, nil, nil, nil
+		handler := httpapi.NewRouter(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		return originGuard(ctx, cfg.OriginVerifyParam, nil)(handler)
 	}
 	var rec demand.Recorder
 	var holdStore stock.Store
@@ -84,7 +85,33 @@ func newAWSClients(cfg config.Config) (places.Provider, routes.Provider, mapkey.
 	} else if cfg.Stage != "local" {
 		slog.Warn("TABLE_NAME unset, demand logging, holds, bookings, funnel counts and waitlist disabled")
 	}
-	return places.NewAWS(geoplaces.NewFromConfig(awsCfg), cfg.Hub.Lat, cfg.Hub.Lng), routes.NewCached(routes.NewAWS(georoutes.NewFromConfig(awsCfg)), routeCacheTTL, routeCacheMax), mapkey.NewAWS(location.NewFromConfig(awsCfg)), rec, holdStore, newPayments(ctx, cfg, secrets.NewSSM(ssm.NewFromConfig(awsCfg))), bookingStore, counter, waitlistStore
+	loader := secrets.NewSSM(ssm.NewFromConfig(awsCfg))
+	verifyOrigin := originGuard(ctx, cfg.OriginVerifyParam, loader)
+	provider := places.NewAWS(geoplaces.NewFromConfig(awsCfg), cfg.Hub.Lat, cfg.Hub.Lng)
+	routeProvider := routes.NewCached(routes.NewAWS(georoutes.NewFromConfig(awsCfg)), routeCacheTTL, routeCacheMax)
+	keys := mapkey.NewAWS(location.NewFromConfig(awsCfg))
+	pay := newPayments(ctx, cfg, loader)
+	handler := httpapi.NewRouter(cfg, provider, routeProvider, keys, rec, holdStore, pay, bookingStore, notify.Noop{}, counter, waitlistStore)
+	return verifyOrigin(handler)
+}
+
+// originGuard loads the required secret before other cold-start lookups, which share the same deadline.
+func originGuard(ctx context.Context, param string, loader secrets.Loader) func(http.Handler) http.Handler {
+	if param == "" {
+		return func(next http.Handler) http.Handler { return next }
+	}
+	var expected string
+	if loader != nil {
+		value, err := loader.Get(ctx, param)
+		if err == nil {
+			expected = value
+		} else {
+			slog.Error("origin verification secret unavailable", "param", param, "kind", errorKind(err))
+		}
+	}
+	return func(next http.Handler) http.Handler {
+		return httpapi.VerifyOrigin(next, expected)
+	}
 }
 
 // newPayments reads the Stripe secrets once at cold start. It returns nil when either parameter name is unset

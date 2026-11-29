@@ -32,6 +32,8 @@ type Config struct {
 	// webhook signing secret. Payments are off unless both are set.
 	StripeSecretParam  string
 	StripeWebhookParam string
+	// OriginVerifyParam is the SSM parameter name for the CloudFront origin header. Empty disables the guard.
+	OriginVerifyParam string
 	// PublicBaseURL is the site origin, without a trailing slash, for Checkout success and cancel URLs.
 	PublicBaseURL string
 }
@@ -52,6 +54,7 @@ func Load() Config {
 
 		StripeSecretParam:  getenv("STRIPE_SECRET_PARAM", ""),
 		StripeWebhookParam: getenv("STRIPE_WEBHOOK_PARAM", ""),
+		OriginVerifyParam:  getenv("ORIGIN_VERIFY_PARAM", ""),
 		PublicBaseURL:      strings.TrimRight(getenv("PUBLIC_BASE_URL", ""), "/"),
 	}
 }

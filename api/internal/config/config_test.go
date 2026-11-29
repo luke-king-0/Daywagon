@@ -21,6 +21,7 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("HUB_LNG", "")
 	t.Setenv("STRIPE_SECRET_PARAM", "")
 	t.Setenv("STRIPE_WEBHOOK_PARAM", "")
+	t.Setenv("ORIGIN_VERIFY_PARAM", "")
 	t.Setenv("PUBLIC_BASE_URL", "")
 
 	got := Load()
@@ -40,6 +41,7 @@ func TestLoadFromEnv(t *testing.T) {
 	t.Setenv("HUB_LNG", "-84.5")
 	t.Setenv("STRIPE_SECRET_PARAM", "/rb/dev/stripe/secret")
 	t.Setenv("STRIPE_WEBHOOK_PARAM", "/rb/dev/stripe/webhook")
+	t.Setenv("ORIGIN_VERIFY_PARAM", "/rb/dev/origin-verify")
 	t.Setenv("PUBLIC_BASE_URL", "https://dev.example.test/")
 
 	got := Load()
@@ -47,7 +49,7 @@ func TestLoadFromEnv(t *testing.T) {
 		Stage: "dev", TableName: "rb-dev", Version: "abc123", MapKeyName: "rb-dev-map", Region: "us-east-1",
 		Hub:               pricing.Point{Lat: 39.1, Lng: -84.5},
 		StripeSecretParam: "/rb/dev/stripe/secret", StripeWebhookParam: "/rb/dev/stripe/webhook",
-		PublicBaseURL: "https://dev.example.test",
+		OriginVerifyParam: "/rb/dev/origin-verify", PublicBaseURL: "https://dev.example.test",
 	}
 	if got != want {
 		t.Fatalf("Load() = %+v, want %+v", got, want)
@@ -81,7 +83,14 @@ func TestLoadInvalidHubFallsBackAndWarns(t *testing.T) {
 			t.Setenv("HUB_LNG", tc.lng)
 			var buf bytes.Buffer
 			prev := slog.Default()
-			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+			// No timestamp: its digits could match a value under test (e.g. "91").
+			dropTime := func(_ []string, a slog.Attr) slog.Attr {
+				if a.Key == slog.TimeKey {
+					return slog.Attr{}
+				}
+				return a
+			}
+			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{ReplaceAttr: dropTime})))
 			t.Cleanup(func() { slog.SetDefault(prev) })
 
 			if got := Load().Hub; got != defaultHub {
