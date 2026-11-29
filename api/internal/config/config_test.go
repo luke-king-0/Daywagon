@@ -19,6 +19,9 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("AWS_REGION", "")
 	t.Setenv("HUB_LAT", "")
 	t.Setenv("HUB_LNG", "")
+	t.Setenv("STRIPE_SECRET_PARAM", "")
+	t.Setenv("STRIPE_WEBHOOK_PARAM", "")
+	t.Setenv("PUBLIC_BASE_URL", "")
 
 	got := Load()
 	want := Config{Stage: "local", TableName: "", Version: "dev", Hub: defaultHub}
@@ -35,11 +38,16 @@ func TestLoadFromEnv(t *testing.T) {
 	t.Setenv("AWS_REGION", "us-east-1")
 	t.Setenv("HUB_LAT", "39.1")
 	t.Setenv("HUB_LNG", "-84.5")
+	t.Setenv("STRIPE_SECRET_PARAM", "/rb/dev/stripe/secret")
+	t.Setenv("STRIPE_WEBHOOK_PARAM", "/rb/dev/stripe/webhook")
+	t.Setenv("PUBLIC_BASE_URL", "https://dev.example.test/")
 
 	got := Load()
-	want := Config{
+	want := Config{ //nolint:gosec // SSM parameter names, not credentials
 		Stage: "dev", TableName: "rb-dev", Version: "abc123", MapKeyName: "rb-dev-map", Region: "us-east-1",
-		Hub: pricing.Point{Lat: 39.1, Lng: -84.5},
+		Hub:               pricing.Point{Lat: 39.1, Lng: -84.5},
+		StripeSecretParam: "/rb/dev/stripe/secret", StripeWebhookParam: "/rb/dev/stripe/webhook",
+		PublicBaseURL: "https://dev.example.test",
 	}
 	if got != want {
 		t.Fatalf("Load() = %+v, want %+v", got, want)

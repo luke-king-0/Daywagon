@@ -1,0 +1,249 @@
+package payments
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stripe/stripe-go/v87/webhook"
+)
+
+//nolint:gosec // fake test values
+const (
+	testSecretKey     = "sk_test_fake_key"
+	testWebhookSecret = "whsec_fake_secret"
+)
+
+// capture serves a canned Checkout session and records the request.
+type capture struct {
+	method, path, auth, idem string
+	form                     url.Values
+	status                   int
+}
+
+func newStripeServer(t *testing.T, c *capture) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("ParseForm: %v", err)
+		}
+		c.method, c.path, c.auth, c.idem, c.form = r.Method, r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("Idempotency-Key"), r.PostForm
+		w.Header().Set("Content-Type", "application/json")
+		if c.status != 0 {
+			w.WriteHeader(c.status)
+			_, _ = fmt.Fprint(w, `{"error":{"type":"invalid_request_error","message":"nope"}}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"id":"cs_test_123","object":"checkout.session","url":"https://checkout.stripe.test/c/pay/cs_test_123"}`)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func baseInput(mode Mode) SessionInput {
+	return SessionInput{
+		BookingID: "b0b1", Mode: mode, AmountCents: 2500, Email: "a@example.com",
+		ExpiresAt:  time.Unix(1_900_000_000, 0),
+		SuccessURL: "https://rb.test/?booking=b0b1&status=success", CancelURL: "https://rb.test/?booking=b0b1&status=cancel",
+	}
+}
+
+func TestCreateSessionPaymentMode(t *testing.T) {
+	var c capture
+	srv := newStripeServer(t, &c)
+	s := NewStripe(testSecretKey, testWebhookSecret, WithBaseURL(srv.URL))
+
+	got, err := s.CreateSession(context.Background(), baseInput(ModePayment))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != "cs_test_123" || got.URL != "https://checkout.stripe.test/c/pay/cs_test_123" {
+		t.Fatalf("session = %+v", got)
+	}
+	if c.method != http.MethodPost || c.path != "/v1/checkout/sessions" {
+		t.Fatalf("request = %s %s", c.method, c.path)
+	}
+	if c.auth != "Bearer "+testSecretKey {
+		t.Fatalf("auth header = %q", c.auth)
+	}
+	if c.idem != "checkout-b0b1" {
+		t.Fatalf("idempotency key = %q", c.idem)
+	}
+	want := map[string]string{
+		"mode":                                   "payment",
+		"customer_creation":                      "always",
+		"customer_email":                         "a@example.com",
+		"expires_at":                             "1900000000",
+		"success_url":                            "https://rb.test/?booking=b0b1&status=success",
+		"cancel_url":                             "https://rb.test/?booking=b0b1&status=cancel",
+		"metadata[bookingId]":                    "b0b1",
+		"line_items[0][quantity]":                "1",
+		"line_items[0][price_data][currency]":    "usd",
+		"line_items[0][price_data][unit_amount]": "2500",
+		"line_items[0][price_data][product_data][name]": "ReadyBorrow deposit",
+		"payment_intent_data[setup_future_usage]":       "off_session",
+		"payment_intent_data[metadata][bookingId]":      "b0b1",
+	}
+	for k, v := range want {
+		if c.form.Get(k) != v {
+			t.Errorf("form[%s] = %q, want %q", k, c.form.Get(k), v)
+		}
+	}
+	if c.form.Has("line_items[1][quantity]") {
+		t.Error("want exactly one line item")
+	}
+}
+
+func TestCreateSessionSetupMode(t *testing.T) {
+	var c capture
+	srv := newStripeServer(t, &c)
+	s := NewStripe(testSecretKey, testWebhookSecret, WithBaseURL(srv.URL))
+
+	if _, err := s.CreateSession(context.Background(), baseInput(ModeSetup)); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"mode":                                   "setup",
+		"currency":                               "usd",
+		"metadata[bookingId]":                    "b0b1",
+		"setup_intent_data[metadata][bookingId]": "b0b1",
+		"expires_at":                             "1900000000",
+	}
+	for k, v := range want {
+		if c.form.Get(k) != v {
+			t.Errorf("form[%s] = %q, want %q", k, c.form.Get(k), v)
+		}
+	}
+	for k := range c.form {
+		if strings.HasPrefix(k, "line_items") || strings.HasPrefix(k, "payment_intent_data") {
+			t.Errorf("setup mode must not send %s", k)
+		}
+	}
+}
+
+func TestCreateSessionErrors(t *testing.T) {
+	var c capture
+	srv := newStripeServer(t, &c)
+	s := NewStripe(testSecretKey, testWebhookSecret, WithBaseURL(srv.URL))
+
+	c.status = http.StatusBadRequest
+	_, err := s.CreateSession(context.Background(), baseInput(ModePayment))
+	if err == nil {
+		t.Fatal("want error on API failure")
+	}
+	if strings.Contains(err.Error(), testSecretKey) {
+		t.Fatalf("error leaks secret: %v", err)
+	}
+
+	zero := baseInput(ModePayment)
+	zero.AmountCents = 0
+	if _, err := s.CreateSession(context.Background(), zero); err == nil {
+		t.Error("want error for zero amount")
+	}
+	bad := baseInput("subscription")
+	if _, err := s.CreateSession(context.Background(), bad); err == nil {
+		t.Error("want error for unknown mode")
+	}
+}
+
+func eventJSON(typ, id, session string, meta string) []byte {
+	return []byte(fmt.Sprintf(`{"id":%q,"object":"event","api_version":"2020-08-27","type":%q,`+
+		`"data":{"object":{"id":%q,"object":"checkout.session","metadata":%s}}}`, id, typ, session, meta))
+}
+
+func sign(payload []byte, ts time.Time) string {
+	return webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: payload, Secret: testWebhookSecret, Timestamp: ts}).Header
+}
+
+func TestParse(t *testing.T) {
+	s := NewStripe(testSecretKey, testWebhookSecret)
+	now := time.Now()
+	cases := []struct {
+		name    string
+		payload []byte
+		want    Event
+		wantErr error
+	}{
+		{"completed", eventJSON(EventCompleted, "evt_1", "cs_1", `{"bookingId":"b1"}`),
+			Event{ID: "evt_1", Type: EventCompleted, BookingID: "b1", SessionID: "cs_1"}, nil},
+		{"expired", eventJSON(EventExpired, "evt_2", "cs_2", `{"bookingId":"b2"}`),
+			Event{ID: "evt_2", Type: EventExpired, BookingID: "b2", SessionID: "cs_2"}, nil},
+		{"other type", eventJSON("payment_intent.succeeded", "evt_3", "pi_3", `{"bookingId":"b3"}`), Event{}, ErrIgnored},
+		{"no booking metadata", eventJSON(EventCompleted, "evt_4", "cs_4", `{}`), Event{}, ErrIgnored},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := s.Parse(tc.payload, sign(tc.payload, now))
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErr)
+			}
+			if got != tc.want {
+				t.Fatalf("event = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseSignature(t *testing.T) {
+	s := NewStripe(testSecretKey, testWebhookSecret)
+	payload := eventJSON(EventCompleted, "evt_1", "cs_1", `{"bookingId":"b1"}`)
+	now := time.Now()
+
+	wrongSecret := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: payload, Secret: "whsec_other", Timestamp: now}).Header
+	tampered := append([]byte(nil), payload...)
+	tampered[len(tampered)-3] = 'X'
+
+	for name, tc := range map[string]struct {
+		payload []byte
+		header  string
+	}{
+		"expired timestamp": {payload, sign(payload, now.Add(-time.Hour))},
+		"wrong secret":      {payload, wrongSecret},
+		"tampered body":     {tampered, sign(payload, now)},
+		"missing header":    {payload, ""},
+		"garbage header":    {payload, "nonsense"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := s.Parse(tc.payload, tc.header)
+			if !errors.Is(err, ErrInvalidSignature) {
+				t.Fatalf("err = %v, want ErrInvalidSignature", err)
+			}
+			if strings.Contains(err.Error(), testWebhookSecret) {
+				t.Fatalf("error leaks secret: %v", err)
+			}
+		})
+	}
+}
+
+func TestParseIgnoresAPIVersionMismatch(t *testing.T) {
+	// eventJSON uses api_version 2020-08-27, which differs from the SDK's. It must still parse.
+	s := NewStripe(testSecretKey, testWebhookSecret)
+	payload := eventJSON(EventCompleted, "evt_1", "cs_1", `{"bookingId":"b1"}`)
+	if _, err := s.Parse(payload, sign(payload, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFake(t *testing.T) {
+	f := &Fake{ParseEvent: Event{ID: "e", BookingID: "b"}}
+	sess, err := f.CreateSession(context.Background(), SessionInput{BookingID: "b"})
+	if err != nil || sess.ID == "" || sess.URL == "" {
+		t.Fatalf("session = %+v, err = %v", sess, err)
+	}
+	if got := f.Inputs(); len(got) != 1 || got[0].BookingID != "b" {
+		t.Fatalf("inputs = %+v", got)
+	}
+	if ev, err := f.Parse([]byte("x"), "sig"); err != nil || ev.ID != "e" || f.ParseCalls() != 1 {
+		t.Fatalf("parse = %+v, %v", ev, err)
+	}
+	f.CreateErr = errors.New("boom")
+	if _, err := f.CreateSession(context.Background(), SessionInput{}); err == nil {
+		t.Fatal("want CreateErr")
+	}
+}
