@@ -14,10 +14,14 @@ github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.14 h1:JxqxML276jtkfjQxKg
 github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.14/go.mod h1:w22QsiUhclV6A0d6unKN6TpwWFWTRBMa1Rt/B3gs7b8=
 github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.14 h1:yp9x98m1JqB3V/pQkfa+0uzyu9CUIfqNm5IVlFqXaZE=
 github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.14/go.mod h1:OWqBN2lc37Pd1XDcBtl2l+vfgKrnfVM2vStOSCCI608=
+github.com/aws/aws-sdk-go-v2/service/dynamodb v1.74.3 h1:7YEvuHU19xA8Ikc8r9uegboLhK3btK6/w+pYJxZsjSg=
+github.com/aws/aws-sdk-go-v2/service/dynamodb v1.74.3/go.mod h1:jYPx4d1dVRRoLIqcTiwhsusN4CqE/PLh516bn/LEhWw=
 github.com/aws/aws-sdk-go-v2/service/geoplaces v1.19.8 h1:INjG8rTkvbUkl6NPZ+VM9TPFsDOMZ/GSStDnXcJ/gfU=
 github.com/aws/aws-sdk-go-v2/service/geoplaces v1.19.8/go.mod h1:4FHZ5ktMx6EwmgEr2Bk9ntfu3Sr6HhJMvYXcLkwJJ8I=
 github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.27 h1:2jIfOe8ZuoStxOkRtVU45zxgvt/qeIRChhm2USOS6g8=
 github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.27/go.mod h1:LpMjYa8iT3kMkAxsVCGfyXkBDOOKsziY6S2wSpEvY70=
+github.com/aws/aws-sdk-go-v2/service/internal/endpoint-discovery v1.13.14 h1:aoy9DYOCjj+aHsAkLmno7n2MFwr/o8gooqdEtBb6X44=
+github.com/aws/aws-sdk-go-v2/service/internal/endpoint-discovery v1.13.14/go.mod h1:KwAQGX9OmnzNRZM3Kyl5TmKvAcRGrfdZGKl1YESa06k=
 github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.14 h1:+uYcwTJB+5UhLrhxkOKUpR6+ls5ckbHqHC49M7crIOg=
 github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.14/go.mod h1:POa4UPRV0vUNxPl2brT7/TmPHsFZvKP86DT0eTxV9C4=
 github.com/aws/aws-sdk-go-v2/service/location v1.60.7 h1:YAYvbX0xYvfVZQLEBjT/7nYvmJ5Cs0ss6261XaNRY1U=

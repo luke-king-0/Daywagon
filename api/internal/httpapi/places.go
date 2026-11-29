@@ -3,14 +3,12 @@ package httpapi
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"github.com/aws/smithy-go"
 	"github.com/go-chi/chi/v5"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
@@ -51,7 +49,7 @@ func suggest(p places.Provider) http.HandlerFunc {
 		defer cancel()
 		got, err := p.Suggest(ctx, q)
 		if err != nil {
-			logLookupError("place suggest failed", err)
+			logErrorKind("place suggest failed", err)
 			lookupUnavailable(w, http.StatusBadGateway)
 			return
 		}
@@ -83,7 +81,7 @@ func resolve(p places.Provider) http.HandlerFunc {
 			return
 		}
 		if err != nil {
-			logLookupError("place resolve failed", err)
+			logErrorKind("place resolve failed", err)
 			lookupUnavailable(w, http.StatusBadGateway)
 			return
 		}
@@ -93,14 +91,4 @@ func resolve(p places.Provider) http.HandlerFunc {
 
 func lookupUnavailable(w http.ResponseWriter, status int) {
 	writeJSON(w, status, map[string]string{"error": "lookup_unavailable"})
-}
-
-// logLookupError logs the error kind only: SDK messages can echo the query or place ID.
-func logLookupError(msg string, err error) {
-	kind := fmt.Sprintf("%T", err)
-	var ae smithy.APIError
-	if errors.As(err, &ae) {
-		kind = ae.ErrorCode()
-	}
-	slog.Error(msg, "kind", kind)
 }
