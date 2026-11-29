@@ -35,6 +35,9 @@ type StackProps struct {
 	APIAssetPath string
 	// WebAssetPath is the directory holding the built web app.
 	WebAssetPath string
+	// WebACLArn is the web ACL already attached to the distribution, if any. The CloudFront Free plan attaches one
+	// and refuses its removal, so deploys pass it back in (the Makefile looks it up; empty on a first deploy).
+	WebACLArn string
 }
 
 // ValidateStage returns an error unless stage is dev or prod.
@@ -81,6 +84,11 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	})
 
 	mapKeyName := "ReadyBorrow-" + p.Stage + "-map"
+	// The origin secret is a plain SSM String created by `make origin-secret`. CloudFront gets a literal dynamic
+	// reference that CloudFormation resolves at deploy time, so the template never holds the value. Do not use
+	// StringParameter.valueForStringParameter (the value would show in describe-stacks) or valueFromLookup (it
+	// would be written to cdk.context.json). ssm-secure references are not supported on CloudFront origin headers.
+	originParam := "/readyborrow/" + p.Stage + "/origin-verify"
 
 	fn := awslambda.NewFunction(stack, jsii.String("ApiFunction"), &awslambda.FunctionProps{
 		Runtime:      awslambda.Runtime_PROVIDED_AL2023(),
@@ -98,9 +106,25 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 			"MAP_KEY_NAME": jsii.String(mapKeyName),
 			"HUB_LAT":      jsii.String(hubLat),
 			"HUB_LNG":      jsii.String(hubLng),
+			// the parameter name only; the Lambda reads the value at cold start.
+			"ORIGIN_VERIFY_PARAM": jsii.String(originParam),
 		},
 	})
-	table.GrantReadWriteData(fn)
+	// Not GrantReadWriteData: that also grants Scan, BatchGetItem, BatchWriteItem, DescribeTable and more.
+	// The API uses only these calls; TransactWriteItems is authorised per item action (Put, Update, Delete; no
+	// ConditionCheck items), and the table has no indexes.
+	fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+		Actions: &[]*string{
+			jsii.String("dynamodb:GetItem"), jsii.String("dynamodb:PutItem"), jsii.String("dynamodb:UpdateItem"),
+			jsii.String("dynamodb:DeleteItem"), jsii.String("dynamodb:Query"),
+		},
+		Resources: &[]*string{table.TableArn()},
+	}))
+	// A String parameter needs no KMS permission.
+	fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+		Actions:   &[]*string{jsii.String("ssm:GetParameter")},
+		Resources: &[]*string{jsii.String("arn:aws:ssm:" + *stack.Region() + ":" + *stack.Account() + ":parameter" + originParam)},
+	}))
 	// Places V2 has one default provider; only these two operations are granted.
 	fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 		Actions:   &[]*string{jsii.String("geo-places:Autocomplete"), jsii.String("geo-places:GetPlace")},
@@ -148,6 +172,7 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	apiDomain := awscdk.Fn_Select(jsii.Number(2), awscdk.Fn_Split(jsii.String("/"), api.ApiEndpoint(), nil))
 	apiOrigin := awscloudfrontorigins.NewHttpOrigin(apiDomain, &awscloudfrontorigins.HttpOriginProps{
 		ProtocolPolicy: awscloudfront.OriginProtocolPolicy_HTTPS_ONLY,
+		CustomHeaders:  &map[string]*string{"X-Origin-Verify": jsii.String("{{resolve:ssm:" + originParam + "}}")},
 	})
 
 	// Security headers on both behaviours. The CSP is built from what the web app loads: Google Fonts (index.html),
@@ -192,6 +217,7 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	// No error-response mapping (no SPA fallback): API 403/404 must reach the client unchanged.
 	dist := awscloudfront.NewDistribution(stack, jsii.String("Distribution"), &awscloudfront.DistributionProps{
 		DefaultRootObject: jsii.String("index.html"),
+		WebAclId:          optionalString(p.WebACLArn),
 		DefaultBehavior: &awscloudfront.BehaviorOptions{
 			Origin:               awscloudfrontorigins.S3BucketOrigin_WithOriginAccessControl(bucket, nil),
 			ViewerProtocolPolicy: awscloudfront.ViewerProtocolPolicy_REDIRECT_TO_HTTPS,
@@ -240,4 +266,12 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	})
 
 	return stack
+}
+
+// optionalString returns nil for "", so an unset optional property is left out of the template.
+func optionalString(v string) *string {
+	if v == "" {
+		return nil
+	}
+	return jsii.String(v)
 }

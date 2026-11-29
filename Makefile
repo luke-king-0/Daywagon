@@ -1,4 +1,4 @@
-.PHONY: test lint build dev test-api lint-api build-api dev-api test-web lint-web build-web dev-web test-infra lint-infra synth deploy-dev destroy-dev deploy-account
+.PHONY: test lint build dev test-api lint-api build-api dev-api test-web lint-web build-web dev-web test-infra lint-infra synth origin-secret deploy-dev destroy-dev deploy-account
 
 test: test-api test-web test-infra
 lint: lint-api lint-web lint-infra
@@ -56,9 +56,21 @@ lint-infra:
 synth: build infra/node_modules
 	cd infra && npx cdk synth -c stage=$(STAGE) --quiet
 
-# The founder has approved agents to run dev deployments.
+# Creates the origin-verify secret as a plain SSM String only if missing (never overwrites; rotate by hand, see README).
+# The value goes from openssl straight to aws on stdin (--value file:///dev/stdin): no argv, no variable, no output.
+origin-secret:
+	@if aws ssm get-parameter --name /readyborrow/$(STAGE)/origin-verify --query Parameter.Name --output text >/dev/null 2>&1; then \
+		echo "origin-secret: /readyborrow/$(STAGE)/origin-verify exists"; \
+	else \
+		openssl rand -hex 32 | tr -d '\n' \
+			| aws ssm put-parameter --name /readyborrow/$(STAGE)/origin-verify --type String --value file:///dev/stdin >/dev/null \
+			&& echo "origin-secret: created /readyborrow/$(STAGE)/origin-verify"; \
+	fi
+
+# The founder has approved agents to run dev deployments. The secret must exist first so the dynamic reference resolves.
 deploy-dev: build infra/node_modules
-	cd infra && npx cdk deploy ReadyBorrow-dev -c stage=dev
+	$(MAKE) origin-secret STAGE=dev
+	cd infra && npx cdk deploy ReadyBorrow-dev -c stage=dev -c webAclArn="$$(sh web-acl.sh ReadyBorrow-dev)"
 
 # Dev teardown requires explicit founder approval.
 destroy-dev: build infra/node_modules

@@ -34,6 +34,26 @@ GitHub Actions runs `make lint test synth` on pushes and pull requests using rea
 4. Run `make deploy-dev`. Open the CloudFront address from the `ReadyBorrow-dev.SiteUrl` output to check the page.
    Use this deployed URL for phone testing. Append `/api/health` to check the API through CloudFront.
 
+### Origin secret
+
+CloudFront adds an `X-Origin-Verify` header to `/api/*` requests, and the Lambda rejects requests without the
+matching value (JSON 403), so the API Gateway address cannot be used directly. The per-stage secret is a plain SSM
+**String** parameter, `/readyborrow/<stage>/origin-verify`. It is a String, not a SecureString, because CloudFormation
+does not support `{{resolve:ssm-secure:...}}` on CloudFront origin headers. The template holds only the literal
+reference `{{resolve:ssm:/readyborrow/<stage>/origin-verify}}`, which CloudFormation resolves at deploy time. The
+Lambda gets `ORIGIN_VERIFY_PARAM` (the name) and `ssm:GetParameter` on that one parameter, and reads the value at
+cold start.
+
+`make origin-secret STAGE=dev` creates the parameter with a random 64-hex-character value only if it is missing. It
+never prints the value or puts it on a command line. `make deploy-dev` runs it first so the reference always
+resolves. For prod, run `make origin-secret STAGE=prod` before the approved first prod deploy.
+
+To rotate, put a new value (`aws ssm put-parameter --overwrite ...`, feeding the value on stdin as the Makefile does)
+and then redeploy, so CloudFront picks up the new header. A deploy only updates CloudFront when the resolved value
+changes, which CloudFormation detects for `{{resolve:ssm:...}}`. Running Lambdas keep the old value until a cold
+start, so requests can get 403 between the CloudFront update and the Lambda refresh. The guard retries loading only
+while the secret is missing, not when the cached value is stale.
+
 `make destroy-dev` deletes the dev stack and its data. The account budget is managed by its own stack.
 
 ### Account budget and deployment lock
