@@ -1,14 +1,21 @@
 import { useEffect, useState } from 'preact/hooks';
-import { quote, QuoteError, type Quote, type QuoteRequest } from './api';
+import {
+  getPricing,
+  quote,
+  QuoteError,
+  type Pricing,
+  type Quote,
+  type QuoteRequest,
+} from './api';
 import { AddressField, type PickedAddress } from './AddressField';
 import { Cta, PriceCard, type QuoteStatus } from './PriceCard';
 import { formatMoney } from './money';
+import { dollars, FALLBACK_PRICING, planLabel } from './pricing';
 import { HomeSizeHelper } from './HomeSizeHelper';
 import { Landing } from './Landing';
 import { RouteMap, type QuotedSpots } from './RouteMap';
 
 const QUOTE_DEBOUNCE_MS = 300;
-const MAX_PACKS = 10;
 
 type Plan = QuoteRequest['plan'];
 type AddOnKey = keyof QuoteRequest['addOns'];
@@ -16,32 +23,30 @@ type AddOnKey = keyof QuoteRequest['addOns'];
 const ADD_ONS: {
   key: AddOnKey;
   label: string;
-  price: string;
-  noun: string;
+  noun: (qty: number) => string;
 }[] = [
-  {
-    key: 'bigTotes',
-    label: 'Big totes',
-    price: '+5 for $20',
-    noun: '5 big totes',
-  },
+  { key: 'bigTotes', label: 'Big totes', noun: (q) => `${q} big totes` },
   {
     key: 'smallTotes',
     label: 'Small totes (books)',
-    price: '+5 for $15',
-    noun: '5 small totes',
+    noun: (q) => `${q} small totes`,
   },
-  { key: 'dollies', label: 'Dolly', price: '+1 for $10', noun: 'a dolly' },
+  {
+    key: 'dollies',
+    label: 'Dolly',
+    noun: (q) => (q === 1 ? 'a dolly' : `${q} dollies`),
+  },
 ];
 
 function Stepper(props: {
   label: string;
   price: string;
   noun: string;
+  max: number;
   count: number;
   onChange: (n: number) => void;
 }) {
-  const { count, noun, onChange } = props;
+  const { count, noun, max, onChange } = props;
   return (
     <div class="addon">
       <span class="addon-text">
@@ -63,7 +68,7 @@ function Stepper(props: {
         <button
           type="button"
           aria-label={`Add ${noun}`}
-          disabled={count >= MAX_PACKS}
+          disabled={count >= max}
           onClick={() => onChange(count + 1)}
         >
           +
@@ -102,6 +107,22 @@ export function QuotePage() {
   const [spots, setSpots] = useState<QuotedSpots | null>(null);
   const [status, setStatus] = useState<QuoteStatus>('idle');
   const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState(0);
+  const [pricing, setPricing] = useState<Pricing>(FALLBACK_PRICING);
+
+  // The literals in FALLBACK_PRICING stand in until this lands, and if it fails.
+  useEffect(() => {
+    let cancelled = false;
+    getPricing().then(
+      (p) => {
+        if (!cancelled) setPricing(p);
+      },
+      () => {},
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const { bigTotes, smallTotes, dollies } = addOns;
   useEffect(() => {
@@ -142,6 +163,7 @@ export function QuotePage() {
           setResult(null);
           setSpots(null);
           setErrorCode(err instanceof QuoteError ? err.code : null);
+          setErrorStatus(err instanceof QuoteError ? err.status : 0);
           setStatus('error');
         },
       );
@@ -174,8 +196,8 @@ export function QuotePage() {
         <section class="hero">
           <h1>Moving totes, delivered to your door in Amelia &amp; Batavia</h1>
           <p>
-            Skip the cardboard. 20 big totes, 5 small, and a dolly for $139. See
-            your total in 30 seconds.
+            Skip the cardboard. 20 big totes, 5 small, and a dolly for{' '}
+            {dollars(pricing.baseCents)}. See your total in 30 seconds.
           </p>
         </section>
 
@@ -201,9 +223,19 @@ export function QuotePage() {
           </section>
 
           <div class="side">
-            <RouteMap quote={result} spots={spots} />
+            <RouteMap
+              quote={result}
+              spots={spots}
+              freeMiles={pricing.freeRoadMiles}
+            />
             <HomeSizeHelper onChoose={setAddOns} />
-            <PriceCard quote={result} status={status} errorCode={errorCode} />
+            <PriceCard
+              quote={result}
+              status={status}
+              errorCode={errorCode}
+              errorStatus={errorStatus}
+              pricing={pricing}
+            />
           </div>
 
           <section class="options" aria-label="Options">
@@ -216,21 +248,16 @@ export function QuotePage() {
                 role="radiogroup"
                 aria-labelledby="plan-label"
               >
-                {(
-                  [
-                    ['1w', '1 week (included)'],
-                    ['2w', '2 weeks (+$40)'],
-                  ] as const
-                ).map(([code, text]) => (
+                {pricing.plans.map((p) => (
                   <button
-                    key={code}
+                    key={p.code}
                     type="button"
                     role="radio"
-                    aria-checked={plan === code}
-                    class={plan === code ? 'on' : ''}
-                    onClick={() => setPlan(code)}
+                    aria-checked={plan === p.code}
+                    class={plan === p.code ? 'on' : ''}
+                    onClick={() => setPlan(p.code as Plan)}
                   >
-                    {text}
+                    {planLabel(p)}
                   </button>
                 ))}
               </div>
@@ -239,21 +266,26 @@ export function QuotePage() {
             <div class="group">
               <span class="group-label">Need more?</span>
               <div class="addons">
-                {ADD_ONS.map((a) => (
-                  <Stepper
-                    key={a.key}
-                    label={a.label}
-                    price={a.price}
-                    noun={a.noun}
-                    count={addOns[a.key]}
-                    onChange={(n) =>
-                      setAddOns((cur) => ({
-                        ...cur,
-                        [a.key]: Math.max(0, Math.min(MAX_PACKS, n)),
-                      }))
-                    }
-                  />
-                ))}
+                {ADD_ONS.map((a) => {
+                  const pack = pricing.addOns.find((o) => o.key === a.key);
+                  if (!pack) return null;
+                  return (
+                    <Stepper
+                      key={a.key}
+                      label={a.label}
+                      price={`+${pack.qty} for ${dollars(pack.priceCents)}`}
+                      noun={a.noun(pack.qty)}
+                      max={pack.max}
+                      count={addOns[a.key]}
+                      onChange={(n) =>
+                        setAddOns((cur) => ({
+                          ...cur,
+                          [a.key]: Math.max(0, Math.min(pack.max, n)),
+                        }))
+                      }
+                    />
+                  );
+                })}
               </div>
             </div>
 
@@ -266,7 +298,10 @@ export function QuotePage() {
             >
               <span class="switch-text">
                 <span class="switch-label">I&apos;ll return it myself</span>
-                <span class="switch-sub">Save $20. No pickup trip.</span>
+                <span class="switch-sub">
+                  Save {dollars(pricing.selfReturnDiscountCents)}. No pickup
+                  trip.
+                </span>
               </span>
               <span
                 class={selfReturn ? 'track on' : 'track'}
@@ -278,7 +313,7 @@ export function QuotePage() {
           </section>
         </div>
       </main>
-      <Landing />
+      <Landing pricing={pricing} />
       {result && (
         <div class="sticky-bar">
           <div class="bar-total">

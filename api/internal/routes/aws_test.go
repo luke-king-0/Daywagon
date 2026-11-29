@@ -52,6 +52,9 @@ func TestRouteRequestShape(t *testing.T) {
 	if in.DepartNow != nil || in.DepartureTime != nil || in.ArrivalTime != nil || in.Traffic != nil {
 		t.Fatalf("time or traffic options set: %+v", in)
 	}
+	if in.Avoid == nil || in.Avoid.Ferries == nil || !*in.Avoid.Ferries {
+		t.Fatalf("ferries not avoided: %+v", in.Avoid)
+	}
 	if !slices.Equal(in.LegAdditionalFeatures, []types.RouteLegAdditionalFeature{types.RouteLegAdditionalFeatureSummary}) {
 		t.Fatalf("features = %v", in.LegAdditionalFeatures)
 	}
@@ -102,12 +105,40 @@ func TestRouteErrors(t *testing.T) {
 		"client error":   {&fakeClient{err: boom}, boom},
 		"no routes":      {&fakeClient{out: &georoutes.CalculateRoutesOutput{}}, ErrNoRoute},
 		"no geometry":    {&fakeClient{out: routeOut(leg(1))}, ErrNoRoute},
-		"leg has no sum": {&fakeClient{out: routeOut(types.RouteLeg{Geometry: &types.RouteLegGeometry{}})}, nil},
+		"leg has no sum": {&fakeClient{out: routeOut(types.RouteLeg{Geometry: &types.RouteLegGeometry{}})}, ErrIncompleteLeg},
+		"no legs":        {&fakeClient{out: routeOut()}, ErrNoRoute},
+		"nil summary": {&fakeClient{out: routeOut(types.RouteLeg{
+			Geometry:          &types.RouteLegGeometry{LineString: [][]float64{{0, 0}, {1, 1}}},
+			VehicleLegDetails: &types.RouteVehicleLegDetails{},
+		})}, ErrIncompleteLeg},
+		"nil overview": {&fakeClient{out: routeOut(types.RouteLeg{
+			Geometry:          &types.RouteLegGeometry{LineString: [][]float64{{0, 0}, {1, 1}}},
+			VehicleLegDetails: &types.RouteVehicleLegDetails{Summary: &types.RouteVehicleSummary{}},
+		})}, ErrIncompleteLeg},
+		"short position": {&fakeClient{out: routeOut(leg(1000, []float64{-84.2}, []float64{-84.1, 39.1}))}, ErrMalformedPosition},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := newAWS(tc.f).Route(context.Background(), pricing.Point{}, pricing.Point{})
 			if err == nil || (tc.want != nil && !errors.Is(err, tc.want)) {
 				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestRouteSinglePointIsFree(t *testing.T) {
+	from, to := pricing.Point{Lat: 39, Lng: -84}, pricing.Point{Lat: 39.0001, Lng: -84}
+	for name, l := range map[string]types.RouteLeg{
+		"one point":     leg(0, []float64{-84, 39}),
+		"zero distance": leg(0, []float64{-84, 39}, []float64{-84, 39}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, err := newAWS(&fakeClient{out: routeOut(l)}).Route(context.Background(), from, to)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Meters != 0 || !slices.Equal(r.Path, []pricing.Point{from, to}) {
+				t.Fatalf("route = %+v", r)
 			}
 		})
 	}

@@ -17,7 +17,7 @@ import (
 
 const ttlDays = 400
 
-// Entry is one quote's demand signal. Miles are hub-to-point; the recorder rounds them to 1 decimal.
+// Entry is one quote's demand signal. Miles are ROAD miles from the hub; the recorder rounds them to 1 decimal.
 type Entry struct {
 	DropoffMiles float64
 	// PickupMiles is nil when there is no pickup trip.

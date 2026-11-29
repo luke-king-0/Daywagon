@@ -11,6 +11,12 @@ import (
 // ErrNoRoute means the provider found no drivable route.
 var ErrNoRoute = errors.New("no route")
 
+// Malformed provider responses.
+var (
+	ErrIncompleteLeg     = errors.New("route leg is incomplete")
+	ErrMalformedPosition = errors.New("route position is malformed")
+)
+
 const metersPerMile = 1609.344
 
 // Route is a driving route. Path is the simplified geometry from origin to destination.

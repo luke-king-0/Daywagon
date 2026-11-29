@@ -27,6 +27,10 @@ func logErrorKind(msg string, err error) {
 		kind = "total_below_deposit"
 	case errors.Is(err, routes.ErrNoRoute):
 		kind = "no_route"
+	case errors.Is(err, routes.ErrIncompleteLeg):
+		kind = "route_incomplete"
+	case errors.Is(err, routes.ErrMalformedPosition):
+		kind = "route_malformed"
 	case errors.Is(err, pricing.ErrInvalidPlan):
 		kind = "invalid_plan"
 	case errors.Is(err, pricing.ErrInvalidAddOns):

@@ -2,7 +2,6 @@ package routes
 
 import (
 	"context"
-	"errors"
 
 	"github.com/aws/aws-sdk-go-v2/service/georoutes"
 	"github.com/aws/aws-sdk-go-v2/service/georoutes/types"
@@ -12,6 +11,8 @@ import (
 
 // simplifyTolerance is about 33 m in degrees: invisible on the map, much smaller payloads.
 const simplifyTolerance = 0.0003
+
+var avoidFerries = true
 
 // client is the slice of the geo-routes client we use, so tests can fake it.
 type client interface {
@@ -41,24 +42,25 @@ func (a *AWS) Route(ctx context.Context, from, to pricing.Point) (Route, error) 
 		Destination:           []float64{to.Lng, to.Lat},
 		TravelMode:            types.RouteTravelModeCar,
 		LegGeometryFormat:     types.GeometryFormatSimple,
+		Avoid:                 &types.RouteAvoidanceOptions{Ferries: &avoidFerries},
 		LegAdditionalFeatures: []types.RouteLegAdditionalFeature{types.RouteLegAdditionalFeatureSummary},
 	})
 	if err != nil {
 		return Route{}, err
 	}
-	if len(out.Routes) == 0 {
+	if len(out.Routes) == 0 || len(out.Routes[0].Legs) == 0 {
 		return Route{}, ErrNoRoute
 	}
 	var meters float64
 	var path []pricing.Point
 	for _, leg := range out.Routes[0].Legs {
 		if leg.Geometry == nil || leg.VehicleLegDetails == nil || leg.VehicleLegDetails.Summary == nil || leg.VehicleLegDetails.Summary.Overview == nil {
-			return Route{}, errors.New("route leg is incomplete")
+			return Route{}, ErrIncompleteLeg
 		}
 		meters += float64(leg.VehicleLegDetails.Summary.Overview.Distance)
 		for _, c := range leg.Geometry.LineString {
 			if len(c) < 2 {
-				return Route{}, errors.New("route position is malformed")
+				return Route{}, ErrMalformedPosition
 			}
 			p := pricing.Point{Lat: c[1], Lng: c[0]}
 			// Adjacent legs share a joint point.
@@ -69,6 +71,10 @@ func (a *AWS) Route(ctx context.Context, from, to pricing.Point) (Route, error) 
 		}
 	}
 	if len(path) < 2 {
+		// A trip to the hub itself has no distance: it is free, not unroutable.
+		if meters == 0 || len(path) == 1 {
+			return Route{Path: []pricing.Point{from, to}}, nil
+		}
 		return Route{}, ErrNoRoute
 	}
 	return Route{Meters: meters, Path: simplify(path, simplifyTolerance)}, nil

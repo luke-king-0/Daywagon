@@ -1,14 +1,3 @@
-export interface Health {
-  status: string;
-  version: string;
-}
-
-export async function getHealth(): Promise<Health> {
-  const res = await fetch('/api/health');
-  if (!res.ok) throw new Error(`health check failed: ${res.status}`);
-  return (await res.json()) as Health;
-}
-
 // ApiError carries the HTTP status so callers can tell 404 from an outage.
 export class ApiError extends Error {
   constructor(public status: number) {
@@ -32,8 +21,30 @@ export interface Place extends Suggestion {
   lng: number;
 }
 
+const REQUEST_TIMEOUT_MS = 10_000;
+
+// The caller's signal plus a timeout, so a hung request ends in the caller's error state.
+function withTimeout(signal?: AbortSignal): AbortSignal {
+  if (
+    typeof AbortSignal.any === 'function' &&
+    typeof AbortSignal.timeout === 'function'
+  ) {
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    return signal ? AbortSignal.any([signal, timeout]) : timeout;
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+  const stop = () => {
+    clearTimeout(timer);
+    ctrl.abort();
+  };
+  if (signal?.aborted) stop();
+  else signal?.addEventListener('abort', stop, { once: true });
+  return ctrl.signal;
+}
+
 async function getJSON<T>(url: string, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(url, { signal });
+  const res = await fetch(url, { signal: withTimeout(signal) });
   if (!res.ok) throw new ApiError(res.status);
   return (await res.json()) as T;
 }
@@ -53,8 +64,38 @@ export async function suggestPlaces(
   return body.suggestions;
 }
 
-export function resolvePlace(id: string): Promise<Place> {
-  return getJSON<Place>(`/api/places/${encodeURIComponent(id)}`);
+export function resolvePlace(id: string, signal?: AbortSignal): Promise<Place> {
+  return getJSON<Place>(`/api/places/${encodeURIComponent(id)}`, signal);
+}
+
+export interface PricingPlan {
+  code: string;
+  name: string;
+  extraCents: number;
+}
+
+export interface PricingAddOn {
+  key: 'bigTotes' | 'smallTotes' | 'dollies';
+  qty: number;
+  priceCents: number;
+  max: number;
+}
+
+// The price list the API quotes from, so the page never restates the numbers.
+export interface Pricing {
+  freeRoadMiles: number;
+  perMileCents: number;
+  reviewRoadMiles: number;
+  baseCents: number;
+  selfReturnDiscountCents: number;
+  depositCents: number;
+  plans: PricingPlan[];
+  addOns: PricingAddOn[];
+  version: string;
+}
+
+export function getPricing(): Promise<Pricing> {
+  return getJSON<Pricing>('/api/pricing');
 }
 
 export interface LatLng {
@@ -118,7 +159,7 @@ export async function quote(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
-    signal,
+    signal: withTimeout(signal),
   });
   if (!res.ok) {
     let code = '';

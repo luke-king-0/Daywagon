@@ -129,6 +129,10 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.Hand
 		dropRoute, pickRoute, err := fetchRoutes(r.Context(), rp, cfg.Hub, dropoff, pickup)
 		if err != nil {
 			logErrorKind("route lookup failed", err)
+			if onlyNoRoute(err) {
+				writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "no_route"})
+				return
+			}
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "route_unavailable"})
 			return
 		}
@@ -184,6 +188,19 @@ func fetchRoutes(ctx context.Context, rp routes.Provider, hub, dropoff pricing.P
 	}
 	wg.Wait()
 	return drop, pick, errors.Join(dropErr, pickErr)
+}
+
+// onlyNoRoute is true when every failed lookup found no route, so retrying cannot help. Any other failure is an outage.
+func onlyNoRoute(err error) bool {
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range j.Unwrap() {
+			if !onlyNoRoute(e) {
+				return false
+			}
+		}
+		return true
+	}
+	return errors.Is(err, routes.ErrNoRoute)
 }
 
 func writeQuoteError(w http.ResponseWriter, err error) {

@@ -1,5 +1,6 @@
-import type { Quote, QuoteTrip } from './api';
+import type { Pricing, Quote, QuoteTrip } from './api';
 import { formatMoney } from './money';
+import { dollars } from './pricing';
 
 export type QuoteStatus = 'idle' | 'loading' | 'ready' | 'error';
 
@@ -8,8 +9,16 @@ const ROUTE_ERROR =
 const OTHER_ERROR =
   "We couldn't price that. Check your addresses and options, then try again.";
 
-export function quoteErrorMessage(code: string | null): string {
-  return code === null || code === 'route_unavailable'
+const NO_ROUTE_ERROR =
+  "We couldn't find a driving route to that address. Check the address or try a nearby one.";
+
+// A null or '' code (network failure, non-JSON body) or a 5xx is an outage, so the advice is to retry.
+export function quoteErrorMessage(code: string | null, status = 0): string {
+  if (code === 'no_route') return NO_ROUTE_ERROR;
+  return code === null ||
+    code === '' ||
+    code === 'route_unavailable' ||
+    status >= 500
     ? ROUTE_ERROR
     : OTHER_ERROR;
 }
@@ -22,7 +31,7 @@ function tripDetail(t: QuoteTrip): string {
   return `${base}first ${free} free + ${t.billableMiles} × ${rate} · +${formatMoney(t.feeCents)}`;
 }
 
-function TripStrip({ quote }: { quote: Quote }) {
+function TripStrip({ quote, pricing }: { quote: Quote; pricing: Pricing }) {
   const dropoff = quote.trips.find((t) => t.kind === 'dropoff');
   const pickup = quote.trips.find((t) => t.kind === 'pickup');
   const selfReturn = quote.lines.find((l) => l.code === 'self_return');
@@ -58,8 +67,9 @@ function TripStrip({ quote }: { quote: Quote }) {
         )}
       </ul>
       <p class="note">
-        Driving miles from Amelia by the quickest road route. The first 12 miles
-        of each trip are free, then $2 a mile.
+        Driving miles from Amelia by the quickest road route. The first{' '}
+        {pricing.freeRoadMiles} miles of each trip are free, then{' '}
+        {dollars(pricing.perMileCents)} a mile.
       </p>
     </div>
   );
@@ -77,14 +87,22 @@ interface Props {
   quote: Quote | null;
   status: QuoteStatus;
   errorCode: string | null;
+  errorStatus: number;
+  pricing: Pricing;
 }
 
-export function PriceCard({ quote, status, errorCode }: Props) {
+export function PriceCard({
+  quote,
+  status,
+  errorCode,
+  errorStatus,
+  pricing,
+}: Props) {
   return (
     <section class="price-card" id="price" aria-label="Your price">
       {status === 'error' && (
         <p class="error-box" role="alert">
-          {quoteErrorMessage(errorCode)}
+          {quoteErrorMessage(errorCode, errorStatus)}
         </p>
       )}
       {!quote && status === 'idle' && (
@@ -97,7 +115,7 @@ export function PriceCard({ quote, status, errorCode }: Props) {
       )}
       {quote && (
         <div class={status === 'loading' ? 'quote busy' : 'quote'}>
-          <TripStrip quote={quote} />
+          <TripStrip quote={quote} pricing={pricing} />
           <div class="rule" />
           {quote.lines.map((l) => (
             <div class="line" key={l.code}>
@@ -121,8 +139,8 @@ export function PriceCard({ quote, status, errorCode }: Props) {
           </div>
           {quote.needsReview && (
             <p class="review">
-              Over 30 road miles: we&apos;ll confirm within a day. Your card is
-              saved, not charged, until we do.
+              Over {pricing.reviewRoadMiles} road miles: we&apos;ll confirm
+              within a day. Your card is saved, not charged, until we do.
             </p>
           )}
           <Cta />

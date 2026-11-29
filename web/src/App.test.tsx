@@ -94,8 +94,32 @@ type QuoteHandler = (
   body: Record<string, unknown>,
 ) => Response | Promise<Response>;
 
-function stubFetch(quoteHandler: QuoteHandler = () => json(makeQuote())) {
+const PRICING = {
+  freeRoadMiles: 15,
+  perMileCents: 300,
+  reviewRoadMiles: 40,
+  baseCents: 12900,
+  selfReturnDiscountCents: 1500,
+  depositCents: 2500,
+  plans: [
+    { code: '1w', name: '1-week rental', extraCents: 0 },
+    { code: '2w', name: '2-week rental', extraCents: 5000 },
+  ],
+  addOns: [
+    { key: 'bigTotes', qty: 10, priceCents: 3000, max: 4 },
+    { key: 'smallTotes', qty: 5, priceCents: 1250, max: 10 },
+    { key: 'dollies', qty: 1, priceCents: 1000, max: 10 },
+  ],
+  version: 'test',
+};
+
+// /api/pricing answers 503 unless a response is given, so most tests run on the fallback numbers.
+function stubFetch(
+  quoteHandler: QuoteHandler = () => json(makeQuote()),
+  pricing: () => Response = () => new Response('{}', { status: 503 }),
+) {
   const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+    if (url === '/api/pricing') return Promise.resolve(pricing());
     if (url.startsWith('/api/places/suggest')) {
       const q = new URL(url, 'http://x').searchParams.get('q') ?? '';
       if (q.startsWith('nomatch'))
@@ -468,5 +492,158 @@ describe('landing and home-size helper', () => {
         "We've added 10 big and 5 small totes for a 3-bedroom home. Adjust anytime.",
       ),
     ).toBeTruthy();
+  });
+});
+
+describe('quote errors', () => {
+  const GENERIC =
+    "We couldn't price that. Check your addresses and options, then try again.";
+  const ROUTE =
+    "We couldn't price that route right now. Try again in a moment.";
+
+  it('treats a non-JSON 502 like route_unavailable', async () => {
+    stubFetch(() => new Response('<html>Bad Gateway</html>', { status: 502 }));
+    render(<App />);
+    await fillBoth();
+    expect(await screen.findByText(ROUTE)).toBeTruthy();
+  });
+
+  it('keeps the generic message for a 400 code', async () => {
+    stubFetch(() => json({ error: 'invalid_plan' }, 400));
+    render(<App />);
+    await fillBoth();
+    expect(await screen.findByText(GENERIC)).toBeTruthy();
+  });
+
+  it('shows the no-route message', async () => {
+    stubFetch(() => json({ error: 'no_route' }, 422));
+    render(<App />);
+    await fillBoth();
+    expect(
+      await screen.findByText(
+        "We couldn't find a driving route to that address. Check the address or try a nearby one.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it('clears the old total when a later quote fails', async () => {
+    let n = 0;
+    stubFetch(() =>
+      ++n === 1 ? json(makeQuote()) : json({ error: 'route_unavailable' }, 502),
+    );
+    render(<App />);
+    await fillBoth();
+    await within(card()).findByText('$167.60');
+    fireEvent.click(screen.getByRole('radio', { name: '2 weeks (+$40)' }));
+    expect(await screen.findByText(ROUTE)).toBeTruthy();
+    expect(within(card()).queryByText('$167.60')).toBeNull();
+  });
+
+  it('words the due line as deposit today and the rest on drop-off day', async () => {
+    stubFetch();
+    render(<App />);
+    await fillBoth();
+    expect(
+      await within(card()).findByText(
+        '$25.00 today · $142.60 charged on drop-off day',
+      ),
+    ).toBeTruthy();
+  });
+});
+
+describe('home-size presets', () => {
+  const open = () =>
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Not sure how many totes? Tell us your home size',
+      }),
+    );
+  const counts = () =>
+    Array.from(document.querySelectorAll('.count')).map((c) => c.textContent);
+
+  it('4+ bedrooms sets 4/2/1 and says what was added', () => {
+    stubFetch();
+    render(<App />);
+    open();
+    fireEvent.click(screen.getByRole('button', { name: '4+ bedrooms' }));
+    expect(counts()).toEqual(['4', '2', '1']);
+    expect(
+      screen.getByText(
+        "We've added 20 big and 10 small totes and a dolly for a 4+ bedroom home. Adjust anytime.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it('a studio adds nothing', () => {
+    stubFetch();
+    render(<App />);
+    open();
+    fireEvent.click(screen.getByRole('button', { name: 'Studio' }));
+    expect(counts()).toEqual(['0', '0', '0']);
+    expect(screen.getByText(/No extras added/)).toBeTruthy();
+  });
+
+  it('wraps Tab and Shift+Tab inside the dialog', () => {
+    stubFetch();
+    render(<App />);
+    open();
+    const dlg = screen.getByRole('dialog');
+    const buttons = within(dlg).getAllByRole('button');
+    const first = buttons[0];
+    const last = buttons[buttons.length - 1];
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(dlg, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(last);
+    fireEvent.keyDown(dlg, { key: 'Tab' });
+    expect(document.activeElement).toBe(first);
+  });
+});
+
+describe('pricing from the API', () => {
+  it('drives every label that states a number', async () => {
+    stubFetch(
+      () => json(makeQuote({ needsReview: true })),
+      () => json(PRICING),
+    );
+    render(<App />);
+    expect(
+      await screen.findByRole('radio', { name: '2 weeks (+$50)' }),
+    ).toBeTruthy();
+    expect(screen.getByText(/for \$129\. See your total/)).toBeTruthy();
+    expect(screen.getByText('+10 for $30')).toBeTruthy();
+    expect(screen.getByText('+5 for $12.50')).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Add 10 big totes' }),
+    ).toBeTruthy();
+    expect(screen.getByText('Save $15. No pickup trip.')).toBeTruthy();
+    expect(
+      screen.getByText(
+        'Delivery and pickup (first 15 road miles each way free)',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText('1 week rental (2 weeks +$50)')).toBeTruthy();
+    expect(
+      screen.getByText("What if I'm more than 40 road miles away?"),
+    ).toBeTruthy();
+    // a stepper stops at the API's max
+    const add = screen.getByRole('button', { name: 'Add 10 big totes' });
+    for (let i = 0; i < 6; i++) fireEvent.click(add);
+    await waitFor(() => expect(add.hasAttribute('disabled')).toBe(true));
+    expect(screen.getByText('4')).toBeTruthy();
+
+    await fillBoth();
+    expect(await screen.findByText(/Over 40 road miles/)).toBeTruthy();
+    expect(card().textContent).toContain(
+      'The first 15 miles of each trip are free, then $3 a mile.',
+    );
+  });
+
+  it('keeps the fallback numbers when the fetch fails', async () => {
+    stubFetch();
+    render(<App />);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByRole('radio', { name: '2 weeks (+$40)' })).toBeTruthy();
+    expect(screen.getByText(/for \$139\. See your total/)).toBeTruthy();
+    expect(screen.getByText('+5 for $20')).toBeTruthy();
   });
 });

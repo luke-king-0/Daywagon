@@ -89,17 +89,19 @@ describe('RouteMap', () => {
   it('creates the map with the style URL and hub, and shows only the hub before a quote', async () => {
     stubConfig();
     createMap.mockReturnValue(handle);
-    render(<RouteMap quote={null} spots={null} />);
+    render(<RouteMap freeMiles={12} quote={null} spots={null} />);
     await waitFor(() => expect(handle.setTrips).toHaveBeenCalled());
     expect(createMap).toHaveBeenCalledWith(
       expect.any(HTMLElement),
       'https://style',
       HUB,
+      expect.any(Function),
     );
     expect(handle.setTrips).toHaveBeenCalledWith({
       drop: null,
       pickup: null,
       hub: HUB,
+      freeMiles: 12,
       needsReview: false,
     });
   });
@@ -107,7 +109,7 @@ describe('RouteMap', () => {
   it('passes paths, pill text and the review flag after a quote', async () => {
     stubConfig();
     createMap.mockReturnValue(handle);
-    render(<RouteMap quote={quote()} spots={spots} />);
+    render(<RouteMap freeMiles={12} quote={quote()} spots={spots} />);
     await waitFor(() => expect(handle.setTrips).toHaveBeenCalled());
     const arg = handle.setTrips.mock.calls[0][0];
     expect(arg.drop).toMatchObject({
@@ -134,6 +136,7 @@ describe('RouteMap', () => {
     createMap.mockReturnValue(handle);
     render(
       <RouteMap
+        freeMiles={12}
         quote={quote({
           needsReview: true,
           trips: [drop, { ...pick, needsReview: true }],
@@ -156,6 +159,7 @@ describe('RouteMap', () => {
     createMap.mockReturnValue(handle);
     render(
       <RouteMap
+        freeMiles={12}
         quote={quote({ trips: [drop] })}
         spots={{ ...spots, selfReturn: true }}
       />,
@@ -176,6 +180,7 @@ describe('RouteMap', () => {
     createMap.mockReturnValue(handle);
     render(
       <RouteMap
+        freeMiles={12}
         quote={quote({ trips: [drop] })}
         spots={{ ...spots, pickup: null, selfReturn: true }}
       />,
@@ -186,7 +191,7 @@ describe('RouteMap', () => {
 
   it('shows "Map unavailable" when the config fails', async () => {
     stubConfig(false);
-    render(<RouteMap quote={quote()} spots={spots} />);
+    render(<RouteMap freeMiles={12} quote={quote()} spots={spots} />);
     expect(await screen.findByText('Map unavailable')).toBeTruthy();
     expect(createMap).not.toHaveBeenCalled();
   });
@@ -196,13 +201,22 @@ describe('RouteMap', () => {
     createMap.mockImplementation(() => {
       throw new Error('no webgl');
     });
-    render(<RouteMap quote={quote()} spots={spots} />);
+    render(<RouteMap freeMiles={12} quote={quote()} spots={spots} />);
+    expect(await screen.findByText('Map unavailable')).toBeTruthy();
+  });
+
+  it('shows "Map unavailable" when the map reports a style failure', async () => {
+    stubConfig();
+    createMap.mockReturnValue(handle);
+    render(<RouteMap freeMiles={12} quote={null} spots={null} />);
+    await waitFor(() => expect(createMap).toHaveBeenCalled());
+    createMap.mock.calls[0][3]();
     expect(await screen.findByText('Map unavailable')).toBeTruthy();
   });
 
   it('writes the aria-live summary', () => {
     stubConfig(false);
-    render(<RouteMap quote={quote()} spots={spots} />);
+    render(<RouteMap freeMiles={12} quote={quote()} spots={spots} />);
     const live = document.querySelector('[aria-live="polite"]')!;
     expect(live.textContent).toBe(
       'Drop-off 6 road miles, free. Pickup 21 road miles, plus $18.00.',
@@ -212,7 +226,9 @@ describe('RouteMap', () => {
   it('destroys the map on unmount', async () => {
     stubConfig();
     createMap.mockReturnValue(handle);
-    const { unmount } = render(<RouteMap quote={null} spots={null} />);
+    const { unmount } = render(
+      <RouteMap freeMiles={12} quote={null} spots={null} />,
+    );
     await waitFor(() => expect(handle.setTrips).toHaveBeenCalled());
     unmount();
     await waitFor(() => expect(handle.destroy).toHaveBeenCalled());

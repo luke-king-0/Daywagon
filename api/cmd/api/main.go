@@ -28,6 +28,12 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/routes"
 )
 
+// Each stepper or plan change re-quotes, so unchanged addresses reuse their paid route lookups.
+const (
+	routeCacheTTL = 15 * time.Minute
+	routeCacheMax = 500
+)
+
 func main() {
 	cfg := config.Load()
 	provider, routeProvider, keys, demandLog := newAWSClients(cfg)
@@ -59,7 +65,7 @@ func newAWSClients(cfg config.Config) (places.Provider, routes.Provider, mapkey.
 	} else if cfg.Stage != "local" {
 		slog.Warn("TABLE_NAME unset, demand logging disabled")
 	}
-	return places.NewAWS(geoplaces.NewFromConfig(awsCfg), cfg.Hub.Lat, cfg.Hub.Lng), routes.NewAWS(georoutes.NewFromConfig(awsCfg)), mapkey.NewAWS(location.NewFromConfig(awsCfg)), rec
+	return places.NewAWS(geoplaces.NewFromConfig(awsCfg), cfg.Hub.Lat, cfg.Hub.Lng), routes.NewCached(routes.NewAWS(georoutes.NewFromConfig(awsCfg)), routeCacheTTL, routeCacheMax), mapkey.NewAWS(location.NewFromConfig(awsCfg)), rec
 }
 
 func serve(handler http.Handler) error {

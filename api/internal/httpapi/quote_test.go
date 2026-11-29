@@ -30,7 +30,8 @@ func (f *fakeRecorder) Record(_ context.Context, e demand.Entry) error {
 
 var testHub = pricing.Point{Lat: 39.028, Lng: -84.218}
 
-// fakeRoutes answers by destination latitude: miles maps it to a road distance, and a missing key fails.
+// fakeRoutes answers by destination latitude: miles maps it to a road distance, lat 41 finds no route,
+// and any other missing key is an outage.
 type fakeRoutes struct {
 	mu    sync.Mutex
 	miles map[float64]float64
@@ -48,8 +49,11 @@ func (f *fakeRoutes) Route(_ context.Context, from, to pricing.Point) (routes.Ro
 	f.from = append(f.from, from)
 	f.calls = append(f.calls, to)
 	m, ok := f.miles[to.Lat]
-	if !ok {
+	if to.Lat == 41 {
 		return routes.Route{}, routes.ErrNoRoute
+	}
+	if !ok {
+		return routes.Route{}, errors.New("boom")
 	}
 	mid := pricing.Point{Lat: (from.Lat + to.Lat) / 2, Lng: (from.Lng+to.Lng)/2 + 0.01}
 	return routes.Route{Meters: m * 1609.344, Path: []pricing.Point{from, mid, to}}, nil
@@ -175,7 +179,7 @@ func TestQuoteSelfReturnOneRouteCall(t *testing.T) {
 }
 
 func TestQuoteRouteErrorIs502(t *testing.T) {
-	// 39.5 is unknown to the fake, so its route fails with ErrNoRoute.
+	// 39.5 is unknown to the fake, so its route fails with an outage error.
 	for name, body := range map[string]string{
 		"dropoff fails": `{"dropoff":{"lat":39.5,"lng":-84.2},"selfReturn":true}`,
 		"pickup fails":  `{"dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":39.5,"lng":-84.2}}`,
@@ -185,6 +189,51 @@ func TestQuoteRouteErrorIs502(t *testing.T) {
 			w := postQuote(rec, body)
 			if w.Code != http.StatusBadGateway || errCode(t, w) != "route_unavailable" || len(rec.got) != 0 {
 				t.Fatalf("status = %d, body %s, recorded %d", w.Code, w.Body, len(rec.got))
+			}
+		})
+	}
+}
+
+func TestQuoteBothLookupsFailIs502(t *testing.T) {
+	rec := &fakeRecorder{}
+	w := postQuote(rec, `{"dropoff":{"lat":39.5,"lng":-84.2},"pickup":{"lat":39.6,"lng":-84.2}}`)
+	if w.Code != http.StatusBadGateway || errCode(t, w) != "route_unavailable" || len(rec.got) != 0 {
+		t.Fatalf("status = %d, body %s, recorded %d", w.Code, w.Body, len(rec.got))
+	}
+}
+
+func TestQuoteNoRouteIs422(t *testing.T) {
+	for name, body := range map[string]string{
+		"dropoff": `{"dropoff":{"lat":41,"lng":-84.2},"selfReturn":true}`,
+		"both":    `{"dropoff":{"lat":41,"lng":-84.2},"pickup":{"lat":41,"lng":-84.1}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := &fakeRecorder{}
+			w := postQuote(rec, body)
+			if w.Code != http.StatusUnprocessableEntity || errCode(t, w) != "no_route" || len(rec.got) != 0 {
+				t.Fatalf("status = %d, body %s, recorded %d", w.Code, w.Body, len(rec.got))
+			}
+		})
+	}
+	// An outage on one side wins over no route on the other: retrying may help.
+	w := postQuote(nil, `{"dropoff":{"lat":41,"lng":-84.2},"pickup":{"lat":39.5,"lng":-84.1}}`)
+	if w.Code != http.StatusBadGateway || errCode(t, w) != "route_unavailable" {
+		t.Fatalf("mixed: status = %d, body %s", w.Code, w.Body)
+	}
+}
+
+func TestQuoteCoordinateRangesSkipRoutes(t *testing.T) {
+	for name, body := range map[string]string{
+		"pickup lat 91":   `{"dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":91,"lng":-84}}`,
+		"dropoff lng":     `{"dropoff":{"lat":39.036,"lng":-181},"selfReturn":true}`,
+		"pickup lng 181":  `{"dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":39,"lng":181}}`,
+		"pickup lng -181": `{"dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":39,"lng":-181}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fr := newFakeRoutes()
+			w := postQuoteWith(fr, nil, body)
+			if w.Code != http.StatusBadRequest || errCode(t, w) != "invalid_location" || len(fr.calls) != 0 {
+				t.Fatalf("status = %d, body %s, calls %d", w.Code, w.Body, len(fr.calls))
 			}
 		})
 	}

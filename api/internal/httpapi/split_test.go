@@ -62,3 +62,24 @@ func TestSplitPathSecondSegment(t *testing.T) {
 		t.Fatalf("free %v paid %v", free, paid)
 	}
 }
+
+func TestSplitPathDuplicatedVertexAtSplit(t *testing.T) {
+	// The middle vertex repeats and the cut lands on it: neither part repeats it.
+	free, paid := splitPath(line(0, 0.5, 0.5, 1), 24, 12)
+	mid := [2]float64{-84, 0.5}
+	if !slices.Equal(free, [][2]float64{{-84, 0}, mid}) || !slices.Equal(paid, [][2]float64{mid, {-84, 1}}) {
+		t.Fatalf("free %v paid %v", free, paid)
+	}
+}
+
+func TestSplitPathOnVertexHasNoDuplicate(t *testing.T) {
+	free, paid := splitPath(line(0, 0.25, 0.5, 1), 24, 12)
+	for i := 1; i < len(free); i++ {
+		if free[i] == free[i-1] {
+			t.Fatalf("duplicate in free %v", free)
+		}
+	}
+	if free[len(free)-1] != paid[0] || len(paid) != 2 {
+		t.Fatalf("free %v paid %v", free, paid)
+	}
+}

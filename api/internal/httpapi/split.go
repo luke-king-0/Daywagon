@@ -36,7 +36,9 @@ func splitPath(path []pricing.Point, roadMiles, free float64) (freePath, paidPat
 		for _, p := range path[:i] {
 			freePath = append(freePath, lngLat(p))
 		}
-		freePath = append(freePath, lngLat(split))
+		if len(freePath) == 0 || freePath[len(freePath)-1] != lngLat(split) {
+			freePath = append(freePath, lngLat(split))
+		}
 		paidPath = append(paidPath, lngLat(split))
 		for _, p := range path[i:] {
 			if lngLat(p) != lngLat(split) {

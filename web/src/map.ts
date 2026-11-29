@@ -28,6 +28,8 @@ export interface TripsDraw {
   drop: TripDraw | null;
   pickup: TripDraw | null;
   hub: LngLat;
+  // Road miles each trip gets free, for the split marker label.
+  freeMiles: number;
   needsReview: boolean;
 }
 
@@ -132,6 +134,7 @@ export function createMap(
   container: HTMLElement,
   styleUrl: string,
   hub: LngLat,
+  onFail: () => void,
 ): MapHandle {
   const map = new maplibregl.Map({
     container,
@@ -241,7 +244,7 @@ export function createMap(
         const wrap = el('div', 'map-split');
         wrap.append(
           el('span', 'map-split-dot'),
-          el('span', 'map-label', '12 mi free'),
+          el('span', 'map-label', `${t.freeMiles} mi free`),
         );
         addMarker(wrap, { lat, lng }, 'center');
       }
@@ -288,6 +291,10 @@ export function createMap(
       pending = null;
       handle.fitToContent();
     }
+  });
+  // A style that cannot load never fires 'load'. Tile errors are not fatal, so they are ignored.
+  map.on('error', (e) => {
+    if (!loaded && !('tile' in e)) onFail();
   });
   map.on('zoom', placePills);
 

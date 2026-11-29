@@ -14,6 +14,7 @@ export interface QuotedSpots {
 interface Props {
   quote: Quote | null;
   spots: QuotedSpots | null;
+  freeMiles: number;
 }
 
 function feeText(t: QuoteTrip): string {
@@ -46,11 +47,13 @@ export function buildTrips(
   q: Quote | null,
   spots: QuotedSpots | null,
   hub: LatLng,
+  freeMiles: number,
 ): TripsDraw {
   const empty: TripsDraw = {
     drop: null,
     pickup: null,
     hub,
+    freeMiles,
     needsReview: false,
   };
   if (!q || !spots) return empty;
@@ -91,7 +94,7 @@ export function buildTrips(
   return out;
 }
 
-export function RouteMap({ quote, spots }: Props) {
+export function RouteMap({ quote, spots, freeMiles }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const handle = useRef<MapHandle | null>(null);
   const hubRef = useRef<LatLng | null>(null);
@@ -106,7 +109,9 @@ export function RouteMap({ quote, spots }: Props) {
         const { createMap } = await import('./map');
         if (cancelled || !box.current) return;
         hubRef.current = cfg.hub;
-        handle.current = createMap(box.current, cfg.styleUrl, cfg.hub);
+        handle.current = createMap(box.current, cfg.styleUrl, cfg.hub, () =>
+          setFailed(true),
+        );
         setReady(true);
       } catch {
         if (!cancelled) setFailed(true);
@@ -123,9 +128,9 @@ export function RouteMap({ quote, spots }: Props) {
     const h = handle.current;
     const hub = hubRef.current;
     if (!ready || !h || !hub) return;
-    h.setTrips(buildTrips(quote, spots, hub));
+    h.setTrips(buildTrips(quote, spots, hub, freeMiles));
     h.fitToContent();
-  }, [ready, quote, spots]);
+  }, [ready, quote, spots, freeMiles]);
 
   return (
     <div class="map-box">

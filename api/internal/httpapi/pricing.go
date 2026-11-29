@@ -1,0 +1,60 @@
+package httpapi
+
+import (
+	"maps"
+	"net/http"
+	"slices"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
+)
+
+type planJSON struct {
+	Code       string `json:"code"`
+	Name       string `json:"name"`
+	ExtraCents int64  `json:"extraCents"`
+}
+
+type addOnJSON struct {
+	Key        string `json:"key"`
+	Qty        int    `json:"qty"`
+	PriceCents int64  `json:"priceCents"`
+	Max        int    `json:"max"`
+}
+
+type pricingResponse struct {
+	FreeRoadMiles           int         `json:"freeRoadMiles"`
+	PerMileCents            int64       `json:"perMileCents"`
+	ReviewRoadMiles         float64     `json:"reviewRoadMiles"`
+	BaseCents               int64       `json:"baseCents"`
+	SelfReturnDiscountCents int64       `json:"selfReturnDiscountCents"`
+	DepositCents            int64       `json:"depositCents"`
+	Plans                   []planJSON  `json:"plans"`
+	AddOns                  []addOnJSON `json:"addOns"`
+	Version                 string      `json:"version"`
+}
+
+// pricingConfig publishes the price list so the site never hard-codes numbers.
+func pricingConfig() http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		c := pricing.DefaultConfig()
+		pack := func(key string, p pricing.AddOnPack) addOnJSON {
+			return addOnJSON{Key: key, Qty: p.Qty, PriceCents: p.PriceCents, Max: p.Max}
+		}
+		plans := make([]planJSON, 0, len(c.Plans))
+		for _, code := range slices.Sorted(maps.Keys(c.Plans)) {
+			p := c.Plans[code]
+			plans = append(plans, planJSON{Code: code, Name: p.Name, ExtraCents: p.ExtraCents})
+		}
+		writeJSON(w, http.StatusOK, pricingResponse{
+			FreeRoadMiles:           c.FreeRoadMilesPerTrip,
+			PerMileCents:            c.PerMileCents,
+			ReviewRoadMiles:         c.ReviewRoadMiles,
+			BaseCents:               c.BaseCents,
+			SelfReturnDiscountCents: c.SelfReturnDiscountCents,
+			DepositCents:            c.DepositCents,
+			Plans:                   plans,
+			AddOns:                  []addOnJSON{pack("bigTotes", c.BigTotes), pack("smallTotes", c.SmallTotes), pack("dollies", c.Dollies)},
+			Version:                 c.Version,
+		})
+	}
+}

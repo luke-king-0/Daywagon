@@ -94,6 +94,10 @@ export function AddressField({ id, label, tone, value, onChange }: Props) {
   function onKeyDown(e: KeyboardEvent) {
     if (e.key === 'Escape') {
       setOpen(false);
+    } else if (!listShown && e.key === 'ArrowDown' && lookup === 'ok') {
+      e.preventDefault();
+      setOpen(true);
+      setActive(0);
     } else if (listShown && e.key === 'ArrowDown') {
       e.preventDefault();
       setActive((i) => Math.min(suggestions.length - 1, i + 1));
