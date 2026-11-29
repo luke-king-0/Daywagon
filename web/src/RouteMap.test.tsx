@@ -6,7 +6,7 @@ import {
   screen,
   waitFor,
 } from '@testing-library/preact';
-import { RouteMap, type QuotedSpots } from './RouteMap';
+import { RouteMap, summaryText, type QuotedSpots } from './RouteMap';
 import type { Quote, QuoteTrip } from './api';
 
 const handle = vi.hoisted(() => ({
@@ -89,6 +89,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   createMap.mockReset();
+});
+
+describe('summaryText', () => {
+  it('says the drop-off is picked up by the customer when only the pickup trip remains', () => {
+    const text = summaryText(quote({ trips: [pick] }), false, true);
+    expect(text).toContain('Drop-off: you pick it up.');
+    expect(text).toContain('Pickup 21 road miles');
+  });
+
+  it('does not mention a skipped drop-off without self-pickup', () => {
+    expect(summaryText(quote({ trips: [pick] }), false)).not.toContain(
+      'you pick it up',
+    );
+  });
 });
 
 describe('RouteMap', () => {

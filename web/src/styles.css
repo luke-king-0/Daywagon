@@ -1695,6 +1695,18 @@ label,
   font-weight: 600;
 }
 
+.rp-handoff {
+  margin: 0 0 var(--space-12);
+  padding: var(--space-12);
+  background: var(--hairline);
+  border-radius: var(--radius-8);
+  font-size: var(--fs-14);
+}
+
+.rp-handoff p {
+  margin: 0 0 var(--space-4);
+}
+
 .rp-link {
   color: var(--blue);
   font-weight: 600;

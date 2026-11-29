@@ -92,6 +92,11 @@ export interface Pricing {
   reviewRoadMiles: number;
   baseCents: number;
   selfReturnDiscountCents: number;
+  selfPickupDiscountCents: number;
+  // True only when the API can book self-pickup. The site offers it only then.
+  selfPickupAvailable: boolean;
+  // The handoff spot's customer-facing name, sent only while self-pickup is available.
+  handoffLabel?: string;
   depositCents: number;
   plans: PricingPlan[];
   addOns: PricingAddOn[];
@@ -110,9 +115,11 @@ export interface LatLng {
 }
 
 export interface QuoteRequest {
-  dropoff: LatLng;
+  // Omitted with selfPickup: no delivery trip, so no drop-off address.
+  dropoff?: LatLng;
   pickup?: LatLng;
   selfReturn: boolean;
+  selfPickup?: boolean;
   plan: '1w' | '2w';
   addOns: { bigTotes: number; smallTotes: number; dollies: number };
   source?: Source;
@@ -214,6 +221,8 @@ export async function getAvailability(
   to: string,
   addOns: QuoteRequest['addOns'],
   signal?: AbortSignal,
+  // With selfPickup, each day's windows are the handoff appointment windows.
+  selfPickup = false,
 ): Promise<AvailabilityDay[]> {
   const qs = new URLSearchParams({
     from,
@@ -222,6 +231,7 @@ export async function getAvailability(
     smallTotes: String(addOns.smallTotes),
     dollies: String(addOns.dollies),
   });
+  if (selfPickup) qs.set('selfPickup', 'true');
   const body = await getJSON<{ days: AvailabilityDay[] }>(
     `/api/availability?${qs}`,
     signal,
@@ -236,6 +246,8 @@ export interface HoldRequest {
   pickupWindow: string;
   plan: QuoteRequest['plan'];
   selfReturn: boolean;
+  // Sent only when true, so a doorstep request is unchanged. dropoffWindow is then a handoff window.
+  selfPickup?: boolean;
   addOns: QuoteRequest['addOns'];
 }
 
@@ -267,8 +279,10 @@ export interface BookingRequest {
   holdId: string;
   plan: QuoteRequest['plan'];
   selfReturn: boolean;
+  selfPickup?: boolean;
   addOns: QuoteRequest['addOns'];
-  dropoff: { placeId: string };
+  // Absent with selfPickup.
+  dropoff?: { placeId: string };
   pickup?: { placeId: string };
   contact: { name: string; phone: string; email: string };
   notes?: string;
@@ -314,6 +328,13 @@ export interface Booking {
   pickupWindow: string;
   pickupWindowLabel: string;
   depositCents: number;
+  // Self-pickup bookings only: the dropoff* fields are then the pickup appointment.
+  selfPickup?: boolean;
+  // True when the customer returns the kit, so the pickup date is a return-by day.
+  selfReturn?: boolean;
+  handoffLabel?: string;
+  handoffAddress?: string;
+  handoffInstructions?: string;
 }
 
 export function getBooking(id: string, signal?: AbortSignal): Promise<Booking> {

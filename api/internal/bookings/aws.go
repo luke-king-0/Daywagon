@@ -80,7 +80,17 @@ func (a *AWS) Create(ctx context.Context, b Booking, replaces string) (string, e
 		}
 		item["source"] = str(string(raw))
 	}
-	for k, v := range map[string]any{"addOns": b.AddOns, "contact": b.Contact, "dropoff": b.Dropoff, "quote": b.Quote} {
+	fields := map[string]any{"addOns": b.AddOns, "contact": b.Contact, "quote": b.Quote}
+	if b.SelfPickup {
+		// No doorstep drop-off: store the flag and the handoff snapshot, and no dropoff address.
+		item["selfPickup"] = &types.AttributeValueMemberBOOL{Value: true}
+		if b.Handoff != nil {
+			fields["handoff"] = b.Handoff
+		}
+	} else {
+		fields["dropoff"] = b.Dropoff
+	}
+	for k, v := range fields {
 		raw, err := json.Marshal(v)
 		if err != nil {
 			return "", err
@@ -285,10 +295,24 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	if b.Status == "" {
 		return Booking{}, errors.New("status missing")
 	}
+	if v, ok := it["selfPickup"].(*types.AttributeValueMemberBOOL); ok {
+		b.SelfPickup = v.Value
+		b.Trip.SelfPickup = v.Value
+	}
 	var addOns pricing.AddOns
-	for k, dst := range map[string]any{"addOns": &addOns, "contact": &b.Contact, "dropoff": &b.Dropoff, "quote": &b.Quote} {
+	required := map[string]any{"addOns": &addOns, "contact": &b.Contact, "quote": &b.Quote}
+	if !b.SelfPickup {
+		required["dropoff"] = &b.Dropoff
+	}
+	for k, dst := range required {
 		if err := json.Unmarshal([]byte(s(k)), dst); err != nil {
 			return Booking{}, fmt.Errorf("%s: %w", k, err)
+		}
+	}
+	if raw := s("handoff"); raw != "" {
+		b.Handoff = &Handoff{}
+		if err := json.Unmarshal([]byte(raw), b.Handoff); err != nil {
+			return Booking{}, fmt.Errorf("handoff: %w", err)
 		}
 	}
 	b.AddOns = addOns

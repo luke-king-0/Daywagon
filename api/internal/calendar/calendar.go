@@ -6,6 +6,7 @@ package calendar
 import (
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 )
@@ -81,9 +82,31 @@ type Window struct {
 	Label   string
 }
 
+// Handoff is the spot where a self-pickup customer collects the kit, with its own appointment windows. Label,
+// Address and Instructions are customer-facing text. PROPOSED placeholders until the founder confirms them.
+type Handoff struct {
+	// Enabled gates self-pickup holds and bookings. DefaultConfig leaves it false; the API turns it on from
+	// SELF_PICKUP_ENABLED.
+	Enabled      bool
+	Label        string
+	Address      string
+	Instructions string
+	Windows      []Window
+}
+
+// placeholderMarker flags handoff text the founder has not confirmed yet.
+const placeholderMarker = "[FOUNDER TO CONFIRM]"
+
+// HasPlaceholders reports whether the label, address or instructions still carry the placeholder marker.
+func (h Handoff) HasPlaceholders() bool {
+	return strings.Contains(h.Label, placeholderMarker) || strings.Contains(h.Address, placeholderMarker) ||
+		strings.Contains(h.Instructions, placeholderMarker)
+}
+
 // Config holds every calendar rule.
 type Config struct {
 	Windows     []Window
+	Handoff     Handoff
 	LeadDays    int
 	HorizonDays int
 	BufferDays  int
@@ -101,6 +124,16 @@ func DefaultConfig() Config {
 			{Weekday: time.Saturday, ID: "sat-am", Label: "Sat 8–11 AM"},
 			{Weekday: time.Saturday, ID: "sat-pm", Label: "Sat 1–4 PM"},
 			{Weekday: time.Sunday, ID: "sun-pm", Label: "Sun 1–4 PM"},
+		},
+		// Placeholder handoff spot and appointments: [FOUNDER TO CONFIRM] before enabling real pickup.
+		Handoff: Handoff{
+			Label:        "[FOUNDER TO CONFIRM] Handoff spot",
+			Address:      "[FOUNDER TO CONFIRM] Handoff address",
+			Instructions: "[FOUNDER TO CONFIRM] Handoff instructions",
+			Windows: []Window{
+				{Weekday: time.Saturday, ID: "pickup-sat-am", Label: "Sat 9–10 AM"},
+				{Weekday: time.Sunday, ID: "pickup-sun-am", Label: "Sun 9–10 AM"},
+			},
 		},
 		LeadDays:    2,
 		HorizonDays: 60,
@@ -146,8 +179,50 @@ func (c Config) WindowsOn(d Date) []Window {
 	return out
 }
 
-func (c Config) hasWindow(d Date, id string) bool {
-	for _, w := range c.WindowsOn(d) {
+// HandoffWindowsOn lists the handoff appointment windows on d, in config order. An invalid date has none.
+func (c Config) HandoffWindowsOn(d Date) []Window {
+	if !d.Valid() {
+		return nil
+	}
+	wd := d.Weekday()
+	var out []Window
+	for _, w := range c.Handoff.Windows {
+		if w.Weekday == wd {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// DropoffWindows lists every window a booking's drop-off or appointment can carry, for label lookups.
+func (c Config) DropoffWindows(selfPickup bool) []Window {
+	if selfPickup {
+		return c.Handoff.Windows
+	}
+	return c.Windows
+}
+
+// DevHandoff returns the clearly fake handoff used on the dev stage so self-pickup can be exercised there. It has
+// no placeholder marker. Windows are the configured ones.
+func DevHandoff(windows []Window) Handoff {
+	return Handoff{
+		Label:        "DEV TEST handoff spot (not real)",
+		Address:      "123 Test Rd, Amelia, OH (dev only)",
+		Instructions: "Dev test only. Not a real pickup location.",
+		Windows:      windows,
+	}
+}
+
+// DropoffWindowsOn lists the windows a drop-off (or self-pickup appointment) can use on d.
+func (c Config) DropoffWindowsOn(d Date, selfPickup bool) []Window {
+	if selfPickup {
+		return c.HandoffWindowsOn(d)
+	}
+	return c.WindowsOn(d)
+}
+
+func hasWindow(ws []Window, id string) bool {
+	for _, w := range ws {
 		if w.ID == id {
 			return true
 		}
@@ -158,10 +233,16 @@ func (c Config) hasWindow(d Date, id string) bool {
 // ValidateBooking checks both dates and windows against the rules and the plan length. Checks run in order:
 // dates, windows, plan, lead time, horizon, range.
 func ValidateBooking(cfg Config, now time.Time, dropDate Date, dropWin string, pickDate Date, pickWin string, plan string) error {
+	return ValidateTrip(cfg, now, false, dropDate, dropWin, pickDate, pickWin, plan)
+}
+
+// ValidateTrip is ValidateBooking, except that with selfPickup the first window must be one of the handoff
+// appointment windows instead of a delivery window. The return window is always a delivery-schedule window.
+func ValidateTrip(cfg Config, now time.Time, selfPickup bool, dropDate Date, dropWin string, pickDate Date, pickWin string, plan string) error {
 	if !dropDate.Valid() || !pickDate.Valid() {
 		return ErrInvalidDate
 	}
-	if !cfg.hasWindow(dropDate, dropWin) || !cfg.hasWindow(pickDate, pickWin) {
+	if !hasWindow(cfg.DropoffWindowsOn(dropDate, selfPickup), dropWin) || !hasWindow(cfg.WindowsOn(pickDate), pickWin) {
 		return ErrInvalidWindow
 	}
 	maxDays, ok := cfg.PlanMaxDays[plan]

@@ -240,6 +240,22 @@ func TestBookingSelfReturnIgnoresPickup(t *testing.T) {
 	if b, _ := e.bookings.Get(context.Background(), out.BookingID); b.Pickup != nil || !b.SelfReturn {
 		t.Errorf("booking = %+v", b)
 	}
+	// GET says so, and a doorstep booking omits the field.
+	var got map[string]any
+	_ = json.Unmarshal(e.do(http.MethodGet, "/api/bookings/"+out.BookingID, "").Body.Bytes(), &got)
+	if got["selfReturn"] != true {
+		t.Errorf("GET selfReturn = %v", got["selfReturn"])
+	}
+	e2 := newBookingEnv()
+	h2, _ := e2.hold(t)
+	w2 := e2.do(http.MethodPost, "/api/bookings", bookBody(h2, "near", "near", goodContact, ""))
+	var out2 bookingResp
+	_ = json.Unmarshal(w2.Body.Bytes(), &out2)
+	got = nil
+	_ = json.Unmarshal(e2.do(http.MethodGet, "/api/bookings/"+out2.BookingID, "").Body.Bytes(), &got)
+	if _, has := got["selfReturn"]; has {
+		t.Errorf("doorstep GET has selfReturn: %v", got)
+	}
 }
 
 func TestBookingRepricesOnTheServer(t *testing.T) {

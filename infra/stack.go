@@ -110,6 +110,11 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 			"ORIGIN_VERIFY_PARAM": jsii.String(originParam),
 		},
 	})
+	// Scheduled kit pickup is exercised on dev only, using the API's fake dev handoff. Prod stays off until the
+	// founder confirms the real handoff values. This is an environment variable, not IAM.
+	if p.Stage == "dev" {
+		fn.AddEnvironment(jsii.String("SELF_PICKUP_ENABLED"), jsii.String("true"), nil)
+	}
 	// Not GrantReadWriteData: that also grants Scan, BatchGetItem, BatchWriteItem, DescribeTable and more.
 	// The API uses only these calls; TransactWriteItems is authorised per item action (Put, Update, Delete; no
 	// ConditionCheck items), and the table has no indexes.

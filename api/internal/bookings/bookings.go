@@ -55,6 +55,14 @@ type Address struct {
 	Lng     float64 `json:"lng"`
 }
 
+// Handoff is the self-pickup handoff spot as the customer saw it at booking, kept so later config changes do not
+// rewrite it.
+type Handoff struct {
+	Label        string `json:"label"`
+	Address      string `json:"address"`
+	Instructions string `json:"instructions"`
+}
+
 // Booking is one booking record. ID, CreatedAt and the Session fields are set by the store or later updates.
 type Booking struct {
 	ID     string
@@ -64,6 +72,10 @@ type Booking struct {
 	Trip   stock.Trip
 	// SelfReturn is true when the customer returns the kit and has no pickup address.
 	SelfReturn bool
+	// SelfPickup is true when the customer collects the kit at the handoff spot. Dropoff is then empty, and
+	// Handoff holds the spot snapshot.
+	SelfPickup bool
+	Handoff    *Handoff
 	AddOns     pricing.AddOns
 	Contact    Contact
 	Dropoff    Address

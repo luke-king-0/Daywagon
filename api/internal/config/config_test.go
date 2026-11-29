@@ -23,6 +23,7 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("STRIPE_WEBHOOK_PARAM", "")
 	t.Setenv("ORIGIN_VERIFY_PARAM", "")
 	t.Setenv("PUBLIC_BASE_URL", "")
+	t.Setenv("SELF_PICKUP_ENABLED", "")
 
 	got := Load()
 	want := Config{Stage: "local", TableName: "", Version: "dev", Hub: defaultHub}
@@ -124,5 +125,14 @@ func TestLoadHubAcceptsBounds(t *testing.T) {
 	t.Setenv("HUB_LNG", "180")
 	if got := Load().Hub; got != (pricing.Point{Lat: -90, Lng: 180}) {
 		t.Fatalf("Hub = %+v", got)
+	}
+}
+
+func TestLoadSelfPickupEnabled(t *testing.T) {
+	for in, want := range map[string]bool{"": false, "true": true, "false": false, "1": false, "TRUE": false} {
+		t.Setenv("SELF_PICKUP_ENABLED", in)
+		if got := Load().SelfPickupEnabled; got != want {
+			t.Errorf("SELF_PICKUP_ENABLED=%q: got %v, want %v", in, got, want)
+		}
 	}
 }

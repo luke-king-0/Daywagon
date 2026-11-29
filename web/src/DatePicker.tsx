@@ -168,6 +168,9 @@ interface SelectionInput {
   plan: QuoteRequest['plan'];
   planDays: number;
   selfReturn: boolean;
+  // The customer collects the kit at the handoff spot, so the first stop is an appointment there.
+  selfPickup?: boolean;
+  handoffLabel?: string;
   addOns: QuoteRequest['addOns'];
   // Availability is only fetched while the dates step is showing.
   active: boolean;
@@ -182,11 +185,16 @@ export function useDateSelection({
   plan,
   planDays,
   selfReturn,
+  selfPickup = false,
+  handoffLabel,
   addOns,
   active,
   resetKey,
 }: SelectionInput) {
   const [days, setDays] = useState<AvailabilityDay[] | null>(null);
+  // With self-pickup the days above carry handoff windows, but the collection or return day still uses the delivery
+  // schedule, so those come from a second, plain availability call.
+  const [pickDays, setPickDays] = useState<AvailabilityDay[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [reload, setReload] = useState(0);
   const [drop, setDrop] = useState<Choice | null>(null);
@@ -218,18 +226,26 @@ export function useDateSelection({
     if (!active) return;
     // Fresh data on every entry (and retry): never show the last list or error as live while this loads.
     setDays(null);
+    setPickDays(null);
     setLoadFailed(false);
     const ctrl = new AbortController();
     const from = todayInNewYork();
-    getAvailability(
-      from,
-      addDays(from, SPAN_DAYS),
-      { bigTotes, smallTotes, dollies },
-      ctrl.signal,
-    ).then(
-      (d) => {
+    const load = (pickup: boolean) =>
+      getAvailability(
+        from,
+        addDays(from, SPAN_DAYS),
+        { bigTotes, smallTotes, dollies },
+        ctrl.signal,
+        pickup,
+      );
+    Promise.all([
+      load(selfPickup),
+      selfPickup ? load(false) : Promise.resolve(null),
+    ]).then(
+      ([d, p]) => {
         if (ctrl.signal.aborted) return;
         setDays(d);
+        setPickDays(p);
         setLoadFailed(false);
       },
       () => {
@@ -237,7 +253,7 @@ export function useDateSelection({
       },
     );
     return () => ctrl.abort();
-  }, [active, bigTotes, smallTotes, dollies, reload]);
+  }, [active, selfPickup, bigTotes, smallTotes, dollies, reload]);
 
   // Give the stock back when the hold is dropped (Change dates, expiry, leaving for the quote), or the plan or packs
   // change. Not once the booking is on its way to checkout: that hold now belongs to the booking. Fire and forget: a
@@ -290,15 +306,16 @@ export function useDateSelection({
           day,
           enabled:
             day.available &&
-            pickupOptions(days ?? [], day.date, planDays).some(
+            pickupOptions(pickDays ?? days ?? [], day.date, planDays).some(
               (o) => o.enabled,
             ),
         })),
-    [days, planDays],
+    [days, pickDays, planDays],
   );
   const pickOptions = useMemo(
-    () => (drop && days ? pickupOptions(days, drop.date, planDays) : []),
-    [days, drop, planDays],
+    () =>
+      drop && days ? pickupOptions(pickDays ?? days, drop.date, planDays) : [],
+    [days, pickDays, drop, planDays],
   );
   const anyPickup = pickOptions.some((o) => o.enabled);
 
@@ -346,6 +363,7 @@ export function useDateSelection({
         pickupWindow: pick.windowId,
         plan,
         selfReturn,
+        ...(selfPickup ? { selfPickup: true } : {}),
         addOns: { bigTotes, smallTotes, dollies },
       });
       if (isStale() || generation.current !== started) {
@@ -372,17 +390,21 @@ export function useDateSelection({
     }
   };
 
+  // With self-pickup the first stop is "Pick up" and the doorstep collection is "Collection", so the two never read
+  // alike.
   const summary = drop
-    ? `Drop-off ${formatDay(drop.date)}, ${drop.label}` +
+    ? `${selfPickup ? 'Pick up' : 'Drop-off'} ${formatDay(drop.date)}${selfPickup ? ' · ' : ', '}${drop.label}` +
       (pick
         ? selfReturn
           ? ` · Return by ${formatDay(pick.date)}`
-          : ` · Pickup ${formatDay(pick.date)}, ${pick.label}`
+          : ` · ${selfPickup ? 'Collection' : 'Pickup'} ${formatDay(pick.date)}, ${pick.label}`
         : '')
     : '';
 
   return {
     selfReturn,
+    selfPickup,
+    handoffLabel,
     days,
     loadFailed,
     retryLoad: () => setReload((r) => r + 1),
@@ -440,7 +462,7 @@ export function HeldSummary({ sel }: { sel: DateSelection }) {
 // The steps' day pickers. Which day's windows are showing is local, and this only renders while the days are loaded
 // and no hold is shown, so any restart (reload, hold lost) remounts it fresh.
 function DayChoices({ sel }: { sel: DateSelection }) {
-  const { drop, pick, selfReturn } = sel;
+  const { drop, pick, selfReturn, selfPickup } = sel;
   const [dropDay, setDropDay] = useState<string | null>(drop?.date ?? null);
   const [pickDay, setPickDay] = useState<string | null>(pick?.date ?? null);
   const pickRef = useRef<HTMLDivElement>(null);
@@ -472,17 +494,23 @@ function DayChoices({ sel }: { sel: DateSelection }) {
   return (
     <>
       <h3 class="dp-step" tabIndex={-1} ref={dropHeadRef}>
-        1. Drop-off day
+        {selfPickup ? '1. Pick-up appointment' : '1. Drop-off day'}
       </h3>
+      {selfPickup && (
+        <p class="dp-note" id="dp-handoff">
+          Pick-up appointment at {sel.handoffLabel || 'our handoff spot'}
+        </p>
+      )}
       {drop ? (
         <p class="dp-collapsed">
           <span>
-            Drop-off {formatDay(drop.date)} · {drop.label}
+            {selfPickup ? 'Pick up' : 'Drop-off'} {formatDay(drop.date)} ·{' '}
+            {drop.label}
           </span>
           <button
             type="button"
             class="dp-change"
-            aria-label="Change drop-off"
+            aria-label={selfPickup ? 'Change pick-up' : 'Change drop-off'}
             onClick={() => {
               sel.changeDrop();
               setPickDay(null);
@@ -492,12 +520,16 @@ function DayChoices({ sel }: { sel: DateSelection }) {
           </button>
         </p>
       ) : sel.dropOptions.length === 0 ? (
-        <p class="dp-note">No drop-off days are open right now.</p>
+        <p class="dp-note">
+          {selfPickup
+            ? 'No pick-up appointments are open right now.'
+            : 'No drop-off days are open right now.'}
+        </p>
       ) : (
         <>
           <DayStrip
             id="dp-drop"
-            label="Drop-off day"
+            label={selfPickup ? 'Pick-up day' : 'Drop-off day'}
             options={sel.dropOptions}
             selected={dropDay}
             onSelect={setDropDay}
@@ -506,7 +538,7 @@ function DayChoices({ sel }: { sel: DateSelection }) {
             <Windows
               day={dropDayOpt.day}
               chosen={drop}
-              verb="Drop-off"
+              verb={selfPickup ? 'Pick up' : 'Drop-off'}
               onChoose={sel.chooseDrop}
             />
           )}
@@ -515,13 +547,24 @@ function DayChoices({ sel }: { sel: DateSelection }) {
       {drop && (
         <div ref={pickRef} class="dp-next">
           <h3 class="dp-step" tabIndex={-1} ref={pickHeadRef}>
-            2. {selfReturn ? 'Return by' : 'Pickup day'}
+            2.{' '}
+            {selfReturn
+              ? 'Return by'
+              : selfPickup
+                ? 'Collection day'
+                : 'Pickup day'}
           </h3>
           {sel.anyPickup ? (
             <>
               <DayStrip
                 id="dp-pick"
-                label={selfReturn ? 'Return-by day' : 'Pickup day'}
+                label={
+                  selfReturn
+                    ? 'Return-by day'
+                    : selfPickup
+                      ? 'Collection day'
+                      : 'Pickup day'
+                }
                 options={sel.pickOptions}
                 selected={selfReturn ? (pick?.date ?? null) : pickDay}
                 onSelect={(date) => {
@@ -545,7 +588,7 @@ function DayChoices({ sel }: { sel: DateSelection }) {
                 <Windows
                   day={pickDayOpt.day}
                   chosen={pick}
-                  verb="Pickup"
+                  verb={selfPickup ? 'Collection' : 'Pickup'}
                   onChoose={sel.choosePick}
                 />
               )}

@@ -27,8 +27,11 @@ type AddOnPack struct {
 
 // Config holds every price. All money is integer cents.
 type Config struct {
-	BaseCents               int64
+	BaseCents int64
+	// SelfReturnDiscountCents and SelfPickupDiscountCents are the credits for a skipped pickup trip and a skipped
+	// drop-off trip. BaseCents is the full-service price, so each credit comes off it.
 	SelfReturnDiscountCents int64
+	SelfPickupDiscountCents int64
 	DepositCents            int64
 	// FreeRoadMilesPerTrip is PROPOSED (roadmap D5, run decision), not founder-confirmed.
 	FreeRoadMilesPerTrip int
@@ -63,6 +66,7 @@ func DefaultConfig() Config {
 	return Config{
 		BaseCents:               13900,
 		SelfReturnDiscountCents: 2000,
+		SelfPickupDiscountCents: 1000,
 		DepositCents:            2500,
 		FreeRoadMilesPerTrip:    12,
 		PerMileCents:            200,
@@ -92,10 +96,13 @@ type AddOns struct {
 	BigTotePacks, SmallTotePacks, DollyPacks int
 }
 
-// Input is one quote request. Miles are driving distances from the hub; PickupMiles is nil when SelfReturn.
+// Input is one quote request. Miles are driving distances from the hub. SelfPickup means the customer collects
+// the kit at the handoff spot, so there is no drop-off trip and DropoffMiles is ignored. SelfReturn means the
+// customer brings it back, so there is no pickup trip and PickupMiles is nil.
 type Input struct {
 	DropoffMiles float64
 	PickupMiles  *float64
+	SelfPickup   bool
 	SelfReturn   bool
 	Plan         string
 	AddOns       AddOns
@@ -160,7 +167,13 @@ func Quote(cfg Config, in Input) (Result, error) {
 	legs := []struct {
 		kind, label string
 		miles       float64
-	}{{KindDropoff, "Drop-off", in.DropoffMiles}}
+	}{}
+	if !in.SelfPickup {
+		legs = append(legs, struct {
+			kind, label string
+			miles       float64
+		}{KindDropoff, "Drop-off", in.DropoffMiles})
+	}
 	if !in.SelfReturn {
 		legs = append(legs, struct {
 			kind, label string
@@ -179,6 +192,9 @@ func Quote(cfg Config, in Input) (Result, error) {
 				Why:         fmt.Sprintf("%s: %d road mi, %d mi past free delivery", l.label, t.BilledMiles, t.BillableMiles),
 			})
 		}
+	}
+	if in.SelfPickup {
+		res.Lines = append(res.Lines, Line{Code: "self_pickup", Label: "Pick it up yourself", AmountCents: -cfg.SelfPickupDiscountCents, Why: "You collect the kit at the handoff spot, so there is no delivery trip"})
 	}
 	if in.SelfReturn {
 		res.Lines = append(res.Lines, Line{Code: "self_return", Label: "Return it yourself", AmountCents: -cfg.SelfReturnDiscountCents, Why: "You bring the kit back, so there is no pickup trip"})
