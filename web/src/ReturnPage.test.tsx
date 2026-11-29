@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render, screen } from '@testing-library/preact';
 import { App } from './App';
-import type { Booking } from './api';
+import { resetSource } from './source';
+import { resetTracking, type Booking } from './api';
 
 vi.mock('./map', () => ({
   createMap: () => ({ setTrips() {}, fitToContent() {}, destroy() {} }),
@@ -22,13 +23,22 @@ const booking = (over: Partial<Booking> = {}): Booking => ({
   ...over,
 });
 
+// Funnel events go to their own spy, so f sees only the page's other requests.
+const events = vi.fn<(body: string) => void>();
+
 function visit(search: string, responses: (() => Response)[]) {
   window.history.replaceState(null, '', `/${search}`);
   let i = 0;
   const f = vi.fn<(url: string) => Promise<Response>>(() =>
     Promise.resolve(responses[Math.min(i++, responses.length - 1)]()),
   );
-  vi.stubGlobal('fetch', f);
+  vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+    if (url === '/api/events') {
+      events(String(init?.body));
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }
+    return f(url);
+  });
   render(<App />);
   return f;
 }
@@ -41,6 +51,9 @@ const flush = () => advance(50);
 
 afterEach(() => {
   cleanup();
+  resetTracking();
+  resetSource();
+  events.mockReset();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   window.history.replaceState(null, '', '/');
@@ -58,6 +71,21 @@ describe('return page', () => {
     expect(screen.getByText('Drop-off: Sat Dec 5, 8–11 AM')).toBeTruthy();
     expect(screen.getByText('Pickup: Sat Dec 12, 1–4 PM')).toBeTruthy();
     expect(screen.getByRole('status')).toBeTruthy();
+    expect(events.mock.calls.map(([b]) => JSON.parse(b).name)).toEqual([
+      'page_view',
+      'booking_confirmed_view',
+    ]);
+  });
+
+  it('does not count a confirmed view for a booking in review', async () => {
+    vi.useFakeTimers();
+    visit('?booking=b1&status=success', [
+      () => json(booking({ status: 'pending_review' })),
+    ]);
+    await flush();
+    expect(events.mock.calls.map(([b]) => JSON.parse(b).name)).toEqual([
+      'page_view',
+    ]);
   });
 
   it('polls every 2 seconds until the booking settles', async () => {
@@ -139,7 +167,11 @@ describe('return page', () => {
       vi.useFakeTimers();
       visit('?booking=b1&status=success', [() => json(booking({ status }))]);
       await flush();
-      expect(screen.getByRole('link').getAttribute('href')).toBe('/');
+      expect(
+        screen
+          .getByRole('link', { name: 'Back to ReadyBorrow' })
+          .getAttribute('href'),
+      ).toBe('/');
     },
   );
 
@@ -150,7 +182,11 @@ describe('return page', () => {
     ]);
     await flush();
     expect(screen.getByText("We couldn't find that booking.")).toBeTruthy();
-    expect(screen.getByRole('link').getAttribute('href')).toBe('/');
+    expect(
+      screen
+        .getByRole('link', { name: 'Back to ReadyBorrow' })
+        .getAttribute('href'),
+    ).toBe('/');
   });
 
   it('shows the cancel message without polling', async () => {
@@ -160,7 +196,11 @@ describe('return page', () => {
         'Checkout cancelled. Your dates are held until the timer runs out.',
       ),
     ).toBeTruthy();
-    expect(screen.getByRole('link').getAttribute('href')).toBe('/');
+    expect(
+      screen
+        .getByRole('link', { name: 'Back to ReadyBorrow' })
+        .getAttribute('href'),
+    ).toBe('/');
     expect(f).not.toHaveBeenCalled();
   });
 });

@@ -19,6 +19,7 @@ export const FALLBACK_PRICING: Pricing = {
     { key: 'dollies', qty: 1, priceCents: 1000, max: 10 },
   ],
   version: '',
+  termsVersion: '2026-11-29.draft',
 };
 
 // "$20" for whole dollars, otherwise "$12.50".

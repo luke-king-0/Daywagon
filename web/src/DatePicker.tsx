@@ -4,11 +4,13 @@ import {
   getAvailability,
   releaseHold,
   RequestError,
+  track,
   type AvailabilityDay,
   type Quote,
   type QuoteRequest,
 } from './api';
 import { BookingForm } from './BookingForm';
+import { FALLBACK_PRICING } from './pricing';
 import {
   addDays,
   formatClock,
@@ -145,6 +147,7 @@ interface Props {
   pickupPlaceId?: string;
   quote: Quote;
   depositCents: number;
+  termsVersion?: string;
 }
 
 // The parent remounts this (by key) when the addresses, plan, self-return or packs change, which clears the
@@ -158,6 +161,7 @@ export function DatePicker({
   pickupPlaceId,
   quote,
   depositCents,
+  termsVersion,
 }: Props) {
   const [days, setDays] = useState<AvailabilityDay[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -281,6 +285,7 @@ export function DatePicker({
       const expiresAt = Date.parse(h.expiresAt);
       setNow(Date.now());
       setHold({ id: h.holdId, expiresAt });
+      track('hold_created');
     } catch (err) {
       if (err instanceof RequestError && err.status === 409) {
         setNotice(TAKEN);
@@ -416,6 +421,7 @@ export function DatePicker({
               summary={summary}
               quote={quote}
               depositCents={depositCents}
+              termsVersion={termsVersion ?? FALLBACK_PRICING.termsVersion}
               onRedirect={() => {
                 keepHold.current = true;
               }}

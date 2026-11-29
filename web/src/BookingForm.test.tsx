@@ -9,7 +9,8 @@ import {
 } from '@testing-library/preact';
 import { DatePicker } from './DatePicker';
 import { validate } from './BookingForm';
-import type { Quote } from './api';
+import { resetTracking, type Quote } from './api';
+import { resetSource } from './source';
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status });
@@ -59,6 +60,8 @@ function stub(
         json({ holdId: 'h1', expiresAt: '2026-12-01T15:42:00Z' }, 201),
       );
     if (url === '/api/bookings') return Promise.resolve(booking());
+    if (url === '/api/events')
+      return Promise.resolve(new Response(null, { status: 204 }));
     return Promise.reject(new Error(`unexpected ${url}`));
   });
   vi.stubGlobal('fetch', f);
@@ -85,6 +88,7 @@ async function openForm(over: { quote?: Quote; selfReturn?: boolean } = {}) {
       pickupPlaceId="p1"
       quote={over.quote ?? QUOTE}
       depositCents={2500}
+      termsVersion="v-test"
     />,
   );
   fireEvent.click(
@@ -110,7 +114,10 @@ function fill() {
   type('Full name', ' Pat Lee ');
   type('Mobile phone', '(513) 555-0142');
   type('Email', 'pat@example.com');
+  agree();
 }
+const agree = () => fireEvent.click(screen.getByLabelText(AGREE));
+const AGREE = 'I agree to the rental terms';
 const pay = () =>
   fireEvent.click(screen.getByRole('button', { name: /Pay \$25 deposit/ }));
 
@@ -122,6 +129,9 @@ function pinClock() {
 
 afterEach(async () => {
   cleanup();
+  resetTracking();
+  resetSource();
+  sessionStorage.clear();
   vi.useRealTimers();
   // unmount releases run on a later tick; let them land on this test's stub, not the next one's
   await new Promise((r) => setTimeout(r, 50));
@@ -187,6 +197,51 @@ describe('booking form', () => {
     expect(bookingBodies(f)).toHaveLength(0);
   });
 
+  it('links the terms in a new tab and blocks Pay until the box is ticked', async () => {
+    const f = stub();
+    await openForm();
+    const link = screen.getByRole('link', { name: 'rental terms' });
+    expect(link.getAttribute('href')).toBe('/?page=terms');
+    expect(link.getAttribute('target')).toBe('_blank');
+    type('Full name', 'Pat Lee');
+    type('Mobile phone', '(513) 555-0142');
+    type('Email', 'pat@example.com');
+    pay();
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Tick the box to agree to the rental terms.',
+    );
+    expect(screen.getByLabelText(AGREE).getAttribute('aria-invalid')).toBe(
+      'true',
+    );
+    expect(bookingBodies(f)).toHaveLength(0);
+    agree();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('on 409 terms_changed unticks the box and asks for a fresh agreement', async () => {
+    stubLocation();
+    let n = 0;
+    const f = stub(() =>
+      n++ === 0
+        ? json({ error: 'terms_changed' }, 409)
+        : json({ bookingId: 'b1', checkoutUrl: 'https://pay.example/s' }, 201),
+    );
+    await openForm();
+    fill();
+    pay();
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Our terms were just updated. Please review and tick the box again.',
+    );
+    expect((screen.getByLabelText(AGREE) as HTMLInputElement).checked).toBe(
+      false,
+    );
+    expect(assign).not.toHaveBeenCalled();
+    agree();
+    pay();
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(bookingBodies(f)).toHaveLength(2);
+  });
+
   it('posts the booking with place ids and dates, then redirects without releasing the hold', async () => {
     stubLocation();
     pinClock();
@@ -216,6 +271,8 @@ describe('booking form', () => {
         dropoffWindow: 'sat-am',
         pickupDate: '2026-12-12',
         pickupWindow: 'sat-pm',
+        agreedTerms: true,
+        termsVersion: 'v-test',
       },
     ]);
     // the picker going away during navigation must not give the stock back

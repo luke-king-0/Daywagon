@@ -1,0 +1,91 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen } from '@testing-library/preact';
+import { App } from './App';
+import { resetTracking } from './api';
+import { resetSource } from './source';
+
+vi.mock('./map', () => ({
+  createMap: () => ({ setTrips() {}, fitToContent() {}, destroy() {} }),
+}));
+
+function visit(search: string) {
+  window.history.replaceState(null, '', `/${search}`);
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() => Promise.resolve(new Response(null, { status: 503 }))),
+  );
+  return render(<App />);
+}
+
+afterEach(() => {
+  cleanup();
+  resetTracking();
+  resetSource();
+  vi.unstubAllGlobals();
+  window.history.replaceState(null, '', '/');
+});
+
+describe('terms page', () => {
+  it('shows the Draft badge, the date and the literal placeholders', () => {
+    visit('?page=terms');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toContain(
+      'Rental terms',
+    );
+    expect(screen.getByText('Draft')).toBeTruthy();
+    expect(screen.getByText('Last updated: 2026-11-29')).toBeTruthy();
+    for (const h of [
+      "What's included",
+      'Deposit and balance',
+      'Drop-off and pickup windows',
+      'Care of totes',
+      'Damage or lost items',
+      'Late return',
+      'Cancellation',
+      'Liability',
+      'Contact',
+    ]) {
+      expect(screen.getByRole('heading', { name: h })).toBeTruthy();
+    }
+    expect(
+      screen.getAllByText(/\[FOUNDER TO CONFIRM\]/).length,
+    ).toBeGreaterThan(3);
+    expect(screen.getByText(/at least 72 hours before drop-off/)).toBeTruthy();
+    expect(screen.queryByText('Pick your dates')).toBeNull();
+  });
+});
+
+describe('privacy page', () => {
+  it('lists what is collected, with the placeholders and the Draft badge', () => {
+    visit('?page=privacy');
+    expect(screen.getByText('Draft')).toBeTruthy();
+    expect(screen.getByText('Last updated: 2026-11-29')).toBeTruthy();
+    expect(screen.getByText(/handled by Stripe/)).toBeTruthy();
+    expect(screen.getByText(/without the addresses/)).toBeTruthy();
+    expect(screen.getByText(/Anonymous step counts/)).toBeTruthy();
+    expect(screen.getByText(/seating waitlist/)).toBeTruthy();
+    expect(
+      screen.getByRole('heading', { name: 'How long we keep it' }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('heading', { name: 'Asking us to delete your data' }),
+    ).toBeTruthy();
+    expect(screen.getAllByText('[FOUNDER TO CONFIRM]')).toHaveLength(2);
+  });
+});
+
+describe('footer links', () => {
+  it.each([
+    ['', 'quote page'],
+    ['?page=terms', 'terms page'],
+    ['?page=privacy', 'privacy page'],
+    ['?booking=b1&status=cancel', 'return page'],
+  ])('shows Terms and Privacy on %s (%s)', (search) => {
+    visit(search);
+    const nav = screen.getByRole('navigation', { name: 'Legal' });
+    const links = [...nav.querySelectorAll('a')];
+    expect(links.map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
+      ['Terms', '/?page=terms'],
+      ['Privacy', '/?page=privacy'],
+    ]);
+  });
+});

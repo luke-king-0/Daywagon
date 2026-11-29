@@ -1,3 +1,5 @@
+import { getSource, type Source } from './source';
+
 // ApiError carries the HTTP status so callers can tell 404 from an outage.
 export class ApiError extends Error {
   constructor(public status: number) {
@@ -94,6 +96,8 @@ export interface Pricing {
   plans: PricingPlan[];
   addOns: PricingAddOn[];
   version: string;
+  // The draft of the rental terms a booking must agree to.
+  termsVersion: string;
 }
 
 export function getPricing(): Promise<Pricing> {
@@ -111,6 +115,7 @@ export interface QuoteRequest {
   selfReturn: boolean;
   plan: '1w' | '2w';
   addOns: { bigTotes: number; smallTotes: number; dollies: number };
+  source?: Source;
 }
 
 export interface QuoteLine {
@@ -179,8 +184,14 @@ async function postJSON<T>(
   return (await res.json()) as T;
 }
 
+// Adds the session's first-touch source, when there is one.
+function withSource<T extends { source?: Source }>(req: T): T {
+  const source = getSource();
+  return source ? { ...req, source } : req;
+}
+
 export function quote(req: QuoteRequest, signal?: AbortSignal): Promise<Quote> {
-  return postJSON<Quote>('/api/quote', req, signal);
+  return postJSON<Quote>('/api/quote', withSource(req), signal);
 }
 
 export interface AvailabilityWindow {
@@ -265,6 +276,9 @@ export interface BookingRequest {
   dropoffWindow: string;
   pickupDate: string;
   pickupWindow: string;
+  agreedTerms: boolean;
+  termsVersion: string;
+  source?: Source;
 }
 
 export interface BookingCreated {
@@ -272,14 +286,14 @@ export interface BookingCreated {
   checkoutUrl: string;
 }
 
-// A failure rejects with a RequestError: 400 invalid_contact, invalid_hold or invalid_location, 409 hold_expired or
-// hold_mismatch, 502 or 503 payments_unavailable, 503 hold_unavailable or booking_unavailable, plus the quote error
-// codes. A repeat request for a booking already waiting on payment returns 200 with the same body.
+// A failure rejects with a RequestError: 400 invalid_contact, invalid_hold, invalid_location or terms_not_accepted,
+// 409 hold_expired, hold_mismatch or terms_changed, 502 or 503 payments_unavailable, 503 hold_unavailable or
+// booking_unavailable, plus the quote error codes. A repeat request for a booking already waiting on payment returns 200 with the same body.
 export function createBooking(
   req: BookingRequest,
   signal?: AbortSignal,
 ): Promise<BookingCreated> {
-  return postJSON<BookingCreated>('/api/bookings', req, signal);
+  return postJSON<BookingCreated>('/api/bookings', withSource(req), signal);
 }
 
 export type BookingStatus =
@@ -304,4 +318,53 @@ export interface Booking {
 
 export function getBooking(id: string, signal?: AbortSignal): Promise<Booking> {
   return getJSON<Booking>(`/api/bookings/${encodeURIComponent(id)}`, signal);
+}
+
+export type FunnelEvent =
+  | 'page_view'
+  | 'quote_shown'
+  | 'dates_opened'
+  | 'hold_created'
+  | 'booking_form_opened'
+  | 'checkout_started'
+  | 'booking_confirmed_view';
+
+const fired = new Set<FunnelEvent>();
+
+// Counts a funnel step. Fire and forget: never awaited, failures swallowed, and each step at most once per page load.
+export function track(name: FunnelEvent): void {
+  if (fired.has(name)) return;
+  fired.add(name);
+  try {
+    Promise.resolve(
+      fetch('/api/events', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name }),
+        keepalive: true,
+      }),
+    ).catch(() => {});
+  } catch {
+    // a missing or throwing fetch must not reach the UI
+  }
+}
+
+// For tests: let every step fire again.
+export function resetTracking(): void {
+  fired.clear();
+}
+
+export interface WaitlistRequest {
+  email: string;
+  product: 'seating';
+  eventMonth?: string;
+  guests?: number;
+}
+
+// A failure rejects with a RequestError: 400 invalid_waitlist or 503 waitlist_unavailable.
+export async function joinWaitlist(
+  req: WaitlistRequest,
+  signal?: AbortSignal,
+): Promise<void> {
+  await postJSON<unknown>('/api/waitlist', req, signal);
 }

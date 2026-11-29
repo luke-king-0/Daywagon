@@ -1,8 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import type { Pricing } from './api';
+import { SeatingWaitlist } from './SeatingWaitlist';
 import { dollars, weeksText } from './pricing';
-
-const BUSINESS_NAME = 'ReadyBorrow Rentals';
 
 function Icon({ children }: { children: ComponentChildren }) {
   return (
@@ -166,6 +165,8 @@ export function Landing({ pricing }: { pricing: Pricing }) {
           </div>
         </section>
 
+        <SeatingWaitlist />
+
         <section class="land-section owner" id="owner" aria-labelledby="own-h">
           <div class="owner-photo" aria-hidden="true" />
           <div>
@@ -175,11 +176,6 @@ export function Landing({ pricing }: { pricing: Pricing }) {
           </div>
         </section>
       </div>
-      <footer class="site-footer">
-        <div class="footer-inner">
-          &copy; {new Date().getFullYear()} {BUSINESS_NAME}
-        </div>
-      </footer>
     </>
   );
 }
