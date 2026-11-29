@@ -208,14 +208,6 @@ html {
   justify-content: center;
 }
 
-.logo svg {
-  fill: none;
-  stroke: var(--white);
-  stroke-width: 2.2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
 .brand-name {
   font-family: var(--display);
   font-weight: 700;

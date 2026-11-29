@@ -200,6 +200,22 @@ async function mock(route) {
   }
 }
 
+async function assertFeeLabelsFit(map, bounds, mode) {
+  for (const stop of ['Drop-off', 'Pickup']) {
+    const pill = map.locator('.map-pill').filter({ hasText: stop });
+    await pill.waitFor();
+    const label = await pill.boundingBox();
+    assert.ok(
+      label &&
+        label.x >= bounds.x &&
+        label.y >= bounds.y &&
+        label.x + label.width <= bounds.x + bounds.width + 1 &&
+        label.y + label.height <= bounds.y + bounds.height + 1,
+      `${stop} fee label must fit inside the ${mode} map`,
+    );
+  }
+}
+
 async function inspect(browser, width) {
   const height = 844;
   const context = await browser.newContext({
@@ -250,33 +266,32 @@ async function inspect(browser, width) {
     const map = page.locator('.map-box');
     const expand = page.getByRole('button', { name: /expand map/i });
     await expand.waitFor();
-    const pickupPill = page.locator('.map-pill').filter({ hasText: 'Pickup' });
-    await pickupPill.waitFor();
     const collapsed = await map.boundingBox();
     assert.ok(
       collapsed && collapsed.height > 160,
       'map must render at usable height',
     );
+    await assertFeeLabelsFit(map, collapsed, 'collapsed');
     await page.screenshot({
       path: join(output, width + '-quote.png'),
       fullPage: true,
     });
     await expand.click();
     await page.getByRole('button', { name: /collapse map/i }).waitFor();
+    // The map box grows before MapLibre's resize observer refits the routes.
+    await page.waitForFunction(() => {
+      const container = document.querySelector('.map-canvas');
+      const canvas = container?.querySelector('canvas');
+      return (
+        canvas && Math.abs(canvas.clientHeight - container.clientHeight) <= 1
+      );
+    });
     const expanded = await map.boundingBox();
     assert.ok(
       expanded && expanded.height > collapsed.height,
       'expanded map should grow',
     );
-    const bounds = await pickupPill.boundingBox();
-    assert.ok(
-      bounds &&
-        bounds.x >= expanded.x &&
-        bounds.x + bounds.width <= expanded.x + expanded.width + 1 &&
-        bounds.y >= expanded.y &&
-        bounds.y + bounds.height <= expanded.y + expanded.height + 1,
-      'pickup pill must stay inside the map',
-    );
+    await assertFeeLabelsFit(map, expanded, 'expanded');
     await page.screenshot({
       path: join(output, width + '-expanded.png'),
       fullPage: true,

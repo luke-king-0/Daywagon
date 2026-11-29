@@ -10,6 +10,7 @@ const gl = vi.hoisted(() => {
     easeTo: vi.fn(),
     fitBounds: vi.fn(),
     setOffset: vi.fn(),
+    project: vi.fn(() => ({ x: 0, y: 0 })),
     addSource: vi.fn(),
     addLayer: vi.fn(),
   };
@@ -23,9 +24,7 @@ const gl = vi.hoisted(() => {
     getSource() {
       return { setData: state.setData };
     }
-    project() {
-      return { x: 0, y: 0 };
-    }
+    project = state.project;
     getCenter() {
       return { lng: 0, lat: 0 };
     }
@@ -163,7 +162,7 @@ describe('createMap', () => {
     expect(gl.state.fitBounds).not.toHaveBeenCalled();
   });
 
-  it('refits on container resize with room for long and overlapping labels', () => {
+  it('refits on resize and resets the label offset when zoom separates pins', () => {
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(160);
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(24);
     vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: true }));
@@ -180,6 +179,12 @@ describe('createMap', () => {
         duration: 0,
       }),
     );
+
+    gl.state.project
+      .mockReturnValueOnce({ x: 0, y: 0 })
+      .mockReturnValueOnce({ x: 180, y: 0 });
+    fire('zoom');
+    expect(gl.state.setOffset).toHaveBeenLastCalledWith([0, -36]);
   });
 
   it('calls onFail for an error before load, but not for a tile error or after load', () => {

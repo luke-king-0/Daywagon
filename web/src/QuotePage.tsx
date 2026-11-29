@@ -153,11 +153,7 @@ function Logo() {
   return (
     <div class="brand">
       <span class="logo" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="16" height="16">
-          <path d="M3 8h18l-2 12H5L3 8z" />
-          <path d="M2 8h20" />
-          <path d="M9 12h6" />
-        </svg>
+        <img src="/favicon.svg" alt="" width="22" height="22" />
       </span>
       <span class="brand-name">ReadyBorrow</span>
     </div>
