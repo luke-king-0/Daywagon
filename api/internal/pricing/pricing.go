@@ -109,6 +109,8 @@ type Trip struct {
 	BilledMiles   int     `json:"billedMiles"`
 	BillableMiles int     `json:"billableMiles"`
 	FeeCents      int64   `json:"feeCents"`
+	// NeedsReview is true when this trip's raw road miles exceed Config.ReviewRoadMiles.
+	NeedsReview bool `json:"needsReview"`
 }
 
 // Result is the full quote.
@@ -160,7 +162,7 @@ func Quote(cfg Config, in Input) (Result, error) {
 	for _, l := range legs {
 		t := newTrip(cfg, l.kind, l.miles)
 		res.Trips = append(res.Trips, t)
-		res.NeedsReview = res.NeedsReview || l.miles > cfg.ReviewRoadMiles
+		res.NeedsReview = res.NeedsReview || t.NeedsReview
 		if t.FeeCents > 0 {
 			res.Lines = append(res.Lines, Line{
 				Code:        l.kind + "_distance",
@@ -234,6 +236,7 @@ func newTrip(cfg Config, kind string, roadMiles float64) Trip {
 		BilledMiles:   billed,
 		BillableMiles: billable,
 		FeeCents:      int64(billable) * cfg.PerMileCents,
+		NeedsReview:   roadMiles > cfg.ReviewRoadMiles,
 	}
 }
 

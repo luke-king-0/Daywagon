@@ -8,7 +8,12 @@ import {
   within,
 } from '@testing-library/preact';
 import { App } from './App';
+
 import type { Quote } from './api';
+
+vi.mock('./map', () => ({
+  createMap: () => ({ setTrips() {}, fitToContent() {}, destroy() {} }),
+}));
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status });
@@ -44,6 +49,7 @@ function makeQuote(over: Partial<Quote> = {}): Quote {
         billedMiles: 6,
         billableMiles: 0,
         feeCents: 0,
+        needsReview: false,
         freePath: [],
         paidPath: [],
       },
@@ -53,6 +59,7 @@ function makeQuote(over: Partial<Quote> = {}): Quote {
         billedMiles: 21,
         billableMiles: 9,
         feeCents: 1800,
+        needsReview: false,
         freePath: [],
         paidPath: [],
       },
@@ -107,6 +114,9 @@ function stubFetch(quoteHandler: QuoteHandler = () => json(makeQuote())) {
       const id = decodeURIComponent(url.slice('/api/places/'.length));
       const p = places[id];
       return Promise.resolve(p ? json(p) : new Response('{}', { status: 404 }));
+    }
+    if (url === '/api/map-config') {
+      return Promise.resolve(new Response('{}', { status: 503 }));
     }
     if (url === '/api/quote') {
       return Promise.resolve(quoteHandler(JSON.parse(init!.body as string)));
@@ -371,7 +381,9 @@ describe('address field states', () => {
     const input = screen.getByLabelText(DROP_LABEL);
     fireEvent.input(input, { target: { value: 'ab' } });
     await new Promise((r) => setTimeout(r, 350));
-    expect(f).not.toHaveBeenCalled();
+    expect(
+      f.mock.calls.filter(([u]) => u.startsWith('/api/places')),
+    ).toHaveLength(0);
     fireEvent.input(input, { target: { value: 'drop' } });
     expect(
       await screen.findByRole('listbox', { name: `${DROP_LABEL} suggestions` }),

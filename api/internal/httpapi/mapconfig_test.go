@@ -87,12 +87,12 @@ func TestMapConfigNilSource(t *testing.T) {
 	}
 }
 
-func TestMapConfigProdIs404(t *testing.T) {
+func TestMapConfigProdIsServed(t *testing.T) {
 	cfg := devCfg()
 	cfg.Stage = "prod"
 	k := &fakeKeys{value: "x"}
 	rec := getMapConfig(cfg, k)
-	if rec.Code != http.StatusNotFound || errCode(t, rec) != "not_found" || k.calls != 0 {
+	if rec.Code != http.StatusOK || k.calls != 1 || !strings.Contains(rec.Body.String(), `"stage":"prod"`) {
 		t.Fatalf("status %d body %s calls %d", rec.Code, rec.Body, k.calls)
 	}
 }

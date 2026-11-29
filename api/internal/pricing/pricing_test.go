@@ -129,6 +129,29 @@ func TestNeedsReview(t *testing.T) {
 	}
 }
 
+func TestTripNeedsReview(t *testing.T) {
+	cfg := DefaultConfig()
+	for _, tt := range []struct {
+		name         string
+		drop, pickup float64
+		wantDrop     bool
+		wantPickup   bool
+	}{
+		{"both over", 31, 40, true, true},
+		{"only pickup over", 5, 30.01, false, true},
+		{"neither", 5, 30, false, false},
+	} {
+		r, err := Quote(cfg, base(tt.drop, mi(tt.pickup)))
+		if err != nil || len(r.Trips) != 2 {
+			t.Fatalf("%s: %v %+v", tt.name, err, r)
+		}
+		if r.Trips[0].NeedsReview != tt.wantDrop || r.Trips[1].NeedsReview != tt.wantPickup ||
+			r.NeedsReview != (tt.wantDrop || tt.wantPickup) {
+			t.Errorf("%s: trips %v/%v top %v", tt.name, r.Trips[0].NeedsReview, r.Trips[1].NeedsReview, r.NeedsReview)
+		}
+	}
+}
+
 func TestSelfReturn(t *testing.T) {
 	in := base(0, nil)
 	in.SelfReturn = true

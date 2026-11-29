@@ -9,7 +9,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/mapkey"
 )
 
-// mapConfig serves the dev map spike. Prod answers 404 so the view stays hidden there.
+// mapConfig serves the public quote page's map settings in every stage.
 // A nil source means startup couldn't build one. The key is cached after the first success only.
 func mapConfig(cfg config.Config, src mapkey.Source) http.HandlerFunc {
 	var (
@@ -17,10 +17,6 @@ func mapConfig(cfg config.Config, src mapkey.Source) http.HandlerFunc {
 		cached string
 	)
 	return func(w http.ResponseWriter, r *http.Request) {
-		if cfg.Stage == "prod" {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
-			return
-		}
 		if src == nil || cfg.MapKeyName == "" || cfg.Region == "" {
 			mapUnavailable(w)
 			return

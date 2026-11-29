@@ -6,33 +6,319 @@ import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 // referer restriction rejects every tile it fetches.
 maplibregl.setWorkerUrl(workerUrl);
 
+export interface LngLat {
+  lat: number;
+  lng: number;
+}
+
+export type PinTone = 'drop' | 'pickup' | 'muted';
+
+// One trip as the map draws it. Paths are [lng, lat] lists; the pill text is already formatted.
+export interface TripDraw {
+  pin: LngLat;
+  freePath: [number, number][];
+  paidPath: [number, number][];
+  pill: string;
+  pinTone: PinTone;
+  // The pill is grey on white instead of the trip colour (self-return, "We'll confirm").
+  pillMuted: boolean;
+}
+
+export interface TripsDraw {
+  drop: TripDraw | null;
+  pickup: TripDraw | null;
+  hub: LngLat;
+  needsReview: boolean;
+}
+
 // The only module that touches MapLibre, so tests can mock it (it needs WebGL, which jsdom lacks).
 export interface MapHandle {
-  showPlace(lat: number, lng: number): void;
+  setTrips(trips: TripsDraw): void;
+  fitToContent(): void;
   destroy(): void;
+}
+
+// Colours come from the CSS tokens in styles.css; the fallbacks are the same hex values.
+const COLOR_FALLBACKS = {
+  '--surface': '#ffffff',
+  '--green': '#1f6f4a',
+  '--pickup': '#d9480f',
+  '--drop': '#2563eb',
+  '--muted-pin': '#9aa5b1',
+  '--fg': '#14212b',
+  '--muted': '#4a5763',
+} as const;
+
+function color(name: keyof typeof COLOR_FALLBACKS): string {
+  const v = getComputedStyle(document.documentElement)
+    .getPropertyValue(name)
+    .trim();
+  return v || COLOR_FALLBACKS[name];
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const PIN_W = 26;
+const PIN_H = 32;
+const NEAR_PX = 40;
+const HUB_ZOOM = 11;
+
+function el(tag: string, cls: string, text?: string): HTMLElement {
+  const e = document.createElement(tag);
+  e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function pinElement(fill: string): HTMLElement {
+  const wrap = el('div', 'map-pin');
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', String(PIN_W));
+  svg.setAttribute('height', String(PIN_H));
+  svg.setAttribute('viewBox', '0 0 26 32');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(SVG_NS, 'path');
+  path.setAttribute(
+    'd',
+    'M13 31s11-11 11-18A11 11 0 0 0 2 13c0 7 11 18 11 18z',
+  );
+  path.setAttribute('fill', fill);
+  path.setAttribute('stroke', color('--surface'));
+  path.setAttribute('stroke-width', '2');
+  const dot = document.createElementNS(SVG_NS, 'circle');
+  dot.setAttribute('cx', '13');
+  dot.setAttribute('cy', '13');
+  dot.setAttribute('r', '4');
+  dot.setAttribute('fill', color('--surface'));
+  svg.append(path, dot);
+  wrap.append(svg);
+  return wrap;
+}
+
+function hubElement(fill: string): HTMLElement {
+  const wrap = el('div', 'map-hub');
+  wrap.style.background = fill;
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', '10');
+  svg.setAttribute('height', '10');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of ['M3 11l9-7 9 7', 'M6 10v10h12V10']) {
+    const p = document.createElementNS(SVG_NS, 'path');
+    p.setAttribute('d', d);
+    svg.append(p);
+  }
+  wrap.append(svg);
+  return wrap;
+}
+
+interface LineFeature {
+  type: 'Feature';
+  properties: { part: 'free' | 'paid' };
+  geometry: { type: 'LineString'; coordinates: [number, number][] };
+}
+
+function lineFeature(
+  coords: [number, number][],
+  part: 'free' | 'paid',
+): LineFeature {
+  return {
+    type: 'Feature',
+    properties: { part },
+    geometry: { type: 'LineString', coordinates: coords },
+  };
 }
 
 export function createMap(
   container: HTMLElement,
   styleUrl: string,
-  center: { lat: number; lng: number },
+  hub: LngLat,
 ): MapHandle {
   const map = new maplibregl.Map({
     container,
     style: styleUrl,
-    center: [center.lng, center.lat],
-    zoom: 11,
+    center: [hub.lng, hub.lat],
+    zoom: HUB_ZOOM,
+    // Two-finger / ctrl+scroll, so the map never hijacks page scroll.
+    cooperativeGestures: true,
   });
   map.addControl(new maplibregl.NavigationControl({ showCompass: false }));
-  let marker: maplibregl.Marker | undefined;
-  return {
-    showPlace(lat, lng) {
-      marker?.remove();
-      marker = new maplibregl.Marker().setLngLat([lng, lat]).addTo(map);
-      map.flyTo({ center: [lng, lat], zoom: 15 });
+
+  const green = color('--green');
+  const orange = color('--pickup');
+  const markers: maplibregl.Marker[] = [];
+  let pickupPill: maplibregl.Marker | undefined;
+  let loaded = false;
+  let pending: TripsDraw | null = null;
+  let drawn: TripsDraw | null = null;
+  let points: [number, number][] = [];
+
+  function clearMarkers() {
+    for (const m of markers) m.remove();
+    markers.length = 0;
+    pickupPill = undefined;
+  }
+
+  function addMarker(
+    element: HTMLElement,
+    at: LngLat,
+    anchor: maplibregl.PositionAnchor,
+    offset: [number, number] = [0, 0],
+  ): maplibregl.Marker {
+    const m = new maplibregl.Marker({ element, anchor, offset })
+      .setLngLat([at.lng, at.lat])
+      .addTo(map);
+    markers.push(m);
+    return m;
+  }
+
+  // Pills sit above their pins. When the two pins are close on screen, the pickup pill moves to the
+  // right of its pin so the labels don't stack on each other.
+  function placePills() {
+    if (!drawn?.drop || !drawn.pickup || !pickupPill) return;
+    const a = map.project([drawn.drop.pin.lng, drawn.drop.pin.lat]);
+    const b = map.project([drawn.pickup.pin.lng, drawn.pickup.pin.lat]);
+    const near = Math.hypot(a.x - b.x, a.y - b.y) < NEAR_PX;
+    const w = pickupPill.getElement().offsetWidth;
+    pickupPill.setOffset(
+      near ? [PIN_W / 2 + 4 + w / 2, -PIN_H / 2] : [0, -PIN_H - 4],
+    );
+  }
+
+  function apply(t: TripsDraw) {
+    drawn = t;
+    clearMarkers();
+    points = [[t.hub.lng, t.hub.lat]];
+
+    const features: LineFeature[] = [];
+    for (const trip of [t.drop, t.pickup]) {
+      if (!trip) continue;
+      if (trip.freePath.length > 1)
+        features.push(lineFeature(trip.freePath, 'free'));
+      if (trip.paidPath.length > 1)
+        features.push(lineFeature(trip.paidPath, 'paid'));
+      points.push(...trip.freePath, ...trip.paidPath);
+      points.push([trip.pin.lng, trip.pin.lat]);
+    }
+    (map.getSource('trips') as maplibregl.GeoJSONSource).setData({
+      type: 'FeatureCollection',
+      features,
+    });
+
+    // Hub marker and its label.
+    addMarker(hubElement(green), t.hub, 'center');
+    addMarker(
+      el('div', 'map-label map-label--hub', 'Amelia · we start here'),
+      t.hub,
+      'top',
+      [0, 14],
+    );
+
+    for (const [key, trip] of [
+      ['drop', t.drop],
+      ['pickup', t.pickup],
+    ] as const) {
+      if (!trip) continue;
+      const fill =
+        trip.pinTone === 'drop'
+          ? color('--drop')
+          : trip.pinTone === 'pickup'
+            ? orange
+            : color('--muted-pin');
+      addMarker(pinElement(fill), trip.pin, 'bottom');
+      const pill = el('div', 'map-pill', trip.pill);
+      if (trip.pillMuted) {
+        pill.classList.add('map-pill--muted');
+      } else {
+        pill.style.background = fill;
+        pill.style.color = color('--surface');
+      }
+      const m = addMarker(pill, trip.pin, 'bottom', [0, -PIN_H - 4]);
+      if (key === 'pickup') pickupPill = m;
+
+      // The split marker only exists when there is a paid part.
+      if (trip.paidPath.length > 1 && trip.freePath.length > 0) {
+        const [lng, lat] = trip.freePath[trip.freePath.length - 1];
+        const wrap = el('div', 'map-split');
+        wrap.append(
+          el('span', 'map-split-dot'),
+          el('span', 'map-label', '12 mi free'),
+        );
+        addMarker(wrap, { lat, lng }, 'center');
+      }
+    }
+    placePills();
+  }
+
+  map.on('load', () => {
+    map.addSource('trips', {
+      type: 'geojson',
+      data: { type: 'FeatureCollection', features: [] },
+    });
+    const round = { 'line-cap': 'round', 'line-join': 'round' } as const;
+    map.addLayer({
+      id: 'trips-casing',
+      type: 'line',
+      source: 'trips',
+      layout: round,
+      paint: {
+        'line-color': color('--surface'),
+        'line-width': 7,
+        'line-opacity': 0.95,
+      },
+    });
+    map.addLayer({
+      id: 'trips-free',
+      type: 'line',
+      source: 'trips',
+      filter: ['==', ['get', 'part'], 'free'],
+      layout: round,
+      paint: { 'line-color': green, 'line-width': 4 },
+    });
+    map.addLayer({
+      id: 'trips-paid',
+      type: 'line',
+      source: 'trips',
+      filter: ['==', ['get', 'part'], 'paid'],
+      layout: round,
+      paint: { 'line-color': orange, 'line-width': 4 },
+    });
+    loaded = true;
+    if (pending) {
+      apply(pending);
+      pending = null;
+      handle.fitToContent();
+    }
+  });
+  map.on('zoom', placePills);
+
+  const handle: MapHandle = {
+    setTrips(t) {
+      if (!loaded) {
+        pending = t;
+        return;
+      }
+      apply(t);
+    },
+    fitToContent() {
+      if (!loaded) return;
+      if (points.length < 2 || !drawn || (!drawn.drop && !drawn.pickup)) {
+        map.easeTo({
+          center: [
+            drawn?.hub.lng ?? map.getCenter().lng,
+            drawn?.hub.lat ?? map.getCenter().lat,
+          ],
+          zoom: HUB_ZOOM,
+        });
+        return;
+      }
+      const b = new maplibregl.LngLatBounds(points[0], points[0]);
+      for (const p of points) b.extend(p);
+      map.fitBounds(b, { padding: 32, maxZoom: 13 });
     },
     destroy() {
+      clearMarkers();
       map.remove();
     },
   };
+  return handle;
 }

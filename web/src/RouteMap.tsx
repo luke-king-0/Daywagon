@@ -1,0 +1,139 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { getMapConfig, type LatLng, type Quote, type QuoteTrip } from './api';
+import type { MapHandle, TripDraw, TripsDraw } from './map';
+import { formatMoney } from './money';
+
+// What the quote was priced for. The pins use the addresses, the paths come from the quote.
+export interface QuotedSpots {
+  dropoff: LatLng;
+  // The entered pickup address, if any. Kept in self-return mode so the grey pin can show.
+  pickup: LatLng | null;
+  selfReturn: boolean;
+}
+
+interface Props {
+  quote: Quote | null;
+  spots: QuotedSpots | null;
+}
+
+function feeText(t: QuoteTrip): string {
+  return t.billableMiles === 0 ? 'Free' : `+${formatMoney(t.feeCents)}`;
+}
+
+function miles(t: QuoteTrip): string {
+  return `${t.billedMiles} road ${t.billedMiles === 1 ? 'mile' : 'miles'}`;
+}
+
+export function summaryText(q: Quote, selfReturn: boolean): string {
+  const parts: string[] = [];
+  const part = (name: string, t: QuoteTrip) => {
+    const price = t.needsReview
+      ? "we'll confirm the price"
+      : t.billableMiles === 0
+        ? 'free'
+        : `plus ${formatMoney(t.feeCents)}`;
+    parts.push(`${name} ${miles(t)}, ${price}.`);
+  };
+  const drop = q.trips.find((t) => t.kind === 'dropoff');
+  const pick = q.trips.find((t) => t.kind === 'pickup');
+  if (drop) part('Drop-off', drop);
+  if (pick) part('Pickup', pick);
+  else if (selfReturn) parts.push('Pickup: you return it.');
+  return parts.join(' ');
+}
+
+export function buildTrips(
+  q: Quote | null,
+  spots: QuotedSpots | null,
+  hub: LatLng,
+): TripsDraw {
+  const empty: TripsDraw = {
+    drop: null,
+    pickup: null,
+    hub,
+    needsReview: false,
+  };
+  if (!q || !spots) return empty;
+  const drop = q.trips.find((t) => t.kind === 'dropoff');
+  const pick = q.trips.find((t) => t.kind === 'pickup');
+  const out: TripsDraw = { ...empty, needsReview: q.needsReview };
+  if (drop) {
+    out.drop = {
+      pin: spots.dropoff,
+      freePath: drop.freePath,
+      paidPath: drop.paidPath,
+      pill: `Drop-off · ${drop.needsReview ? "We'll confirm" : feeText(drop)}`,
+      pinTone: 'drop',
+      pillMuted: drop.needsReview,
+    };
+  }
+  if (pick && spots.pickup) {
+    const confirm = pick.needsReview;
+    out.pickup = {
+      pin: spots.pickup,
+      freePath: pick.freePath,
+      paidPath: pick.paidPath,
+      pill: `Pickup · ${confirm ? "We'll confirm" : feeText(pick)}`,
+      pinTone: 'pickup',
+      pillMuted: confirm,
+    };
+  } else if (!pick && spots.selfReturn && spots.pickup) {
+    const grey: TripDraw = {
+      pin: spots.pickup,
+      freePath: [],
+      paidPath: [],
+      pill: 'Pickup · You return it',
+      pinTone: 'muted',
+      pillMuted: true,
+    };
+    out.pickup = grey;
+  }
+  return out;
+}
+
+export function RouteMap({ quote, spots }: Props) {
+  const box = useRef<HTMLDivElement>(null);
+  const handle = useRef<MapHandle | null>(null);
+  const hubRef = useRef<LatLng | null>(null);
+  const [ready, setReady] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const cfg = await getMapConfig();
+        const { createMap } = await import('./map');
+        if (cancelled || !box.current) return;
+        hubRef.current = cfg.hub;
+        handle.current = createMap(box.current, cfg.styleUrl, cfg.hub);
+        setReady(true);
+      } catch {
+        if (!cancelled) setFailed(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+      handle.current?.destroy();
+      handle.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const h = handle.current;
+    const hub = hubRef.current;
+    if (!ready || !h || !hub) return;
+    h.setTrips(buildTrips(quote, spots, hub));
+    h.fitToContent();
+  }, [ready, quote, spots]);
+
+  return (
+    <div class="map-box">
+      <div class="map-canvas" ref={box} />
+      {failed && <p class="map-failed">Map unavailable</p>}
+      <p class="sr-only" aria-live="polite">
+        {quote && spots ? summaryText(quote, spots.selfReturn) : ''}
+      </p>
+    </div>
+  );
+}

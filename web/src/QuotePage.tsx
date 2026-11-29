@@ -3,6 +3,7 @@ import { quote, QuoteError, type Quote, type QuoteRequest } from './api';
 import { AddressField, type PickedAddress } from './AddressField';
 import { Cta, PriceCard, type QuoteStatus } from './PriceCard';
 import { formatMoney } from './money';
+import { RouteMap, type QuotedSpots } from './RouteMap';
 
 const QUOTE_DEBOUNCE_MS = 300;
 const MAX_PACKS = 10;
@@ -96,6 +97,7 @@ export function QuotePage() {
     dollies: 0,
   });
   const [result, setResult] = useState<Quote | null>(null);
+  const [spots, setSpots] = useState<QuotedSpots | null>(null);
   const [status, setStatus] = useState<QuoteStatus>('idle');
   const [errorCode, setErrorCode] = useState<string | null>(null);
 
@@ -103,6 +105,7 @@ export function QuotePage() {
   useEffect(() => {
     if (!dropoff || (!selfReturn && !pickup)) {
       setResult(null);
+      setSpots(null);
       setStatus('idle');
       return;
     }
@@ -124,12 +127,18 @@ export function QuotePage() {
           // the signal check also covers a fetch that ignores abort, so only the latest response lands.
           if (ctrl.signal.aborted) return;
           setResult(q);
+          setSpots({
+            dropoff: { lat: dropoff.lat, lng: dropoff.lng },
+            pickup: pickup ? { lat: pickup.lat, lng: pickup.lng } : null,
+            selfReturn,
+          });
           setErrorCode(null);
           setStatus('ready');
         },
         (err) => {
           if (ctrl.signal.aborted) return;
           setResult(null);
+          setSpots(null);
           setErrorCode(err instanceof QuoteError ? err.code : null);
           setStatus('error');
         },
@@ -179,8 +188,7 @@ export function QuotePage() {
           </section>
 
           <div class="side">
-            {/* C3 replaces this placeholder with the route map; keep the 1:1 box. */}
-            <div class="map-box" aria-hidden="true" />
+            <RouteMap quote={result} spots={spots} />
             <PriceCard quote={result} status={status} errorCode={errorCode} />
           </div>
 

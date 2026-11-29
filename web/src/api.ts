@@ -83,6 +83,7 @@ export interface QuoteTrip {
   billedMiles: number;
   billableMiles: number;
   feeCents: number;
+  needsReview: boolean;
   freePath: [number, number][];
   paidPath: [number, number][];
 }
