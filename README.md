@@ -23,6 +23,25 @@ port 8080. When both are up, the page shows **API: ok**. Check the API directly 
 
 GitHub Actions runs `make lint test synth` on pushes and pull requests using read-only repository access.
 
+### Phone layout smoke check
+
+Build the site and run the headless Chromium check at 360, 390 and 430px. Install Playwright Core in a temporary
+directory and use its matching browser.
+
+```sh
+make build-web
+smoke_tools="$(mktemp -d)"
+npm install --prefix "$smoke_tools" playwright-core
+export PLAYWRIGHT_BROWSERS_PATH="$smoke_tools/browsers"
+node "$smoke_tools/node_modules/playwright-core/cli.js" install chromium --only-shell
+NODE_PATH="$smoke_tools/node_modules" node web/scripts/check-mobile-quote.mjs /tmp/readyborrow-mobile
+```
+
+The script saves screenshots in the supplied directory. It serves the local build and mocks the quote API,
+map and font requests in the browser. Set `CHROMIUM_PATH` when using an existing headless Chromium executable.
+After a dev deployment, set `READYBORROW_PREVIEW_URL` to its HTTPS URL to check the deployed static assets
+with the same mocked requests.
+
 ## Deploy dev
 
 1. Sign in to the ReadyBorrow AWS account as a non-root administrator with `aws login`, or use `aws sso login`
