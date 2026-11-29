@@ -9,6 +9,7 @@ const gl = vi.hoisted(() => {
     setData: vi.fn(),
     easeTo: vi.fn(),
     fitBounds: vi.fn(),
+    setOffset: vi.fn(),
     addSource: vi.fn(),
     addLayer: vi.fn(),
   };
@@ -46,7 +47,7 @@ const gl = vi.hoisted(() => {
     getElement() {
       return this.opts.element;
     }
-    setOffset() {}
+    setOffset = state.setOffset;
   }
   class LngLatBounds {
     extend() {
@@ -105,7 +106,11 @@ beforeEach(() => {
   gl.state.markers.length = 0;
 });
 
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe('createMap', () => {
   it('queues setTrips before load and applies it on load', () => {
@@ -153,8 +158,28 @@ describe('createMap', () => {
     expect(gl.state.easeTo).toHaveBeenCalledWith({
       center: [HUB.lng, HUB.lat],
       zoom: 11,
+      duration: 180,
     });
     expect(gl.state.fitBounds).not.toHaveBeenCalled();
+  });
+
+  it('refits on container resize with room for long and overlapping labels', () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(160);
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(24);
+    vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: true }));
+    const map = createMap(document.createElement('div'), 'style', HUB, vi.fn());
+    fire('load');
+    map.setTrips(draw({ pickup: trip({ pinTone: 'pickup' }) }));
+    expect(gl.state.setOffset).toHaveBeenLastCalledWith([0, -64]);
+
+    fire('resize');
+    expect(gl.state.fitBounds).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        padding: { top: 100, bottom: 40, left: 92, right: 124 },
+        duration: 0,
+      }),
+    );
   });
 
   it('calls onFail for an error before load, but not for a tile error or after load', () => {

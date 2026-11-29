@@ -1,6 +1,7 @@
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
+import { prefersReducedMotion } from './motion';
 
 // Serve the worker from our own origin. MapLibre's default blob: worker sends no Referer, so the map key's
 // referer restriction rejects every tile it fetches.
@@ -61,7 +62,8 @@ function color(name: keyof typeof COLOR_FALLBACKS): string {
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const PIN_W = 26;
 const PIN_H = 32;
-const NEAR_PX = 40;
+const PILL_GAP = 4;
+const LABEL_MARGIN = 12;
 const HUB_ZOOM = 11;
 
 function el(tag: string, cls: string, text?: string): HTMLElement {
@@ -149,6 +151,7 @@ export function createMap(
   const green = color('--green');
   const orange = color('--pickup');
   const markers: maplibregl.Marker[] = [];
+  let dropPill: maplibregl.Marker | undefined;
   let pickupPill: maplibregl.Marker | undefined;
   let loaded = false;
   let pending: TripsDraw | null = null;
@@ -158,6 +161,7 @@ export function createMap(
   function clearMarkers() {
     for (const m of markers) m.remove();
     markers.length = 0;
+    dropPill = undefined;
     pickupPill = undefined;
   }
 
@@ -174,17 +178,20 @@ export function createMap(
     return m;
   }
 
-  // Pills sit above their pins. When the two pins are close on screen, the pickup pill moves to the
-  // right of its pin so the labels don't stack on each other.
+  // Stack overlapping labels vertically to keep them within the horizontal fit padding.
   function placePills() {
-    if (!drawn?.drop || !drawn.pickup || !pickupPill) return;
+    if (!drawn?.drop || !drawn.pickup || !dropPill || !pickupPill) return;
     const a = map.project([drawn.drop.pin.lng, drawn.drop.pin.lat]);
     const b = map.project([drawn.pickup.pin.lng, drawn.pickup.pin.lat]);
-    const near = Math.hypot(a.x - b.x, a.y - b.y) < NEAR_PX;
-    const w = pickupPill.getElement().offsetWidth;
-    pickupPill.setOffset(
-      near ? [PIN_W / 2 + 4 + w / 2, -PIN_H / 2] : [0, -PIN_H - 4],
-    );
+    const drop = dropPill.getElement();
+    const pickup = pickupPill.getElement();
+    const overlap =
+      Math.abs(a.x - b.x) < (drop.offsetWidth + pickup.offsetWidth) / 2 &&
+      Math.abs(a.y - b.y) < Math.max(drop.offsetHeight, pickup.offsetHeight);
+    const lift = overlap
+      ? drop.offsetHeight + PILL_GAP + Math.max(0, b.y - a.y)
+      : 0;
+    pickupPill.setOffset([0, -PIN_H - PILL_GAP - lift]);
   }
 
   function apply(t: TripsDraw) {
@@ -235,8 +242,9 @@ export function createMap(
         pill.style.background = fill;
         pill.style.color = color('--surface');
       }
-      const m = addMarker(pill, trip.pin, 'bottom', [0, -PIN_H - 4]);
-      if (key === 'pickup') pickupPill = m;
+      const m = addMarker(pill, trip.pin, 'bottom', [0, -PIN_H - PILL_GAP]);
+      if (key === 'drop') dropPill = m;
+      else pickupPill = m;
 
       // The split marker only exists when there is a paid part.
       if (trip.paidPath.length > 1 && trip.freePath.length > 0) {
@@ -308,6 +316,7 @@ export function createMap(
     },
     fitToContent() {
       if (!loaded) return;
+      const duration = prefersReducedMotion() ? 0 : 180;
       if (points.length < 2 || !drawn || (!drawn.drop && !drawn.pickup)) {
         map.easeTo({
           center: [
@@ -315,17 +324,36 @@ export function createMap(
             drawn?.hub.lat ?? map.getCenter().lat,
           ],
           zoom: HUB_ZOOM,
+          duration,
         });
         return;
       }
       const b = new maplibregl.LngLatBounds(points[0], points[0]);
       for (const p of points) b.extend(p);
-      map.fitBounds(b, { padding: 32, maxZoom: 13 });
+      const widest = Math.max(
+        ...markers.map((m) => m.getElement().offsetWidth),
+      );
+      const side = Math.ceil(widest / 2) + LABEL_MARGIN;
+      const dropHeight = dropPill?.getElement().offsetHeight ?? 0;
+      const pickupHeight = pickupPill?.getElement().offsetHeight ?? 0;
+      map.fitBounds(b, {
+        padding: {
+          top: PIN_H + PILL_GAP * 2 + dropHeight + pickupHeight + LABEL_MARGIN,
+          bottom: 40,
+          left: side,
+          // Leave room for the zoom controls on the right.
+          right: side + 32,
+        },
+        maxZoom: 13,
+        duration,
+      });
     },
     destroy() {
       clearMarkers();
       map.remove();
     },
   };
+  // MapLibre observes the container, including the inline expand/collapse control.
+  map.on('resize', handle.fitToContent);
   return handle;
 }

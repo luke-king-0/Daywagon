@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import { getMapConfig, type LatLng, type Quote, type QuoteTrip } from './api';
 import type { MapHandle, TripDraw, TripsDraw } from './map';
 import { formatMoney } from './money';
@@ -95,11 +95,13 @@ export function buildTrips(
 }
 
 export function RouteMap({ quote, spots, freeMiles }: Props) {
+  const mapId = useId();
   const box = useRef<HTMLDivElement>(null);
   const handle = useRef<MapHandle | null>(null);
   const hubRef = useRef<LatLng | null>(null);
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -133,9 +135,25 @@ export function RouteMap({ quote, spots, freeMiles }: Props) {
   }, [ready, quote, spots, freeMiles]);
 
   return (
-    <div class="map-box">
-      <div class="map-canvas" ref={box} />
-      {failed && <p class="map-failed">Map unavailable</p>}
+    <div class="route-map">
+      {ready && !failed && (
+        <button
+          type="button"
+          class="map-toggle"
+          aria-expanded={expanded}
+          aria-controls={mapId}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded ? 'Collapse map' : 'Expand map'}
+        </button>
+      )}
+      <div
+        class={expanded && !failed ? 'map-box map-box--expanded' : 'map-box'}
+        id={mapId}
+      >
+        <div class="map-canvas" ref={box} />
+        {failed && <p class="map-failed">Map unavailable</p>}
+      </div>
       <p class="sr-only" aria-live="polite">
         {quote && spots ? summaryText(quote, spots.selfReturn) : ''}
       </p>
