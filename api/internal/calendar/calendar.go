@@ -80,6 +80,9 @@ type Window struct {
 	Weekday time.Weekday
 	ID      string
 	Label   string
+	// StartMinute is the window's start as minutes after local midnight. It orders a day's stops; zero (unset)
+	// sorts first.
+	StartMinute int
 }
 
 // Handoff is the spot where a self-pickup customer collects the kit, with its own appointment windows. Label,
@@ -121,9 +124,9 @@ type Config struct {
 func DefaultConfig() Config {
 	return Config{
 		Windows: []Window{
-			{Weekday: time.Saturday, ID: "sat-am", Label: "Sat 8–11 AM"},
-			{Weekday: time.Saturday, ID: "sat-pm", Label: "Sat 1–4 PM"},
-			{Weekday: time.Sunday, ID: "sun-pm", Label: "Sun 1–4 PM"},
+			{Weekday: time.Saturday, ID: "sat-am", Label: "Sat 8–11 AM", StartMinute: 480},
+			{Weekday: time.Saturday, ID: "sat-pm", Label: "Sat 1–4 PM", StartMinute: 780},
+			{Weekday: time.Sunday, ID: "sun-pm", Label: "Sun 1–4 PM", StartMinute: 780},
 		},
 		// Placeholder handoff spot and appointments: [FOUNDER TO CONFIRM] before enabling real pickup.
 		Handoff: Handoff{
@@ -131,8 +134,8 @@ func DefaultConfig() Config {
 			Address:      "[FOUNDER TO CONFIRM] Handoff address",
 			Instructions: "[FOUNDER TO CONFIRM] Handoff instructions",
 			Windows: []Window{
-				{Weekday: time.Saturday, ID: "pickup-sat-am", Label: "Sat 9–10 AM"},
-				{Weekday: time.Sunday, ID: "pickup-sun-am", Label: "Sun 9–10 AM"},
+				{Weekday: time.Saturday, ID: "pickup-sat-am", Label: "Sat 9–10 AM", StartMinute: 540},
+				{Weekday: time.Sunday, ID: "pickup-sun-am", Label: "Sun 9–10 AM", StartMinute: 540},
 			},
 		},
 		LeadDays:    2,

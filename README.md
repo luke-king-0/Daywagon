@@ -89,6 +89,11 @@ recovery codes once: print them. "Regenerate recovery codes" (`POST /api/admin/r
 set. A viewer-request CloudFront Function on `/api/*` sets `x-rb-viewer-ip`, which the API uses for the per-visitor
 attempt limit (10 failures per 15 minutes, IPv6 grouped by /64). After signing in, "Add a backup phone" makes a 15-minute link for a second phone.
 
+`make backfill-schedule STAGE=dev` indexes bookings that confirmed before the schedule index existed
+(`pk=SCHEDULE#<yyyy-mm>`, one item per stop). It is founder-run, a dry run that prints counts only by default, and
+writes only with `make backfill-schedule STAGE=dev APPLY=-apply`. It scans the table with your own SSO credentials,
+since the Lambda role has no Scan. It is safe to repeat.
+
 `make destroy-dev` deletes the dev stack and its data. The account budget is managed by its own stack.
 
 ### Account budget and deployment lock

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/attribution"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
@@ -107,13 +108,18 @@ type Store interface {
 	// Get returns ErrNotFound for an unknown id.
 	Get(ctx context.Context, id string) (Booking, error)
 	// SetStatus changes the status from one value to another, and returns ErrWrongStatus when the booking is not
-	// currently in from (or does not exist).
+	// currently in from (or does not exist). It keeps the schedule index in step, in the same transaction: a move
+	// into an indexed status writes the booking's schedule items, a move to the same kind of status rewrites their
+	// status, and a move out deletes them.
 	SetStatus(ctx context.Context, id, from, to string) error
 	// SetSession records the Checkout session id, and the Checkout URL unless it is empty. An unknown id returns
 	// ErrNotFound.
 	SetSession(ctx context.Context, id, sessionID, checkoutURL string) error
-	// MarkCardSaved sets CardSaved on a setup-mode booking. It is idempotent. An unknown id returns ErrNotFound.
+	// MarkCardSaved sets CardSaved on a setup-mode booking and, in the same transaction, writes its schedule items
+	// (a pending_review booking enters the index here). It is idempotent. An unknown id returns ErrNotFound.
 	MarkCardSaved(ctx context.Context, id string) error
+	// Schedule lists the schedule items whose date is from..to inclusive, in any order.
+	Schedule(ctx context.Context, from, to calendar.Date) ([]ScheduleItem, error)
 	// HasEvent reports whether the webhook event id was marked.
 	HasEvent(ctx context.Context, eventID string) (bool, error)
 	// MarkEvent records a webhook event id with a 30 day ttl, after the event was fully handled. It returns

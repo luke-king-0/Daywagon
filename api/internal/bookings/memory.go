@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 )
 
 // Memory is an in-memory Store with the same conditional semantics as AWS. Used by tests.
@@ -11,13 +13,14 @@ type Memory struct {
 	mu       sync.Mutex
 	bookings map[string]Booking
 	events   map[string]struct{}
-	claims   map[string]string // holdID to bookingID
+	claims   map[string]string       // holdID to bookingID
+	schedule map[string]ScheduleItem // pk|sk to item
 	now      func() time.Time
 }
 
 // NewMemory returns an empty store.
 func NewMemory() *Memory {
-	return &Memory{bookings: map[string]Booking{}, events: map[string]struct{}{}, claims: map[string]string{}, now: time.Now}
+	return &Memory{bookings: map[string]Booking{}, events: map[string]struct{}{}, claims: map[string]string{}, schedule: map[string]ScheduleItem{}, now: time.Now}
 }
 
 // Create implements Store.
@@ -71,7 +74,31 @@ func (m *Memory) SetStatus(_ context.Context, id, from, to string) error {
 	}
 	b.Status = to
 	m.bookings[id] = b
+	m.syncSchedule(b)
 	return nil
+}
+
+// syncSchedule rewrites the booking's schedule items to match its status, as AWS does in its transaction.
+func (m *Memory) syncSchedule(b Booking) {
+	for _, st := range Stops(b) {
+		delete(m.schedule, st.PK()+"|"+st.SK())
+	}
+	for _, st := range ScheduleItems(b) {
+		m.schedule[st.PK()+"|"+st.SK()] = st
+	}
+}
+
+// Schedule implements Store.
+func (m *Memory) Schedule(_ context.Context, from, to calendar.Date) ([]ScheduleItem, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []ScheduleItem
+	for _, it := range m.schedule {
+		if it.Date >= from && it.Date <= to {
+			out = append(out, it)
+		}
+	}
+	return out, nil
 }
 
 // SetSession implements Store.
@@ -100,6 +127,7 @@ func (m *Memory) MarkCardSaved(_ context.Context, id string) error {
 	}
 	b.CardSaved = true
 	m.bookings[id] = b
+	m.syncSchedule(b)
 	return nil
 }
 

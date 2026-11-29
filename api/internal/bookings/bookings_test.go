@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -175,6 +176,8 @@ type fakeDDB struct {
 	ups   []*dynamodb.UpdateItemInput
 	gets  []*dynamodb.GetItemInput
 	txs   []*dynamodb.TransactWriteItemsInput
+	qrys  []*dynamodb.QueryInput
+	ops   []string
 }
 
 func (f *fakeDDB) k(key map[string]types.AttributeValue) string {
@@ -187,7 +190,7 @@ func (f *fakeDDB) PutItem(_ context.Context, in *dynamodb.PutItemInput, _ ...fun
 		f.items = map[string]map[string]types.AttributeValue{}
 	}
 	k := f.k(in.Item)
-	if _, ok := f.items[k]; ok {
+	if _, ok := f.items[k]; ok && in.ConditionExpression != nil {
 		return nil, &types.ConditionalCheckFailedException{}
 	}
 	f.items[k] = in.Item
@@ -222,9 +225,11 @@ func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ 
 	return &dynamodb.UpdateItemOutput{}, nil
 }
 
-// TransactWriteItems applies Put items all or nothing, with the two conditions Create uses.
+// TransactWriteItems is all or nothing. Put items carry the conditions Create uses; an Update carries the status
+// condition SetStatus and MarkCardSaved use; a Delete is unconditional. Every operation is recorded in ops.
 func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
 	f.txs = append(f.txs, in)
+	f.ops = append(f.ops, "TransactWriteItems")
 	if f.items == nil {
 		f.items = map[string]map[string]types.AttributeValue{}
 	}
@@ -232,10 +237,32 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 	failed := false
 	for i, it := range in.TransactItems {
 		reasons[i] = types.CancellationReason{Code: ptr("None")}
-		cur, exists := f.items[f.k(it.Put.Item)]
-		ok := !exists
-		if prev, has := it.Put.ExpressionAttributeValues[":prev"]; has && exists {
-			ok = cur["bookingId"].(*types.AttributeValueMemberS).Value == prev.(*types.AttributeValueMemberS).Value
+		ok := true
+		switch {
+		case it.Put != nil:
+			f.ops = append(f.ops, "tx:Put")
+			cur, exists := f.items[f.k(it.Put.Item)]
+			if it.Put.ConditionExpression != nil {
+				ok = !exists
+				if prev, has := it.Put.ExpressionAttributeValues[":prev"]; has && exists {
+					ok = cur["bookingId"].(*types.AttributeValueMemberS).Value == prev.(*types.AttributeValueMemberS).Value
+				}
+			}
+		case it.Update != nil:
+			f.ops = append(f.ops, "tx:Update")
+			cur, exists := f.items[f.k(it.Update.Key)]
+			ok = exists
+			if exists {
+				for _, name := range []string{":from", ":cur"} {
+					if want, has := it.Update.ExpressionAttributeValues[name]; has {
+						ok = ok && cur["status"].(*types.AttributeValueMemberS).Value == want.(*types.AttributeValueMemberS).Value
+					}
+				}
+			}
+		case it.Delete != nil:
+			f.ops = append(f.ops, "tx:Delete")
+		default:
+			f.ops = append(f.ops, "tx:other")
 		}
 		if !ok {
 			reasons[i].Code = ptr("ConditionalCheckFailed")
@@ -246,9 +273,52 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 		return nil, &types.TransactionCanceledException{CancellationReasons: reasons}
 	}
 	for _, it := range in.TransactItems {
-		f.items[f.k(it.Put.Item)] = it.Put.Item
+		switch {
+		case it.Put != nil:
+			f.items[f.k(it.Put.Item)] = it.Put.Item
+		case it.Update != nil:
+			cur := f.items[f.k(it.Update.Key)]
+			switch *it.Update.UpdateExpression {
+			case "SET #s = :to":
+				cur["status"] = it.Update.ExpressionAttributeValues[":to"]
+			case "SET cardSaved = :t":
+				cur["cardSaved"] = it.Update.ExpressionAttributeValues[":t"]
+			}
+		case it.Delete != nil:
+			delete(f.items, f.k(it.Delete.Key))
+		}
 	}
 	return &dynamodb.TransactWriteItemsOutput{}, nil
+}
+
+// Query serves the schedule query: pk equal and sk BETWEEN :lo AND :hi.
+func (f *fakeDDB) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
+	f.ops = append(f.ops, "Query")
+	f.qrys = append(f.qrys, in)
+	pk := in.ExpressionAttributeValues[":pk"].(*types.AttributeValueMemberS).Value
+	lo := in.ExpressionAttributeValues[":lo"].(*types.AttributeValueMemberS).Value
+	hi := in.ExpressionAttributeValues[":hi"].(*types.AttributeValueMemberS).Value
+	var out []map[string]types.AttributeValue
+	for _, it := range f.items {
+		sk := it["sk"].(*types.AttributeValueMemberS).Value
+		if it["pk"].(*types.AttributeValueMemberS).Value == pk && sk >= lo && sk <= hi {
+			out = append(out, it)
+		}
+	}
+	return &dynamodb.QueryOutput{Items: out}, nil
+}
+
+// Scan returns every item, ignoring the filter (the backfill filters again in code only for booking shape, so the
+// fake applies the same prefix test the filter expresses).
+func (f *fakeDDB) Scan(_ context.Context, _ *dynamodb.ScanInput, _ ...func(*dynamodb.Options)) (*dynamodb.ScanOutput, error) {
+	f.ops = append(f.ops, "Scan")
+	var out []map[string]types.AttributeValue
+	for _, it := range f.items {
+		if strings.HasPrefix(it["pk"].(*types.AttributeValueMemberS).Value, "BOOKING#") && it["sk"].(*types.AttributeValueMemberS).Value == "BOOKING" {
+			out = append(out, it)
+		}
+	}
+	return &dynamodb.ScanOutput{Items: out}, nil
 }
 
 func newTestAWS(f *fakeDDB) *AWS {
@@ -325,7 +395,12 @@ func TestAWSShape(t *testing.T) {
 	if err := a.SetStatus(ctx, id, StatusPendingPayment, StatusConfirmed); err != nil {
 		t.Fatal(err)
 	}
-	u := f.ups[0]
+	// Becoming confirmed is one transaction: the conditional status update plus a Put per stop.
+	last := f.txs[len(f.txs)-1].TransactItems
+	if len(f.ups) != 0 || len(last) != 3 || last[0].Update == nil || last[1].Put == nil || last[2].Put == nil {
+		t.Fatalf("confirm wrote %d plain updates, transaction %+v", len(f.ups), last)
+	}
+	u := last[0].Update
 	if *u.ConditionExpression != "#s = :from" || u.ExpressionAttributeNames["#s"] != "status" {
 		t.Errorf("update = %q %v", *u.ConditionExpression, u.ExpressionAttributeNames)
 	}
@@ -422,6 +497,10 @@ func (e errClient) GetItem(context.Context, *dynamodb.GetItemInput, ...func(*dyn
 	return nil, e.err
 }
 
+func (e errClient) Query(context.Context, *dynamodb.QueryInput, ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
+	return nil, e.err
+}
+
 func (e errClient) UpdateItem(context.Context, *dynamodb.UpdateItemInput, ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
 	return nil, e.err
 }
@@ -500,5 +579,223 @@ func TestDecodeCorruptHandoff(t *testing.T) {
 	_, err := decode(item)
 	if err == nil || !strings.HasPrefix(err.Error(), "handoff:") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func (f *fakeDDB) sched() []string {
+	const pk = "SCHEDULE#2026-12"
+	var out []string
+	for _, it := range f.items {
+		if it["pk"].(*types.AttributeValueMemberS).Value == pk {
+			out = append(out, it["sk"].(*types.AttributeValueMemberS).Value+"="+it["status"].(*types.AttributeValueMemberS).Value)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func scheduleOf(t *testing.T, s Store) []ScheduleItem {
+	t.Helper()
+	items, err := s.Schedule(ctx, "2026-12-01", "2026-12-31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].SK() < items[j].SK() })
+	return items
+}
+
+func newBooking(t *testing.T, s Store, holdID string, mut func(*Booking)) string {
+	t.Helper()
+	b := sample()
+	b.HoldID = holdID
+	if mut != nil {
+		mut(&b)
+	}
+	id, err := s.Create(ctx, b, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestScheduleIndexBothStores(t *testing.T) {
+	for name, mk := range map[string]func() Store{"memory": func() Store { return NewMemory() }, "aws": func() Store { return newAWS(&fakeDDB{}, "tbl") }} {
+		t.Run(name, func(t *testing.T) {
+			s := mk()
+			id := newBooking(t, s, "a0000000000000000000000000000001", nil)
+			if got := scheduleOf(t, s); len(got) != 0 {
+				t.Fatalf("pending booking indexed: %+v", got)
+			}
+			if err := s.SetStatus(ctx, id, StatusPendingPayment, StatusConfirmed); err != nil {
+				t.Fatal(err)
+			}
+			want := []ScheduleItem{
+				{Date: "2026-12-05", Leg: "dropoff", Kind: "dropoff", WindowID: "sat-am", Status: "confirmed", BookingID: id},
+				{Date: "2026-12-12", Leg: "pickup", Kind: "pickup", WindowID: "sat-pm", Status: "confirmed", BookingID: id},
+			}
+			if got := scheduleOf(t, s); !reflect.DeepEqual(got, want) {
+				t.Fatalf("after confirm:\n got %+v\nwant %+v", got, want)
+			}
+			// A repeated confirm is refused as a wrong status and leaves the items alone.
+			if err := s.SetStatus(ctx, id, StatusPendingPayment, StatusConfirmed); !errors.Is(err, ErrWrongStatus) {
+				t.Fatalf("repeat = %v", err)
+			}
+			if got := scheduleOf(t, s); !reflect.DeepEqual(got, want) {
+				t.Fatalf("after repeat: %+v", got)
+			}
+			// Moving to needs_attention keeps the stops, with the new status.
+			if err := s.SetStatus(ctx, id, StatusConfirmed, StatusNeedsAttention); err != nil {
+				t.Fatal(err)
+			}
+			got := scheduleOf(t, s)
+			if len(got) != 2 || got[0].Status != StatusNeedsAttention || got[1].Status != StatusNeedsAttention {
+				t.Fatalf("needs_attention = %+v", got)
+			}
+			// Leaving the indexed statuses removes them.
+			if err := s.SetStatus(ctx, id, StatusNeedsAttention, StatusFailed); err != nil {
+				t.Fatal(err)
+			}
+			if got := scheduleOf(t, s); len(got) != 0 {
+				t.Fatalf("after failed: %+v", got)
+			}
+
+			// Self-pickup and self-return kinds.
+			sp := newBooking(t, s, "a0000000000000000000000000000002", func(b *Booking) {
+				b.SelfPickup, b.Trip.SelfPickup, b.SelfReturn, b.Pickup = true, true, true, nil
+				b.Handoff, b.Dropoff = &Handoff{Label: "Spot"}, Address{}
+				b.Trip.DropoffWindow = "pickup-sat-am"
+			})
+			if err := s.SetStatus(ctx, sp, StatusPendingPayment, StatusConfirmed); err != nil {
+				t.Fatal(err)
+			}
+			got = scheduleOf(t, s)
+			if len(got) != 2 || got[0].Kind != KindHandoffPickup || got[0].WindowID != "pickup-sat-am" || got[1].Kind != KindSelfReturn {
+				t.Fatalf("kinds = %+v", got)
+			}
+
+			// A setup-mode booking enters the index when its card is saved, as pending_review, and repeats are fine.
+			rv := newBooking(t, s, "a0000000000000000000000000000003", func(b *Booking) {
+				b.Status, b.Mode = StatusPendingReview, ModeSetup
+				b.Trip.DropoffDate, b.Trip.PickupDate = "2027-01-02", "2027-01-09"
+			})
+			if items, _ := s.Schedule(ctx, "2027-01-01", "2027-01-31"); len(items) != 0 {
+				t.Fatalf("unsaved review indexed: %+v", items)
+			}
+			for range 2 {
+				if err := s.MarkCardSaved(ctx, rv); err != nil {
+					t.Fatal(err)
+				}
+			}
+			items, err := s.Schedule(ctx, "2027-01-01", "2027-01-31")
+			if err != nil || len(items) != 2 || items[0].Status != StatusPendingReview {
+				t.Fatalf("review items = %+v %v", items, err)
+			}
+			// An expired review booking never confirmed past the card save: expiry would clear it.
+			if err := s.SetStatus(ctx, rv, StatusPendingReview, StatusExpired); err != nil {
+				t.Fatal(err)
+			}
+			if items, _ := s.Schedule(ctx, "2027-01-01", "2027-01-31"); len(items) != 0 {
+				t.Fatalf("expired review still indexed: %+v", items)
+			}
+			// Range edges: whole days, across a month boundary.
+			cross := newBooking(t, s, "a0000000000000000000000000000004", func(b *Booking) {
+				b.Trip.DropoffDate, b.Trip.PickupDate = "2026-12-31", "2027-01-02"
+			})
+			_ = s.SetStatus(ctx, cross, StatusPendingPayment, StatusConfirmed)
+			items, _ = s.Schedule(ctx, "2026-12-31", "2027-01-02")
+			if len(items) != 2 {
+				t.Fatalf("cross-month = %+v", items)
+			}
+			if items, _ = s.Schedule(ctx, "2027-01-01", "2027-01-01"); len(items) != 0 {
+				t.Fatalf("single day = %+v", items)
+			}
+		})
+	}
+}
+
+func TestAWSScheduleShapeAndGrantedActions(t *testing.T) {
+	f := &fakeDDB{}
+	a := newTestAWS(f)
+	a.randRead = defaultRand
+	id := newBooking(t, a, "a0000000000000000000000000000001", nil)
+	_ = a.SetStatus(ctx, id, StatusPendingPayment, StatusConfirmed)
+	if got := f.sched(); !reflect.DeepEqual(got, []string{"2026-12-05#dropoff#" + id + "=confirmed", "2026-12-12#pickup#" + id + "=confirmed"}) {
+		t.Fatalf("items = %v", got)
+	}
+	it := f.items["SCHEDULE#2026-12|2026-12-05#dropoff#"+id]
+	for k, v := range map[string]string{"kind": "dropoff", "windowId": "sat-am", "status": "confirmed", "bookingId": id} {
+		if it[k].(*types.AttributeValueMemberS).Value != v {
+			t.Errorf("%s = %v, want %s", k, it[k], v)
+		}
+	}
+	_ = a.SetStatus(ctx, id, StatusConfirmed, StatusExpired)
+	if got := f.sched(); len(got) != 0 {
+		t.Fatalf("stale items: %v", got)
+	}
+	rv := newBooking(t, a, "a0000000000000000000000000000003", func(b *Booking) { b.Status, b.Mode = StatusPendingReview, ModeSetup })
+	_ = a.MarkCardSaved(ctx, rv)
+	_ = a.SetStatus(ctx, rv, StatusPendingReview, StatusNeedsAttention)
+	_ = a.SetSession(ctx, rv, "cs", "")
+	_, _ = a.HasEvent(ctx, "e")
+	_, _ = a.MarkEvent(ctx, "e")
+	_, _ = a.Schedule(ctx, "2026-12-01", "2027-02-28")
+	for _, op := range f.ops {
+		switch op {
+		case "GetItem", "PutItem", "UpdateItem", "DeleteItem", "Query", "TransactWriteItems", "tx:Put", "tx:Update", "tx:Delete":
+		default:
+			t.Errorf("op %s is not granted", op)
+		}
+	}
+	if len(f.qrys) != 3 {
+		t.Errorf("a Dec to Feb range ran %d queries, want one per month", len(f.qrys))
+	}
+	for _, tx := range f.txs {
+		for _, it := range tx.TransactItems {
+			if it.ConditionCheck != nil {
+				t.Error("ConditionCheck is not granted")
+			}
+		}
+	}
+}
+
+func TestBackfillDryRunAndApply(t *testing.T) {
+	f := &fakeDDB{}
+	a := newTestAWS(f)
+	a.randRead = defaultRand
+	conf := newBooking(t, a, "a0000000000000000000000000000001", nil)
+	_ = a.SetStatus(ctx, conf, StatusPendingPayment, StatusConfirmed)
+	rv := newBooking(t, a, "a0000000000000000000000000000002", func(b *Booking) { b.Status, b.Mode = StatusPendingReview, ModeSetup })
+	_ = a.MarkCardSaved(ctx, rv)
+	_ = newBooking(t, a, "a0000000000000000000000000000003", nil)                                                    // pending_payment
+	_ = newBooking(t, a, "a0000000000000000000000000000004", func(b *Booking) { b.Status = StatusPendingReview })    // review, no card
+	_ = newBooking(t, a, "a0000000000000000000000000000005", func(b *Booking) { b.Status = StatusExpired })          // expired
+	f.items["BOOKING#bad|BOOKING"] = map[string]types.AttributeValue{"pk": str("BOOKING#bad"), "sk": str("BOOKING")} // unreadable
+	// Simulate bookings that confirmed before the index existed.
+	for k := range f.items {
+		if strings.HasPrefix(k, "SCHEDULE#") {
+			delete(f.items, k)
+		}
+	}
+	for _, id := range []string{conf, rv} {
+		f.items["BOOKING#"+id+"|BOOKING"]["x"] = str("keep")
+	}
+	before := len(f.items)
+	want := BackfillResult{Bookings: 6, Indexed: 2, Items: 4, Malformed: 1}
+	res, err := Backfill(ctx, f, "tbl", false)
+	if err != nil || res != want {
+		t.Fatalf("dry run = %+v %v, want %+v", res, err, want)
+	}
+	if len(f.items) != before || len(f.puts) != 0 {
+		t.Fatalf("dry run wrote: %d items, %d puts", len(f.items)-before, len(f.puts))
+	}
+	res, err = Backfill(ctx, f, "tbl", true)
+	if err != nil || res != want {
+		t.Fatalf("apply = %+v %v", res, err)
+	}
+	if got := f.sched(); len(got) != 4 {
+		t.Fatalf("applied items = %v", got)
+	}
+	if _, err := Backfill(ctx, f, "tbl", true); err != nil || len(f.sched()) != 4 {
+		t.Fatalf("second apply duplicated: %v", err)
 	}
 }

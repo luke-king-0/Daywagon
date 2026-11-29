@@ -1,4 +1,4 @@
-.PHONY: test lint build dev test-api lint-api build-api dev-api test-web lint-web build-web dev-web test-infra lint-infra synth origin-secret admin-invite deploy-dev destroy-dev deploy-account
+.PHONY: test lint build dev test-api lint-api build-api dev-api test-web lint-web build-web dev-web test-infra lint-infra synth origin-secret admin-invite backfill-schedule deploy-dev destroy-dev deploy-account
 
 test: test-api test-web test-infra
 lint: lint-api lint-web lint-infra
@@ -70,6 +70,10 @@ origin-secret:
 # Founder-run only. Writes a one-time admin enrol token (hash only, 1 hour) and prints the enrol link once. See README.
 admin-invite:
 	@sh infra/admin-invite.sh $(STAGE)
+
+# Founder-run only. Indexes existing bookings into the schedule. A dry run that prints counts; add APPLY=-apply to write.
+backfill-schedule:
+	@sh infra/backfill-schedule.sh $(STAGE) $(APPLY)
 
 # The founder has approved agents to run dev deployments. The secret must exist first so the dynamic reference resolves.
 deploy-dev: build infra/node_modules

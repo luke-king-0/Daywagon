@@ -12,6 +12,8 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 )
 
 const (
@@ -49,7 +51,7 @@ type recoveryRequest struct {
 
 // adminRoutes mounts the admin API. With no service every route answers 503 admin_unavailable. Nothing here logs
 // a token, code, credential id, session id or key: failures log their kind only.
-func adminRoutes(svc *admin.Service) func(chi.Router) {
+func adminRoutes(svc *admin.Service, cfg config.Config, store bookings.Store) func(chi.Router) {
 	return func(r chi.Router) {
 		r.Use(adminCommon(svc))
 		r.Post("/enrol/begin", enrolBegin(svc))
@@ -65,6 +67,9 @@ func adminRoutes(svc *admin.Service) func(chi.Router) {
 			r.Post("/recovery-codes/regenerate", regenerateCodes(svc))
 			r.Get("/devices", listDevices(svc))
 			r.Delete("/devices/{id}", removeDevice(svc))
+			r.Get("/day", adminDay(cfg, store))
+			r.Get("/upcoming", adminUpcoming(cfg, store))
+			r.Get("/bookings/{id}", adminBooking(cfg, store))
 		})
 	}
 }
