@@ -14,8 +14,10 @@ const booking = (over: Partial<Booking> = {}): Booking => ({
   status: 'confirmed',
   dropoffDate: '2026-12-05',
   dropoffWindow: 'sat-am',
+  dropoffWindowLabel: 'Sat 8–11 AM',
   pickupDate: '2026-12-12',
   pickupWindow: 'sun-pm',
+  pickupWindowLabel: 'Sun 1–4 PM',
   depositCents: 2500,
   ...over,
 });

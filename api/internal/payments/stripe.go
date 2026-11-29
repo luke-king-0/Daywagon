@@ -74,6 +74,8 @@ func (s *Stripe) CreateSession(ctx context.Context, in SessionInput) (Session, e
 		}
 		params.Mode = stripe.String(string(stripe.CheckoutSessionModePayment))
 		params.CustomerCreation = stripe.String("always")
+		// The SDK has no field for payment_method_types, so it goes in as an extra form parameter.
+		params.AddExtra("payment_method_types[0]", "card")
 		params.LineItems = []*stripe.CheckoutSessionCreateLineItemParams{{
 			Quantity: stripe.Int64(1),
 			PriceData: &stripe.CheckoutSessionCreateLineItemPriceDataParams{
@@ -119,8 +121,9 @@ func (s *Stripe) Parse(payload []byte, sigHeader string) (Event, error) {
 		return Event{}, ErrIgnored
 	}
 	var cs struct {
-		ID       string            `json:"id"`
-		Metadata map[string]string `json:"metadata"`
+		ID            string            `json:"id"`
+		PaymentStatus string            `json:"payment_status"`
+		Metadata      map[string]string `json:"metadata"`
 	}
 	if err := json.Unmarshal(ev.Data.Raw, &cs); err != nil {
 		return Event{}, fmt.Errorf("decode checkout session: %w", err)
@@ -129,5 +132,5 @@ func (s *Stripe) Parse(payload []byte, sigHeader string) (Event, error) {
 		// Signed by Stripe but not created by us, such as a payment link on the same account.
 		return Event{}, ErrIgnored
 	}
-	return Event{ID: ev.ID, Type: string(ev.Type), BookingID: cs.Metadata[metaBookingID], SessionID: cs.ID}, nil
+	return Event{ID: ev.ID, Type: string(ev.Type), BookingID: cs.Metadata[metaBookingID], SessionID: cs.ID, PaymentStatus: cs.PaymentStatus}, nil
 }

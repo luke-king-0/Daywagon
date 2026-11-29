@@ -1,5 +1,5 @@
 import type { ComponentChildren } from 'preact';
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import {
   createBooking,
   RequestError,
@@ -98,6 +98,15 @@ export function BookingForm(props: Props) {
   const [shown, setShown] = useState(false);
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState('');
+  // The browser's back-forward cache can bring this page back after checkout, frozen as it was, with the button still
+  // disabled. A restored page lets the customer try again.
+  useEffect(() => {
+    const restored = (e: PageTransitionEvent) => {
+      if (e.persisted) setSending(false);
+    };
+    window.addEventListener('pageshow', restored);
+    return () => window.removeEventListener('pageshow', restored);
+  }, []);
   const errors = validate(c);
   const visible: Errors = shown ? errors : {};
 

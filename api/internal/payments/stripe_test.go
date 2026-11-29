@@ -78,6 +78,7 @@ func TestCreateSessionPaymentMode(t *testing.T) {
 	want := map[string]string{
 		"mode":                                   "payment",
 		"customer_creation":                      "always",
+		"payment_method_types[0]":                "card",
 		"customer_email":                         "a@example.com",
 		"expires_at":                             "1900000000",
 		"success_url":                            "https://rb.test/?booking=b0b1&status=success",
@@ -121,7 +122,7 @@ func TestCreateSessionSetupMode(t *testing.T) {
 		}
 	}
 	for k := range c.form {
-		if strings.HasPrefix(k, "line_items") || strings.HasPrefix(k, "payment_intent_data") {
+		if strings.HasPrefix(k, "line_items") || strings.HasPrefix(k, "payment_intent_data") || strings.HasPrefix(k, "payment_method_types") {
 			t.Errorf("setup mode must not send %s", k)
 		}
 	}
@@ -153,8 +154,12 @@ func TestCreateSessionErrors(t *testing.T) {
 }
 
 func eventJSON(typ, id, session string, meta string) []byte {
+	return eventWithStatus(typ, id, session, meta, "paid")
+}
+
+func eventWithStatus(typ, id, session, meta, paymentStatus string) []byte {
 	return []byte(fmt.Sprintf(`{"id":%q,"object":"event","api_version":"2020-08-27","type":%q,`+
-		`"data":{"object":{"id":%q,"object":"checkout.session","metadata":%s}}}`, id, typ, session, meta))
+		`"data":{"object":{"id":%q,"object":"checkout.session","payment_status":%q,"metadata":%s}}}`, id, typ, session, paymentStatus, meta))
 }
 
 func sign(payload []byte, ts time.Time) string {
@@ -171,9 +176,13 @@ func TestParse(t *testing.T) {
 		wantErr error
 	}{
 		{"completed", eventJSON(EventCompleted, "evt_1", "cs_1", `{"bookingId":"b1"}`),
-			Event{ID: "evt_1", Type: EventCompleted, BookingID: "b1", SessionID: "cs_1"}, nil},
+			Event{ID: "evt_1", Type: EventCompleted, BookingID: "b1", SessionID: "cs_1", PaymentStatus: "paid"}, nil},
+		{"completed unpaid", eventWithStatus(EventCompleted, "evt_5", "cs_5", `{"bookingId":"b5"}`, "unpaid"),
+			Event{ID: "evt_5", Type: EventCompleted, BookingID: "b5", SessionID: "cs_5", PaymentStatus: "unpaid"}, nil},
+		{"completed setup", eventWithStatus(EventCompleted, "evt_6", "cs_6", `{"bookingId":"b6"}`, "no_payment_required"),
+			Event{ID: "evt_6", Type: EventCompleted, BookingID: "b6", SessionID: "cs_6", PaymentStatus: "no_payment_required"}, nil},
 		{"expired", eventJSON(EventExpired, "evt_2", "cs_2", `{"bookingId":"b2"}`),
-			Event{ID: "evt_2", Type: EventExpired, BookingID: "b2", SessionID: "cs_2"}, nil},
+			Event{ID: "evt_2", Type: EventExpired, BookingID: "b2", SessionID: "cs_2", PaymentStatus: "paid"}, nil},
 		{"other type", eventJSON("payment_intent.succeeded", "evt_3", "pi_3", `{"bookingId":"b3"}`), Event{}, ErrIgnored},
 		{"no booking metadata", eventJSON(EventCompleted, "evt_4", "cs_4", `{}`), Event{}, ErrIgnored},
 	}

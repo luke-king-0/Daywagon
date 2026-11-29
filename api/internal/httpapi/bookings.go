@@ -17,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
@@ -115,8 +116,8 @@ func plausibleEmail(s string) bool {
 }
 
 // checkoutBase is the site origin for Checkout return URLs: PUBLIC_BASE_URL when set, otherwise the request's
-// Origin header, but only if it is https or a localhost address. Anything else is refused, so a forged Origin can
-// never send a customer off-site after paying.
+// Origin header, but only if it is https or a localhost address. Anything else is refused. A caller who forges the
+// Origin only changes the return URLs of the checkout it starts itself, so it affects nobody else's booking.
 func checkoutBase(cfg config.Config, r *http.Request) (string, bool) {
 	if cfg.PublicBaseURL != "" {
 		return cfg.PublicBaseURL, true
@@ -135,6 +136,17 @@ func checkoutBase(cfg config.Config, r *http.Request) (string, bool) {
 
 func unavailable(w http.ResponseWriter, status int) {
 	writeJSON(w, status, map[string]string{"error": "payments_unavailable"})
+}
+
+// storeUnavailable answers 503 for an outage of the hold store (hold_unavailable) or booking store
+// (booking_unavailable), apart from payments_unavailable, which means payments are off or Stripe failed.
+func storeUnavailable(w http.ResponseWriter, code string) {
+	writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": code})
+}
+
+// checkoutResponse is the 200 or 201 body: where to send the customer to pay.
+func checkoutResponse(w http.ResponseWriter, status int, id, url string) {
+	writeJSON(w, status, map[string]string{"bookingId": id, "checkoutUrl": url})
 }
 
 // compactNeed drops zero quantities, so needs compare by content.
@@ -230,7 +242,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		}
 		if err != nil {
 			logErrorKind("hold read failed", err)
-			unavailable(w, http.StatusServiceUnavailable)
+			storeUnavailable(w, "hold_unavailable")
 			return
 		}
 		if hold.Status != stock.StatusPending || !hold.ExpiresAt.After(now) {
@@ -241,6 +253,13 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		if !maps.Equal(compactNeed(hold.Need), compactNeed(need)) || hold.Trip.Plan != req.Plan ||
 			hold.Trip.DropoffDate == "" || hold.Trip.PickupDate == "" || !req.datesMatch(hold.Trip) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_mismatch"})
+			return
+		}
+
+		// A hold backs at most one live booking. A repeated request for a booking that is still waiting returns its
+		// Checkout page. A failed booking gives the hold up.
+		replaces, done := existingBooking(r.Context(), w, store, req.HoldID)
+		if done {
 			return
 		}
 
@@ -288,12 +307,17 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			b.Pickup = &bookings.Address{PlaceID: pickPlace.PlaceID, Label: pickPlace.Label, Lat: pickPlace.Lat, Lng: pickPlace.Lng}
 		}
 
+		// Each store call gets its own deadline, so a slow step does not starve the ones after it.
 		ctx, cancel = context.WithTimeout(r.Context(), lookupTimeout)
-		defer cancel()
-		id, err := store.Create(ctx, b)
+		id, err := store.Create(ctx, b, replaces)
+		cancel()
+		if errors.Is(err, bookings.ErrHoldClaimed) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_mismatch"})
+			return
+		}
 		if err != nil {
 			logErrorKind("booking create failed", err)
-			unavailable(w, http.StatusServiceUnavailable)
+			storeUnavailable(w, "booking_unavailable")
 			return
 		}
 		// failed marks the booking dead when a later step fails. The hold is left to expire.
@@ -306,19 +330,21 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		}
 
 		sessionExpires := now.Add(sessionTTL).UTC()
-		if err := holdStore.Extend(ctx, req.HoldID, sessionExpires.Add(holdSlack)); err != nil {
+		ctx, cancel = context.WithTimeout(r.Context(), lookupTimeout)
+		err = holdStore.Extend(ctx, req.HoldID, sessionExpires.Add(holdSlack))
+		cancel()
+		if err != nil {
 			failed()
 			if errors.Is(err, stock.ErrNotPending) {
 				writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_expired"})
 				return
 			}
 			logErrorKind("hold extend failed", err)
-			unavailable(w, http.StatusServiceUnavailable)
+			storeUnavailable(w, "hold_unavailable")
 			return
 		}
 
 		sctx, scancel := context.WithTimeout(r.Context(), sessionTimeout)
-		defer scancel()
 		sess, err := pay.CreateSession(sctx, payments.SessionInput{
 			BookingID:   id,
 			Mode:        mode,
@@ -328,18 +354,58 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			SuccessURL:  base + "/?booking=" + id + "&status=success",
 			CancelURL:   base + "/?booking=" + id + "&status=cancel",
 		})
+		scancel()
 		if err != nil {
 			logErrorKind("checkout session failed", err)
 			failed()
 			unavailable(w, http.StatusBadGateway)
 			return
 		}
-		// The webhook finds the booking by its id, so a failed save here does not stop the customer paying.
-		if err := store.SetSession(ctx, id, sess.ID); err != nil {
+		// The webhook finds the booking by its id, so a failed save here does not stop the customer paying. The
+		// session exists now, so the save is not cut short by the client hanging up.
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(r.Context()), lookupTimeout)
+		err = store.SetSession(ctx, id, sess.ID, sess.URL)
+		cancel()
+		if err != nil {
 			logErrorKind("booking session save failed", err)
 		}
-		writeJSON(w, http.StatusCreated, map[string]string{"bookingId": id, "checkoutUrl": sess.URL})
+		checkoutResponse(w, http.StatusCreated, id, sess.URL)
 	}
+}
+
+// existingBooking checks whether the hold already has a booking. It returns done=true after writing the response:
+// 200 with the Checkout page of a booking that is waiting for payment or review, 409 hold_mismatch when the hold's
+// booking is anything else or has no page saved yet, or 503 on a store failure. replaces is the failed booking whose
+// claim a new booking may take over.
+func existingBooking(parent context.Context, w http.ResponseWriter, store bookings.Store, holdID string) (replaces string, done bool) {
+	ctx, cancel := context.WithTimeout(parent, lookupTimeout)
+	defer cancel()
+	owner, err := store.HoldOwner(ctx, holdID)
+	if errors.Is(err, bookings.ErrNotFound) {
+		return "", false
+	}
+	var cur bookings.Booking
+	if err == nil {
+		cur, err = store.Get(ctx, owner)
+	}
+	if errors.Is(err, bookings.ErrNotFound) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_mismatch"})
+		return "", true
+	}
+	if err != nil {
+		logErrorKind("hold booking read failed", err)
+		storeUnavailable(w, "booking_unavailable")
+		return "", true
+	}
+	switch {
+	case cur.Status == bookings.StatusFailed:
+		return owner, false
+	case (cur.Status == bookings.StatusPendingPayment || cur.Status == bookings.StatusPendingReview) && cur.CheckoutURL != "":
+		checkoutResponse(w, http.StatusOK, owner, cur.CheckoutURL)
+	default:
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_mismatch"})
+	}
+	return "", true
 }
 
 // resolveForStorage looks up a place under the Storage intended use and writes the error response on failure.
@@ -363,9 +429,22 @@ type bookingStatusJSON struct {
 	Status        string `json:"status"`
 	DropoffDate   string `json:"dropoffDate"`
 	DropoffWindow string `json:"dropoffWindow"`
-	PickupDate    string `json:"pickupDate"`
-	PickupWindow  string `json:"pickupWindow"`
-	DepositCents  int64  `json:"depositCents"`
+	// The window labels come from the calendar config, e.g. "Sat 8–11 AM".
+	DropoffWindowLabel string `json:"dropoffWindowLabel"`
+	PickupDate         string `json:"pickupDate"`
+	PickupWindow       string `json:"pickupWindow"`
+	PickupWindowLabel  string `json:"pickupWindowLabel"`
+	DepositCents       int64  `json:"depositCents"`
+}
+
+// windowLabel is the calendar's label for a window id, or the id itself when the calendar has no such window.
+func windowLabel(cal calendar.Config, id string) string {
+	for _, w := range cal.Windows {
+		if w.ID == id {
+			return w.Label
+		}
+	}
+	return id
 }
 
 // getBooking returns a booking's status and dates. The unguessable id is the only secret, so it returns no contact
@@ -390,16 +469,19 @@ func getBooking(store bookings.Store) http.HandlerFunc {
 		}
 		if err != nil {
 			logErrorKind("booking read failed", err)
-			unavailable(w, http.StatusServiceUnavailable)
+			storeUnavailable(w, "booking_unavailable")
 			return
 		}
+		cal := calendar.DefaultConfig()
 		writeJSON(w, http.StatusOK, bookingStatusJSON{
-			Status:        b.Status,
-			DropoffDate:   b.Trip.DropoffDate.String(),
-			DropoffWindow: b.Trip.DropoffWindow,
-			PickupDate:    b.Trip.PickupDate.String(),
-			PickupWindow:  b.Trip.PickupWindow,
-			DepositCents:  b.Quote.DepositCents,
+			Status:             b.Status,
+			DropoffDate:        b.Trip.DropoffDate.String(),
+			DropoffWindow:      b.Trip.DropoffWindow,
+			DropoffWindowLabel: windowLabel(cal, b.Trip.DropoffWindow),
+			PickupDate:         b.Trip.PickupDate.String(),
+			PickupWindow:       b.Trip.PickupWindow,
+			PickupWindowLabel:  windowLabel(cal, b.Trip.PickupWindow),
+			DepositCents:       b.Quote.DepositCents,
 		})
 	}
 }

@@ -55,7 +55,7 @@ func (e *webhookEnv) hook(body string, hdr ...string) *httptest.ResponseRecorder
 }
 
 func (e *webhookEnv) event(id, typ, bookingID string) {
-	e.pay.ParseEvent = payments.Event{ID: id, Type: typ, BookingID: bookingID, SessionID: "cs_live_1"}
+	e.pay.ParseEvent = payments.Event{ID: id, Type: typ, BookingID: bookingID, SessionID: "cs_live_1", PaymentStatus: "paid"}
 	e.pay.ParseErr = nil
 }
 
@@ -81,7 +81,7 @@ func TestWebhookCompletedPayment(t *testing.T) {
 	e := newWebhookEnv()
 	id, holdID := e.book(t, "near")
 	// The save at booking time failed, so the webhook fills the session id in.
-	if err := e.bookings.SetSession(context.Background(), id, ""); err != nil {
+	if err := e.bookings.SetSession(context.Background(), id, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	e.event("evt_1", payments.EventCompleted, id)
@@ -135,6 +135,7 @@ func TestWebhookCompletedSetupMode(t *testing.T) {
 		t.Fatal("expected setup mode")
 	}
 	e.event("evt_1", payments.EventCompleted, id)
+	e.pay.ParseEvent.PaymentStatus = "no_payment_required"
 	if w := e.hook("{}"); w.Code != http.StatusOK {
 		t.Fatalf("status = %d", w.Code)
 	}
@@ -145,11 +146,48 @@ func TestWebhookCompletedSetupMode(t *testing.T) {
 	if got := e.holdStatus(t, holdID); got != stock.StatusConfirmed {
 		t.Errorf("hold = %q", got)
 	}
-	// A repeat with a new event id (the retry path) does not notify twice.
+	// The booking still waits for the owner, so the customer is not told it is confirmed.
+	if e.notify.n != 0 {
+		t.Errorf("notifications = %d, want none for a booking in review", e.notify.n)
+	}
+	// A repeat with a new event id (the retry path) changes nothing.
 	e.event("evt_2", payments.EventCompleted, id)
 	e.hook("{}")
-	if e.notify.n != 1 {
-		t.Errorf("notifications = %d", e.notify.n)
+	if e.notify.n != 0 {
+		t.Errorf("notifications after repeat = %d", e.notify.n)
+	}
+}
+
+// A payment-mode session confirms only when paid. Setup mode has no payment, so it is not held to this.
+func TestWebhookCompletedPaymentStatus(t *testing.T) {
+	for _, status := range []string{"unpaid", "no_payment_required", ""} {
+		e := newWebhookEnv()
+		id, holdID := e.book(t, "near")
+		e.event("evt_1", payments.EventCompleted, id)
+		e.pay.ParseEvent.PaymentStatus = status
+		if w := e.hook("{}"); w.Code != http.StatusOK {
+			t.Fatalf("%q: status = %d", status, w.Code)
+		}
+		if got := e.booking(t, id).Status; got != bookings.StatusPendingPayment {
+			t.Errorf("%q: status = %q, want unchanged", status, got)
+		}
+		if got := e.holdStatus(t, holdID); got != stock.StatusPending {
+			t.Errorf("%q: hold = %q, want pending", status, got)
+		}
+		if e.notify.n != 0 {
+			t.Errorf("%q: notified for an unpaid session", status)
+		}
+	}
+	// The booking is confirmed once a later event says paid.
+	e := newWebhookEnv()
+	id, _ := e.book(t, "near")
+	e.event("evt_1", payments.EventCompleted, id)
+	e.pay.ParseEvent.PaymentStatus = "unpaid"
+	e.hook("{}")
+	e.event("evt_2", payments.EventCompleted, id)
+	e.hook("{}")
+	if got := e.booking(t, id).Status; got != bookings.StatusConfirmed {
+		t.Errorf("status after paid = %q", got)
 	}
 }
 
@@ -173,29 +211,19 @@ func TestWebhookDuplicateEventIsNoop(t *testing.T) {
 	}
 }
 
-// failingBookings fails Get, so processing fails after the marker was written.
-type failingBookings struct {
-	bookings.Store
-	getErr error
-}
-
-func (f *failingBookings) Get(ctx context.Context, id string) (bookings.Booking, error) {
-	if f.getErr != nil {
-		return bookings.Booking{}, f.getErr
-	}
-	return f.Store.Get(ctx, id)
-}
-
-func TestWebhookProcessingFailureRemovesMarker(t *testing.T) {
+func TestWebhookProcessingFailureIsNotMarked(t *testing.T) {
 	e := newWebhookEnv()
 	id, holdID := e.book(t, "near")
 	e.event("evt_1", payments.EventCompleted, id)
-	fb := &failingBookings{Store: e.bookings, getErr: errors.New("ddb down")}
+	fb := &failBookings{Store: e.bookings, getErr: errors.New("ddb down")}
 	e.bookings = fb
 	if w := e.hook("{}"); w.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d", w.Code)
 	}
-	// Stripe retries: the same event now succeeds, which proves the marker is gone.
+	if has, _ := fb.HasEvent(context.Background(), "evt_1"); has {
+		t.Error("a failed event was marked")
+	}
+	// Stripe retries: the same event now succeeds, since it was never marked.
 	fb.getErr = nil
 	if w := e.hook("{}"); w.Code != http.StatusOK {
 		t.Fatalf("retry status = %d", w.Code)
@@ -206,13 +234,75 @@ func TestWebhookProcessingFailureRemovesMarker(t *testing.T) {
 	if got := e.holdStatus(t, holdID); got != stock.StatusConfirmed {
 		t.Errorf("hold = %q", got)
 	}
+	if has, _ := fb.HasEvent(context.Background(), "evt_1"); !has {
+		t.Error("a handled event was not marked")
+	}
+}
+
+// A delivery cut off after the hold was confirmed, before the booking was: the retry must finish the job.
+func TestWebhookCrashMidProcessingIsReprocessed(t *testing.T) {
+	e := newWebhookEnv()
+	id, holdID := e.book(t, "near")
+	e.event("evt_1", payments.EventCompleted, id)
+	fb := &failBookings{Store: e.bookings, setStatusErr: errors.New("lambda killed")}
+	e.bookings = fb
+	if w := e.hook("{}"); w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if got := e.holdStatus(t, holdID); got != stock.StatusConfirmed {
+		t.Fatalf("hold = %q, want the partial work done", got)
+	}
+	if got := e.booking(t, id).Status; got != bookings.StatusPendingPayment {
+		t.Fatalf("status = %q", got)
+	}
+	fb.setStatusErr = nil
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("retry status = %d", w.Code)
+	}
+	if got := e.booking(t, id).Status; got != bookings.StatusConfirmed {
+		t.Errorf("status after retry = %q, want confirmed", got)
+	}
+	if e.notify.n != 1 {
+		t.Errorf("notifications = %d", e.notify.n)
+	}
+}
+
+func TestWebhookMarkFailureRetries(t *testing.T) {
+	e := newWebhookEnv()
+	id, _ := e.book(t, "near")
+	e.event("evt_1", payments.EventCompleted, id)
+	fb := &failBookings{Store: e.bookings, markEventErr: errBoom}
+	e.bookings = fb
+	if w := e.hook("{}"); w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d", w.Code)
+	}
+	fb.markEventErr = nil
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("retry status = %d", w.Code)
+	}
+	if got := e.booking(t, id).Status; got != bookings.StatusConfirmed {
+		t.Errorf("status = %q", got)
+	}
+	if e.notify.n != 1 {
+		t.Errorf("notifications = %d, want the repeat to be a no-op", e.notify.n)
+	}
+}
+
+func TestWebhookMarkerReadFailure(t *testing.T) {
+	e := newWebhookEnv()
+	id, _ := e.book(t, "near")
+	e.event("evt_1", payments.EventCompleted, id)
+	e.bookings = &failBookings{Store: e.bookings, hasEventErr: errBoom}
+	if w := e.hook("{}"); w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d", w.Code)
+	}
 }
 
 func TestWebhookHoldFailureRetries(t *testing.T) {
 	e := newWebhookEnv()
 	id, _ := e.book(t, "near")
 	e.event("evt_1", payments.EventCompleted, id)
-	boom := &failingStock{Store: e.stock, err: errors.New("ddb down")}
+	boom := &failStore{Store: e.stock, confirmErr: errors.New("ddb down")}
 	e.stock = boom
 	if w := e.hook("{}"); w.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d", w.Code)
@@ -220,25 +310,13 @@ func TestWebhookHoldFailureRetries(t *testing.T) {
 	if got := e.booking(t, id).Status; got != bookings.StatusPendingPayment {
 		t.Errorf("status = %q", got)
 	}
-	boom.err = nil
+	boom.confirmErr = nil
 	if w := e.hook("{}"); w.Code != http.StatusOK {
 		t.Fatalf("retry status = %d", w.Code)
 	}
 	if got := e.booking(t, id).Status; got != bookings.StatusConfirmed {
 		t.Errorf("status after retry = %q", got)
 	}
-}
-
-type failingStock struct {
-	stock.Store
-	err error
-}
-
-func (f *failingStock) Confirm(ctx context.Context, id string) error {
-	if f.err != nil {
-		return f.err
-	}
-	return f.Store.Confirm(ctx, id)
 }
 
 func TestWebhookSweptHoldNeedsAttention(t *testing.T) {
@@ -346,7 +424,7 @@ func TestWebhookDoesNotLogPersonalData(t *testing.T) {
 	var buf bytes.Buffer
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	defer slog.SetDefault(old)
+	t.Cleanup(func() { slog.SetDefault(old) })
 
 	e := newWebhookEnv()
 	id, holdID := e.book(t, "near")
@@ -361,7 +439,7 @@ func TestWebhookDoesNotLogPersonalData(t *testing.T) {
 	e.event("evt_2", payments.EventCompleted, "ffffffffffffffffffffffffffffffff")
 	h(NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, e.bookings, nil))
 	e.event("evt_3", payments.EventCompleted, id)
-	h(NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, &failingBookings{Store: e.bookings, getErr: errors.New("pat@example.com 1 Near St")}, nil))
+	h(NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, &failBookings{Store: e.bookings, getErr: errors.New("pat@example.com 1 Near St")}, nil))
 	// A confirmed booking through the default notifier.
 	id2, _ := e.book(t, "near")
 	e.event("evt_4", payments.EventCompleted, id2)
@@ -377,5 +455,204 @@ func TestWebhookDoesNotLogPersonalData(t *testing.T) {
 		if !strings.Contains(log, kind) {
 			t.Errorf("log missing kind %q:\n%s", kind, log)
 		}
+	}
+}
+
+// moveTo is a beforeSetStatus hook: another delivery gets there first, once.
+func (e *webhookEnv) moveTo(t *testing.T, id, from, to string) func() {
+	store := e.bookings // the store as it is now, not the wrapper it is about to go into
+	done := false
+	return func() {
+		if done {
+			return
+		}
+		done = true
+		if err := store.SetStatus(context.Background(), id, from, to); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// Paid for a booking that is no longer waiting, while the hold is still pending: the owner decides.
+func TestWebhookCompletedAfterBookingLeftItsStatus(t *testing.T) {
+	cases := []struct {
+		name, dropoff, to string
+	}{
+		{"payment expired", "near", bookings.StatusExpired},
+		{"payment failed", "near", bookings.StatusFailed},
+		{"setup expired", "far", bookings.StatusExpired},
+		{"setup failed", "far", bookings.StatusFailed},
+	}
+	for _, c := range cases {
+		e := newWebhookEnv()
+		id, holdID := e.book(t, c.dropoff)
+		from := e.booking(t, id).Status
+		if err := e.bookings.SetStatus(context.Background(), id, from, c.to); err != nil {
+			t.Fatal(err)
+		}
+		e.event("evt_1", payments.EventCompleted, id)
+		if w := e.hook("{}"); w.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d", c.name, w.Code)
+		}
+		b := e.booking(t, id)
+		if b.Status != bookings.StatusNeedsAttention || b.CardSaved {
+			t.Errorf("%s: booking = %+v", c.name, b)
+		}
+		if e.notify.n != 0 {
+			t.Errorf("%s: notified", c.name)
+		}
+		// The hold was confirmed before the status check, so the dates stay taken for the owner to sort out.
+		if got := e.holdStatus(t, holdID); got != stock.StatusConfirmed {
+			t.Errorf("%s: hold = %q", c.name, got)
+		}
+	}
+}
+
+func TestWebhookConcurrentMoveDuringSetStatus(t *testing.T) {
+	// The other delivery confirmed it: this one is a no-op and does not notify again.
+	e := newWebhookEnv()
+	id, _ := e.book(t, "near")
+	e.event("evt_1", payments.EventCompleted, id)
+	e.bookings = &failBookings{Store: e.bookings, beforeSetStatus: e.moveTo(t, id, bookings.StatusPendingPayment, bookings.StatusConfirmed)}
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if got := e.booking(t, id).Status; got != bookings.StatusConfirmed {
+		t.Errorf("status = %q", got)
+	}
+	if e.notify.n != 0 {
+		t.Errorf("notifications = %d, the winning delivery notifies, not this one", e.notify.n)
+	}
+
+	// It expired instead: paid after expiry.
+	e = newWebhookEnv()
+	id, _ = e.book(t, "near")
+	e.event("evt_1", payments.EventCompleted, id)
+	e.bookings = &failBookings{Store: e.bookings, beforeSetStatus: e.moveTo(t, id, bookings.StatusPendingPayment, bookings.StatusExpired)}
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if got := e.booking(t, id).Status; got != bookings.StatusNeedsAttention {
+		t.Errorf("status = %q", got)
+	}
+	if e.notify.n != 0 {
+		t.Errorf("notified for a booking that needs attention")
+	}
+}
+
+// A setup-mode booking that saved its card is in review: a late expired event must not undo it.
+func TestWebhookExpiredAfterCardSavedIsNoop(t *testing.T) {
+	e := newWebhookEnv()
+	id, holdID := e.book(t, "far")
+	e.event("evt_1", payments.EventCompleted, id)
+	e.hook("{}")
+	e.event("evt_2", payments.EventExpired, id)
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	b := e.booking(t, id)
+	if b.Status != bookings.StatusPendingReview || !b.CardSaved {
+		t.Errorf("booking = %+v", b)
+	}
+	if got := e.holdStatus(t, holdID); got != stock.StatusConfirmed {
+		t.Errorf("hold = %q", got)
+	}
+}
+
+func TestWebhookSetSessionFailureRetriesWithoutMarker(t *testing.T) {
+	e := newWebhookEnv()
+	id, _ := e.book(t, "near")
+	if err := e.bookings.SetSession(context.Background(), id, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	e.event("evt_1", payments.EventCompleted, id)
+	fb := &failBookings{Store: e.bookings, setSessionErr: errBoom}
+	e.bookings = fb
+	if w := e.hook("{}"); w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if has, _ := fb.HasEvent(context.Background(), "evt_1"); has {
+		t.Error("a failed event was marked")
+	}
+	fb.setSessionErr = nil
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("retry status = %d", w.Code)
+	}
+	if b := e.booking(t, id); b.Status != bookings.StatusConfirmed || b.SessionID != "cs_live_1" {
+		t.Errorf("booking = %+v", b)
+	}
+}
+
+func TestWebhookExpiredReleaseFailure(t *testing.T) {
+	e := newWebhookEnv()
+	id, holdID := e.book(t, "near")
+	e.event("evt_1", payments.EventExpired, id)
+	fs := &failStore{Store: e.stock, releaseErr: errBoom}
+	e.stock = fs
+	if w := e.hook("{}"); w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if has, _ := e.bookings.HasEvent(context.Background(), "evt_1"); has {
+		t.Error("a failed event was marked")
+	}
+	fs.releaseErr = nil
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("retry status = %d", w.Code)
+	}
+	if got := e.holdStatus(t, holdID); got != stock.StatusReleased {
+		t.Errorf("hold = %q", got)
+	}
+	if got := e.booking(t, id).Status; got != bookings.StatusExpired {
+		t.Errorf("status = %q", got)
+	}
+}
+
+func TestWebhookExpiredOwnerLookupFailure(t *testing.T) {
+	e := newWebhookEnv()
+	id, _ := e.book(t, "near")
+	e.event("evt_1", payments.EventExpired, id)
+	e.bookings = &failBookings{Store: e.bookings, holdOwnerErr: errBoom}
+	if w := e.hook("{}"); w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d", w.Code)
+	}
+}
+
+// The first booking failed and a second took over the hold. The first one's session expiring must not release the
+// hold the second one is paying for.
+func TestWebhookExpiredLeavesAnotherBookingsHold(t *testing.T) {
+	e := newWebhookEnv()
+	e.pay.CreateErr = errors.New("stripe down")
+	holdID, _ := e.hold(t)
+	if w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, "")); w.Code != http.StatusBadGateway {
+		t.Fatalf("first booking: %d %s", w.Code, w.Body)
+	}
+	first := e.pay.Inputs()[0].BookingID
+	e.pay.CreateErr = nil
+	w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, ""))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("second booking: %d %s", w.Code, w.Body)
+	}
+	var second bookingResp
+	_ = json.Unmarshal(w.Body.Bytes(), &second)
+
+	e.event("evt_1", payments.EventExpired, first)
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if got := e.holdStatus(t, holdID); got != stock.StatusPending {
+		t.Errorf("hold = %q, the live booking's hold was released", got)
+	}
+	if got := e.booking(t, first).Status; got != bookings.StatusFailed {
+		t.Errorf("first status = %q", got)
+	}
+	if got := e.booking(t, second.BookingID).Status; got != bookings.StatusPendingPayment {
+		t.Errorf("second status = %q", got)
+	}
+
+	// Its own session expiring does release it.
+	e.event("evt_2", payments.EventExpired, second.BookingID)
+	e.hook("{}")
+	if got := e.holdStatus(t, holdID); got != stock.StatusReleased {
+		t.Errorf("hold = %q", got)
 	}
 }

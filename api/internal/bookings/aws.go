@@ -21,6 +21,8 @@ const (
 	bookingSK     = "BOOKING"
 	eventPrefix   = "EVENT#"
 	eventSK       = "EVENT"
+	claimPrefix   = "HOLDBOOKING#"
+	claimSK       = "HOLDBOOKING"
 )
 
 // client is the slice of the DynamoDB client we use.
@@ -28,7 +30,7 @@ type client interface {
 	PutItem(ctx context.Context, in *dynamodb.PutItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error)
 	GetItem(ctx context.Context, in *dynamodb.GetItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error)
 	UpdateItem(ctx context.Context, in *dynamodb.UpdateItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error)
-	DeleteItem(ctx context.Context, in *dynamodb.DeleteItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error)
+	TransactWriteItems(ctx context.Context, in *dynamodb.TransactWriteItemsInput, optFns ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error)
 }
 
 // AWS is a Store backed by DynamoDB, one item per booking at pk=BOOKING#<id>, sk=BOOKING.
@@ -46,9 +48,10 @@ func newAWS(c client, table string) *AWS {
 	return &AWS{c: c, table: table, now: time.Now, randRead: defaultRand}
 }
 
-// Create writes the booking if no item with that key exists. Nested values (contact, addresses, quote) are
-// stored as JSON strings.
-func (a *AWS) Create(ctx context.Context, b Booking) (string, error) {
+// Create writes the booking and the hold's claim item (pk=HOLDBOOKING#<holdId>) in one transaction. The claim is
+// written only if the hold has none, or its owner is the failed booking replaces. Nested values (contact,
+// addresses, quote) are stored as JSON strings.
+func (a *AWS) Create(ctx context.Context, b Booking, replaces string) (string, error) {
 	id, err := newID(a.randRead)
 	if err != nil {
 		return "", err
@@ -82,15 +85,57 @@ func (a *AWS) Create(ctx context.Context, b Booking) (string, error) {
 		}
 		item["pickup"] = str(string(raw))
 	}
-	_, err = a.c.PutItem(ctx, &dynamodb.PutItemInput{
-		TableName:           &a.table,
-		Item:                item,
-		ConditionExpression: ptr("attribute_not_exists(pk)"),
-	})
+	claimCond := "attribute_not_exists(pk)"
+	var claimVals map[string]types.AttributeValue
+	if replaces != "" {
+		claimCond += " OR bookingId = :prev"
+		claimVals = map[string]types.AttributeValue{":prev": str(replaces)}
+	}
+	_, err = a.c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
+		{Put: &types.Put{
+			TableName:           &a.table,
+			Item:                item,
+			ConditionExpression: ptr("attribute_not_exists(pk)"),
+		}},
+		{Put: &types.Put{
+			TableName: &a.table,
+			Item: map[string]types.AttributeValue{
+				"pk":        str(claimPrefix + b.HoldID),
+				"sk":        str(claimSK),
+				"bookingId": str(id),
+				"ttl":       num(a.now().Add(claimTTL).Unix()),
+			},
+			ConditionExpression:       &claimCond,
+			ExpressionAttributeValues: claimVals,
+		}},
+	}})
+	var tc *types.TransactionCanceledException
+	if errors.As(err, &tc) && len(tc.CancellationReasons) == 2 {
+		if c := tc.CancellationReasons[1].Code; c != nil && *c == "ConditionalCheckFailed" {
+			return "", ErrHoldClaimed
+		}
+	}
 	if err != nil {
 		return "", err
 	}
 	return id, nil
+}
+
+// HoldOwner reads the hold's claim item.
+func (a *AWS) HoldOwner(ctx context.Context, holdID string) (string, error) {
+	res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName:      &a.table,
+		Key:            map[string]types.AttributeValue{"pk": str(claimPrefix + holdID), "sk": str(claimSK)},
+		ConsistentRead: ptr(true),
+	})
+	if err != nil {
+		return "", err
+	}
+	owner, _ := res.Item["bookingId"].(*types.AttributeValueMemberS)
+	if owner == nil || owner.Value == "" {
+		return "", ErrNotFound
+	}
+	return owner.Value, nil
 }
 
 // Get reads a booking strongly consistently.
@@ -127,14 +172,20 @@ func (a *AWS) SetStatus(ctx context.Context, id, from, to string) error {
 	return err
 }
 
-// SetSession stores the Checkout session id on an existing booking.
-func (a *AWS) SetSession(ctx context.Context, id, sessionID string) error {
+// SetSession stores the Checkout session id, and the Checkout URL when given, on an existing booking.
+func (a *AWS) SetSession(ctx context.Context, id, sessionID, checkoutURL string) error {
+	expr := "SET sessionId = :s"
+	vals := map[string]types.AttributeValue{":s": str(sessionID)}
+	if checkoutURL != "" {
+		expr += ", checkoutUrl = :u"
+		vals[":u"] = str(checkoutURL)
+	}
 	_, err := a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName:                 &a.table,
 		Key:                       key(id),
-		UpdateExpression:          ptr("SET sessionId = :s"),
+		UpdateExpression:          &expr,
 		ConditionExpression:       ptr("attribute_exists(pk)"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{":s": str(sessionID)},
+		ExpressionAttributeValues: vals,
 	})
 	var ccf *types.ConditionalCheckFailedException
 	if errors.As(err, &ccf) {
@@ -179,13 +230,17 @@ func (a *AWS) MarkEvent(ctx context.Context, eventID string) (bool, error) {
 	return err == nil, err
 }
 
-// UnmarkEvent deletes the event marker.
-func (a *AWS) UnmarkEvent(ctx context.Context, eventID string) error {
-	_, err := a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-		TableName: &a.table,
-		Key:       map[string]types.AttributeValue{"pk": str(eventPrefix + eventID), "sk": str(eventSK)},
+// HasEvent reads the event marker.
+func (a *AWS) HasEvent(ctx context.Context, eventID string) (bool, error) {
+	res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName:      &a.table,
+		Key:            map[string]types.AttributeValue{"pk": str(eventPrefix + eventID), "sk": str(eventSK)},
+		ConsistentRead: ptr(true),
 	})
-	return err
+	if err != nil {
+		return false, err
+	}
+	return len(res.Item) > 0, nil
 }
 
 func decode(it map[string]types.AttributeValue) (Booking, error) {
@@ -205,7 +260,7 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 		PickupWindow:  s("pickupWindow"),
 		Plan:          s("plan"),
 	}
-	b.SessionID, b.CreatedAt = s("sessionId"), s("createdAt")
+	b.SessionID, b.CheckoutURL, b.CreatedAt = s("sessionId"), s("checkoutUrl"), s("createdAt")
 	if v, ok := it["cardSaved"].(*types.AttributeValueMemberBOOL); ok {
 		b.CardSaved = v.Value
 	}

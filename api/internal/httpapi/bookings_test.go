@@ -275,14 +275,11 @@ func TestBookingValidation(t *testing.T) {
 	if len(e.pay.Inputs()) != 0 {
 		t.Error("a rejected request created a Checkout session")
 	}
-	// Valid edge cases pass: a leading 1 on the phone, 80-char name, 500-char notes.
-	for _, c := range []string{
-		`{"name":"` + long(80) + `","phone":"1-513-555-0100","email":"a@b.co"}`,
-	} {
-		w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", c, `,"notes":"`+long(500)+`"`))
-		if w.Code != http.StatusCreated {
-			t.Errorf("edge case status %d body %s", w.Code, w.Body)
-		}
+	// A valid edge case passes: a leading 1 on the phone, an 80-char name and 500-char notes.
+	edge := `{"name":"` + long(80) + `","phone":"1-513-555-0100","email":"a@b.co"}`
+	w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", edge, `,"notes":"`+long(500)+`"`))
+	if w.Code != http.StatusCreated {
+		t.Errorf("edge case status %d body %s", w.Code, w.Body)
 	}
 }
 
@@ -381,24 +378,162 @@ func TestBookingHoldDatesMustMatch(t *testing.T) {
 }
 
 func TestBookingSessionFailureMarksFailed(t *testing.T) {
+	for _, dropoff := range []string{"near", "far"} { // payment mode, then setup mode
+		e := newBookingEnv()
+		e.pay.CreateErr = errors.New("stripe down")
+		holdID, _ := e.hold(t)
+		w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, dropoff, "near", goodContact, ""))
+		if w.Code != http.StatusBadGateway || errCode(t, w) != "payments_unavailable" {
+			t.Fatalf("%s: status %d body %s", dropoff, w.Code, w.Body)
+		}
+		si := e.pay.Inputs()
+		if len(si) != 1 {
+			t.Fatalf("%s: sessions = %d", dropoff, len(si))
+		}
+		b, err := e.bookings.Get(context.Background(), si[0].BookingID)
+		if err != nil || b.Status != bookings.StatusFailed {
+			t.Errorf("%s: booking = %+v, %v", dropoff, b, err)
+		}
+		// The hold is left to expire, not released.
+		if h, _ := e.stock.Get(context.Background(), holdID); h.Status != stock.StatusPending {
+			t.Errorf("%s: hold status = %q", dropoff, h.Status)
+		}
+	}
+}
+
+func TestBookingSessionSaveFailureStillReturnsCheckout(t *testing.T) {
 	e := newBookingEnv()
-	e.pay.CreateErr = errors.New("stripe down")
 	holdID, _ := e.hold(t)
+	e.bookings = &failBookings{Store: e.bookings, setSessionErr: errBoom}
 	w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, ""))
-	if w.Code != http.StatusBadGateway || errCode(t, w) != "payments_unavailable" {
+	var out bookingResp
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	if w.Code != http.StatusCreated || out.CheckoutURL != "https://checkout.example.test/cs_fake_"+out.BookingID {
+		t.Errorf("status %d body %s", w.Code, w.Body)
+	}
+}
+
+func TestBookingOmittedPlanDefaultsTo1w(t *testing.T) {
+	e := newBookingEnv()
+	holdID, _ := e.hold(t)
+	body := strings.Replace(bookBody(holdID, "near", "near", goodContact, ""), `"plan":"1w",`, "", 1)
+	w := e.do(http.MethodPost, "/api/bookings", body)
+	if w.Code != http.StatusCreated {
 		t.Fatalf("status %d body %s", w.Code, w.Body)
 	}
-	si := e.pay.Inputs()
-	if len(si) != 1 {
-		t.Fatalf("sessions = %d", len(si))
+	var out bookingResp
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	if b, _ := e.bookings.Get(context.Background(), out.BookingID); b.Trip.Plan != "1w" {
+		t.Errorf("plan = %q", b.Trip.Plan)
 	}
-	b, err := e.bookings.Get(context.Background(), si[0].BookingID)
-	if err != nil || b.Status != bookings.StatusFailed {
-		t.Errorf("booking = %+v, %v", b, err)
+}
+
+func TestBookingRejectsOutOfRangeLocation(t *testing.T) {
+	e := newBookingEnv()
+	holdID, _ := e.hold(t)
+	e.places.known["pole"] = places.Place{PlaceID: "pole", Label: "Nowhere", Lat: 95, Lng: -84.2}
+	for _, ids := range [][2]string{{"pole", "near"}, {"near", "pole"}} {
+		w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, ids[0], ids[1], goodContact, ""))
+		if w.Code != http.StatusBadRequest || errCode(t, w) != "invalid_location" {
+			t.Errorf("%v: %d %s", ids, w.Code, w.Body)
+		}
 	}
-	// The hold is left to expire, not released.
-	if h, _ := e.stock.Get(context.Background(), holdID); h.Status != stock.StatusPending {
-		t.Errorf("hold status = %q", h.Status)
+	if len(e.pay.Inputs()) != 0 {
+		t.Error("a bad location created a session")
+	}
+}
+
+// One hold backs one booking.
+func TestBookingOneLiveBookingPerHold(t *testing.T) {
+	e := newBookingEnv()
+	holdID, _ := e.hold(t)
+	body := bookBody(holdID, "near", "near", goodContact, "")
+	first := e.do(http.MethodPost, "/api/bookings", body)
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first: %d %s", first.Code, first.Body)
+	}
+	// The same request again, as a double click or a back button would send it, gets the same checkout page.
+	again := e.do(http.MethodPost, "/api/bookings", body)
+	if again.Code != http.StatusOK || again.Body.String() != first.Body.String() {
+		t.Errorf("repeat: %d %s, want 200 %s", again.Code, again.Body, first.Body)
+	}
+	if len(e.pay.Inputs()) != 1 {
+		t.Errorf("sessions = %d, want 1", len(e.pay.Inputs()))
+	}
+}
+
+func TestBookingRepeatForOtherStates(t *testing.T) {
+	setup := func(t *testing.T, dropoff string) (*bookingEnv, string, string) {
+		e := newBookingEnv()
+		holdID, _ := e.hold(t)
+		w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, dropoff, "near", goodContact, ""))
+		var out bookingResp
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return e, holdID, out.BookingID
+	}
+	repeat := func(e *bookingEnv, holdID, dropoff string) *httptest.ResponseRecorder {
+		return e.do(http.MethodPost, "/api/bookings", bookBody(holdID, dropoff, "near", goodContact, ""))
+	}
+
+	// A review booking waiting for the owner returns its page too.
+	e, holdID, id := setup(t, "far")
+	if w := repeat(e, holdID, "far"); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), id) {
+		t.Errorf("pending review repeat: %d %s", w.Code, w.Body)
+	}
+
+	// No saved page yet (the save failed or is in flight), or a booking past waiting: hold_mismatch.
+	for _, st := range []string{bookings.StatusConfirmed, bookings.StatusExpired, bookings.StatusNeedsAttention} {
+		e, holdID, id = setup(t, "near")
+		if err := e.bookings.SetStatus(context.Background(), id, bookings.StatusPendingPayment, st); err != nil {
+			t.Fatal(err)
+		}
+		if w := repeat(e, holdID, "near"); w.Code != http.StatusConflict || errCode(t, w) != "hold_mismatch" {
+			t.Errorf("%s repeat: %d %s", st, w.Code, w.Body)
+		}
+	}
+	e = newBookingEnv()
+	holdID, _ = e.hold(t)
+	e.bookings = &failBookings{Store: e.bookings, setSessionErr: errBoom}
+	e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, ""))
+	if w := repeat(e, holdID, "near"); w.Code != http.StatusConflict || errCode(t, w) != "hold_mismatch" {
+		t.Errorf("no saved page repeat: %d %s", w.Code, w.Body)
+	}
+	if len(e.pay.Inputs()) != 1 {
+		t.Errorf("sessions = %d, want 1", len(e.pay.Inputs()))
+	}
+}
+
+func TestBookingFailedBookingGivesUpTheHold(t *testing.T) {
+	e := newBookingEnv()
+	holdID, _ := e.hold(t)
+	e.pay.CreateErr = errors.New("stripe down")
+	body := bookBody(holdID, "near", "near", goodContact, "")
+	if w := e.do(http.MethodPost, "/api/bookings", body); w.Code != http.StatusBadGateway {
+		t.Fatalf("first: %d %s", w.Code, w.Body)
+	}
+	e.pay.CreateErr = nil
+	w := e.do(http.MethodPost, "/api/bookings", body)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("retry: %d %s", w.Code, w.Body)
+	}
+	var out bookingResp
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	if owner, _ := e.bookings.HoldOwner(context.Background(), holdID); owner != out.BookingID {
+		t.Errorf("owner = %q, want the new booking", owner)
+	}
+}
+
+func TestBookingClaimRaceIsAConflict(t *testing.T) {
+	e := newBookingEnv()
+	holdID, _ := e.hold(t)
+	// Another request wins the claim between the owner lookup and the create.
+	e.bookings = &failBookings{Store: e.bookings, createErr: bookings.ErrHoldClaimed}
+	w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, ""))
+	if w.Code != http.StatusConflict || errCode(t, w) != "hold_mismatch" {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+	if len(e.pay.Inputs()) != 0 {
+		t.Error("a lost claim created a session")
 	}
 }
 
@@ -493,10 +628,6 @@ func TestBookingRouteAndPlaceFailures(t *testing.T) {
 	if len(e.pay.Inputs()) != 0 {
 		t.Error("a failed pricing created a session")
 	}
-	// No booking is saved before pricing succeeds.
-	if e.routes == nil {
-		t.Fatal("unreachable")
-	}
 	nr := NewRouter(e.cfg, e.places, nil, nil, nil, e.stock, e.pay, e.bookings, nil)
 	w := httptest.NewRecorder()
 	nr.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/bookings", strings.NewReader(bookBody(holdID, "near", "near", goodContact, ""))))
@@ -511,13 +642,6 @@ func TestBookingRouteAndPlaceFailures(t *testing.T) {
 	}
 }
 
-type extendFailStore struct {
-	stock.Store
-	err error
-}
-
-func (s extendFailStore) Extend(context.Context, string, time.Time) error { return s.err }
-
 func TestBookingExtendFailures(t *testing.T) {
 	for _, c := range []struct {
 		err    error
@@ -525,11 +649,13 @@ func TestBookingExtendFailures(t *testing.T) {
 		code   string
 	}{
 		{stock.ErrNotPending, http.StatusConflict, "hold_expired"},
-		{errors.New("ddb down"), http.StatusServiceUnavailable, "payments_unavailable"},
+		{errors.New("ddb down"), http.StatusServiceUnavailable, "hold_unavailable"},
 	} {
 		e := newBookingEnv()
 		holdID, _ := e.hold(t)
-		e.stock = extendFailStore{e.stock, c.err}
+		e.stock = failStore{Store: e.stock, extendErr: c.err}
+		fb := &failBookings{Store: e.bookings}
+		e.bookings = fb
 		w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, ""))
 		if w.Code != c.status || errCode(t, w) != c.code {
 			t.Errorf("%v: %d %s", c.err, w.Code, w.Body)
@@ -537,6 +663,25 @@ func TestBookingExtendFailures(t *testing.T) {
 		if len(e.pay.Inputs()) != 0 {
 			t.Errorf("%v: created a session", c.err)
 		}
+		if len(fb.created) != 1 {
+			t.Fatalf("%v: bookings created = %d", c.err, len(fb.created))
+		}
+		if b := fb.mustGet(t, fb.created[0]); b.Status != bookings.StatusFailed {
+			t.Errorf("%v: booking status = %q, want failed", c.err, b.Status)
+		}
+	}
+}
+
+func TestBookingHoldReadFailure(t *testing.T) {
+	e := newBookingEnv()
+	holdID, _ := e.hold(t)
+	e.stock = failStore{Store: e.stock, getErr: errBoom}
+	w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, ""))
+	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "hold_unavailable" {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+	if len(e.pay.Inputs()) != 0 || len(e.places.storageCalls) != 0 {
+		t.Error("a hold outage reached places or payments")
 	}
 }
 
@@ -544,7 +689,7 @@ func TestBookingDoesNotLogPersonalData(t *testing.T) {
 	var buf bytes.Buffer
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	defer slog.SetDefault(old)
+	t.Cleanup(func() { slog.SetDefault(old) })
 
 	e := newBookingEnv()
 	e.pay.CreateErr = errors.New("stripe said pat@example.com at 1 Near St")
@@ -578,9 +723,9 @@ func TestGetBooking(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]any{
-		"status": "pending_payment", "dropoffDate": sat.String(), "dropoffWindow": "sat-am",
-		"pickupDate": sat.AddDays(1).String(), "pickupWindow": "sun-pm", "depositCents": float64(2500),
+	want := map[string]any{ //nolint:gosec // response fields, not credentials
+		"status": "pending_payment", "dropoffDate": sat.String(), "dropoffWindow": "sat-am", "dropoffWindowLabel": "Sat 8–11 AM",
+		"pickupDate": sat.AddDays(1).String(), "pickupWindow": "sun-pm", "pickupWindowLabel": "Sun 1–4 PM", "depositCents": float64(2500),
 	}
 	if len(got) != len(want) {
 		t.Errorf("fields = %v, want exactly %v", got, want)
@@ -606,39 +751,99 @@ func TestGetBooking(t *testing.T) {
 	}
 }
 
+// failBookings wraps a booking store: each *Err field fails that call, beforeSetStatus runs before SetStatus (to
+// play a concurrent update), and created records the ids Create returned.
 type failBookings struct {
 	bookings.Store
-	createErr, getErr error
+	createErr, getErr, setStatusErr, setSessionErr, holdOwnerErr, hasEventErr, markEventErr error
+	beforeSetStatus                                                                         func()
+	created                                                                                 []string
 }
 
-func (f failBookings) Create(ctx context.Context, b bookings.Booking) (string, error) {
+func (f *failBookings) Create(ctx context.Context, b bookings.Booking, replaces string) (string, error) {
 	if f.createErr != nil {
 		return "", f.createErr
 	}
-	return f.Store.Create(ctx, b)
+	id, err := f.Store.Create(ctx, b, replaces)
+	if err == nil {
+		f.created = append(f.created, id)
+	}
+	return id, err
 }
 
-func (f failBookings) Get(ctx context.Context, id string) (bookings.Booking, error) {
+func (f *failBookings) Get(ctx context.Context, id string) (bookings.Booking, error) {
 	if f.getErr != nil {
 		return bookings.Booking{}, f.getErr
 	}
 	return f.Store.Get(ctx, id)
 }
 
+func (f *failBookings) mustGet(t *testing.T, id string) bookings.Booking {
+	t.Helper()
+	b, err := f.Store.Get(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func (f *failBookings) SetStatus(ctx context.Context, id, from, to string) error {
+	if f.beforeSetStatus != nil {
+		f.beforeSetStatus()
+	}
+	if f.setStatusErr != nil {
+		return f.setStatusErr
+	}
+	return f.Store.SetStatus(ctx, id, from, to)
+}
+
+func (f *failBookings) SetSession(ctx context.Context, id, sessionID, url string) error {
+	if f.setSessionErr != nil {
+		return f.setSessionErr
+	}
+	return f.Store.SetSession(ctx, id, sessionID, url)
+}
+
+func (f *failBookings) HoldOwner(ctx context.Context, holdID string) (string, error) {
+	if f.holdOwnerErr != nil {
+		return "", f.holdOwnerErr
+	}
+	return f.Store.HoldOwner(ctx, holdID)
+}
+
+func (f *failBookings) HasEvent(ctx context.Context, eventID string) (bool, error) {
+	if f.hasEventErr != nil {
+		return false, f.hasEventErr
+	}
+	return f.Store.HasEvent(ctx, eventID)
+}
+
+func (f *failBookings) MarkEvent(ctx context.Context, eventID string) (bool, error) {
+	if f.markEventErr != nil {
+		return false, f.markEventErr
+	}
+	return f.Store.MarkEvent(ctx, eventID)
+}
+
 func TestBookingStoreErrors(t *testing.T) {
 	e := newBookingEnv()
 	holdID, _ := e.hold(t)
-	e.bookings = (failBookings{Store: e.bookings, createErr: errBoom})
+	e.bookings = &failBookings{Store: e.bookings, createErr: errBoom}
 	w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, ""))
-	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "payments_unavailable" {
+	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "booking_unavailable" {
 		t.Errorf("create error: %d %s", w.Code, w.Body)
 	}
 	if len(e.pay.Inputs()) != 0 {
 		t.Error("session created without a booking")
 	}
-	e.bookings = (failBookings{Store: e.bookings, getErr: errBoom})
+	e.bookings = &failBookings{Store: e.bookings, holdOwnerErr: errBoom}
+	w = e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, ""))
+	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "booking_unavailable" {
+		t.Errorf("owner lookup error: %d %s", w.Code, w.Body)
+	}
+	e.bookings = &failBookings{Store: e.bookings, getErr: errBoom}
 	w = e.do(http.MethodGet, "/api/bookings/"+strings.Repeat("a", 32), "")
-	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "payments_unavailable" {
+	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "booking_unavailable" {
 		t.Errorf("get error: %d %s", w.Code, w.Body)
 	}
 }

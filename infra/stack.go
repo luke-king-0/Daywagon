@@ -87,7 +87,7 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 		Handler:      jsii.String("bootstrap"),
 		Code:         awslambda.Code_FromAsset(jsii.String(p.APIAssetPath), nil),
 		MemorySize:   jsii.Number(256),
-		Timeout:      awscdk.Duration_Seconds(jsii.Number(10)),
+		Timeout:      awscdk.Duration_Seconds(jsii.Number(25)),
 		LogGroup:     logGroup,
 		Environment: &map[string]*string{
 			"STAGE":      jsii.String(p.Stage),

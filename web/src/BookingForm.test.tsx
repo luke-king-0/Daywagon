@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -45,7 +46,7 @@ const DAYS = Array.from({ length: 25 }, (_, i) => {
 });
 
 function stub(
-  booking: () => Response = () =>
+  booking: () => Response | Promise<Response> = () =>
     json({ bookingId: 'b1', checkoutUrl: 'https://pay.example/s' }, 201),
 ) {
   const f = vi.fn((url: string, init?: RequestInit) => {
@@ -285,6 +286,16 @@ describe('booking form', () => {
     ],
     [500, '', "We couldn't start checkout. Try again in a moment."],
     [
+      503,
+      'hold_unavailable',
+      "We couldn't start checkout. Try again in a moment.",
+    ],
+    [
+      503,
+      'booking_unavailable',
+      "We couldn't start checkout. Try again in a moment.",
+    ],
+    [
       400,
       'invalid_location',
       "We couldn't start checkout. Try again in a moment.",
@@ -306,4 +317,67 @@ describe('booking form', () => {
       ).toBe(false);
     },
   );
+
+  it('shows the retry message and re-enables the button when the network fails', async () => {
+    stubLocation();
+    stub(() => Promise.reject(new TypeError('Failed to fetch')));
+    await openForm();
+    fill();
+    pay();
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      "We couldn't start checkout. Try again in a moment.",
+    );
+    expect(assign).not.toHaveBeenCalled();
+    expect(
+      screen
+        .getByRole('button', { name: /Pay \$25 deposit/ })
+        .hasAttribute('disabled'),
+    ).toBe(false);
+  });
+
+  it('keeps the button disabled after success, while the page leaves for checkout', async () => {
+    stubLocation();
+    stub();
+    await openForm();
+    fill();
+    pay();
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(
+      screen
+        .getByRole('button', { name: 'Starting checkout…' })
+        .hasAttribute('disabled'),
+    ).toBe(true);
+  });
+
+  const pageshow = (persisted: boolean) =>
+    act(() => {
+      window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted }));
+    });
+
+  it('works again when the browser restores the page from its back-forward cache', async () => {
+    stubLocation();
+    const f = stub();
+    const { unmount } = await openForm();
+    fill();
+    pay();
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+
+    // A pageshow that is not a restore changes nothing.
+    pageshow(false);
+    expect(
+      screen
+        .getByRole('button', { name: 'Starting checkout…' })
+        .hasAttribute('disabled'),
+    ).toBe(true);
+
+    pageshow(true);
+    expect(
+      screen
+        .getByRole('button', { name: /Pay \$25 deposit/ })
+        .hasAttribute('disabled'),
+    ).toBe(false);
+    // The picker no longer keeps the hold for a booking that is on its way, so leaving releases it again.
+    unmount();
+    await waitFor(() => expect(releaseCalls(f)).toHaveLength(1));
+  });
 });

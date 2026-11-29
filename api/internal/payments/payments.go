@@ -53,6 +53,8 @@ type Event struct {
 	Type      string
 	BookingID string
 	SessionID string
+	// PaymentStatus is the session's payment_status: "paid", "unpaid" or "no_payment_required".
+	PaymentStatus string
 }
 
 // Checkout is the payment provider.

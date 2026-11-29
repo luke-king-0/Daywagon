@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/georoutes"
 	"github.com/aws/aws-sdk-go-v2/service/location"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
+	"github.com/aws/smithy-go"
 	"github.com/awslabs/aws-lambda-go-api-proxy/httpadapter"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
@@ -87,15 +89,24 @@ func newPayments(ctx context.Context, cfg config.Config, loader secrets.Loader) 
 	}
 	secretKey, err := loader.Get(ctx, cfg.StripeSecretParam)
 	if err != nil {
-		slog.Error("stripe secret key unavailable, payments disabled")
+		slog.Error("stripe secret key unavailable, payments disabled", "param", cfg.StripeSecretParam, "kind", errorKind(err))
 		return nil
 	}
 	webhookSecret, err := loader.Get(ctx, cfg.StripeWebhookParam)
 	if err != nil {
-		slog.Error("stripe webhook secret unavailable, payments disabled")
+		slog.Error("stripe webhook secret unavailable, payments disabled", "param", cfg.StripeWebhookParam, "kind", errorKind(err))
 		return nil
 	}
 	return payments.NewStripe(secretKey, webhookSecret)
+}
+
+// errorKind names why a call failed without echoing its message: the AWS error code, else the Go type.
+func errorKind(err error) string {
+	var ae smithy.APIError
+	if errors.As(err, &ae) {
+		return ae.ErrorCode()
+	}
+	return fmt.Sprintf("%T", err)
 }
 
 func serve(handler http.Handler) error {

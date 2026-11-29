@@ -1,7 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { ApiError, getBooking, type Booking } from './api';
-import { formatDay, formatWindow } from './dates';
+import { formatDay, shortLabel } from './dates';
 
 const POLL_MS = 2000;
 const POLL_LIMIT_MS = 30_000;
@@ -24,10 +24,10 @@ function Trip({ b }: { b: Booking }) {
   return (
     <ul class="rp-trip">
       <li>
-        Drop-off: {formatDay(b.dropoffDate)}, {formatWindow(b.dropoffWindow)}
+        Drop-off: {formatDay(b.dropoffDate)}, {shortLabel(b.dropoffWindowLabel)}
       </li>
       <li>
-        Pickup: {formatDay(b.pickupDate)}, {formatWindow(b.pickupWindow)}
+        Pickup: {formatDay(b.pickupDate)}, {shortLabel(b.pickupWindowLabel)}
       </li>
     </ul>
   );

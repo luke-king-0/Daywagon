@@ -14,7 +14,7 @@ func TestNoopLogsKindOnly(t *testing.T) {
 	var buf bytes.Buffer
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	defer slog.SetDefault(old)
+	t.Cleanup(func() { slog.SetDefault(old) })
 
 	b := bookings.Booking{ID: "abc", HoldID: "hold1", Contact: bookings.Contact{Name: "Pat Doe", Email: "pat@example.com", Phone: "5135550100"}}
 	Noop{}.BookingConfirmed(context.Background(), b)

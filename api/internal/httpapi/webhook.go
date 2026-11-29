@@ -14,15 +14,20 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
-// maxWebhookBody caps the raw Stripe payload. Checkout events are a few KB.
-const maxWebhookBody = 64 << 10
+const (
+	// maxWebhookBody caps the raw Stripe payload. Checkout events are a few KB.
+	maxWebhookBody = 64 << 10
+	// webhookTimeout bounds one delivery. It stays under the Lambda timeout (25 s, in infra/stack.go).
+	webhookTimeout = 20 * time.Second
+)
 
 // stripeWebhook handles Checkout events. It reads the raw body itself, because the signature covers the exact
 // bytes, so it avoids the JSON decoding helpers.
 //
-// Each event id is recorded first with a conditional write, so a duplicate delivery does nothing. If processing
-// fails after that, the marker is deleted and the answer is 500, so Stripe retries. Every step below is safe to
-// repeat: stock Confirm and Release are idempotent and SetStatus only moves a booking out of the expected status.
+// An event that was already marked is acknowledged without work. Otherwise it is processed, and only then marked, so
+// a delivery that fails or is cut off midway gets a 500 or no answer and Stripe retries it. Every step below is safe to
+// repeat: stock Confirm and Release are idempotent, SetStatus only moves a booking out of the expected status, and
+// completed returns early once the booking is confirmed or its card is saved.
 func stripeWebhook(pay payments.Checkout, store bookings.Store, holds stock.Store, notifier notify.Notifier) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if pay == nil || store == nil || holds == nil {
@@ -51,32 +56,30 @@ func stripeWebhook(pay payments.Checkout, store bookings.Store, holds stock.Stor
 
 		ctx, cancel := context.WithTimeout(r.Context(), webhookTimeout)
 		defer cancel()
-		first, err := store.MarkEvent(ctx, ev.ID)
+		seen, err := store.HasEvent(ctx, ev.ID)
 		if err != nil {
-			logErrorKind("webhook marker write failed", err)
+			logErrorKind("webhook marker read failed", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "webhook_failed"})
 			return
 		}
-		if !first {
+		if seen {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
 		if err := processEvent(ctx, ev, store, holds, notifier); err != nil {
 			logErrorKind("webhook processing failed", err)
-			// A fresh context: the request's may be the reason processing failed.
-			uctx, ucancel := context.WithTimeout(context.WithoutCancel(r.Context()), lookupTimeout)
-			defer ucancel()
-			if uerr := store.UnmarkEvent(uctx, ev.ID); uerr != nil {
-				logErrorKind("webhook marker delete failed", uerr)
-			}
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "webhook_failed"})
+			return
+		}
+		// If the mark fails, a retry repeats the idempotent work.
+		if _, err := store.MarkEvent(ctx, ev.ID); err != nil {
+			logErrorKind("webhook marker write failed", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "webhook_failed"})
 			return
 		}
 		w.WriteHeader(http.StatusOK)
 	}
 }
-
-const webhookTimeout = 20 * time.Second
 
 func processEvent(ctx context.Context, ev payments.Event, store bookings.Store, holds stock.Store, notifier notify.Notifier) error {
 	var b bookings.Booking
@@ -105,6 +108,11 @@ func processEvent(ctx context.Context, ev payments.Event, store bookings.Store, 
 }
 
 func completed(ctx context.Context, ev payments.Event, b bookings.Booking, store bookings.Store, holds stock.Store, notifier notify.Notifier) error {
+	if b.Mode == bookings.ModePayment && ev.PaymentStatus != "paid" {
+		// A completed session that is not paid yet (a delayed payment method). Nothing is confirmed on it.
+		slog.WarnContext(ctx, "webhook session not paid", "kind", "payment_not_paid", "status", ev.PaymentStatus)
+		return nil
+	}
 	if b.Status == bookings.StatusConfirmed || (b.Mode == bookings.ModeSetup && b.CardSaved) {
 		return nil // already handled by an earlier delivery
 	}
@@ -117,7 +125,7 @@ func completed(ctx context.Context, ev payments.Event, b bookings.Booking, store
 		return markNeedsAttention(ctx, store, b)
 	}
 	if b.SessionID == "" && ev.SessionID != "" {
-		if err := store.SetSession(ctx, b.ID, ev.SessionID); err != nil {
+		if err := store.SetSession(ctx, b.ID, ev.SessionID, ""); err != nil {
 			return err
 		}
 	}
@@ -126,11 +134,8 @@ func completed(ctx context.Context, ev payments.Event, b bookings.Booking, store
 		if b.Status != bookings.StatusPendingReview {
 			return markNeedsAttention(ctx, store, b)
 		}
-		if err := store.MarkCardSaved(ctx, b.ID); err != nil {
-			return err
-		}
-		notifier.BookingConfirmed(ctx, b)
-		return nil
+		// The owner still reviews the trip, so the customer is not told it is confirmed.
+		return store.MarkCardSaved(ctx, b.ID)
 	}
 
 	if b.Status != bookings.StatusPendingPayment {
@@ -160,8 +165,15 @@ func expired(ctx context.Context, b bookings.Booking, store bookings.Store, hold
 	if b.Status == bookings.StatusConfirmed || b.CardSaved {
 		return nil // never undo a booking that went through
 	}
-	if err := holds.Release(ctx, b.HoldID); err != nil {
+	// Release the hold only while this booking still owns it. A failed booking's hold may back a newer one.
+	owner, err := store.HoldOwner(ctx, b.HoldID)
+	if err != nil && !errors.Is(err, bookings.ErrNotFound) {
 		return err
+	}
+	if owner == b.ID {
+		if err := holds.Release(ctx, b.HoldID); err != nil {
+			return err
+		}
 	}
 	for _, from := range []string{bookings.StatusPendingPayment, bookings.StatusPendingReview} {
 		if b.Status != from {

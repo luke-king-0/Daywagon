@@ -34,6 +34,8 @@ var (
 	ErrNotFound = errors.New("booking not found")
 	// ErrWrongStatus means SetStatus found the booking in a different status than expected, or missing.
 	ErrWrongStatus = errors.New("booking is not in the expected status")
+	// ErrHoldClaimed means another booking already owns the hold, so Create wrote nothing.
+	ErrHoldClaimed = errors.New("hold already has a booking")
 )
 
 // Contact is the customer's details. They are personal data: never log them.
@@ -68,6 +70,8 @@ type Booking struct {
 	Quote      pricing.Result
 	// SessionID is the Checkout session, set by SetSession.
 	SessionID string
+	// CheckoutURL is the hosted Checkout page for the session, so a repeated request can return it.
+	CheckoutURL string
 	// CardSaved is true once a setup-mode Checkout has saved the card.
 	CardSaved bool
 	CreatedAt string
@@ -75,26 +79,36 @@ type Booking struct {
 
 // Store persists bookings.
 type Store interface {
-	// Create saves b under a new random id, which it returns. b.ID and b.CreatedAt are ignored.
-	Create(ctx context.Context, b Booking) (id string, err error)
+	// Create saves b under a new random id, which it returns, and in the same step claims b.HoldID for it, so a hold
+	// has at most one live booking. replaces is the id of a failed booking that owns the claim now, or empty. If
+	// the hold is claimed by any other booking, Create writes nothing and returns ErrHoldClaimed. b.ID and
+	// b.CreatedAt are ignored.
+	Create(ctx context.Context, b Booking, replaces string) (id string, err error)
+	// HoldOwner returns the id of the booking that owns the hold, or ErrNotFound.
+	HoldOwner(ctx context.Context, holdID string) (string, error)
 	// Get returns ErrNotFound for an unknown id.
 	Get(ctx context.Context, id string) (Booking, error)
 	// SetStatus changes the status from one value to another, and returns ErrWrongStatus when the booking is not
 	// currently in from (or does not exist).
 	SetStatus(ctx context.Context, id, from, to string) error
-	// SetSession records the Checkout session id. An unknown id returns ErrNotFound.
-	SetSession(ctx context.Context, id, sessionID string) error
+	// SetSession records the Checkout session id, and the Checkout URL unless it is empty. An unknown id returns
+	// ErrNotFound.
+	SetSession(ctx context.Context, id, sessionID, checkoutURL string) error
 	// MarkCardSaved sets CardSaved on a setup-mode booking. It is idempotent. An unknown id returns ErrNotFound.
 	MarkCardSaved(ctx context.Context, id string) error
-	// MarkEvent records a webhook event id with a 30 day ttl. It returns first=false when the event was already
-	// recorded, which means it was or is being handled.
+	// HasEvent reports whether the webhook event id was marked.
+	HasEvent(ctx context.Context, eventID string) (bool, error)
+	// MarkEvent records a webhook event id with a 30 day ttl, after the event was fully handled. It returns
+	// first=false when the event was already recorded.
 	MarkEvent(ctx context.Context, eventID string) (first bool, err error)
-	// UnmarkEvent deletes the marker, so a retried delivery is processed again. Deleting a missing marker is fine.
-	UnmarkEvent(ctx context.Context, eventID string) error
 }
 
-// eventTTL is how long a webhook event marker lives. Stripe retries for up to 3 days.
-const eventTTL = 30 * 24 * time.Hour
+const (
+	// eventTTL is how long a webhook event marker lives. Stripe retries for up to 3 days.
+	eventTTL = 30 * 24 * time.Hour
+	// claimTTL is how long a hold claim lives. A hold never lasts a day.
+	claimTTL = 24 * time.Hour
+)
 
 // ValidID reports whether id has the shape every store generates: 32 lowercase hex digits.
 func ValidID(id string) bool { return stock.ValidID(id) }

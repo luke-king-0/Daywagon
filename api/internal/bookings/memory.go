@@ -11,26 +11,42 @@ type Memory struct {
 	mu       sync.Mutex
 	bookings map[string]Booking
 	events   map[string]struct{}
+	claims   map[string]string // holdID to bookingID
 	now      func() time.Time
 }
 
 // NewMemory returns an empty store.
 func NewMemory() *Memory {
-	return &Memory{bookings: map[string]Booking{}, events: map[string]struct{}{}, now: time.Now}
+	return &Memory{bookings: map[string]Booking{}, events: map[string]struct{}{}, claims: map[string]string{}, now: time.Now}
 }
 
 // Create implements Store.
-func (m *Memory) Create(_ context.Context, b Booking) (string, error) {
+func (m *Memory) Create(_ context.Context, b Booking, replaces string) (string, error) {
 	id, err := newID(defaultRand)
 	if err != nil {
 		return "", err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if owner, ok := m.claims[b.HoldID]; ok && owner != replaces {
+		return "", ErrHoldClaimed
+	}
+	m.claims[b.HoldID] = id
 	b.ID = id
 	b.CreatedAt = m.now().UTC().Format(time.RFC3339)
-	b.SessionID = ""
+	b.SessionID, b.CheckoutURL = "", ""
 	m.bookings[id] = b
+	return id, nil
+}
+
+// HoldOwner implements Store.
+func (m *Memory) HoldOwner(_ context.Context, holdID string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id, ok := m.claims[holdID]
+	if !ok {
+		return "", ErrNotFound
+	}
 	return id, nil
 }
 
@@ -59,7 +75,7 @@ func (m *Memory) SetStatus(_ context.Context, id, from, to string) error {
 }
 
 // SetSession implements Store.
-func (m *Memory) SetSession(_ context.Context, id, sessionID string) error {
+func (m *Memory) SetSession(_ context.Context, id, sessionID, checkoutURL string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	b, ok := m.bookings[id]
@@ -67,6 +83,9 @@ func (m *Memory) SetSession(_ context.Context, id, sessionID string) error {
 		return ErrNotFound
 	}
 	b.SessionID = sessionID
+	if checkoutURL != "" {
+		b.CheckoutURL = checkoutURL
+	}
 	m.bookings[id] = b
 	return nil
 }
@@ -95,10 +114,10 @@ func (m *Memory) MarkEvent(_ context.Context, eventID string) (bool, error) {
 	return true, nil
 }
 
-// UnmarkEvent implements Store.
-func (m *Memory) UnmarkEvent(_ context.Context, eventID string) error {
+// HasEvent implements Store.
+func (m *Memory) HasEvent(_ context.Context, eventID string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.events, eventID)
-	return nil
+	_, ok := m.events[eventID]
+	return ok, nil
 }

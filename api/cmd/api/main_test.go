@@ -1,9 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
+
+	"github.com/aws/smithy-go"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 )
@@ -46,5 +51,31 @@ func TestNewPayments(t *testing.T) {
 				t.Fatalf("loader calls = %d, want %d", tc.loader.calls, tc.wantCalls)
 			}
 		})
+	}
+}
+
+// A failed SSM read logs which parameter and what kind of failure, never a value.
+func TestNewPaymentsLogsFailureCause(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	cfg := config.Config{StripeSecretParam: "/rb/stripe/secret", StripeWebhookParam: "/rb/stripe/webhook"} //nolint:gosec // SSM parameter names, not credentials
+	denied := &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "sk_live_leak not allowed"}
+	if newPayments(context.Background(), cfg, &fakeLoader{err: denied}) != nil {
+		t.Fatal("payments should be nil")
+	}
+	if newPayments(context.Background(), cfg, &fakeLoader{err: errors.New("sk_live_leak")}) != nil {
+		t.Fatal("payments should be nil")
+	}
+	log := buf.String()
+	for _, want := range []string{"param=/rb/stripe/secret", "kind=AccessDeniedException", "kind=*errors.errorString"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("log missing %q:\n%s", want, log)
+		}
+	}
+	if strings.Contains(log, "sk_live_leak") || strings.Contains(log, "whsec") {
+		t.Errorf("log leaks a secret value:\n%s", log)
 	}
 }

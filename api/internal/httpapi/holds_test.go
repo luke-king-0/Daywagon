@@ -368,7 +368,28 @@ func TestHoldBusyOnConflict(t *testing.T) {
 
 type failStore struct {
 	stock.Store
-	holdErr, usedErr, sweepErr, releaseErr error
+	holdErr, usedErr, sweepErr, releaseErr, getErr, extendErr, confirmErr error
+}
+
+func (f failStore) Get(ctx context.Context, id string) (stock.Info, error) {
+	if f.getErr != nil {
+		return stock.Info{}, f.getErr
+	}
+	return f.Store.Get(ctx, id)
+}
+
+func (f failStore) Extend(ctx context.Context, id string, until time.Time) error {
+	if f.extendErr != nil {
+		return f.extendErr
+	}
+	return f.Store.Extend(ctx, id, until)
+}
+
+func (f failStore) Confirm(ctx context.Context, id string) error {
+	if f.confirmErr != nil {
+		return f.confirmErr
+	}
+	return f.Store.Confirm(ctx, id)
 }
 
 func (f failStore) Hold(ctx context.Context, req stock.HoldReq) (string, error) {

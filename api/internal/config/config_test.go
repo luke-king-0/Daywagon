@@ -54,6 +54,21 @@ func TestLoadFromEnv(t *testing.T) {
 	}
 }
 
+func TestLoadTrimsTrailingSlashesFromPublicBaseURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://dev.example.test/":   "https://dev.example.test",
+		"https://dev.example.test///": "https://dev.example.test",
+		"https://dev.example.test":    "https://dev.example.test",
+		"http://localhost:5173/":      "http://localhost:5173",
+		"":                            "",
+	} {
+		t.Setenv("PUBLIC_BASE_URL", in)
+		if got := Load().PublicBaseURL; got != want {
+			t.Errorf("PUBLIC_BASE_URL %q = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestLoadInvalidHubFallsBackAndWarns(t *testing.T) {
 	for name, tc := range map[string]struct{ lat, lng string }{
 		"not a number":  {"north", "west"},

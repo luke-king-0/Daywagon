@@ -15,6 +15,7 @@ import {
   formatCountdown,
   formatDay,
   formatMonthDay,
+  shortLabel,
   todayInNewYork,
   weekStart,
 } from './dates';
@@ -62,9 +63,6 @@ export function pickupOptions(
   }
   return out;
 }
-
-// "Sat 8–11 AM" from the API becomes "8–11 AM", since the day is already shown beside it.
-const shortLabel = (label: string) => label.replace(/^[A-Za-z]{3}\s+/, '');
 
 function DayList(props: {
   id: string;
@@ -209,6 +207,16 @@ export function DatePicker({
       releaseHold(holdId).catch(() => {});
     };
   }, [holdId, plan, bigTotes, smallTotes, dollies]);
+
+  // Back from checkout through the browser's back-forward cache the page comes back as it was, with this picker still
+  // mounted. The hold now belongs to the form again, so leaving must release it as usual.
+  useEffect(() => {
+    const restored = (e: PageTransitionEvent) => {
+      if (e.persisted) keepHold.current = false;
+    };
+    window.addEventListener('pageshow', restored);
+    return () => window.removeEventListener('pageshow', restored);
+  }, []);
 
   const holdExpiresAt = hold?.expiresAt;
   useEffect(() => {

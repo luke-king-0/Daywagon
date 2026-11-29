@@ -42,7 +42,7 @@ type storeFactory func(t *testing.T) Store
 func testStore(t *testing.T, mk storeFactory) {
 	s := mk(t)
 	want := sample()
-	id, err := s.Create(ctx, want)
+	id, err := s.Create(ctx, want, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,8 +63,9 @@ func testStore(t *testing.T, mk storeFactory) {
 
 	// A self-return booking has no pickup.
 	sr := sample()
+	sr.HoldID = "11111111111111111111111111111111"
 	sr.SelfReturn, sr.Pickup = true, nil
-	id2, _ := s.Create(ctx, sr)
+	id2, _ := s.Create(ctx, sr, "")
 	if got, _ := s.Get(ctx, id2); got.Pickup != nil || !got.SelfReturn {
 		t.Errorf("self return = %+v", got)
 	}
@@ -89,13 +90,20 @@ func testStore(t *testing.T, mk storeFactory) {
 		t.Errorf("unknown set status = %v", err)
 	}
 
-	if err := s.SetSession(ctx, id, "cs_1"); err != nil {
+	if err := s.SetSession(ctx, id, "cs_1", "https://pay.example/1"); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.Get(ctx, id); got.SessionID != "cs_1" || got.Status != StatusFailed {
+	if got, _ := s.Get(ctx, id); got.SessionID != "cs_1" || got.CheckoutURL != "https://pay.example/1" || got.Status != StatusFailed {
 		t.Errorf("after session = %+v", got)
 	}
-	if err := s.SetSession(ctx, "ffffffffffffffffffffffffffffffff", "cs_2"); !errors.Is(err, ErrNotFound) {
+	// An empty URL leaves the saved one alone.
+	if err := s.SetSession(ctx, id, "cs_1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Get(ctx, id); got.CheckoutURL != "https://pay.example/1" {
+		t.Errorf("url after empty set = %q", got.CheckoutURL)
+	}
+	if err := s.SetSession(ctx, "ffffffffffffffffffffffffffffffff", "cs_2", ""); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown session = %v", err)
 	}
 
@@ -114,6 +122,9 @@ func testStore(t *testing.T, mk storeFactory) {
 		t.Errorf("unknown card saved = %v", err)
 	}
 
+	if has, err := s.HasEvent(ctx, "evt_1"); err != nil || has {
+		t.Fatalf("has before mark = %v %v", has, err)
+	}
 	first, err := s.MarkEvent(ctx, "evt_1")
 	if err != nil || !first {
 		t.Fatalf("first mark = %v %v", first, err)
@@ -121,14 +132,33 @@ func testStore(t *testing.T, mk storeFactory) {
 	if first, err = s.MarkEvent(ctx, "evt_1"); err != nil || first {
 		t.Fatalf("duplicate mark = %v %v", first, err)
 	}
-	if err := s.UnmarkEvent(ctx, "evt_1"); err != nil {
-		t.Fatal(err)
+	if has, err := s.HasEvent(ctx, "evt_1"); err != nil || !has {
+		t.Fatalf("has after mark = %v %v", has, err)
 	}
-	if err := s.UnmarkEvent(ctx, "evt_never"); err != nil {
-		t.Fatal(err)
+
+	// One live booking per hold: the claim is held by the first booking, and only a replacement of that very
+	// booking may take it over.
+	if owner, err := s.HoldOwner(ctx, want.HoldID); err != nil || owner != id {
+		t.Fatalf("owner = %q %v, want %q", owner, err, id)
 	}
-	if first, err = s.MarkEvent(ctx, "evt_1"); err != nil || !first {
-		t.Fatalf("mark after unmark = %v %v", first, err)
+	if _, err := s.HoldOwner(ctx, "22222222222222222222222222222222"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unclaimed owner = %v", err)
+	}
+	if _, err := s.Create(ctx, want, ""); !errors.Is(err, ErrHoldClaimed) {
+		t.Errorf("second create = %v", err)
+	}
+	if _, err := s.Create(ctx, want, id2); !errors.Is(err, ErrHoldClaimed) {
+		t.Errorf("create replacing the wrong booking = %v", err)
+	}
+	id3, err := s.Create(ctx, want, id)
+	if err != nil {
+		t.Fatalf("takeover = %v", err)
+	}
+	if owner, _ := s.HoldOwner(ctx, want.HoldID); owner != id3 {
+		t.Errorf("owner after takeover = %q, want %q", owner, id3)
+	}
+	if _, err := s.Create(ctx, want, id); !errors.Is(err, ErrHoldClaimed) {
+		t.Errorf("create replacing a replaced booking = %v", err)
 	}
 }
 
@@ -140,7 +170,7 @@ type fakeDDB struct {
 	puts  []*dynamodb.PutItemInput
 	ups   []*dynamodb.UpdateItemInput
 	gets  []*dynamodb.GetItemInput
-	dels  []*dynamodb.DeleteItemInput
+	txs   []*dynamodb.TransactWriteItemsInput
 }
 
 func (f *fakeDDB) k(key map[string]types.AttributeValue) string {
@@ -177,18 +207,44 @@ func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ 
 			return nil, &types.ConditionalCheckFailedException{}
 		}
 		it["status"] = in.ExpressionAttributeValues[":to"]
-	case "SET sessionId = :s":
+	case "SET sessionId = :s", "SET sessionId = :s, checkoutUrl = :u":
 		it["sessionId"] = in.ExpressionAttributeValues[":s"]
+		if u, ok := in.ExpressionAttributeValues[":u"]; ok {
+			it["checkoutUrl"] = u
+		}
 	case "SET cardSaved = :t":
 		it["cardSaved"] = in.ExpressionAttributeValues[":t"]
 	}
 	return &dynamodb.UpdateItemOutput{}, nil
 }
 
-func (f *fakeDDB) DeleteItem(_ context.Context, in *dynamodb.DeleteItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
-	f.dels = append(f.dels, in)
-	delete(f.items, f.k(in.Key))
-	return &dynamodb.DeleteItemOutput{}, nil
+// TransactWriteItems applies Put items all or nothing, with the two conditions Create uses.
+func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
+	f.txs = append(f.txs, in)
+	if f.items == nil {
+		f.items = map[string]map[string]types.AttributeValue{}
+	}
+	reasons := make([]types.CancellationReason, len(in.TransactItems))
+	failed := false
+	for i, it := range in.TransactItems {
+		reasons[i] = types.CancellationReason{Code: ptr("None")}
+		cur, exists := f.items[f.k(it.Put.Item)]
+		ok := !exists
+		if prev, has := it.Put.ExpressionAttributeValues[":prev"]; has && exists {
+			ok = cur["bookingId"].(*types.AttributeValueMemberS).Value == prev.(*types.AttributeValueMemberS).Value
+		}
+		if !ok {
+			reasons[i].Code = ptr("ConditionalCheckFailed")
+			failed = true
+		}
+	}
+	if failed {
+		return nil, &types.TransactionCanceledException{CancellationReasons: reasons}
+	}
+	for _, it := range in.TransactItems {
+		f.items[f.k(it.Put.Item)] = it.Put.Item
+	}
+	return &dynamodb.TransactWriteItemsOutput{}, nil
 }
 
 func newTestAWS(f *fakeDDB) *AWS {
@@ -213,17 +269,40 @@ func TestAWS(t *testing.T) {
 func TestAWSShape(t *testing.T) {
 	f := &fakeDDB{}
 	a := newTestAWS(f)
-	id, err := a.Create(ctx, sample())
+	const want = "abababababababababababababababab"
+	id, err := a.Create(ctx, sample(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "abababababababababababababababab"
 	if id != want {
 		t.Fatalf("id = %q", id)
 	}
-	p := f.puts[0]
+	if len(f.txs) != 1 || len(f.txs[0].TransactItems) != 2 {
+		t.Fatalf("transactions = %+v", f.txs)
+	}
+	p := f.txs[0].TransactItems[0].Put
 	if *p.TableName != "tbl" || *p.ConditionExpression != "attribute_not_exists(pk)" {
 		t.Errorf("put = %v %v", *p.TableName, *p.ConditionExpression)
+	}
+	claim := f.txs[0].TransactItems[1].Put
+	if *claim.ConditionExpression != "attribute_not_exists(pk)" || claim.Item["pk"].(*types.AttributeValueMemberS).Value != "HOLDBOOKING#"+sample().HoldID ||
+		claim.Item["sk"].(*types.AttributeValueMemberS).Value != "HOLDBOOKING" || claim.Item["bookingId"].(*types.AttributeValueMemberS).Value != want {
+		t.Errorf("claim = %+v", claim)
+	}
+	if n := claim.Item["ttl"].(*types.AttributeValueMemberN).Value; n != strconv.FormatInt(time.Date(2026, 12, 2, 9, 30, 0, 0, time.UTC).Unix(), 10) {
+		t.Errorf("claim ttl = %s", n)
+	}
+	a.randRead = func(b []byte) (int, error) {
+		for i := range b {
+			b[i] = 0xcd
+		}
+		return len(b), nil
+	}
+	if _, err := a.Create(ctx, sample(), want); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.txs[1].TransactItems[1].Put; *c.ConditionExpression != "attribute_not_exists(pk) OR bookingId = :prev" {
+		t.Errorf("takeover condition = %q", *c.ConditionExpression)
 	}
 	for k, v := range map[string]string{"pk": "BOOKING#" + want, "sk": "BOOKING", "status": "pending_payment", "mode": "payment", "createdAt": "2026-12-01T09:30:00Z"} {
 		if got := p.Item[k].(*types.AttributeValueMemberS).Value; got != v {
@@ -263,18 +342,12 @@ func TestAWSEventShape(t *testing.T) {
 	if got := p.Item["ttl"].(*types.AttributeValueMemberN).Value; got != strconv.FormatInt(want, 10) {
 		t.Errorf("ttl = %s, want %d", got, want)
 	}
-	if err := a.UnmarkEvent(ctx, "evt_9"); err != nil {
-		t.Fatal(err)
-	}
-	if k := f.dels[0].Key; k["pk"].(*types.AttributeValueMemberS).Value != "EVENT#evt_9" || k["sk"].(*types.AttributeValueMemberS).Value != "EVENT" {
-		t.Errorf("delete key = %v", k)
-	}
 }
 
 func TestAWSErrors(t *testing.T) {
 	boom := errors.New("boom")
 	a := newAWS(errClient{boom}, "tbl")
-	if _, err := a.Create(ctx, sample()); !errors.Is(err, boom) {
+	if _, err := a.Create(ctx, sample(), ""); !errors.Is(err, boom) {
 		t.Errorf("create = %v", err)
 	}
 	if _, err := a.Get(ctx, "x"); !errors.Is(err, boom) {
@@ -283,7 +356,7 @@ func TestAWSErrors(t *testing.T) {
 	if err := a.SetStatus(ctx, "x", "a", "b"); !errors.Is(err, boom) {
 		t.Errorf("set status = %v", err)
 	}
-	if err := a.SetSession(ctx, "x", "s"); !errors.Is(err, boom) {
+	if err := a.SetSession(ctx, "x", "s", ""); !errors.Is(err, boom) {
 		t.Errorf("set session = %v", err)
 	}
 	if err := a.MarkCardSaved(ctx, "x"); !errors.Is(err, boom) {
@@ -292,13 +365,16 @@ func TestAWSErrors(t *testing.T) {
 	if _, err := a.MarkEvent(ctx, "e"); !errors.Is(err, boom) {
 		t.Errorf("mark event = %v", err)
 	}
-	if err := a.UnmarkEvent(ctx, "e"); !errors.Is(err, boom) {
-		t.Errorf("unmark event = %v", err)
+	if _, err := a.HasEvent(ctx, "e"); !errors.Is(err, boom) {
+		t.Errorf("has event = %v", err)
+	}
+	if _, err := a.HoldOwner(ctx, "h"); !errors.Is(err, boom) {
+		t.Errorf("hold owner = %v", err)
 	}
 	rerr := errors.New("rand")
 	a = newAWS(&fakeDDB{}, "tbl")
 	a.randRead = func([]byte) (int, error) { return 0, rerr }
-	if _, err := a.Create(ctx, sample()); !errors.Is(err, rerr) {
+	if _, err := a.Create(ctx, sample(), ""); !errors.Is(err, rerr) {
 		t.Errorf("rand = %v", err)
 	}
 	// A malformed item is an error, not a zero booking.
@@ -312,7 +388,7 @@ func TestAWSErrors(t *testing.T) {
 
 type errClient struct{ err error }
 
-func (e errClient) DeleteItem(context.Context, *dynamodb.DeleteItemInput, ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
+func (e errClient) TransactWriteItems(context.Context, *dynamodb.TransactWriteItemsInput, ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
 	return nil, e.err
 }
 
