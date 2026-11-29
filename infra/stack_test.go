@@ -46,6 +46,7 @@ func TestTable(t *testing.T) {
 		},
 		"TimeToLiveSpecification":          map[string]any{"AttributeName": "ttl", "Enabled": true},
 		"PointInTimeRecoverySpecification": map[string]any{"PointInTimeRecoveryEnabled": false},
+		"DeletionProtectionEnabled":        false,
 	}))
 	tpl.HasResource(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{
 		"DeletionPolicy": "Delete",
@@ -56,6 +57,7 @@ func TestProdTable(t *testing.T) {
 	tpl := synth(t, "prod")
 	tpl.HasResourceProperties(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{
 		"PointInTimeRecoverySpecification": map[string]any{"PointInTimeRecoveryEnabled": true},
+		"DeletionProtectionEnabled":        true,
 	}))
 	tpl.HasResource(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{
 		"DeletionPolicy": "Retain",
@@ -207,19 +209,70 @@ func TestDistribution(t *testing.T) {
 			"DefaultRootObject": "index.html",
 			"DefaultCacheBehavior": assertions.Match_ObjectLike(m(map[string]any{
 				"ViewerProtocolPolicy": "redirect-to-https",
-				"FunctionAssociations": assertions.Match_Absent(),
 			})),
 			"CacheBehaviors": []any{
 				assertions.Match_ObjectLike(m(map[string]any{
 					"PathPattern":          "/api/*",
 					"TargetOriginId":       *apiOriginID.AsString(),
 					"ViewerProtocolPolicy": "redirect-to-https",
-					"FunctionAssociations": assertions.Match_Absent(),
 				})),
 			},
 			"CustomErrorResponses": assertions.Match_Absent(),
 		},
 	}))
+}
+
+func TestSecurityHeaders(t *testing.T) {
+	for _, stage := range []string{"dev", "prod"} {
+		t.Run(stage, func(t *testing.T) {
+			tpl := synth(t, stage)
+			// The CloudFront Free plan rejects custom response headers policies, so there must be none.
+			tpl.ResourceCountIs(jsii.String("AWS::CloudFront::ResponseHeadersPolicy"), jsii.Number(0))
+			tpl.ResourceCountIs(jsii.String("AWS::CloudFront::Function"), jsii.Number(1))
+			tpl.HasResourceProperties(jsii.String("AWS::CloudFront::Function"), m(map[string]any{
+				"FunctionConfig": assertions.Match_ObjectLike(m(map[string]any{"Runtime": "cloudfront-js-2.0"})),
+			}))
+			fnArn := map[string]any{"Fn::GetAtt": []any{*tpl.GetResourceId(jsii.String("AWS::CloudFront::Function"), m(map[string]any{})), "FunctionARN"}}
+			assoc := []any{map[string]any{"EventType": "viewer-response", "FunctionARN": fnArn}}
+			tpl.HasResourceProperties(jsii.String("AWS::CloudFront::Distribution"), m(map[string]any{
+				"DistributionConfig": map[string]any{
+					"DefaultCacheBehavior": assertions.Match_ObjectLike(m(map[string]any{"FunctionAssociations": assoc})),
+					"CacheBehaviors": []any{assertions.Match_ObjectLike(m(map[string]any{
+						"PathPattern": "/api/*", "FunctionAssociations": assoc,
+					}))},
+				},
+			}))
+
+			code := functionCode(t, tpl)
+			for _, want := range []string{
+				"'strict-transport-security'] = { value: 'max-age=31536000; includeSubDomains' }",
+				"'x-content-type-options'] = { value: 'nosniff' }",
+				"'referrer-policy'] = { value: 'strict-origin-when-cross-origin' }",
+				"'x-frame-options'] = { value: 'DENY' }",
+				"'permissions-policy'] = { value: 'camera=(), microphone=(), payment=(), usb=()' }",
+				"'content-security-policy']",
+				"default-src 'self'",
+				"style-src 'self' https://fonts.googleapis.com;",
+				"font-src https://fonts.gstatic.com;",
+				"img-src 'self' data: blob: https://maps.geo.<region>.amazonaws.com;",
+				"connect-src 'self' https://maps.geo.<region>.amazonaws.com;",
+				"worker-src 'self' blob:",
+				"frame-ancestors 'none'",
+				"base-uri 'self'",
+				"form-action 'self'",
+				"report-uri /api/csp-report",
+			} {
+				if !strings.Contains(code, want) {
+					t.Errorf("function code is missing %q:\n%s", want, code)
+				}
+			}
+			for _, bad := range []string{"unsafe-eval", "unsafe-inline", "stripe", "Report-Only"} {
+				if strings.Contains(code, bad) {
+					t.Errorf("function code must not contain %q", bad)
+				}
+			}
+		})
+	}
 }
 
 func TestOutputs(t *testing.T) {
@@ -307,4 +360,42 @@ func TestDescribeKeyPolicy(t *testing.T) {
 	if found != 1 {
 		t.Fatalf("found %d geo: statements, want 1", found)
 	}
+}
+
+// functionCode returns the headers function's code, flattened (the Location host's region becomes <region>).
+func functionCode(t *testing.T, tpl assertions.Template) string {
+	t.Helper()
+	var doc map[string]any
+	raw, err := json.Marshal(tpl.ToJSON())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var out string
+	var walk func(any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case string:
+			out += x
+		case map[string]any:
+			if j, ok := x["Fn::Join"]; ok {
+				for _, part := range j.([]any)[1].([]any) {
+					walk(part)
+				}
+				return
+			}
+			out += "<region>"
+		}
+	}
+	for _, r := range doc["Resources"].(map[string]any) {
+		res := r.(map[string]any)
+		if res["Type"] == "AWS::CloudFront::Function" {
+			walk(res["Properties"].(map[string]any)["FunctionCode"])
+			return out
+		}
+	}
+	t.Fatal("no CloudFront function found")
+	return ""
 }

@@ -31,7 +31,7 @@ func (f *fakeRecorder) Record(_ context.Context, e demand.Entry) error {
 
 var testHub = pricing.Point{Lat: 39.028, Lng: -84.218}
 
-// fakeRoutes answers by destination latitude: miles maps it to a road distance, lat 41 finds no route,
+// fakeRoutes answers by destination latitude: miles maps it to a road distance, lat 39.6 finds no route,
 // and any other missing key is an outage.
 type fakeRoutes struct {
 	mu    sync.Mutex
@@ -50,7 +50,7 @@ func (f *fakeRoutes) Route(_ context.Context, from, to pricing.Point) (routes.Ro
 	f.from = append(f.from, from)
 	f.calls = append(f.calls, to)
 	m, ok := f.miles[to.Lat]
-	if to.Lat == 41 {
+	if to.Lat == 39.6 {
 		return routes.Route{}, routes.ErrNoRoute
 	}
 	if !ok {
@@ -63,6 +63,7 @@ func (f *fakeRoutes) Route(_ context.Context, from, to pricing.Point) (routes.Ro
 func postQuoteWith(rp routes.Provider, rec demand.Recorder, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
 	NewRouter(config.Config{Hub: testHub}, nil, rp, nil, rec, nil, nil, nil, nil, nil, nil).ServeHTTP(w, r)
 	return w
 }
@@ -205,8 +206,8 @@ func TestQuoteBothLookupsFailIs502(t *testing.T) {
 
 func TestQuoteNoRouteIs422(t *testing.T) {
 	for name, body := range map[string]string{
-		"dropoff": `{"dropoff":{"lat":41,"lng":-84.2},"selfReturn":true}`,
-		"both":    `{"dropoff":{"lat":41,"lng":-84.2},"pickup":{"lat":41,"lng":-84.1}}`,
+		"dropoff": `{"dropoff":{"lat":39.6,"lng":-84.2},"selfReturn":true}`,
+		"both":    `{"dropoff":{"lat":39.6,"lng":-84.2},"pickup":{"lat":39.6,"lng":-84.1}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := &fakeRecorder{}
@@ -217,7 +218,7 @@ func TestQuoteNoRouteIs422(t *testing.T) {
 		})
 	}
 	// An outage on one side wins over no route on the other: retrying may help.
-	w := postQuote(nil, `{"dropoff":{"lat":41,"lng":-84.2},"pickup":{"lat":39.5,"lng":-84.1}}`)
+	w := postQuote(nil, `{"dropoff":{"lat":39.6,"lng":-84.2},"pickup":{"lat":39.5,"lng":-84.1}}`)
 	if w.Code != http.StatusBadGateway || errCode(t, w) != "route_unavailable" {
 		t.Fatalf("mixed: status = %d, body %s", w.Code, w.Body)
 	}
@@ -362,5 +363,50 @@ func TestQuoteRecordsSanitizedSource(t *testing.T) {
 	postQuote(rec, `{"dropoff":{"lat":39.036,"lng":-84.23},"selfReturn":true}`)
 	if len(rec.got) != 1 || !rec.got[0].Source.IsZero() {
 		t.Errorf("no source sent: %+v", rec.got)
+	}
+}
+
+func TestQuoteOutOfAreaSkipsRoutes(t *testing.T) {
+	for name, body := range map[string]string{
+		"far dropoff": `{"dropoff":{"lat":41,"lng":-84.2},"selfReturn":true}`,
+		"far pickup":  `{"dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":41,"lng":-84.2}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fr := newFakeRoutes()
+			rec := &fakeRecorder{}
+			w := postQuoteWith(fr, rec, body)
+			if w.Code != http.StatusBadRequest || errCode(t, w) != "out_of_area" || len(fr.calls) != 0 || len(rec.got) != 0 {
+				t.Fatalf("status = %d, body %s, calls %d", w.Code, w.Body, len(fr.calls))
+			}
+		})
+	}
+}
+
+func TestQuoteRequiresJSONContentType(t *testing.T) {
+	for name, ct := range map[string]string{
+		"none":       "",
+		"text/plain": "text/plain",
+		"form":       "application/x-www-form-urlencoded",
+		"lookalike":  "application/jsonp",
+	} {
+		t.Run(name, func(t *testing.T) {
+			fr := newFakeRoutes()
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(selfReturnBody))
+			if ct != "" {
+				r.Header.Set("Content-Type", ct)
+			}
+			NewRouter(config.Config{Hub: testHub}, nil, fr, nil, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(w, r)
+			if w.Code != http.StatusUnsupportedMediaType || errCode(t, w) != "unsupported_media_type" || len(fr.calls) != 0 {
+				t.Fatalf("status = %d, body %s", w.Code, w.Body)
+			}
+		})
+	}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(selfReturnBody))
+	r.Header.Set("Content-Type", "Application/JSON; charset=utf-8")
+	NewRouter(config.Config{Hub: testHub}, nil, newFakeRoutes(), nil, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("json with charset: status = %d, body %s", w.Code, w.Body)
 	}
 }

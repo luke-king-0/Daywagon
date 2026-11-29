@@ -2,9 +2,7 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -164,15 +162,7 @@ type holdRequest struct {
 func holds(store stock.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req holdRequest
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
-			return
-		}
-		// A second decode must hit EOF, otherwise there is trailing content.
-		if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		if !decodeJSON(w, r, maxBody, &req) {
 			return
 		}
 		if req.Plan == "" {

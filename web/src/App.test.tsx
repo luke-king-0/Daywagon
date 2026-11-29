@@ -592,6 +592,15 @@ describe('quote errors', () => {
     ).toBeTruthy();
   });
 
+  it('shows the out-of-area message', async () => {
+    stubFetch(() => json({ error: 'out_of_area' }, 400));
+    render(<App />);
+    await fillBoth();
+    expect(
+      await screen.findByText('That address is outside our delivery area.'),
+    ).toBeTruthy();
+  });
+
   it('clears the old total when a later quote fails', async () => {
     let n = 0;
     stubFetch(() =>

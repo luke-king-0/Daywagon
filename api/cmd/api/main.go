@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 	_ "time/tzdata"
@@ -46,10 +48,10 @@ const (
 
 func main() {
 	cfg := config.Load()
-	provider, routeProvider, keys, demandLog, holdStore, pay, bookingStore, counter, waitlistStore := newAWSClients(cfg)
-	handler := httpapi.NewRouter(cfg, provider, routeProvider, keys, demandLog, holdStore, pay, bookingStore, notify.Noop{}, counter, waitlistStore)
-
-	if os.Getenv("AWS_LAMBDA_RUNTIME_API") != "" {
+	isLambda := os.Getenv("AWS_LAMBDA_RUNTIME_API") != ""
+	cfg.OriginVerifyParam = originParam(cfg, isLambda)
+	handler := newAPIHandler(cfg)
+	if isLambda {
 		lambda.Start(httpadapter.NewV2(handler).ProxyWithContext)
 		return
 	}
@@ -59,15 +61,14 @@ func main() {
 	}
 }
 
-// newAWSClients returns nils when AWS config fails, so the places, quote, map-config, payments, events and waitlist endpoints answer 503
-// and /api/health still works. The demand recorder and hold store are nil without a table, so quotes still work locally.
-func newAWSClients(cfg config.Config) (places.Provider, routes.Provider, mapkey.Source, demand.Recorder, stock.Store, payments.Checkout, bookings.Store, funnel.Counter, waitlist.Store) {
+func newAPIHandler(cfg config.Config) http.Handler {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx)
 	if err != nil {
 		slog.Error("aws config failed, places, routes, map, payments, funnel counts and waitlist disabled", "err", err)
-		return nil, nil, nil, nil, nil, nil, nil, nil, nil
+		handler := httpapi.NewRouter(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		return originGuard(ctx, cfg.OriginVerifyParam, nil)(handler)
 	}
 	var rec demand.Recorder
 	var holdStore stock.Store
@@ -84,7 +85,93 @@ func newAWSClients(cfg config.Config) (places.Provider, routes.Provider, mapkey.
 	} else if cfg.Stage != "local" {
 		slog.Warn("TABLE_NAME unset, demand logging, holds, bookings, funnel counts and waitlist disabled")
 	}
-	return places.NewAWS(geoplaces.NewFromConfig(awsCfg), cfg.Hub.Lat, cfg.Hub.Lng), routes.NewCached(routes.NewAWS(georoutes.NewFromConfig(awsCfg)), routeCacheTTL, routeCacheMax), mapkey.NewAWS(location.NewFromConfig(awsCfg)), rec, holdStore, newPayments(ctx, cfg, secrets.NewSSM(ssm.NewFromConfig(awsCfg))), bookingStore, counter, waitlistStore
+	loader := secrets.NewSSM(ssm.NewFromConfig(awsCfg))
+	verifyOrigin := originGuard(ctx, cfg.OriginVerifyParam, loader)
+	provider := places.NewAWS(geoplaces.NewFromConfig(awsCfg), cfg.Hub.Lat, cfg.Hub.Lng)
+	routeProvider := routes.NewCached(routes.NewAWS(georoutes.NewFromConfig(awsCfg)), routeCacheTTL, routeCacheMax)
+	keys := mapkey.NewAWS(location.NewFromConfig(awsCfg))
+	pay := newPayments(ctx, cfg, loader)
+	handler := httpapi.NewRouter(cfg, provider, routeProvider, keys, rec, holdStore, pay, bookingStore, notify.Noop{}, counter, waitlistStore)
+	return verifyOrigin(handler)
+}
+
+// originParam is the origin-verify parameter to enforce: only the Lambda sits behind CloudFront, so the local
+// server never checks the header.
+func originParam(cfg config.Config, isLambda bool) string {
+	if !isLambda {
+		return ""
+	}
+	return cfg.OriginVerifyParam
+}
+
+// originRetryInterval is the least time between attempts to load a missing origin secret.
+const (
+	originRetryInterval = 30 * time.Second
+	originLoadTimeout   = 3 * time.Second // a slow load holds up the requests waiting behind it
+)
+
+// originGuard loads the required secret before other cold-start lookups, which share the same deadline. While the
+// secret is missing the guard fails closed, and later requests retry the load, at most once per originRetryInterval.
+func originGuard(ctx context.Context, param string, loader secrets.Loader) func(http.Handler) http.Handler {
+	return originGuardAt(ctx, param, loader, originRetryInterval, time.Now)
+}
+
+// originGuardAt is originGuard with the retry interval and clock injected.
+func originGuardAt(ctx context.Context, param string, loader secrets.Loader, interval time.Duration, now func() time.Time) func(http.Handler) http.Handler {
+	if param == "" {
+		return func(next http.Handler) http.Handler { return next }
+	}
+	var (
+		mu       sync.Mutex
+		verify   http.Handler
+		lastTry  time.Time
+		attempts int
+	)
+	// load returns the verifying handler once the secret is usable, else nil. It holds mu for the whole attempt, so
+	// concurrent requests wait for one load instead of each making their own.
+	load := func(ctx context.Context, next http.Handler) http.Handler {
+		mu.Lock()
+		defer mu.Unlock()
+		if verify != nil {
+			return verify
+		}
+		if loader == nil || (attempts > 0 && now().Sub(lastTry) < interval) {
+			return nil
+		}
+		attempts++
+		lastTry = now()
+		// Detach from the request: a visitor who disconnects must not fail the load and block retries for an interval.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), originLoadTimeout)
+		defer cancel()
+		value, err := loader.Get(ctx, param)
+		if err != nil {
+			slog.Error("origin verification secret unavailable", "param", param, "kind", errorKind(err))
+			return nil
+		}
+		value = strings.TrimSpace(value)
+		// An empty value is as good as none. API Gateway joins duplicate headers with commas, so a secret with a
+		// comma can never match.
+		if value == "" || strings.Contains(value, ",") {
+			slog.Error("origin verification secret unusable", "param", param, "kind", "invalid_secret")
+			return nil
+		}
+		verify = httpapi.VerifyOrigin(next, value)
+		return verify
+	}
+	return func(next http.Handler) http.Handler {
+		// An empty secret denies every request, which is the failed-closed state.
+		denied := httpapi.VerifyOrigin(next, "")
+		if loader != nil {
+			load(ctx, next) // the cold-start attempt
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if h := load(r.Context(), next); h != nil {
+				h.ServeHTTP(w, r)
+				return
+			}
+			denied.ServeHTTP(w, r)
+		})
+	}
 }
 
 // newPayments reads the Stripe secrets once at cold start. It returns nil when either parameter name is unset

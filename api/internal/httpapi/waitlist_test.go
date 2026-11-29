@@ -17,7 +17,9 @@ import (
 
 func postWaitlist(s waitlist.Store, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
-	NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, s).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/waitlist", strings.NewReader(body)))
+	r := httptest.NewRequest(http.MethodPost, "/api/waitlist", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, s).ServeHTTP(w, r)
 	return w
 }
 

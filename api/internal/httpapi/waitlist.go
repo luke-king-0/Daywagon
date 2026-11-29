@@ -2,9 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -56,14 +53,7 @@ func (r waitlistRequest) entry() (waitlist.Entry, bool) {
 func joinWaitlist(store waitlist.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req waitlistRequest
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
-			return
-		}
-		if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		if !decodeJSON(w, r, maxBody, &req) {
 			return
 		}
 		e, ok := req.entry()

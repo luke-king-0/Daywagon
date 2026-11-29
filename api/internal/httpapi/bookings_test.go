@@ -35,7 +35,7 @@ func newFakePlaces() *fakePlaces {
 	return &fakePlaces{known: map[string]places.Place{
 		"near": {PlaceID: "near", Label: "1 Near St, Amelia, OH", Lat: 39.036, Lng: -84.23},
 		"far":  {PlaceID: "far", Label: "9 Far Rd, Dayton, OH", Lat: 40, Lng: -84.2},
-		"none": {PlaceID: "none", Label: "No Route", Lat: 41, Lng: -84.2},
+		"none": {PlaceID: "none", Label: "No Route", Lat: 39.6, Lng: -84.2},
 	}}
 }
 
@@ -78,6 +78,13 @@ func newBookingEnv() *bookingEnv {
 	}
 }
 
+// jsonPost is a POST with the JSON content type the API requires.
+func jsonPost(target, body string) *http.Request {
+	r := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	return r
+}
+
 func (e *bookingEnv) router() http.Handler {
 	return NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil)
 }
@@ -85,6 +92,9 @@ func (e *bookingEnv) router() http.Handler {
 func (e *bookingEnv) do(method, target, body string, hdr ...string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(method, target, strings.NewReader(body))
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
 	for i := 0; i+1 < len(hdr); i += 2 {
 		r.Header.Set(hdr[i], hdr[i+1])
 	}
@@ -548,7 +558,9 @@ func TestBookingNilDependencies(t *testing.T) {
 	body := bookBody(holdID, "near", "near", goodContact, "")
 	post := func(h http.Handler) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/bookings", strings.NewReader(body)))
+		r := httptest.NewRequest(http.MethodPost, "/api/bookings", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		h.ServeHTTP(w, r)
 		return w
 	}
 	cases := map[string]http.Handler{
@@ -615,6 +627,33 @@ func TestBookingBaseURL(t *testing.T) {
 	}
 }
 
+// Prod never takes the return URLs from the Origin header, so without PUBLIC_BASE_URL payments are unavailable.
+func TestBookingBaseURLProdIgnoresOrigin(t *testing.T) {
+	e := newBookingEnv()
+	e.cfg.Stage, e.cfg.PublicBaseURL = "prod", ""
+	holdID, _ := e.hold(t)
+	w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, ""), "Origin", "https://dev.example.net")
+	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "payments_unavailable" || len(e.pay.Inputs()) != 0 {
+		t.Fatalf("prod without base url: %d %s", w.Code, w.Body)
+	}
+	e.cfg.PublicBaseURL = "https://rent.example.test"
+	w = e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, ""), "Origin", "https://evil.example")
+	if w.Code != http.StatusCreated || !strings.HasPrefix(e.pay.Inputs()[0].SuccessURL, "https://rent.example.test/?booking=") {
+		t.Fatalf("prod with base url: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestBookingOutOfAreaSkipsRoutes(t *testing.T) {
+	e := newBookingEnv()
+	e.places.known["far"] = places.Place{PlaceID: "far", Label: "Far", Lat: 41, Lng: -84.2}
+	holdID, _ := e.hold(t)
+	fr := e.routes.(*fakeRoutes)
+	w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "far", goodContact, ""))
+	if w.Code != http.StatusBadRequest || errCode(t, w) != "out_of_area" || len(fr.calls) != 0 || len(e.pay.Inputs()) != 0 {
+		t.Fatalf("%d %s, route calls %d", w.Code, w.Body, len(fr.calls))
+	}
+}
+
 func TestBookingRouteAndPlaceFailures(t *testing.T) {
 	e := newBookingEnv()
 	holdID, _ := e.hold(t)
@@ -622,7 +661,7 @@ func TestBookingRouteAndPlaceFailures(t *testing.T) {
 	if w := e.do(http.MethodPost, "/api/bookings", body); w.Code != http.StatusUnprocessableEntity || errCode(t, w) != "no_route" {
 		t.Errorf("no route: %d %s", w.Code, w.Body)
 	}
-	e.places.known["boom"] = places.Place{PlaceID: "boom", Label: "x", Lat: 12, Lng: 3}
+	e.places.known["boom"] = places.Place{PlaceID: "boom", Label: "x", Lat: 39.3, Lng: -84}
 	if w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "boom", goodContact, "")); w.Code != http.StatusBadGateway || errCode(t, w) != "route_unavailable" {
 		t.Errorf("route outage: %d %s", w.Code, w.Body)
 	}
@@ -635,13 +674,13 @@ func TestBookingRouteAndPlaceFailures(t *testing.T) {
 	}
 	nr := NewRouter(e.cfg, e.places, nil, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil)
 	w := httptest.NewRecorder()
-	nr.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/bookings", strings.NewReader(bookBody(holdID, "near", "near", goodContact, ""))))
+	nr.ServeHTTP(w, jsonPost("/api/bookings", bookBody(holdID, "near", "near", goodContact, "")))
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "route_unavailable" {
 		t.Errorf("nil routes: %d %s", w.Code, w.Body)
 	}
 	nr = NewRouter(e.cfg, nil, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil)
 	w = httptest.NewRecorder()
-	nr.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/bookings", strings.NewReader(bookBody(holdID, "near", "near", goodContact, ""))))
+	nr.ServeHTTP(w, jsonPost("/api/bookings", bookBody(holdID, "near", "near", goodContact, "")))
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "lookup_unavailable" {
 		t.Errorf("nil places: %d %s", w.Code, w.Body)
 	}
@@ -699,7 +738,7 @@ func TestBookingDoesNotLogPersonalData(t *testing.T) {
 	e := newBookingEnv()
 	e.pay.CreateErr = errors.New("stripe said pat@example.com at 1 Near St")
 	holdID, _ := e.hold(t)
-	e.places.known["boom"] = places.Place{PlaceID: "boom", Label: "7 Secret Ln", Lat: 12, Lng: 3}
+	e.places.known["boom"] = places.Place{PlaceID: "boom", Label: "7 Secret Ln", Lat: 39.3, Lng: -84}
 	e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "boom", goodContact, ""))
 	e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, ""))
 	log := buf.String()

@@ -12,6 +12,7 @@ var (
 	ErrInvalidPlan    = errors.New("invalid plan")
 	ErrInvalidAddOns  = errors.New("invalid add-ons")
 	ErrPickupRequired = errors.New("pickup required unless self-return")
+	ErrOutOfArea      = errors.New("point is outside the service area")
 	// ErrTotalBelowDeposit guards a misconfigured price list; the due-later amount would go negative.
 	ErrTotalBelowDeposit = errors.New("total is below deposit")
 )
@@ -34,6 +35,9 @@ type Config struct {
 	PerMileCents         int64
 	// ReviewRoadMiles is PROPOSED too: a trip longer than this sets NeedsReview.
 	ReviewRoadMiles float64
+	// MaxServiceMiles is the straight-line distance from the hub beyond which a drop-off or pickup is refused,
+	// before any paid route lookup.
+	MaxServiceMiles float64
 	// TaxRateBasisPoints applies to the whole subtotal; the deposit is part of the total, not extra.
 	// todo: the Clermont County combined rate is unconfirmed; confirm before slice 08 go-live.
 	TaxRateBasisPoints int64
@@ -63,6 +67,7 @@ func DefaultConfig() Config {
 		FreeRoadMilesPerTrip:    12,
 		PerMileCents:            200,
 		ReviewRoadMiles:         30,
+		MaxServiceMiles:         100,
 		TaxRateBasisPoints:      675,
 		BigTotes:                AddOnPack{Qty: 5, PriceCents: 2000, Max: 10},
 		SmallTotes:              AddOnPack{Qty: 5, PriceCents: 1500, Max: 10},
