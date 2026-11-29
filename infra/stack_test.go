@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-cdk-go/awscdk/v2"
@@ -74,6 +76,35 @@ func TestLambda(t *testing.T) {
 			},
 		},
 	}))
+}
+
+func TestPlacesPolicy(t *testing.T) {
+	tpl := synth(t, "dev")
+	policies := tpl.FindResources(jsii.String("AWS::IAM::Policy"), m(map[string]any{}))
+	var found int
+	for _, res := range *policies {
+		doc := (*res)["Properties"].(map[string]any)["PolicyDocument"].(map[string]any)
+		for _, st := range doc["Statement"].([]any) {
+			stmt := st.(map[string]any)
+			actions, _ := stmt["Action"].([]any)
+			for _, a := range actions {
+				if s, _ := a.(string); strings.HasPrefix(s, "geo-places:") {
+					found++
+					want := map[string]any{
+						"Effect":   "Allow",
+						"Action":   []any{"geo-places:Autocomplete", "geo-places:GetPlace"},
+						"Resource": map[string]any{"Fn::Join": []any{"", []any{"arn:aws:geo-places:", map[string]any{"Ref": "AWS::Region"}, "::provider/default"}}},
+					}
+					if !reflect.DeepEqual(stmt, want) {
+						t.Fatalf("places statement = %v, want %v", stmt, want)
+					}
+				}
+			}
+		}
+	}
+	if found != 2 {
+		t.Fatalf("found %d geo-places actions, want exactly 2 in one statement", found)
+	}
 }
 
 func TestLogGroup(t *testing.T) {

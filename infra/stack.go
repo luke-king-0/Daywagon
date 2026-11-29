@@ -9,6 +9,7 @@ import (
 	"github.com/aws/aws-cdk-go/awscdk/v2/awscloudfront"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awscloudfrontorigins"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsdynamodb"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awsiam"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awslambda"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awslogs"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awss3"
@@ -86,6 +87,11 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 		},
 	})
 	table.GrantReadWriteData(fn)
+	// Places V2 has one default provider; only these two operations are granted.
+	fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+		Actions:   &[]*string{jsii.String("geo-places:Autocomplete"), jsii.String("geo-places:GetPlace")},
+		Resources: &[]*string{jsii.String("arn:aws:geo-places:" + *stack.Region() + "::provider/default")},
+	}))
 
 	api := awsapigatewayv2.NewHttpApi(stack, jsii.String("HttpApi"), &awsapigatewayv2.HttpApiProps{
 		ApiName: jsii.String("ReadyBorrow-" + p.Stage),

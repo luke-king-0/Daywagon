@@ -10,7 +10,7 @@ import (
 )
 
 func TestUnknownRouteIsJSON404(t *testing.T) {
-	h := NewRouter(config.Config{})
+	h := NewRouter(config.Config{}, nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/nope", nil))
 
@@ -30,7 +30,7 @@ func TestUnknownRouteIsJSON404(t *testing.T) {
 }
 
 func TestUnsupportedHealthMethodIsJSON405(t *testing.T) {
-	h := NewRouter(config.Config{})
+	h := NewRouter(config.Config{}, nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/health", nil))
 
@@ -47,7 +47,7 @@ func TestUnsupportedHealthMethodIsJSON405(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("body is not JSON: %v", err)
 	}
-	if body["error"] != "method not allowed" {
-		t.Fatalf("body = %v, want method not allowed", body)
+	if body["error"] != "method_not_allowed" {
+		t.Fatalf("body = %v, want method_not_allowed", body)
 	}
 }

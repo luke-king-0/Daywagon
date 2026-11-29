@@ -12,20 +12,24 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
 )
 
 // NewRouter builds the single router used both locally and behind API Gateway.
-func NewRouter(cfg config.Config) http.Handler {
+// provider may be nil, in which case the places endpoints answer 503.
+func NewRouter(cfg config.Config, provider places.Provider) http.Handler {
 	r := chi.NewRouter()
 	// no RealIP: chi marks it deprecated (spoofable X-Forwarded-For), and nothing reads the client IP yet.
 	r.Use(middleware.RequestID, middleware.Recoverer)
 
 	r.Route("/api", func(r chi.Router) {
 		r.Get("/health", health(cfg))
+		r.Get("/places/suggest", suggest(provider))
+		r.Get("/places/{placeId}", resolve(provider))
 	})
 
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 	})
 	// Chi's default handler sets Allow, but a custom handler must find the allowed methods itself.
 	methods := make(map[string]struct{})
@@ -46,7 +50,7 @@ func NewRouter(cfg config.Config) http.Handler {
 			}
 		}
 		w.Header().Set("Allow", strings.Join(allowed, ", "))
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
 	})
 	return r
 }
