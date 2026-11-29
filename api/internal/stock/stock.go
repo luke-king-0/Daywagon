@@ -26,6 +26,8 @@ var (
 	ErrSoldOut    = errors.New("sold out")
 	ErrNotPending = errors.New("hold is not pending")
 	ErrInvalid    = errors.New("invalid hold request")
+	// ErrConflict means concurrent transactions kept cancelling this one past the retry limit. Nothing was written.
+	ErrConflict = errors.New("too much contention")
 )
 
 // Hold statuses.

@@ -6,6 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
+	mrand "math/rand/v2"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +26,10 @@ const (
 	condFailed     = "ConditionalCheckFailed"
 	holdSK         = "HOLD"
 	dayPrefix      = "DAY#"
+	conflictCode   = "TransactionConflict"
+	maxAttempts    = 6
+	backoffBase    = 20 * time.Millisecond
+	backoffCap     = 300 * time.Millisecond
 	sweepKeySuffix = "#~" // sorts after every hex id, so a hold expiring exactly at now is included
 )
 
@@ -41,6 +48,7 @@ type AWS struct {
 	// now and randRead are swapped in tests.
 	now      func() time.Time
 	randRead func([]byte) (int, error)
+	sleep    func(ctx context.Context, d time.Duration) error
 }
 
 // NewAWS wraps a DynamoDB client.
@@ -49,11 +57,12 @@ func NewAWS(c *dynamodb.Client, table string, limits map[string]int) *AWS {
 }
 
 func newAWS(c client, table string, limits map[string]int) *AWS {
-	return &AWS{c: c, table: table, limits: limits, now: time.Now, randRead: rand.Read}
+	return &AWS{c: c, table: table, limits: limits, now: time.Now, randRead: rand.Read, sleep: sleepCtx}
 }
 
 // Hold writes every day counter, the hold and its pending index in one transaction. A failed limit condition on
-// any counter cancels it all and returns ErrSoldOut.
+// any counter cancels it all and returns ErrSoldOut. A TransactionConflict with other transactions is retried up to
+// 6 times with backoff; if it persists, Hold returns ErrConflict and nothing is written.
 func (a *AWS) Hold(ctx context.Context, req HoldReq) (string, error) {
 	if err := validate(a.limits, req); err != nil {
 		return "", err
@@ -72,7 +81,7 @@ func (a *AWS) Hold(ctx context.Context, req HoldReq) (string, error) {
 
 	var items []types.TransactWriteItem
 	for _, d := range req.Days {
-		for _, t := range Types {
+		for _, t := range sortedKeys(req.Need) {
 			q := req.Need[t]
 			if q <= 0 {
 				continue
@@ -110,7 +119,7 @@ func (a *AWS) Hold(ctx context.Context, req HoldReq) (string, error) {
 		}},
 	)
 
-	if _, err := a.c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: items}); err != nil {
+	if err := a.transact(ctx, items); err != nil {
 		var tc *types.TransactionCanceledException
 		if errors.As(err, &tc) {
 			for i, r := range tc.CancellationReasons {
@@ -139,7 +148,7 @@ func (a *AWS) Release(ctx context.Context, id string) error {
 		ExpressionAttributeValues: map[string]types.AttributeValue{":released": str(StatusReleased), ":pending": str(StatusPending)},
 	}}}
 	for _, d := range h.days {
-		for _, t := range Types {
+		for _, t := range sortedKeys(h.need) {
 			q := h.need[t]
 			if q <= 0 {
 				continue
@@ -154,7 +163,7 @@ func (a *AWS) Release(ctx context.Context, id string) error {
 		}
 	}
 	items = append(items, a.deleteIndex(h.expiresAt, id))
-	if _, err := a.c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: items}); err != nil {
+	if err := a.transact(ctx, items); err != nil {
 		if conditionFailed(err) {
 			return nil
 		}
@@ -189,7 +198,7 @@ func (a *AWS) Confirm(ctx context.Context, id string) error {
 		}},
 		a.deleteIndex(h.expiresAt, id),
 	}
-	if _, err := a.c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: items}); err != nil {
+	if err := a.transact(ctx, items); err != nil {
 		if !conditionFailed(err) {
 			return err
 		}
@@ -209,7 +218,7 @@ func (a *AWS) Confirm(ctx context.Context, id string) error {
 // Used queries each type's day items between from and to inclusive.
 func (a *AWS) Used(ctx context.Context, from, to calendar.Date) (map[calendar.Date]map[string]int, error) {
 	out := map[calendar.Date]map[string]int{}
-	for _, t := range Types {
+	for _, t := range sortedKeys(a.limits) {
 		var start map[string]types.AttributeValue
 		for {
 			res, err := a.c.Query(ctx, &dynamodb.QueryInput{
@@ -247,7 +256,8 @@ func (a *AWS) Used(ctx context.Context, from, to calendar.Date) (map[calendar.Da
 }
 
 // Sweep releases up to limit pending holds that expire at or before now. It keeps going past a failed release
-// and returns the failures joined.
+// and returns the failures joined. An index item whose hold is missing, confirmed or released is an orphan: Sweep
+// deletes it rather than releasing, and does not count it.
 func (a *AWS) Sweep(ctx context.Context, now time.Time, limit int) (int, error) {
 	in := &dynamodb.QueryInput{
 		TableName:              &a.table,
@@ -269,9 +279,22 @@ func (a *AWS) Sweep(ctx context.Context, now time.Time, limit int) (int, error) 
 	n := 0
 	for _, it := range res.Items {
 		sk, _ := stringAttr(it, "sk")
-		_, id, ok := strings.Cut(sk, "#")
+		exp, id, ok := strings.Cut(sk, "#")
 		if !ok {
 			errs = append(errs, fmt.Errorf("stock: malformed pending key %q", sk))
+			continue
+		}
+		// An index item whose hold is gone or no longer pending is an orphan. Release would no-op on it and the
+		// sweep would meet it on every request, so drop it. Deleting an absent item is not an error.
+		h, err := a.get(ctx, id)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if h == nil || h.status != StatusPending {
+			if err := a.transact(ctx, []types.TransactWriteItem{a.deleteIndex(exp, id)}); err != nil {
+				errs = append(errs, err)
+			}
 			continue
 		}
 		if err := a.Release(ctx, id); err != nil {
@@ -320,6 +343,75 @@ func (a *AWS) deleteIndex(expiresAt, id string) types.TransactWriteItem {
 	}}
 }
 
+// sortedKeys orders the known Types first, then any other type by name. Types come from the limits or need maps,
+// not only the fixed list, so a test store can use its own stock type.
+func sortedKeys[V any](m map[string]V) []string {
+	var out []string
+	for _, t := range Types {
+		if _, ok := m[t]; ok {
+			out = append(out, t)
+		}
+	}
+	for _, t := range slices.Sorted(maps.Keys(m)) {
+		if !slices.Contains(Types, t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// transact runs one transaction, retrying when DynamoDB cancels it only because another transaction touches the
+// same items (TransactionConflict). Each attempt is whole, so a retry never leaves a partial write. Backoff is
+// jittered and exponential. After maxAttempts it returns ErrConflict. Any other error returns at once.
+func (a *AWS) transact(ctx context.Context, items []types.TransactWriteItem) error {
+	delay := backoffBase
+	for attempt := 1; ; attempt++ {
+		_, err := a.c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: items})
+		if err == nil || !onlyConflicts(err) {
+			return err
+		}
+		if attempt == maxAttempts {
+			return ErrConflict
+		}
+		// Full jitter between half and all of the delay.
+		wait := delay/2 + time.Duration(mrand.Int64N(int64(delay/2)+1)) // #nosec G404 -- jitter, not security
+		if err := a.sleep(ctx, wait); err != nil {
+			return err
+		}
+		delay = min(delay*2, backoffCap)
+	}
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// onlyConflicts is true when the cancellation has at least one TransactionConflict reason and no other failure.
+func onlyConflicts(err error) bool {
+	var tc *types.TransactionCanceledException
+	if !errors.As(err, &tc) {
+		return false
+	}
+	found := false
+	for _, r := range tc.CancellationReasons {
+		switch {
+		case r.Code == nil || *r.Code == "None":
+		case *r.Code == conflictCode:
+			found = true
+		default:
+			return false
+		}
+	}
+	return found
+}
+
 func conditionFailed(err error) bool {
 	var tc *types.TransactionCanceledException
 	if !errors.As(err, &tc) {
@@ -350,8 +442,8 @@ func encodeItems(days []calendar.Date, need Need) types.AttributeValue {
 		ds[i] = str(string(d))
 	}
 	n := map[string]types.AttributeValue{}
-	for _, t := range Types {
-		if q := need[t]; q > 0 {
+	for t, q := range need {
+		if q > 0 {
 			n[t] = numInt(q)
 		}
 	}

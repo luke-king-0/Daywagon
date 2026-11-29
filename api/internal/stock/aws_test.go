@@ -54,6 +54,7 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 
 func newTestAWS(f *fakeDDB) *AWS {
 	a := newAWS(f, "tbl", DefaultConfig().Limits)
+	a.sleep = func(context.Context, time.Duration) error { return nil }
 	a.now = func() time.Time { return time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC) }
 	a.randRead = func(b []byte) (int, error) {
 		for i := range b {
@@ -175,9 +176,13 @@ func TestAWSHoldSoldOutMapping(t *testing.T) {
 	if _, err := newTestAWS(f).Hold(ctx, r); !errors.Is(err, ErrSoldOut) {
 		t.Errorf("conditional failure = %v", err)
 	}
-	// A conflict is not sold out.
-	f = &fakeDDB{transactErrs: []error{canceled("TransactionConflict", "None", "None", "None")}}
-	if _, err := newTestAWS(f).Hold(ctx, r); err == nil || errors.Is(err, ErrSoldOut) {
+	// A conflict is retried, and persistent conflict is not sold out.
+	var conflicts []error
+	for range maxAttempts {
+		conflicts = append(conflicts, canceled("TransactionConflict", "None", "None", "None"))
+	}
+	f = &fakeDDB{transactErrs: conflicts}
+	if _, err := newTestAWS(f).Hold(ctx, r); !errors.Is(err, ErrConflict) {
 		t.Errorf("conflict = %v", err)
 	}
 	// An id collision on the hold item is not sold out either.
@@ -362,5 +367,91 @@ func TestAWSSweep(t *testing.T) {
 	n, err = newTestAWS(f).Sweep(ctx, now, 25)
 	if n != 1 || !errors.Is(err, boom) {
 		t.Errorf("failed sweep n = %d err = %v", n, err)
+	}
+}
+
+func TestAWSHoldRetriesConflict(t *testing.T) {
+	f := &fakeDDB{transactErrs: []error{canceled("TransactionConflict", "None", "TransactionConflict"), canceled("TransactionConflict")}}
+	id, err := newTestAWS(f).Hold(ctx, HoldReq{Days: []calendar.Date{"2026-12-05"}, Need: Need{BigTotes: 1}, ExpiresAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)})
+	if err != nil || id != testID {
+		t.Fatalf("id %q err %v", id, err)
+	}
+	if len(f.transacts) != 3 {
+		t.Errorf("attempts = %d, want 3", len(f.transacts))
+	}
+}
+
+func TestAWSHoldPersistentConflict(t *testing.T) {
+	var errs []error
+	for range 10 {
+		errs = append(errs, canceled("TransactionConflict"))
+	}
+	f := &fakeDDB{transactErrs: errs}
+	_, err := newTestAWS(f).Hold(ctx, HoldReq{Days: []calendar.Date{"2026-12-05"}, Need: Need{BigTotes: 1}, ExpiresAt: time.Now()})
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("err = %v, want ErrConflict", err)
+	}
+	if len(f.transacts) != 6 {
+		t.Errorf("attempts = %d, want 6", len(f.transacts))
+	}
+}
+
+func TestAWSNoRetryOnConditionFailure(t *testing.T) {
+	f := &fakeDDB{transactErrs: []error{canceled("ConditionalCheckFailed", "TransactionConflict"), canceled("None")}}
+	_, err := newTestAWS(f).Hold(ctx, HoldReq{Days: []calendar.Date{"2026-12-05"}, Need: Need{BigTotes: 1}, ExpiresAt: time.Now()})
+	if !errors.Is(err, ErrSoldOut) {
+		t.Fatalf("err = %v, want ErrSoldOut", err)
+	}
+	if len(f.transacts) != 1 {
+		t.Errorf("attempts = %d, want 1", len(f.transacts))
+	}
+}
+
+func TestAWSRetryStopsOnContextCancel(t *testing.T) {
+	f := &fakeDDB{transactErrs: []error{canceled("TransactionConflict"), canceled("TransactionConflict")}}
+	a := newTestAWS(f)
+	a.sleep = func(context.Context, time.Duration) error { return context.Canceled }
+	_, err := a.Hold(ctx, HoldReq{Days: []calendar.Date{"2026-12-05"}, Need: Need{BigTotes: 1}, ExpiresAt: time.Now()})
+	if !errors.Is(err, context.Canceled) || len(f.transacts) != 1 {
+		t.Errorf("err = %v attempts = %d", err, len(f.transacts))
+	}
+}
+
+func TestAWSReleaseRetriesConflict(t *testing.T) {
+	f := &fakeDDB{getItem: holdItem("pending"), transactErrs: []error{canceled("TransactionConflict")}}
+	if err := newTestAWS(f).Release(ctx, testID); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.transacts) != 2 {
+		t.Errorf("attempts = %d, want 2", len(f.transacts))
+	}
+}
+
+func TestAWSSweepDropsOrphanIndex(t *testing.T) {
+	idx := func(sk string) map[string]types.AttributeValue {
+		return map[string]types.AttributeValue{"pk": str("PENDING"), "sk": str(sk)}
+	}
+	now := time.Date(2026, 12, 1, 10, 5, 0, 0, time.UTC)
+	cases := map[string]map[string]types.AttributeValue{
+		"missing hold":   nil,
+		"released hold":  holdItem("released"),
+		"confirmed hold": holdItem("confirmed"),
+	}
+	for name, item := range cases {
+		f := &fakeDDB{
+			getItem:  item,
+			queryOut: []*dynamodb.QueryOutput{{Items: []map[string]types.AttributeValue{idx("2026-12-01T10:00:00Z#" + testID)}}},
+		}
+		n, err := newTestAWS(f).Sweep(ctx, now, 25)
+		if err != nil || n != 0 {
+			t.Errorf("%s: n = %d, err = %v", name, n, err)
+		}
+		if len(f.transacts) != 1 || len(f.transacts[0].TransactItems) != 1 {
+			t.Fatalf("%s: want one transaction with one item, got %d", name, len(f.transacts))
+		}
+		del := f.transacts[0].TransactItems[0].Delete
+		if del == nil || sv(t, del.Key, "pk") != "PENDING" || sv(t, del.Key, "sk") != "2026-12-01T10:00:00Z#"+testID {
+			t.Errorf("%s: transaction = %v, want a delete of the index item", name, f.transacts[0].TransactItems[0])
+		}
 	}
 }

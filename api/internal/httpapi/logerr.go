@@ -10,6 +10,7 @@ import (
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/routes"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
 // logErrorKind logs the error kind only: SDK and pricing errors can echo addresses, place IDs or coordinates.
@@ -31,6 +32,8 @@ func logErrorKind(msg string, err error) {
 		kind = "route_incomplete"
 	case errors.Is(err, routes.ErrMalformedPosition):
 		kind = "route_malformed"
+	case errors.Is(err, stock.ErrConflict):
+		kind = "hold_conflict"
 	case errors.Is(err, pricing.ErrInvalidPlan):
 		kind = "invalid_plan"
 	case errors.Is(err, pricing.ErrInvalidAddOns):

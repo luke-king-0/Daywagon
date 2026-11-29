@@ -26,6 +26,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/mapkey"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/routes"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
 // Each stepper or plan change re-quotes, so unchanged addresses reuse their paid route lookups.
@@ -36,8 +37,8 @@ const (
 
 func main() {
 	cfg := config.Load()
-	provider, routeProvider, keys, demandLog := newAWSClients(cfg)
-	handler := httpapi.NewRouter(cfg, provider, routeProvider, keys, demandLog)
+	provider, routeProvider, keys, demandLog, holdStore := newAWSClients(cfg)
+	handler := httpapi.NewRouter(cfg, provider, routeProvider, keys, demandLog, holdStore)
 
 	if os.Getenv("AWS_LAMBDA_RUNTIME_API") != "" {
 		lambda.Start(httpadapter.NewV2(handler).ProxyWithContext)
@@ -50,22 +51,25 @@ func main() {
 }
 
 // newAWSClients returns nils when AWS config fails, so the places, quote and map-config endpoints answer 503
-// and /api/health still works. The demand recorder is nil without a table, so quotes still work locally.
-func newAWSClients(cfg config.Config) (places.Provider, routes.Provider, mapkey.Source, demand.Recorder) {
+// and /api/health still works. The demand recorder and hold store are nil without a table, so quotes still work locally.
+func newAWSClients(cfg config.Config) (places.Provider, routes.Provider, mapkey.Source, demand.Recorder, stock.Store) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx)
 	if err != nil {
 		slog.Error("aws config failed, places, routes and map disabled", "err", err)
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil
 	}
 	var rec demand.Recorder
+	var holdStore stock.Store
 	if cfg.TableName != "" {
-		rec = demand.NewAWS(dynamodb.NewFromConfig(awsCfg), cfg.TableName)
+		ddb := dynamodb.NewFromConfig(awsCfg)
+		rec = demand.NewAWS(ddb, cfg.TableName)
+		holdStore = stock.NewAWS(ddb, cfg.TableName, stock.DefaultConfig().Limits)
 	} else if cfg.Stage != "local" {
-		slog.Warn("TABLE_NAME unset, demand logging disabled")
+		slog.Warn("TABLE_NAME unset, demand logging and holds disabled")
 	}
-	return places.NewAWS(geoplaces.NewFromConfig(awsCfg), cfg.Hub.Lat, cfg.Hub.Lng), routes.NewCached(routes.NewAWS(georoutes.NewFromConfig(awsCfg)), routeCacheTTL, routeCacheMax), mapkey.NewAWS(location.NewFromConfig(awsCfg)), rec
+	return places.NewAWS(geoplaces.NewFromConfig(awsCfg), cfg.Hub.Lat, cfg.Hub.Lng), routes.NewCached(routes.NewAWS(georoutes.NewFromConfig(awsCfg)), routeCacheTTL, routeCacheMax), mapkey.NewAWS(location.NewFromConfig(awsCfg)), rec, holdStore
 }
 
 func serve(handler http.Handler) error {
