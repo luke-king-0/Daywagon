@@ -1646,6 +1646,12 @@ label,
   color: var(--orange-text);
 }
 
+.bf-checkout-note {
+  margin: 0;
+  font-size: var(--fs-14);
+  color: var(--muted);
+}
+
 .bf-summary {
   margin: 0;
   display: flex;

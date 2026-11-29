@@ -236,7 +236,7 @@ describe('validate', () => {
 });
 
 describe('booking form', () => {
-  it('has labelled fields with autocomplete and a summary', async () => {
+  it('shows labelled fields, a summary and who handles checkout', async () => {
     stub();
     await openForm();
     expect(
@@ -256,6 +256,7 @@ describe('booking form', () => {
     ).toBeGreaterThan(0);
     expect(screen.getByText('$157.00')).toBeTruthy();
     expect(screen.getByText('$25.00')).toBeTruthy();
+    expect(screen.getByText('Stripe handles checkout.')).toBeTruthy();
   });
 
   it('shows inline errors and does not post an invalid form', async () => {
