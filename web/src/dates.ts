@@ -81,3 +81,15 @@ export function formatCountdown(ms: number): string {
   const ss = String(total % 60).padStart(2, '0');
   return `${mm}:${ss}`;
 }
+
+// The customer-facing label for a window id the API stores, e.g. "sat-am" becomes "8–11 AM". It mirrors the API's
+// calendar; an unknown id shows as is.
+const WINDOW_LABELS: Record<string, string> = {
+  'sat-am': '8–11 AM',
+  'sat-pm': '1–4 PM',
+  'sun-pm': '1–4 PM',
+};
+
+export function formatWindow(id: string): string {
+  return WINDOW_LABELS[id] ?? id;
+}

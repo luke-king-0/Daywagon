@@ -6,6 +6,7 @@ const MAX_CHARS = 100;
 const DEBOUNCE_MS = 250;
 
 export interface PickedAddress {
+  placeId: string;
   label: string;
   lat: number;
   lng: number;
@@ -23,7 +24,7 @@ interface Props {
 }
 
 // A labelled address input with debounced suggestions in a listbox. Choosing a suggestion resolves it to
-// coordinates and reports {label, lat, lng}; editing the text reports null.
+// coordinates and reports {placeId, label, lat, lng}; editing the text reports null.
 export function AddressField({ id, label, tone, value, onChange }: Props) {
   const [text, setText] = useState('');
   const [term, setTerm] = useState('');
@@ -76,7 +77,12 @@ export function AddressField({ id, label, tone, value, onChange }: Props) {
       (p) => {
         if (seq !== pickSeq.current) return;
         setPick('none');
-        onChange({ label: p.label, lat: p.lat, lng: p.lng });
+        onChange({
+          placeId: p.placeId,
+          label: p.label,
+          lat: p.lat,
+          lng: p.lng,
+        });
       },
       (err) => {
         if (seq !== pickSeq.current) return;

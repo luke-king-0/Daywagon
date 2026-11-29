@@ -271,6 +271,10 @@ export function QuotePage() {
                   planDays={planDays}
                   selfReturn={selfReturn}
                   addOns={addOns}
+                  dropoffPlaceId={dropoff?.placeId ?? ''}
+                  pickupPlaceId={pickup?.placeId}
+                  quote={result}
+                  depositCents={pricing.depositCents}
                 />
               </div>
             )}

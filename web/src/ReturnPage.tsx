@@ -1,0 +1,174 @@
+import type { ComponentChildren } from 'preact';
+import { useEffect, useState } from 'preact/hooks';
+import { ApiError, getBooking, type Booking } from './api';
+import { formatDay, formatWindow } from './dates';
+
+const POLL_MS = 2000;
+const POLL_LIMIT_MS = 30_000;
+
+type View =
+  | { kind: 'waiting' }
+  | { kind: 'booking'; booking: Booking }
+  | { kind: 'slow' }
+  | { kind: 'missing' };
+
+const SETTLED = [
+  'confirmed',
+  'pending_review',
+  'needs_attention',
+  'expired',
+  'failed',
+];
+
+function Trip({ b }: { b: Booking }) {
+  return (
+    <ul class="rp-trip">
+      <li>
+        Drop-off: {formatDay(b.dropoffDate)}, {formatWindow(b.dropoffWindow)}
+      </li>
+      <li>
+        Pickup: {formatDay(b.pickupDate)}, {formatWindow(b.pickupWindow)}
+      </li>
+    </ul>
+  );
+}
+
+function Home() {
+  return (
+    <a class="rp-link" href="/">
+      Back to ReadyBorrow
+    </a>
+  );
+}
+
+function Shell(props: { title: string; children?: ComponentChildren }) {
+  return (
+    <main class="page rp">
+      <section class="card-plain rp-card">
+        <h1>{props.title}</h1>
+        <div role="status" aria-live="polite">
+          {props.children}
+        </div>
+      </section>
+    </main>
+  );
+}
+
+export function ReturnPage(props: {
+  bookingId: string;
+  outcome: 'success' | 'cancel';
+}) {
+  const { bookingId, outcome } = props;
+  const [view, setView] = useState<View>({ kind: 'waiting' });
+
+  useEffect(() => {
+    if (outcome !== 'success') return;
+    const ctrl = new AbortController();
+    let elapsed = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = () => {
+      getBooking(bookingId, ctrl.signal).then(
+        (b) => {
+          if (ctrl.signal.aborted) return;
+          if (SETTLED.includes(b.status)) {
+            setView({ kind: 'booking', booking: b });
+            return;
+          }
+          next();
+        },
+        (err) => {
+          if (ctrl.signal.aborted) return;
+          if (
+            err instanceof ApiError &&
+            err.status >= 400 &&
+            err.status < 500
+          ) {
+            setView({ kind: 'missing' });
+            return;
+          }
+          next();
+        },
+      );
+    };
+    // The next poll, or the slow message once the 30 s are used up.
+    const next = () => {
+      elapsed += POLL_MS;
+      if (elapsed >= POLL_LIMIT_MS) {
+        setView({ kind: 'slow' });
+        return;
+      }
+      timer = setTimeout(poll, POLL_MS);
+    };
+    poll();
+    return () => {
+      ctrl.abort();
+      clearTimeout(timer);
+    };
+  }, [bookingId, outcome]);
+
+  if (outcome === 'cancel') {
+    return (
+      <Shell title="Checkout cancelled">
+        <p>Checkout cancelled. Your dates are held until the timer runs out.</p>
+        <Home />
+      </Shell>
+    );
+  }
+  if (view.kind === 'waiting') {
+    return (
+      <Shell title="Confirming your booking">
+        <p>Checking your payment…</p>
+      </Shell>
+    );
+  }
+  if (view.kind === 'slow') {
+    return (
+      <Shell title="Payment received">
+        <p>Payment received, confirming… Check back here shortly.</p>
+      </Shell>
+    );
+  }
+  if (view.kind === 'missing') {
+    return (
+      <Shell title="Booking not found">
+        <p>We couldn't find that booking.</p>
+        <Home />
+      </Shell>
+    );
+  }
+  const b = view.booking;
+  switch (b.status) {
+    case 'confirmed':
+      return (
+        <Shell title="Booking confirmed">
+          <Trip b={b} />
+          <Home />
+        </Shell>
+      );
+    case 'pending_review':
+      return (
+        <Shell title="Card saved">
+          <p>Card saved. We'll confirm your trip within a day.</p>
+          <Trip b={b} />
+          <Home />
+        </Shell>
+      );
+    case 'needs_attention':
+      return (
+        <Shell title="Payment received">
+          <p>Payment received. We'll contact you about your dates.</p>
+          <Home />
+        </Shell>
+      );
+    default:
+      return (
+        <Shell title="Booking not completed">
+          <p>
+            This booking didn't go through, and your dates are no longer held.
+            Start again to pick new dates.
+          </p>
+          <Home />
+        </Shell>
+      );
+  }
+}

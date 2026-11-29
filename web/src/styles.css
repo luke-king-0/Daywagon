@@ -1296,3 +1296,100 @@ label,
     display: none;
   }
 }
+
+/* Booking form */
+.bf {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bf-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bf-hint {
+  font-weight: 400;
+  color: var(--subtle);
+}
+
+.bf input,
+.bf textarea {
+  width: 100%;
+  font: inherit;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+  min-height: 48px;
+}
+
+.bf input[aria-invalid='true'],
+.bf textarea[aria-invalid='true'] {
+  border-color: var(--orange-text);
+}
+
+.bf-error {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--orange-text);
+}
+
+.bf-summary {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.875rem;
+}
+
+.bf-summary div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.bf-summary dt {
+  color: var(--muted);
+}
+
+.bf-summary dd {
+  margin: 0;
+  font-weight: 600;
+  text-align: right;
+}
+
+/* Checkout return page */
+.rp-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 480px;
+  margin: 24px auto;
+  padding: 20px 16px;
+}
+
+.rp-card h1 {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 1.5rem;
+}
+
+.rp-card p {
+  margin: 0 0 12px;
+}
+
+.rp-trip {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  font-weight: 600;
+}
+
+.rp-link {
+  color: var(--blue);
+  font-weight: 600;
+}

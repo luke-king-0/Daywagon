@@ -9,7 +9,7 @@ import {
 } from '@testing-library/preact';
 import { App } from './App';
 import { DatePicker } from './DatePicker';
-import type { AvailabilityDay } from './api';
+import type { AvailabilityDay, Quote } from './api';
 
 vi.mock('./map', () => ({
   createMap: () => ({ setTrips() {}, fitToContent() {}, destroy() {} }),
@@ -19,6 +19,24 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status });
 
 const NO_ADD_ONS = { bigTotes: 0, smallTotes: 0, dollies: 0 };
+
+const QUOTE: Quote = {
+  lines: [],
+  trips: [],
+  subtotalCents: 15700,
+  taxCents: 0,
+  totalCents: 15700,
+  depositCents: 2500,
+  dueLaterCents: 13200,
+  needsReview: false,
+  pricingVersion: 'v1',
+};
+const BOOKING_PROPS = {
+  dropoffPlaceId: 'd1',
+  pickupPlaceId: 'p1',
+  quote: QUOTE,
+  depositCents: 2500,
+};
 
 // 2026-12-03 (Thu) through 2026-12-27 (Sun). Saturdays have two windows, Sundays one, other days none.
 function makeDays(
@@ -85,6 +103,7 @@ function picker(over: { selfReturn?: boolean; planDays?: number } = {}) {
       planDays={over.planDays ?? 7}
       selfReturn={over.selfReturn ?? false}
       addOns={NO_ADD_ONS}
+      {...BOOKING_PROPS}
     />,
   );
 }
@@ -256,9 +275,7 @@ describe('date picker', () => {
     fireEvent.click(hold);
     const status = await screen.findByRole('status');
     await waitFor(() =>
-      expect(status.textContent).toBe(
-        'Held for 30 minutes (until 10:42 AM). Booking details come next.',
-      ),
+      expect(status.textContent).toBe('Held for 30 minutes (until 10:42 AM).'),
     );
     expect(screen.getByRole('timer').textContent).toBe('30:00 left');
     expect(holdBodies(f)).toEqual([
@@ -310,7 +327,7 @@ describe('date picker', () => {
         json({ holdId: 'h1', expiresAt: '2026-12-01T15:42:00Z' }, 201),
       );
     });
-    const props = { selfReturn: false, addOns: NO_ADD_ONS };
+    const props = { selfReturn: false, addOns: NO_ADD_ONS, ...BOOKING_PROPS };
     const { rerender } = render(
       <DatePicker plan="1w" planDays={7} {...props} />,
     );
