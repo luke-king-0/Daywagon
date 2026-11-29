@@ -7,11 +7,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/funnel"
 )
@@ -22,20 +22,23 @@ func postEvent(c funnel.Counter, body string) *httptest.ResponseRecorder {
 	return w
 }
 
+type recordedEvents []string
+
+func (r *recordedEvents) Add(_ context.Context, name string, _ time.Time) error {
+	*r = append(*r, name)
+	return nil
+}
+
 func TestEventsCountsEachStep(t *testing.T) {
-	m := funnel.NewMemory()
-	for _, name := range funnel.Steps {
-		if w := postEvent(m, `{"name":"`+name+`"}`); w.Code != http.StatusNoContent || w.Body.Len() != 0 {
+	var recorded recordedEvents
+	want := append(slices.Clone(funnel.Steps[:]), "page_view")
+	for _, name := range want {
+		if w := postEvent(&recorded, `{"name":"`+name+`"}`); w.Code != http.StatusNoContent || w.Body.Len() != 0 {
 			t.Fatalf("%s: %d %s", name, w.Code, w.Body)
 		}
 	}
-	postEvent(m, `{"name":"page_view"}`)
-	now := time.Now().In(calendar.NewYork())
-	if got := m.Count(now.Format("2006-01"), now.Format("2006-01-02"), "page_view"); got != 2 {
-		t.Errorf("page_view = %d", got)
-	}
-	if got := m.Count(now.Format("2006-01"), now.Format("2006-01-02"), "hold_created"); got != 1 {
-		t.Errorf("hold_created = %d", got)
+	if !slices.Equal(recorded, want) {
+		t.Errorf("counted %v, want %v", recorded, want)
 	}
 }
 
@@ -47,12 +50,26 @@ func TestEventsRejectsBadInput(t *testing.T) {
 		"bad json":     {`nope`, "invalid_json"},
 		"extra field":  {`{"name":"page_view","id":"abc"}`, "invalid_json"},
 		"trailing":     {`{"name":"page_view"}{}`, "invalid_json"},
-		"too big":      {`{"name":"page_view","x":"` + strings.Repeat("a", 1100) + `"}`, "invalid_json"},
 	} {
 		w := postEvent(m, tc.body)
 		if w.Code != http.StatusBadRequest || errCode(t, w) != tc.code {
 			t.Errorf("%s: %d %s", name, w.Code, w.Body)
 		}
+	}
+}
+
+func TestEventsBodyLimit(t *testing.T) {
+	var recorded recordedEvents
+	const event = `{"name":"page_view"}`
+	atLimit := event + strings.Repeat(" ", 1024-len(event))
+	if w := postEvent(&recorded, atLimit); w.Code != http.StatusNoContent {
+		t.Errorf("at limit: %d %s", w.Code, w.Body)
+	}
+	if w := postEvent(&recorded, atLimit+" "); w.Code != http.StatusBadRequest || errCode(t, w) != "invalid_json" {
+		t.Errorf("above limit: %d %s", w.Code, w.Body)
+	}
+	if len(recorded) != 1 {
+		t.Errorf("counted %v, want only one event", recorded)
 	}
 }
 

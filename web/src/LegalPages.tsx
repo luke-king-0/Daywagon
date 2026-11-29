@@ -1,4 +1,5 @@
 import type { ComponentChildren } from 'preact';
+import { TERMS_VERSION } from './pricing';
 
 const UPDATED = '2026-11-29';
 const TBC = '[FOUNDER TO CONFIRM]';
@@ -40,7 +41,17 @@ function Section(props: { title: string; children: ComponentChildren }) {
   );
 }
 
-export function TermsPage() {
+export function TermsPage({ version }: { version: string | null }) {
+  if (version !== null && version !== TERMS_VERSION) {
+    return (
+      <LegalPage title="Rental terms">
+        <p role="alert">
+          This version of the rental terms is unavailable. Reload the booking
+          page and open the rental terms again.
+        </p>
+      </LegalPage>
+    );
+  }
   return (
     <LegalPage title="Rental terms">
       <Section title="Business">
@@ -111,17 +122,24 @@ export function PrivacyPage() {
             addresses.
           </li>
           <li>
+            If available, the campaign labels and referring website host for
+            your quote or booking.
+          </li>
+          <li>
             Anonymous step counts, such as how many people reach the dates step.
             They are not linked to you.
           </li>
-          <li>Your email, if you join the seating waitlist.</li>
+          <li>
+            If you join the seating waitlist: your email and any event month,
+            guest count or notes you provide.
+          </li>
         </ul>
       </Section>
       <Section title="Why we collect it">
         <p>
           To deliver and pick up your totes, contact you about your booking,
-          take your payment, plan our routes and prices, and tell waitlist
-          members when seating opens.
+          take your payment, plan our routes and prices, see how visitors find
+          us, and tell waitlist members when seating opens.
         </p>
       </Section>
       <Section title="How long we keep it">

@@ -59,9 +59,9 @@ type bookingRequest struct {
 	Contact    contactJSON `json:"contact"`
 	Notes      string      `json:"notes"`
 	// AgreedTerms and TermsVersion record that the customer agreed to the draft of the terms they saw.
-	AgreedTerms  bool        `json:"agreedTerms"`
-	TermsVersion string      `json:"termsVersion"`
-	Source       *sourceJSON `json:"source"`
+	AgreedTerms  bool               `json:"agreedTerms"`
+	TermsVersion string             `json:"termsVersion"`
+	Source       attribution.Source `json:"source"`
 	// The dates are optional. When sent they must equal the hold's, which guards a page showing stale dates. The
 	// booking always takes its dates from the hold.
 	DropoffDate   string `json:"dropoffDate"`
@@ -105,22 +105,6 @@ func validContact(c contactJSON, notes string) (bookings.Contact, bool) {
 		return bookings.Contact{}, false
 	}
 	return bookings.Contact{Name: name, Phone: phone, Email: email, Notes: notes}, true
-}
-
-// sourceJSON is the optional attribution a request carries. Its values are cleaned before they are stored.
-type sourceJSON struct {
-	UTMSource   string `json:"utmSource"`
-	UTMMedium   string `json:"utmMedium"`
-	UTMCampaign string `json:"utmCampaign"`
-	Referrer    string `json:"referrer"`
-}
-
-// clean sanitizes the source. A nil source is empty.
-func (s *sourceJSON) clean() attribution.Source {
-	if s == nil {
-		return attribution.Source{}
-	}
-	return attribution.Sanitize(attribution.Source{UTMSource: s.UTMSource, UTMMedium: s.UTMMedium, UTMCampaign: s.UTMCampaign, Referrer: s.Referrer})
 }
 
 // plausibleEmail accepts a bare address with a dotted domain. Stripe validates deliverability.
@@ -329,7 +313,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			Quote:        pr.res,
 			TermsVersion: pcfg.TermsVersion,
 			AgreedAt:     now.UTC().Format(time.RFC3339),
-			Source:       req.Source.clean(),
+			Source:       attribution.Sanitize(req.Source),
 		}
 		mode := payments.ModePayment
 		if pr.res.NeedsReview {

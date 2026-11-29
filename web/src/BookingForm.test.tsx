@@ -10,6 +10,7 @@ import {
 import { DatePicker } from './DatePicker';
 import { validate } from './BookingForm';
 import { resetTracking, type Quote } from './api';
+import { TERMS_VERSION } from './pricing';
 import { resetSource } from './source';
 
 const json = (body: unknown, status = 200) =>
@@ -77,7 +78,9 @@ const releaseCalls = (f: ReturnType<typeof stub>) =>
 
 const assign = vi.fn();
 
-async function openForm(over: { quote?: Quote; selfReturn?: boolean } = {}) {
+async function openForm(
+  over: { quote?: Quote; selfReturn?: boolean; termsVersion?: string } = {},
+) {
   const view = render(
     <DatePicker
       plan="1w"
@@ -88,7 +91,7 @@ async function openForm(over: { quote?: Quote; selfReturn?: boolean } = {}) {
       pickupPlaceId="p1"
       quote={over.quote ?? QUOTE}
       depositCents={2500}
-      termsVersion="v-test"
+      termsVersion={over.termsVersion ?? TERMS_VERSION}
     />,
   );
   fireEvent.click(
@@ -201,7 +204,9 @@ describe('booking form', () => {
     const f = stub();
     await openForm();
     const link = screen.getByRole('link', { name: 'rental terms' });
-    expect(link.getAttribute('href')).toBe('/?page=terms');
+    expect(link.getAttribute('href')).toBe(
+      `/?page=terms&version=${TERMS_VERSION}`,
+    );
     expect(link.getAttribute('target')).toBe('_blank');
     type('Full name', 'Pat Lee');
     type('Mobile phone', '(513) 555-0142');
@@ -218,19 +223,26 @@ describe('booking form', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('on 409 terms_changed unticks the box and asks for a fresh agreement', async () => {
-    stubLocation();
-    let n = 0;
-    const f = stub(() =>
-      n++ === 0
-        ? json({ error: 'terms_changed' }, 409)
-        : json({ bookingId: 'b1', checkoutUrl: 'https://pay.example/s' }, 201),
+  it('blocks checkout when pricing requires a different terms document', async () => {
+    const f = stub();
+    await openForm({ termsVersion: 'next-version' });
+    fill();
+    expect(screen.getByRole('alert').textContent).toContain('Reload this page');
+    expect((screen.getByLabelText(AGREE) as HTMLInputElement).disabled).toBe(
+      true,
     );
+    pay();
+    expect(bookingBodies(f)).toHaveLength(0);
+  });
+
+  it('on 409 terms_changed clears consent and blocks retries until reload', async () => {
+    stubLocation();
+    const f = stub(() => json({ error: 'terms_changed' }, 409));
     await openForm();
     fill();
     pay();
     expect((await screen.findByRole('alert')).textContent).toBe(
-      'Our terms were just updated. Please review and tick the box again.',
+      'Our rental terms have changed. Reload this page and review the current terms before booking.',
     );
     expect((screen.getByLabelText(AGREE) as HTMLInputElement).checked).toBe(
       false,
@@ -238,8 +250,8 @@ describe('booking form', () => {
     expect(assign).not.toHaveBeenCalled();
     agree();
     pay();
-    await waitFor(() => expect(assign).toHaveBeenCalled());
-    expect(bookingBodies(f)).toHaveLength(2);
+    expect(bookingBodies(f)).toHaveLength(1);
+    expect(assign).not.toHaveBeenCalled();
   });
 
   it('posts the booking with place ids and dates, then redirects without releasing the hold', async () => {
@@ -272,7 +284,7 @@ describe('booking form', () => {
         pickupDate: '2026-12-12',
         pickupWindow: 'sat-pm',
         agreedTerms: true,
-        termsVersion: 'v-test',
+        termsVersion: TERMS_VERSION,
       },
     ]);
     // the picker going away during navigation must not give the stock back

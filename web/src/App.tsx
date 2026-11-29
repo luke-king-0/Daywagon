@@ -9,7 +9,7 @@ import { captureSource } from './source';
 function View() {
   const params = new URLSearchParams(window.location.search);
   const page = params.get('page');
-  if (page === 'terms') return <TermsPage />;
+  if (page === 'terms') return <TermsPage version={params.get('version')} />;
   if (page === 'privacy') return <PrivacyPage />;
   const booking = params.get('booking');
   const status = params.get('status');

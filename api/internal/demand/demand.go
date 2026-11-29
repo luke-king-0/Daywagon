@@ -1,5 +1,5 @@
-// Package demand logs one anonymous record per quote so we can see how far customers ask us to deliver.
-// It stores distances only, never coordinates: AWS terms forbid storing results of single-use place lookups.
+// Package demand logs quote distances, selections and sanitized marketing attribution to measure delivery demand.
+// It excludes coordinates because AWS terms forbid storing results of single-use place lookups.
 package demand
 
 import (
@@ -31,7 +31,7 @@ type Entry struct {
 	// Pack counts, not items.
 	BigTotePacks, SmallTotePacks, DollyPacks int
 	SelfReturn                               bool
-	// Source is the sanitized UTM and referrer host. It holds no personal data.
+	// Source is the sanitized campaign attribution and referrer host.
 	Source attribution.Source
 	Time   time.Time
 }

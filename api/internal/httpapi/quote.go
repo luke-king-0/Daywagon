@@ -54,12 +54,12 @@ type quoteResponse struct {
 }
 
 type quoteRequest struct {
-	Dropoff    *pointJSON  `json:"dropoff"`
-	Pickup     *pointJSON  `json:"pickup"`
-	SelfReturn bool        `json:"selfReturn"`
-	Plan       string      `json:"plan"`
-	AddOns     addOnsJSON  `json:"addOns"`
-	Source     *sourceJSON `json:"source"`
+	Dropoff    *pointJSON         `json:"dropoff"`
+	Pickup     *pointJSON         `json:"pickup"`
+	SelfReturn bool               `json:"selfReturn"`
+	Plan       string             `json:"plan"`
+	AddOns     addOnsJSON         `json:"addOns"`
+	Source     attribution.Source `json:"source"`
 }
 
 // addOnsJSON is add-on pack counts, as sent to quote and holds.
@@ -138,7 +138,7 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.Hand
 		}
 		in, res, dropRoute, pickRoute := pr.in, pr.res, pr.dropRoute, pr.pickRoute
 		if rec != nil {
-			recordDemand(r.Context(), rec, in, res, req.Source.clean())
+			recordDemand(r.Context(), rec, in, res, attribution.Sanitize(req.Source))
 		}
 
 		out := quoteResponse{Result: res, Trips: make([]quoteTrip, len(res.Trips))}

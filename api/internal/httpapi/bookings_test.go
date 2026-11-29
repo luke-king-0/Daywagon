@@ -112,10 +112,13 @@ func (e *bookingEnv) hold(t *testing.T) (string, calendar.Date) {
 const goodContact = `{"name":"Pat Doe","phone":"(513) 555-0100","email":"pat@example.com"}`
 
 func bookBody(holdID, dropID, pickID, contact, extra string) string {
-	b := `{"holdId":"` + holdID + `","plan":"1w","selfReturn":false,"addOns":{"bigTotes":0,"smallTotes":0,"dollies":0},` +
-		`"dropoff":{"placeId":"` + dropID + `"},"pickup":{"placeId":"` + pickID + `"},"contact":` + contact +
-		`,"agreedTerms":true,"termsVersion":"` + pricing.DefaultConfig().TermsVersion + `"`
-	return b + extra + `}`
+	terms := `,"agreedTerms":true,"termsVersion":"` + pricing.DefaultConfig().TermsVersion + `"`
+	return bookBodyWithFields(holdID, dropID, pickID, contact, terms+extra)
+}
+
+func bookBodyWithFields(holdID, dropID, pickID, contact, fields string) string {
+	return `{"holdId":"` + holdID + `","plan":"1w","selfReturn":false,"addOns":{"bigTotes":0,"smallTotes":0,"dollies":0},` +
+		`"dropoff":{"placeId":"` + dropID + `"},"pickup":{"placeId":"` + pickID + `"},"contact":` + contact + fields + `}`
 }
 
 type bookingResp struct {
@@ -850,12 +853,6 @@ func TestBookingStoreErrors(t *testing.T) {
 	}
 }
 
-// bookWith builds a booking body whose terms fields are given, so a test can omit or change them.
-func bookWith(holdID, terms string) string {
-	return `{"holdId":"` + holdID + `","plan":"1w","selfReturn":false,"addOns":{"bigTotes":0,"smallTotes":0,"dollies":0},` +
-		`"dropoff":{"placeId":"near"},"pickup":{"placeId":"near"},"contact":` + goodContact + terms + `}`
-}
-
 func TestBookingTermsRequired(t *testing.T) {
 	cur := pricing.DefaultConfig().TermsVersion
 	for name, tc := range map[string]struct {
@@ -870,7 +867,7 @@ func TestBookingTermsRequired(t *testing.T) {
 	} {
 		e := newBookingEnv()
 		holdID, _ := e.hold(t)
-		w := e.do(http.MethodPost, "/api/bookings", bookWith(holdID, tc.terms))
+		w := e.do(http.MethodPost, "/api/bookings", bookBodyWithFields(holdID, "near", "near", goodContact, tc.terms))
 		if w.Code != tc.code || errCode(t, w) != tc.err {
 			t.Errorf("%s: %d %s", name, w.Code, w.Body)
 		}

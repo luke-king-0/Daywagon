@@ -9,6 +9,7 @@ import {
 } from '@testing-library/preact';
 import { App } from './App';
 import { resetTracking, track } from './api';
+import { TERMS_VERSION } from './pricing';
 import { resetSource } from './source';
 
 vi.mock('./map', () => ({
@@ -246,7 +247,7 @@ describe('source forwarding', () => {
     const booking = calls.find((c) => c.url === '/api/bookings')?.body;
     expect(booking?.source).toEqual(source);
     expect(booking?.agreedTerms).toBe(true);
-    expect(booking?.termsVersion).toBe('2026-11-29.draft');
+    expect(booking?.termsVersion).toBe(TERMS_VERSION);
   });
 
   it('omits source for a direct visit or our own referrer', async () => {

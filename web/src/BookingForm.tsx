@@ -8,7 +8,7 @@ import {
   type Quote,
 } from './api';
 import { formatMoney } from './money';
-import { dollars } from './pricing';
+import { dollars, TERMS_VERSION } from './pricing';
 
 const MAX_NAME = 80;
 const MAX_NOTES = 500;
@@ -20,7 +20,7 @@ const PAYMENTS_UNAVAILABLE =
   'Online booking opens soon. Text us at [FOUNDER TO CONFIRM] to book.';
 const GENERIC = "We couldn't start checkout. Try again in a moment.";
 const TERMS_CHANGED =
-  'Our terms were just updated. Please review and tick the box again.';
+  'Our rental terms have changed. Reload this page and review the current terms before booking.';
 const TERMS_REQUIRED = 'Tick the box to agree to the rental terms.';
 const CONTACT_REJECTED = 'Check your name, phone and email, then try again.';
 
@@ -59,7 +59,6 @@ export function validate(c: Contact): Errors {
 }
 
 interface Props {
-  // Everything in the booking except the contact details.
   request: Omit<
     BookingRequest,
     'contact' | 'notes' | 'agreedTerms' | 'termsVersion' | 'source'
@@ -70,7 +69,7 @@ interface Props {
   depositCents: number;
   // Called just before the browser leaves for checkout, so the picker keeps the hold.
   onRedirect: () => void;
-  // The version of the terms the customer is agreeing to, from the price list.
+  // The version of the terms required by the API.
   termsVersion: string;
   // The hold can't back this booking any more: the picker starts over with the message.
   onHoldLost: (message: string) => void;
@@ -110,8 +109,8 @@ export function BookingForm(props: Props) {
   const [shown, setShown] = useState(false);
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState('');
-  const [agreed, setAgreed] = useState(false);
-  // Set by a submit without the box ticked, so a terms_changed reset shows only its own message.
+  const [agreedVersion, setAgreedVersion] = useState<string | null>(null);
+  const [termsRejected, setTermsRejected] = useState(false);
   const [tickError, setTickError] = useState(false);
   useEffect(() => track('booking_form_opened'), []);
   // The browser's back-forward cache can bring this page back after checkout, frozen as it was, with the button still
@@ -125,6 +124,10 @@ export function BookingForm(props: Props) {
   }, []);
   const errors = validate(c);
   const visible: Errors = shown ? errors : {};
+  const termsUnavailable =
+    termsRejected || props.termsVersion !== TERMS_VERSION;
+  const agreed = !termsUnavailable && agreedVersion === TERMS_VERSION;
+  const message = termsUnavailable ? TERMS_CHANGED : failure;
 
   const set = (k: keyof Contact) => (e: Event) => {
     const value = (e.currentTarget as HTMLInputElement | HTMLTextAreaElement)
@@ -138,7 +141,7 @@ export function BookingForm(props: Props) {
 
   const submit = async (e: Event) => {
     e.preventDefault();
-    if (sending) return;
+    if (sending || termsUnavailable) return;
     setShown(true);
     setFailure('');
     setTickError(!agreed);
@@ -155,7 +158,7 @@ export function BookingForm(props: Props) {
         },
         ...(notes ? { notes } : {}),
         agreedTerms: true,
-        termsVersion: props.termsVersion,
+        termsVersion: agreedVersion,
       });
       // Stay disabled: the page is on its way to Stripe.
       props.onRedirect();
@@ -167,8 +170,8 @@ export function BookingForm(props: Props) {
       if (code === 'hold_expired') props.onHoldLost(HOLD_EXPIRED);
       else if (code === 'hold_mismatch') props.onHoldLost(HOLD_MISMATCH);
       else if (code === 'terms_changed') {
-        setAgreed(false);
-        setFailure(TERMS_CHANGED);
+        setAgreedVersion(null);
+        setTermsRejected(true);
       } else if (code === 'invalid_contact') setFailure(CONTACT_REJECTED);
       else if (code === 'payments_unavailable')
         setFailure(PAYMENTS_UNAVAILABLE);
@@ -244,8 +247,9 @@ export function BookingForm(props: Props) {
             id="bf-terms"
             type="checkbox"
             checked={agreed}
+            disabled={termsUnavailable}
             onChange={(e) => {
-              setAgreed(e.currentTarget.checked);
+              setAgreedVersion(e.currentTarget.checked ? TERMS_VERSION : null);
               setTickError(false);
             }}
             aria-invalid={tickError && !agreed ? true : undefined}
@@ -253,23 +257,27 @@ export function BookingForm(props: Props) {
           />
           <span>
             I agree to the{' '}
-            <a href="/?page=terms" target="_blank" rel="noopener">
+            <a
+              href={`/?page=terms&version=${encodeURIComponent(TERMS_VERSION)}`}
+              target="_blank"
+              rel="noopener"
+            >
               rental terms
             </a>
           </span>
         </label>
-        {tickError && !agreed && (
+        {tickError && !agreed && !termsUnavailable && (
           <p class="bf-error" id="bf-terms-err" role="alert">
             {TERMS_REQUIRED}
           </p>
         )}
       </div>
-      {failure && (
+      {message && (
         <p class="error-box" role="alert">
-          {failure}
+          {message}
         </p>
       )}
-      <button type="submit" class="cta" disabled={sending}>
+      <button type="submit" class="cta" disabled={sending || termsUnavailable}>
         {sending
           ? 'Starting checkout…'
           : quote.needsReview

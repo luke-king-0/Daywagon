@@ -1316,7 +1316,8 @@ label,
 }
 
 .bf input,
-.bf textarea {
+.bf textarea,
+.seat-form input {
   width: 100%;
   font: inherit;
   color: var(--fg);
@@ -1500,17 +1501,6 @@ label,
   display: flex;
   flex-direction: column;
   gap: 12px;
-}
-
-.seat-form input {
-  width: 100%;
-  font: inherit;
-  color: var(--fg);
-  background: var(--surface);
-  border: 1.5px solid var(--border);
-  border-radius: 12px;
-  padding: 12px;
-  min-height: 48px;
 }
 
 .seat-ok {

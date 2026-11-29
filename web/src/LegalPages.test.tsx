@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/preact';
 import { App } from './App';
 import { resetTracking } from './api';
+import { TERMS_VERSION } from './pricing';
 import { resetSource } from './source';
 
 vi.mock('./map', () => ({
@@ -27,7 +28,7 @@ afterEach(() => {
 
 describe('terms page', () => {
   it('shows the Draft badge, the date and the literal placeholders', () => {
-    visit('?page=terms');
+    visit(`?page=terms&version=${TERMS_VERSION}`);
     expect(screen.getByRole('heading', { level: 1 }).textContent).toContain(
       'Rental terms',
     );
@@ -52,6 +53,12 @@ describe('terms page', () => {
     expect(screen.getByText(/at least 72 hours before drop-off/)).toBeTruthy();
     expect(screen.queryByText('Pick your dates')).toBeNull();
   });
+
+  it('does not display a different revision under a versioned terms link', () => {
+    visit('?page=terms&version=other-version');
+    expect(screen.getByRole('alert').textContent).toContain('unavailable');
+    expect(screen.queryByRole('heading', { name: 'Cancellation' })).toBeNull();
+  });
 });
 
 describe('privacy page', () => {
@@ -62,7 +69,10 @@ describe('privacy page', () => {
     expect(screen.getByText(/handled by Stripe/)).toBeTruthy();
     expect(screen.getByText(/without the addresses/)).toBeTruthy();
     expect(screen.getByText(/Anonymous step counts/)).toBeTruthy();
-    expect(screen.getByText(/seating waitlist/)).toBeTruthy();
+    expect(
+      screen.getByText(/campaign labels and referring website/),
+    ).toBeTruthy();
+    expect(screen.getByText(/event month, guest count or notes/)).toBeTruthy();
     expect(
       screen.getByRole('heading', { name: 'How long we keep it' }),
     ).toBeTruthy();

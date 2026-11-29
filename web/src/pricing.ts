@@ -1,6 +1,9 @@
 import type { Pricing } from './api';
 import { formatMoney } from './money';
 
+// Update with the rental terms page and the API's DefaultConfig when the terms change.
+export const TERMS_VERSION = '2026-11-29.draft';
+
 // Shown while /api/pricing loads or if it fails. Keep in step with the API's DefaultConfig.
 export const FALLBACK_PRICING: Pricing = {
   freeRoadMiles: 12,
@@ -19,7 +22,7 @@ export const FALLBACK_PRICING: Pricing = {
     { key: 'dollies', qty: 1, priceCents: 1000, max: 10 },
   ],
   version: '',
-  termsVersion: '2026-11-29.draft',
+  termsVersion: TERMS_VERSION,
 };
 
 // "$20" for whole dollars, otherwise "$12.50".

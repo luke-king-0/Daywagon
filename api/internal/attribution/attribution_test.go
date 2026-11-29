@@ -24,3 +24,11 @@ func TestSanitize(t *testing.T) {
 		t.Errorf("referrer = %q", got.Referrer)
 	}
 }
+
+func TestSanitizeReferrer(t *testing.T) {
+	for _, host := range []string{"..", "example..org", "-sub.example.org", "sub-.example.org", "sub_domain.example.org", "example.org:443", strings.Repeat("a", 64) + ".org"} {
+		if got := Sanitize(Source{Referrer: host}).Referrer; got != "" {
+			t.Errorf("Sanitize(%q) referrer = %q", host, got)
+		}
+	}
+}
