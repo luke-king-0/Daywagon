@@ -450,7 +450,7 @@ describe('date picker', () => {
     vi.setSystemTime(new Date('2026-12-01T15:43:00Z'));
     expect(
       await screen.findByText(
-        'Your hold expired. Pick your dates again.',
+        'Your hold ran out. Pick your dates again.',
         {},
         { timeout: 3000 },
       ),
@@ -591,6 +591,37 @@ describe('hold timer', () => {
   });
 });
 
+describe('hold countdown threshold', () => {
+  it('shows the timer at exactly 5:00 left', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(new Date('2026-12-01T15:12:00Z'));
+    stub({});
+    picker();
+    await pickDropSat5();
+    pickSat12();
+    fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
+    await screen.findByText('Held until 10:42 AM');
+    // let the hold's tick interval register (effects run after paint) before moving the clock
+    await new Promise((r) => setTimeout(r, 150));
+    await act(() => {
+      vi.setSystemTime(new Date('2026-12-01T15:36:57Z'));
+    });
+    // tick second by second: ticks fall on whole seconds, so the first one that shows the timer is the one at 5:00
+    let shown: string | undefined;
+    for (let i = 0; i < 5 && shown === undefined; i++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      shown = screen.queryByRole('timer')?.textContent ?? undefined;
+      if (shown === undefined) {
+        expect(screen.getByText('Held until 10:42 AM')).toBeTruthy();
+      }
+    }
+    expect(shown).toBe('05:00 left');
+    expect(screen.queryByText(/^Held until /)).toBeNull();
+  });
+});
+
 describe('quote page dates', () => {
   const places = {
     d1: {
@@ -694,8 +725,16 @@ describe('quote page dates', () => {
       }),
     );
     await screen.findAllByText('$148.73');
+    // the action stays disabled until the re-price settles
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole('button', { name: 'Pick delivery dates' })
+          .hasAttribute('disabled'),
+      ).toBe(false),
+    );
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Pick delivery dates' }),
+      screen.getByRole('button', { name: 'Pick delivery dates' }),
     );
     await waitFor(() => expect(availCalls(f as never)).toHaveLength(2));
     const url = new URL(String(availCalls(f as never)[1][0]), 'http://x');

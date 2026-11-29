@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { prefersReducedMotion } from './motion';
 import {
   createHold,
   getAvailability,
@@ -29,7 +30,7 @@ const TICK_MS = 1000;
 const COUNTDOWN_MS = 5 * 60 * 1000;
 
 const TAKEN = 'Those dates just got taken. Pick another day.';
-const EXPIRED = 'Your hold expired. Pick your dates again.';
+const EXPIRED = 'Your hold ran out. Pick your dates again.';
 const HOLD_FAILED =
   "We couldn't hold those dates right now. Try again in a moment.";
 const NO_PICKUPS =
@@ -157,10 +158,6 @@ function Windows(props: {
   );
 }
 
-const reducedMotion = () =>
-  typeof window.matchMedia === 'function' &&
-  window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
 interface SelectionInput {
   plan: QuoteRequest['plan'];
   planDays: number;
@@ -196,11 +193,14 @@ export function useDateSelection({
   const [notice, setNotice] = useState('');
   // Set just before the redirect to checkout, so the release that follows keeps the hold for the booking.
   const keepHold = useRef(false);
+  // Bumped whenever the selection is dropped, so a hold request that was in flight across it can tell it is stale.
+  const generation = useRef(0);
 
   const { bigTotes, smallTotes, dollies } = addOns;
 
   // New addresses, plan, self-return or packs: start over. Dropping the hold releases it (see below).
   useEffect(() => {
+    generation.current++;
     setDays(null);
     setDrop(null);
     setPick(null);
@@ -313,6 +313,7 @@ export function useDateSelection({
 
   // Drops the selection and any hold, and asks for fresh availability.
   const startOver = (message = '') => {
+    generation.current++;
     setHold(null);
     setDrop(null);
     setPick(null);
@@ -328,6 +329,7 @@ export function useDateSelection({
     if (!drop || !pick || holding) return false;
     setHolding(true);
     setNotice('');
+    const started = generation.current;
     try {
       const h = await createHold({
         dropoffDate: drop.date,
@@ -338,7 +340,7 @@ export function useDateSelection({
         selfReturn,
         addOns: { bigTotes, smallTotes, dollies },
       });
-      if (isStale()) {
+      if (isStale() || generation.current !== started) {
         releaseHold(h.holdId).catch(() => {});
         return false;
       }
@@ -443,7 +445,7 @@ function DayChoices({ sel }: { sel: DateSelection }) {
   useEffect(() => {
     if (dropDate === undefined) return;
     pickRef.current?.scrollIntoView?.({
-      behavior: reducedMotion() ? 'auto' : 'smooth',
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
       block: 'start',
     });
     // The control that was clicked is gone (the strip collapsed, or Change), so focus moves on with the flow.

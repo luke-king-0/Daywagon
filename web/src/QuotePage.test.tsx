@@ -163,7 +163,8 @@ describe('quote screen, empty state', () => {
     // the landing sections and the header links are there
     expect(document.getElementById('how-it-works')).toBeTruthy();
     const nav = screen.getByRole('navigation', { name: 'Page sections' });
-    expect(within(nav).getAllByRole('link')).toHaveLength(3);
+    expect(within(nav).getAllByRole('link')).toHaveLength(2);
+    expect(within(nav).queryByRole('link', { name: 'Get a quote' })).toBeNull();
   });
 });
 
@@ -271,11 +272,12 @@ describe('quote screen, pricing and revealed', () => {
     }
   });
 
-  it('hides the header Get a quote button once a quote shows, keeping the section links', async () => {
+  it('has no header Get a quote button on the quote step, keeping the section links', async () => {
     stub();
     render(<App />);
     const nav = screen.getByRole('navigation', { name: 'Page sections' });
-    expect(within(nav).getByRole('link', { name: 'Get a quote' })).toBeTruthy();
+    expect(within(nav).queryByRole('link', { name: 'Get a quote' })).toBeNull();
+    expect(within(nav).getAllByRole('link')).toHaveLength(2);
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
     await priceHeading();
@@ -457,5 +459,97 @@ describe('quote screen, re-pricing', () => {
     expect(
       screen.queryByText('That address is outside our delivery area.'),
     ).toBeNull();
+  });
+});
+
+describe('quote screen, step action and edit focus', () => {
+  const dates = () =>
+    screen.getByRole('button', { name: 'Pick delivery dates' });
+
+  it('disables Pick delivery dates, with a reason, while an address is edited or the price loads', async () => {
+    let hold: ((r: Response) => void) | undefined;
+    let n = 0;
+    stub(() => {
+      if (++n === 1) return json(QUOTE);
+      return new Promise<Response>((r) => (hold = r));
+    });
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    await waitFor(() => expect(dates().hasAttribute('disabled')).toBe(false));
+
+    // re-pricing
+    fireEvent.click(screen.getByRole('radio', { name: '2 weeks (+$50)' }));
+    await waitFor(() => expect(hold).toBeDefined());
+    expect(dates().hasAttribute('disabled')).toBe(true);
+    const help = document.getElementById(
+      dates().getAttribute('aria-describedby')!,
+    );
+    expect(help?.textContent).toBe('Updating your price…');
+    fireEvent.click(dates());
+    expect(window.location.search).toBe('');
+    hold!(json(QUOTE));
+    await waitFor(() => expect(dates().hasAttribute('disabled')).toBe(false));
+    expect(dates().hasAttribute('aria-describedby')).toBe(false);
+
+    // editing an address
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Edit drop-off address' }),
+    );
+    expect(dates().hasAttribute('disabled')).toBe(true);
+    expect(
+      document.getElementById(dates().getAttribute('aria-describedby')!)
+        ?.textContent,
+    ).toBe('Choose your new address to continue.');
+    fireEvent.click(dates());
+    expect(window.location.search).toBe('');
+  });
+
+  it('keeps an opened field open when focus moves inside its own slot', async () => {
+    stub();
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Edit pickup address' }),
+    );
+    const field = screen.getByLabelText(PICK);
+    const slot = field.closest('.slot')!;
+    fireEvent.blur(field, { relatedTarget: slot.querySelector('ul') ?? slot });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.getByLabelText(PICK)).toBeTruthy();
+  });
+
+  it('keeps an opened field open on blur once its address was cleared', async () => {
+    stub();
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Edit pickup address' }),
+    );
+    fireEvent.input(screen.getByLabelText(PICK), { target: { value: '' } });
+    fireEvent.blur(screen.getByLabelText(PICK), { relatedTarget: null });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.getByLabelText(PICK)).toBeTruthy();
+  });
+
+  it('while editing, says to choose the new address, not that the price is updating', async () => {
+    stub();
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Edit drop-off address' }),
+    );
+    fireEvent.input(screen.getByLabelText(DROP), { target: { value: 'new' } });
+    expect(
+      screen.getByText('Choose the new address to update your price.'),
+    ).toBeTruthy();
+    expect(screen.queryByText('Updating price…')).toBeNull();
   });
 });

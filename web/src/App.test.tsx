@@ -527,11 +527,7 @@ describe('landing and home-size helper', () => {
     render(<App />);
     const nav = screen.getByRole('navigation', { name: 'Page sections' });
     const links = within(nav).getAllByRole('link');
-    expect(links.map((a) => a.textContent)).toEqual([
-      'How it works',
-      'FAQ',
-      'Get a quote',
-    ]);
+    expect(links.map((a) => a.textContent)).toEqual(['How it works', 'FAQ']);
     for (const a of links) {
       const id = a.getAttribute('href')!.slice(1);
       expect(document.getElementById(id)).not.toBeNull();

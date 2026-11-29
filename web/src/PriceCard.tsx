@@ -79,9 +79,21 @@ function TripStrip({ quote, pricing }: { quote: Quote; pricing: Pricing }) {
 }
 
 // The step 1 action in the sticky bar. Shown only once a quote exists, so it is always enabled.
-export function Cta(props: { needsReview: boolean; onClick: () => void }) {
+export function Cta(props: {
+  needsReview: boolean;
+  onClick: () => void;
+  disabled?: boolean;
+  // The id of the text that says why the button is disabled.
+  describedBy?: string;
+}) {
   return (
-    <button type="button" class="cta" onClick={props.onClick}>
+    <button
+      type="button"
+      class="cta"
+      disabled={props.disabled}
+      aria-describedby={props.disabled ? props.describedBy : undefined}
+      onClick={props.onClick}
+    >
       {props.needsReview ? "Pick dates (we'll confirm)" : 'Pick delivery dates'}
     </button>
   );

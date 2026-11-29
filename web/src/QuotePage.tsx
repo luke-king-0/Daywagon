@@ -25,6 +25,7 @@ import {
   type QuoteStatus,
 } from './PriceCard';
 import { formatMoney } from './money';
+import { prefersReducedMotion } from './motion';
 import { dollars, FALLBACK_PRICING, planLabel } from './pricing';
 import { HomeSizeHelper } from './HomeSizeHelper';
 import { Landing } from './Landing';
@@ -61,12 +62,19 @@ function StepHeader(props: {
   step: Exclude<Step, 'quote'>;
   headingRef: { current: HTMLHeadingElement | null };
   onBack: () => void;
+  // The booking is being sent: leaving now would strand it.
+  backDisabled?: boolean;
 }) {
   const t = STEP_TITLES[props.step];
   return (
     <div class="step-head">
       <div class="step-nav">
-        <button type="button" class="step-back" onClick={props.onBack}>
+        <button
+          type="button"
+          class="step-back"
+          disabled={props.backDisabled}
+          onClick={props.onBack}
+        >
           <span aria-hidden="true">←</span> Back
         </button>
         <p class="step-progress">
@@ -436,11 +444,8 @@ export function QuotePage() {
     if (view === 'revealed' && !wasRevealed.current && step === 'quote') {
       const h = headingRef.current;
       h?.focus({ preventScroll: true });
-      const calm = window.matchMedia?.(
-        '(prefers-reduced-motion: reduce)',
-      )?.matches;
       h?.scrollIntoView?.({
-        behavior: calm ? 'auto' : 'smooth',
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
         block: 'start',
       });
     }
@@ -456,7 +461,15 @@ export function QuotePage() {
     }
   };
 
+  // The step's action needs complete addresses and a settled price, not one being edited or re-priced.
+  const canPickDates =
+    ready && editing === null && status !== 'loading' && !!result;
+  const datesHelp =
+    editing !== null || !ready
+      ? 'Choose your new address to continue.'
+      : 'Updating your price…';
   const openDates = () => {
+    if (!canPickDates) return;
     track('dates_opened');
     show('dates', 'push');
   };
@@ -506,11 +519,6 @@ export function QuotePage() {
               <a class="nav-extra" href="#faq">
                 FAQ
               </a>
-              {!quoted && !result && (
-                <a class="nav-quote" href="#quote">
-                  Get a quote
-                </a>
-              )}
             </nav>
           )}
         </div>
@@ -725,6 +733,7 @@ export function QuotePage() {
               step={detailsStep ? 'details' : 'dates'}
               headingRef={headingRef}
               onBack={goBack}
+              backDisabled={submitState.sending}
             />
             {detailsStep ? (
               <section class="dates" aria-label="Your details">
@@ -770,7 +779,19 @@ export function QuotePage() {
             <strong>{formatMoney(result.totalCents)}</strong>
           </div>
           {onQuoteStep ? (
-            <Cta needsReview={result.needsReview} onClick={openDates} />
+            <>
+              <Cta
+                needsReview={result.needsReview}
+                onClick={openDates}
+                disabled={!canPickDates}
+                describedBy="dates-help"
+              />
+              {!canPickDates && (
+                <p class="bar-help" id="dates-help">
+                  {datesHelp}
+                </p>
+              )}
+            </>
           ) : detailsStep ? (
             <BookingSubmit
               formId={BOOKING_FORM_ID}

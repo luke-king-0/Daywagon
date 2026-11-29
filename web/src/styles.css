@@ -170,18 +170,6 @@ button {
   text-decoration: underline;
 }
 
-.header-nav .nav-quote {
-  background: var(--green);
-  color: var(--white);
-  padding: 9px var(--space-14);
-  border-radius: var(--radius-10);
-  font-weight: 600;
-}
-
-.header-nav .nav-quote:hover {
-  text-decoration: none;
-}
-
 .nav-extra {
   display: none;
 }

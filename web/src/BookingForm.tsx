@@ -1,5 +1,5 @@
 import type { ComponentChildren } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import {
   createBooking,
   RequestError,
@@ -158,6 +158,15 @@ export function BookingForm(props: Props) {
   const [failure, setFailure] = useState('');
   const [termsRejected, setTermsRejected] = useState(false);
   const [tickError, setTickError] = useState(false);
+  // False once the form has been left (Back, browser back): a booking that finishes after that must not redirect.
+  const mounted = useRef(true);
+  // A layout effect, so its cleanup is registered at once rather than after the next paint.
+  useLayoutEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
   useEffect(() => track('booking_form_opened'), []);
   // The browser's back-forward cache can bring this page back after checkout, frozen as it was, with the button still
   // disabled. A restored page lets the customer try again.
@@ -212,11 +221,14 @@ export function BookingForm(props: Props) {
         agreedTerms: true,
         termsVersion: agreedVersion,
       });
+      // The customer left this step while the request was out: don't send them to Stripe from a page they left.
+      if (!mounted.current) return;
       // Stay disabled: the page is on its way to Stripe.
       props.onRedirect();
       track('checkout_started');
       window.location.assign(checkoutUrl);
     } catch (err) {
+      if (!mounted.current) return;
       setSending(false);
       const code = err instanceof RequestError ? err.code : '';
       if (code === 'hold_expired') props.onHoldLost(HOLD_EXPIRED);

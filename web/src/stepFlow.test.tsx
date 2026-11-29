@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -67,6 +68,7 @@ type Gate = ReturnType<typeof gate>;
 function stub(
   opts: {
     bookingError?: string;
+    holdExpiresAt?: string;
     gates?: Partial<Record<'avail' | 'hold' | 'booking', Gate>>;
   } = {},
 ) {
@@ -97,7 +99,13 @@ function stub(
     if (url === '/api/holds')
       return later(
         gates.hold,
-        json({ holdId: 'h1', expiresAt: '2099-01-01T00:00:00Z' }, 201),
+        json(
+          {
+            holdId: 'h1',
+            expiresAt: opts.holdExpiresAt ?? '2099-01-01T00:00:00Z',
+          },
+          201,
+        ),
       );
     if (url.startsWith('/api/holds/'))
       return Promise.resolve(new Response(null, { status: 204 }));
@@ -580,5 +588,117 @@ describe('step flow', () => {
     expect(
       screen.getByRole('button', { name: 'Pick delivery dates' }),
     ).toBeTruthy();
+  });
+});
+
+describe('step flow, races and fallbacks', () => {
+  it('disables Back while the booking is sent, and never redirects from a page the customer left', async () => {
+    const booking = gate();
+    const { calls } = stub({ gates: { booking } });
+    render(<App />);
+    await toDetails();
+    fillContact();
+    fireEvent.click(screen.getByRole('button', { name: 'Pay $25 deposit' }));
+    await waitFor(() =>
+      expect(calls.filter((c) => c.url === '/api/bookings')).toHaveLength(1),
+    );
+    const back = screen.getByRole('button', { name: /Back/ });
+    expect((back as HTMLButtonElement).disabled).toBe(true);
+    // the browser's back button still works; the late booking must not redirect
+    await goBackInBrowser('dates');
+    await screen.findByRole('heading', { name: 'Pick your dates' });
+    booking.open();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(assign).not.toHaveBeenCalled();
+    expect(step()).toBe('dates');
+  });
+
+  it('releases a hold that lands after leaving to the quote and coming back to the dates', async () => {
+    const hold = gate();
+    const { calls } = stub({ gates: { hold } });
+    render(<App />);
+    await toDates();
+    chooseDates();
+    fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
+    await screen.findByRole('button', { name: 'Holding…' });
+    fireEvent.click(screen.getByRole('button', { name: /Back/ }));
+    await waitFor(() => expect(step()).toBeNull());
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Pick delivery dates' }),
+    );
+    await screen.findByRole('button', { name: 'Saturday, December 5' });
+    hold.open();
+    await waitFor(() => expect(releases(calls)).toHaveLength(1));
+    // still on the dates, with no hold attached and no jump to the details
+    expect(step()).toBe('dates');
+    expect(screen.queryByRole('form', { name: 'Booking details' })).toBeNull();
+    expect(screen.queryByText(/^Held until /)).toBeNull();
+  });
+
+  it('forward onto ?step=details after the hold was released lands on the dates', async () => {
+    stub();
+    render(<App />);
+    await toDetails();
+    await goBackInBrowser('dates');
+    await goBackInBrowser(null);
+    window.history.forward();
+    await waitFor(() => expect(step()).toBe('dates'));
+    window.history.forward();
+    await screen.findByRole('button', { name: 'Saturday, December 5' });
+    await waitFor(() => expect(step()).toBe('dates'));
+    expect(screen.queryByRole('form', { name: 'Booking details' })).toBeNull();
+  });
+
+  it('Back on an entry the app did not push replaces the step instead of calling history.back()', async () => {
+    stub();
+    render(<App />);
+    await toDates();
+    window.history.replaceState(null, '', '/?step=dates');
+    const back = vi.spyOn(window.history, 'back');
+    fireEvent.click(screen.getByRole('button', { name: /Back/ }));
+    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    expect(back).not.toHaveBeenCalled();
+    expect(step()).toBeNull();
+    back.mockRestore();
+  });
+
+  it('replaces the details with the dates, not history.back(), when the hold is lost on an entry the app did not push', async () => {
+    stub({ bookingError: 'hold_expired' });
+    render(<App />);
+    await toDetails();
+    window.history.replaceState(null, '', '/?step=details');
+    const back = vi.spyOn(window.history, 'back');
+    fillContact();
+    fireEvent.click(screen.getByRole('button', { name: /Pay \$25 deposit/ }));
+    await screen.findByText('Your hold ran out. Pick your dates again.');
+    await waitFor(() => expect(step()).toBe('dates'));
+    expect(back).not.toHaveBeenCalled();
+    back.mockRestore();
+  });
+
+  it('goes back to the dates with the expiry notice when the hold runs out on the clock', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-01T15:12:00Z'));
+      stub({ holdExpiresAt: '2026-12-01T15:42:00Z' });
+      render(<App />);
+      await toDetails();
+      expect(step()).toBe('details');
+      await act(() => {
+        vi.setSystemTime(new Date('2026-12-01T15:43:00Z'));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(
+        await screen.findByText('Your hold ran out. Pick your dates again.'),
+      ).toBeTruthy();
+      await waitFor(() => expect(step()).toBe('dates'));
+      expect(
+        screen.queryByRole('form', { name: 'Booking details' }),
+      ).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
