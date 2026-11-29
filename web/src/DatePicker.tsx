@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'preact/hooks';
 import { prefersReducedMotion } from './motion';
 import {
   createHold,
@@ -247,7 +253,9 @@ export function useDateSelection({
 
   // Back from checkout through the browser's back-forward cache the page comes back as it was. The hold now belongs
   // to the form again, so leaving must release it as usual.
-  useEffect(() => {
+  // A layout effect, so the listener is added in the commit itself: a deferred effect can run after a test
+  // environment is torn down ("window is not defined").
+  useLayoutEffect(() => {
     const restored = (e: PageTransitionEvent) => {
       if (e.persisted) keepHold.current = false;
     };
