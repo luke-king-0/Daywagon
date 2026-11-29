@@ -222,8 +222,8 @@ function SelfReturnSwitch(props: {
   );
 }
 
-const pickupKey = (dropoff: PickedAddress, pickup: PickedAddress, plan: Plan) =>
-  `${dropoff.lat},${dropoff.lng}|${pickup.lat},${pickup.lng}|${plan}`;
+const pickupKey = (dropoff: PickedAddress, pickup: PickedAddress) =>
+  `${dropoff.lat},${dropoff.lng}|${pickup.lat},${pickup.lng}`;
 
 export function QuotePage() {
   const [dropoff, setDropoff] = useState<PickedAddress | null>(null);
@@ -309,7 +309,7 @@ export function QuotePage() {
             setPickupSaving(
               t
                 ? {
-                    key: pickupKey(dropoff, pickup, plan),
+                    key: pickupKey(dropoff, pickup),
                     feeCents: t.feeCents,
                     billableMiles: t.billableMiles,
                   }
@@ -342,12 +342,9 @@ export function QuotePage() {
     };
   }, [dropoff, pickup, selfReturn, plan, bigTotes, smallTotes, dollies]);
 
-  // Only trust the remembered fee while it matches the current pickup, drop-off and plan.
+  // The pickup fee comes from distance, so changing the rental length does not invalidate it.
   const saving =
-    pickup &&
-    dropoff &&
-    pickupSaving?.key === pickupKey(dropoff, pickup, plan) &&
-    pickupSaving.feeCents > 0
+    pickup && dropoff && pickupSaving?.key === pickupKey(dropoff, pickup)
       ? pickupSaving
       : null;
 
@@ -484,15 +481,19 @@ export function QuotePage() {
     if (held) show('details', 'push');
   };
 
+  const baseSaving = dollars(pricing.selfReturnDiscountCents);
+  let savingText = `Save ${baseSaving} and skip any pickup mileage fees.`;
+  if (saving) {
+    savingText =
+      saving.feeCents > 0
+        ? `Save ${dollars(pricing.selfReturnDiscountCents + saving.feeCents)} before tax. ${baseSaving} off plus ${dollars(saving.feeCents)} in pickup mileage (${saving.billableMiles} mi past our free miles).`
+        : `Save ${baseSaving}. No pickup trip.`;
+  }
   const selfReturnSwitch = (
     <SelfReturnSwitch
       checked={selfReturn}
       onToggle={() => setSelfReturn(!selfReturn)}
-      sub={
-        saving
-          ? `Save ${dollars(pricing.selfReturnDiscountCents + saving.feeCents)}. No pickup trip, and no mileage for the ${Number(saving.billableMiles.toFixed(1))} mi past our free miles.`
-          : `Save ${dollars(pricing.selfReturnDiscountCents)}. No pickup trip.`
-      }
+      sub={savingText}
     />
   );
 
