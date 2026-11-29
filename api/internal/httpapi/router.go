@@ -12,18 +12,20 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/mapkey"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
 )
 
 // NewRouter builds the single router used both locally and behind API Gateway.
-// provider may be nil, in which case the places endpoints answer 503.
-func NewRouter(cfg config.Config, provider places.Provider) http.Handler {
+// provider and keys may be nil, in which case the places and map-config endpoints answer 503.
+func NewRouter(cfg config.Config, provider places.Provider, keys mapkey.Source) http.Handler {
 	r := chi.NewRouter()
 	// no RealIP: chi marks it deprecated (spoofable X-Forwarded-For), and nothing reads the client IP yet.
 	r.Use(middleware.RequestID, middleware.Recoverer)
 
 	r.Route("/api", func(r chi.Router) {
 		r.Get("/health", health(cfg))
+		r.Get("/map-config", mapConfig(cfg, keys))
 		r.Get("/places/suggest", suggest(provider))
 		r.Get("/places/{placeId}", resolve(provider))
 	})

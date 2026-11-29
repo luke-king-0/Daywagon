@@ -34,7 +34,7 @@ func (f *fakeProvider) Resolve(_ context.Context, id string) (places.Place, erro
 
 func get(p places.Provider, target string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
-	NewRouter(config.Config{}, p).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+	NewRouter(config.Config{}, p, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
 	return rec
 }
 

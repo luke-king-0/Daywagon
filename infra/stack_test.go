@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -70,9 +72,10 @@ func TestLambda(t *testing.T) {
 		"Timeout":       10,
 		"Environment": map[string]any{
 			"Variables": map[string]any{
-				"STAGE":      "dev",
-				"TABLE_NAME": assertions.Match_AnyValue(),
-				"VERSION":    "dev",
+				"STAGE":        "dev",
+				"TABLE_NAME":   assertions.Match_AnyValue(),
+				"VERSION":      "dev",
+				"MAP_KEY_NAME": "ReadyBorrow-dev-map",
 			},
 		},
 	}))
@@ -215,5 +218,64 @@ func TestValidateStage(t *testing.T) {
 		if err := ValidateStage(s); err == nil {
 			t.Errorf("%q: expected error", s)
 		}
+	}
+}
+
+func TestMapKey(t *testing.T) {
+	for stage, wantRefs := range map[string]int{"dev": 2, "prod": 1} {
+		tpl := synth(t, stage)
+		tpl.ResourceCountIs(jsii.String("AWS::Location::APIKey"), jsii.Number(1))
+		tpl.HasResourceProperties(jsii.String("AWS::Location::APIKey"), m(map[string]any{
+			"KeyName":  "ReadyBorrow-" + stage + "-map",
+			"NoExpiry": true,
+			"Restrictions": map[string]any{
+				"AllowActions":   []any{"geo-maps:*"},
+				"AllowResources": []any{map[string]any{"Fn::Join": []any{"", []any{"arn:aws:geo-maps:", map[string]any{"Ref": "AWS::Region"}, "::provider/default"}}}},
+				"AllowReferers":  assertions.Match_AnyValue(),
+			},
+		}))
+		keys := tpl.FindResources(jsii.String("AWS::Location::APIKey"), m(map[string]any{}))
+		for _, res := range *keys {
+			refs := (*res)["Properties"].(map[string]any)["Restrictions"].(map[string]any)["AllowReferers"].([]any)
+			if len(refs) != wantRefs {
+				t.Fatalf("%s referers = %v, want %d", stage, refs, wantRefs)
+			}
+			site, _ := json.Marshal(refs[0])
+			if !strings.Contains(string(site), "Distribution") || !strings.Contains(string(site), "/*") || !strings.Contains(string(site), "https://") {
+				t.Fatalf("%s first referer is not the CloudFront site: %s", stage, site)
+			}
+			if stage == "dev" && refs[1] != "http://localhost:5173/*" {
+				t.Fatalf("dev second referer = %v", refs[1])
+			}
+		}
+	}
+}
+
+func TestDescribeKeyPolicy(t *testing.T) {
+	tpl := synth(t, "dev")
+	policies := tpl.FindResources(jsii.String("AWS::IAM::Policy"), m(map[string]any{}))
+	var found int
+	for _, res := range *policies {
+		doc := (*res)["Properties"].(map[string]any)["PolicyDocument"].(map[string]any)
+		for _, st := range doc["Statement"].([]any) {
+			stmt := st.(map[string]any)
+			if !strings.Contains(fmt.Sprint(stmt["Action"]), "geo:") {
+				continue
+			}
+			found++
+			want := map[string]any{
+				"Effect": "Allow",
+				"Action": "geo:DescribeKey",
+				"Resource": map[string]any{"Fn::Join": []any{"", []any{
+					"arn:aws:geo:", map[string]any{"Ref": "AWS::Region"}, ":", map[string]any{"Ref": "AWS::AccountId"}, ":api-key/ReadyBorrow-dev-map",
+				}}},
+			}
+			if !reflect.DeepEqual(stmt, want) {
+				t.Fatalf("describe key statement = %v, want %v", stmt, want)
+			}
+		}
+	}
+	if found != 1 {
+		t.Fatalf("found %d geo: statements, want 1", found)
 	}
 }

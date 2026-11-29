@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'preact/hooks';
-import { getHealth } from './api';
+import { getHealth, getMapConfig, type MapConfig } from './api';
+import { DevMap } from './DevMap';
 
 type ApiState = 'checking…' | 'ok' | 'unavailable';
 
-export function App() {
+function Home() {
   const [api, setApi] = useState<ApiState>('checking…');
 
   useEffect(() => {
@@ -20,4 +21,21 @@ export function App() {
       <p aria-live="polite">API: {api}</p>
     </main>
   );
+}
+
+// The map view is a query string on `/` (no router). It shows only when the API says this is not prod.
+function MapGate() {
+  const [cfg, setCfg] = useState<MapConfig | null>(null);
+
+  useEffect(() => {
+    getMapConfig().then(setCfg, () => setCfg(null));
+  }, []);
+
+  if (cfg && cfg.stage !== 'prod') return <DevMap styleUrl={cfg.styleUrl} />;
+  return <Home />;
+}
+
+export function App() {
+  const view = new URLSearchParams(window.location.search).get('view');
+  return view === 'map' ? <MapGate /> : <Home />;
 }

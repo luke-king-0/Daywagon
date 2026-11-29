@@ -12,6 +12,7 @@
     "format": "prettier --write ."
   },
   "dependencies": {
+    "maplibre-gl": "^6.20.0",
     "preact": "^11.2.0"
   },
   "devDependencies": {

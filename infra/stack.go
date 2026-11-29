@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsdynamodb"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsiam"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awslambda"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awslocation"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awslogs"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awss3"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awss3deployment"
@@ -72,6 +73,8 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 		RemovalPolicy: removal,
 	})
 
+	mapKeyName := "ReadyBorrow-" + p.Stage + "-map"
+
 	fn := awslambda.NewFunction(stack, jsii.String("ApiFunction"), &awslambda.FunctionProps{
 		Runtime:      awslambda.Runtime_PROVIDED_AL2023(),
 		Architecture: awslambda.Architecture_ARM_64(),
@@ -84,6 +87,8 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 			"STAGE":      jsii.String(p.Stage),
 			"TABLE_NAME": table.TableName(),
 			"VERSION":    jsii.String(version),
+			// the key value is read at runtime with DescribeKey; CloudFormation never returns it.
+			"MAP_KEY_NAME": jsii.String(mapKeyName),
 		},
 	})
 	table.GrantReadWriteData(fn)
@@ -91,6 +96,12 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 		Actions:   &[]*string{jsii.String("geo-places:Autocomplete"), jsii.String("geo-places:GetPlace")},
 		Resources: &[]*string{jsii.String("arn:aws:geo-places:" + *stack.Region() + "::provider/default")},
+	}))
+	// Built from the name, not CfnAPIKey.AttrKeyArn: the key refers to the distribution, and the Lambda depends on
+	// this policy, so a reference would make a dependency cycle.
+	fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+		Actions:   &[]*string{jsii.String("geo:DescribeKey")},
+		Resources: &[]*string{jsii.String("arn:aws:geo:" + *stack.Region() + ":" + *stack.Account() + ":api-key/" + mapKeyName)},
 	}))
 
 	api := awsapigatewayv2.NewHttpApi(stack, jsii.String("HttpApi"), &awsapigatewayv2.HttpApiProps{
@@ -140,6 +151,22 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 				CachePolicy:          awscloudfront.CachePolicy_CACHING_DISABLED(),
 				OriginRequestPolicy:  awscloudfront.OriginRequestPolicy_ALL_VIEWER_EXCEPT_HOST_HEADER(),
 			},
+		},
+	})
+
+	// The key ships to browsers, so it is read-only Maps V2 and limited to this site (and local dev outside prod).
+	// geo-maps:* because the style descriptor, sprites and glyphs are separate Maps V2 operations that GetTile alone may not cover.
+	referers := []*string{jsii.String("https://" + *dist.DistributionDomainName() + "/*")}
+	if !isProd {
+		referers = append(referers, jsii.String("http://localhost:5173/*"))
+	}
+	awslocation.NewCfnAPIKey(stack, jsii.String("MapKey"), &awslocation.CfnAPIKeyProps{
+		KeyName:  jsii.String(mapKeyName),
+		NoExpiry: jsii.Bool(true),
+		Restrictions: &awslocation.CfnAPIKey_ApiKeyRestrictionsProperty{
+			AllowActions:   &[]*string{jsii.String("geo-maps:*")},
+			AllowResources: &[]*string{jsii.String("arn:aws:geo-maps:" + *stack.Region() + "::provider/default")},
+			AllowReferers:  &referers,
 		},
 	})
 
