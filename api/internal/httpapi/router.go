@@ -21,6 +21,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/routes"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/waitlist"
 )
 
 // NewRouter builds the single router used both locally and behind API Gateway.
@@ -30,7 +31,8 @@ import (
 // pay and bookingStore may be nil, in which case the booking and webhook endpoints answer 503 payments_unavailable.
 // notifier may be nil, in which case notify.Noop is used.
 // funnelCounter may be nil, in which case POST /api/events answers 503 events_unavailable.
-func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes.Provider, keys mapkey.Source, demandLog demand.Recorder, holdStore stock.Store, pay payments.Checkout, bookingStore bookings.Store, notifier notify.Notifier, funnelCounter funnel.Counter) http.Handler {
+// waitlistStore may be nil, in which case POST /api/waitlist answers 503 waitlist_unavailable.
+func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes.Provider, keys mapkey.Source, demandLog demand.Recorder, holdStore stock.Store, pay payments.Checkout, bookingStore bookings.Store, notifier notify.Notifier, funnelCounter funnel.Counter, waitlistStore waitlist.Store) http.Handler {
 	if notifier == nil {
 		notifier = notify.Noop{}
 	}
@@ -51,6 +53,7 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		r.Post("/bookings", createBooking(cfg, provider, routeProvider, holdStore, pay, bookingStore))
 		r.Get("/bookings/{id}", getBooking(bookingStore))
 		r.Post("/events", recordEvent(funnelCounter))
+		r.Post("/waitlist", joinWaitlist(waitlistStore))
 		r.Post("/stripe/webhook", stripeWebhook(pay, bookingStore, holdStore, notifier))
 	})
 

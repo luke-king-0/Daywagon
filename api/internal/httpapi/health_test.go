@@ -10,7 +10,7 @@ import (
 )
 
 func TestHealth(t *testing.T) {
-	h := NewRouter(config.Config{Version: "abc123"}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := NewRouter(config.Config{Version: "abc123"}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
 

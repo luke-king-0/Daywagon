@@ -18,7 +18,7 @@ import (
 
 func postEvent(c funnel.Counter, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
-	NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, nil, nil, c).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/events", strings.NewReader(body)))
+	NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, nil, nil, c, nil).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/events", strings.NewReader(body)))
 	return w
 }
 

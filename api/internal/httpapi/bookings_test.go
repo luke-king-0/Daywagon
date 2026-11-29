@@ -79,7 +79,7 @@ func newBookingEnv() *bookingEnv {
 }
 
 func (e *bookingEnv) router() http.Handler {
-	return NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil)
+	return NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil)
 }
 
 func (e *bookingEnv) do(method, target, body string, hdr ...string) *httptest.ResponseRecorder {
@@ -549,9 +549,9 @@ func TestBookingNilDependencies(t *testing.T) {
 		return w
 	}
 	cases := map[string]http.Handler{
-		"nil payments": NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, nil, e.bookings, nil, nil),
-		"nil bookings": NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, nil, nil, nil),
-		"nil holds":    NewRouter(e.cfg, e.places, e.routes, nil, nil, nil, e.pay, e.bookings, nil, nil),
+		"nil payments": NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, nil, e.bookings, nil, nil, nil),
+		"nil bookings": NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, nil, nil, nil, nil),
+		"nil holds":    NewRouter(e.cfg, e.places, e.routes, nil, nil, nil, e.pay, e.bookings, nil, nil, nil),
 	}
 	for name, h := range cases {
 		if w := post(h); w.Code != http.StatusServiceUnavailable || errCode(t, w) != "payments_unavailable" {
@@ -563,7 +563,7 @@ func TestBookingNilDependencies(t *testing.T) {
 		t.Error("session created")
 	}
 	w := httptest.NewRecorder()
-	NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, nil, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/bookings/"+strings.Repeat("a", 32), nil))
+	NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, nil, nil, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/bookings/"+strings.Repeat("a", 32), nil))
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "payments_unavailable" {
 		t.Errorf("get with nil store: %d %s", w.Code, w.Body)
 	}
@@ -630,13 +630,13 @@ func TestBookingRouteAndPlaceFailures(t *testing.T) {
 	if len(e.pay.Inputs()) != 0 {
 		t.Error("a failed pricing created a session")
 	}
-	nr := NewRouter(e.cfg, e.places, nil, nil, nil, e.stock, e.pay, e.bookings, nil, nil)
+	nr := NewRouter(e.cfg, e.places, nil, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil)
 	w := httptest.NewRecorder()
 	nr.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/bookings", strings.NewReader(bookBody(holdID, "near", "near", goodContact, ""))))
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "route_unavailable" {
 		t.Errorf("nil routes: %d %s", w.Code, w.Body)
 	}
-	nr = NewRouter(e.cfg, nil, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil)
+	nr = NewRouter(e.cfg, nil, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil)
 	w = httptest.NewRecorder()
 	nr.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/bookings", strings.NewReader(bookBody(holdID, "near", "near", goodContact, ""))))
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "lookup_unavailable" {
