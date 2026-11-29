@@ -174,7 +174,21 @@ async function fillBoth() {
   await pickAddress(PICK_LABEL, 'pick rd');
 }
 
+// Both addresses, then wait for the quote: the options and the price only exist once it lands.
+async function fillAndReveal() {
+  await fillBoth();
+  await screen.findByRole('region', { name: 'Your price' });
+  // focus settles on the heading
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole('heading', { name: 'Your price' }),
+    ),
+  );
+}
+
 const card = () => screen.getByRole('region', { name: 'Your price' });
+// The price region appears once the quote lands.
+const findCard = () => screen.findByRole('region', { name: 'Your price' });
 
 afterEach(() => {
   cleanup();
@@ -182,7 +196,7 @@ afterEach(() => {
 });
 
 describe('quote page', () => {
-  it('renders the headline, both address fields and the empty price card', () => {
+  it('renders the headline, both address fields and no price', () => {
     stubFetch();
     render(<App />);
     expect(
@@ -194,9 +208,6 @@ describe('quote page', () => {
     expect(screen.getByLabelText(PICK_LABEL).getAttribute('autocomplete')).toBe(
       'street-address',
     );
-    expect(
-      screen.getByText('Enter your addresses to see your total'),
-    ).toBeTruthy();
     expect(screen.queryByText('Pick delivery dates')).toBeNull();
   });
 
@@ -204,10 +215,13 @@ describe('quote page', () => {
     const f = stubFetch();
     render(<App />);
     await fillBoth();
-    expect((screen.getByLabelText(DROP_LABEL) as HTMLInputElement).value).toBe(
+    // once quoted, the addresses collapse to summary rows
+    const rows = await screen.findAllByRole('button', { name: /^Edit / });
+    expect(rows).toHaveLength(2);
+    expect(document.querySelector('.addr-value')?.textContent).toBe(
       places.d1.label,
     );
-    await within(card()).findByText('$167.60');
+    await within(await findCard()).findByText('$167.60');
     expect(quoteBodies(f)).toEqual([
       {
         dropoff: { lat: 39.07, lng: -84.17 },
@@ -224,18 +238,16 @@ describe('quote page', () => {
     );
     expect(c.textContent).toContain('Pickup distance fee');
     expect(c.textContent).toContain(
-      '$25.00 today · $142.60 charged on drop-off day',
+      '$25 deposit today · $142.60 charged on drop-off day',
     );
     expect(c.textContent).not.toContain('Booking opens soon');
+    // the sticky bar holds the step's one action; the price card has none of its own
     expect(
-      within(c)
-        .getByRole('button', { name: 'Pick delivery dates' })
-        .hasAttribute('disabled'),
-    ).toBe(false);
-    // the phone bar appears once a quote exists
-    expect(
-      screen.getAllByRole('button', { name: 'Pick delivery dates' }),
-    ).toHaveLength(2);
+      within(c).queryByRole('button', { name: 'Pick delivery dates' }),
+    ).toBeNull();
+    const bar = screen.getAllByRole('button', { name: 'Pick delivery dates' });
+    expect(bar).toHaveLength(1);
+    expect(bar[0].hasAttribute('disabled')).toBe(false);
   });
 
   it('self-return hides pickup, sends selfReturn and shows the return row', async () => {
@@ -248,7 +260,7 @@ describe('quote page', () => {
     fireEvent.click(
       screen.getByRole('switch', { name: /I'll return it myself/ }),
     );
-    await within(card()).findByText('$120.00');
+    await within(await findCard()).findByText('$120.00');
     expect(screen.getByLabelText(PICK_LABEL).closest('[hidden]')).toBeTruthy();
     expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe(
       'true',
@@ -291,6 +303,7 @@ describe('quote page', () => {
   it('caps a stepper at 10 packs', async () => {
     stubFetch();
     render(<App />);
+    await fillAndReveal();
     const add = screen.getByRole('button', { name: 'Add 5 big totes' });
     for (let i = 0; i < 12; i++) fireEvent.click(add);
     await waitFor(() => expect(add.hasAttribute('disabled')).toBe(true));
@@ -320,14 +333,20 @@ describe('quote page', () => {
     render(<App />);
     await fillBoth();
     await waitFor(() => expect(resolvers).toHaveLength(1));
+    // the options appear with the first quote
+    resolvers[0](json(makeQuote({ totalCents: 11111 })));
+    await within(await findCard()).findByText('$111.11');
     fireEvent.click(screen.getByRole('radio', { name: '2 weeks (+$40)' }));
     await waitFor(() => expect(resolvers).toHaveLength(2));
-    expect(quoteBodies(f)).toHaveLength(2);
-    resolvers[1](json(makeQuote({ totalCents: 20000 })));
-    await within(card()).findByText('$200.00');
-    resolvers[0](json(makeQuote({ totalCents: 11111 })));
+    // a third request: the newest answers first and the older one lands late
+    fireEvent.click(screen.getByRole('radio', { name: '1 week (included)' }));
+    await waitFor(() => expect(resolvers).toHaveLength(3));
+    expect(quoteBodies(f)).toHaveLength(3);
+    resolvers[2](json(makeQuote({ totalCents: 20000 })));
+    await within(await findCard()).findByText('$200.00');
+    resolvers[1](json(makeQuote({ totalCents: 22222 })));
     await new Promise((r) => setTimeout(r, 50));
-    expect(within(card()).queryByText('$111.11')).toBeNull();
+    expect(within(card()).queryByText('$222.22')).toBeNull();
     expect(within(card()).getByText('$200.00')).toBeTruthy();
   });
 
@@ -381,7 +400,7 @@ describe('self-return savings', () => {
     stubFetch(() => json(withFee(0, 0)));
     render(<App />);
     await fillBoth();
-    await within(card()).findByText('$167.60');
+    await within(await findCard()).findByText('$167.60');
     expect(switchBtn().textContent).toContain('Save $20. No pickup trip.');
     expect(switchBtn().textContent).not.toContain('mileage');
   });
@@ -392,13 +411,13 @@ describe('self-return savings', () => {
     );
     render(<App />);
     await fillBoth();
-    await within(card()).findByText('$167.60');
+    await within(await findCard()).findByText('$167.60');
     const text =
       'Save $34. No pickup trip, and no mileage for the 7 mi past our free miles.';
     expect(switchBtn().textContent).toContain(text);
     expect(quoteBodies(f)).toHaveLength(1);
     fireEvent.click(switchBtn());
-    await within(card()).findByText('$120.00');
+    await within(await findCard()).findByText('$120.00');
     expect(switchBtn().textContent).toContain(text);
     expect(quoteBodies(f)).toHaveLength(2);
   });
@@ -413,11 +432,14 @@ describe('self-return savings', () => {
     });
     render(<App />);
     await fillBoth();
-    await within(card()).findByText('$167.60');
+    await within(await findCard()).findByText('$167.60');
     expect(switchBtn().textContent).toContain('Save $34.');
     // re-picking resolves a pickup whose coordinates differ
     places.p1 = { ...places.p1, lat: 39.5 };
     try {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Edit pickup address' }),
+      );
       await pickAddress(PICK_LABEL, 'pick again');
       expect(switchBtn().textContent).toContain('Save $20. No pickup trip.');
       await waitFor(() => expect(release).toBeDefined());
@@ -505,20 +527,17 @@ describe('landing and home-size helper', () => {
     render(<App />);
     const nav = screen.getByRole('navigation', { name: 'Page sections' });
     const links = within(nav).getAllByRole('link');
-    expect(links.map((a) => a.textContent)).toEqual([
-      'How it works',
-      'FAQ',
-      'Get a quote',
-    ]);
+    expect(links.map((a) => a.textContent)).toEqual(['How it works', 'FAQ']);
     for (const a of links) {
       const id = a.getAttribute('href')!.slice(1);
       expect(document.getElementById(id)).not.toBeNull();
     }
   });
 
-  it('opens, closes with Escape and returns focus', () => {
+  it('opens, closes with Escape and returns focus', async () => {
     stubFetch();
     render(<App />);
+    await fillAndReveal();
     const trigger = screen.getByRole('button', {
       name: 'Not sure how many totes? Tell us your home size',
     });
@@ -538,7 +557,7 @@ describe('landing and home-size helper', () => {
   it('choosing 3 bedrooms sets the steppers and re-quotes', async () => {
     const f = stubFetch();
     render(<App />);
-    await fillBoth();
+    await fillAndReveal();
     await waitFor(() => expect(quoteBodies(f)).toHaveLength(1));
     fireEvent.click(
       screen.getByRole('button', {
@@ -608,10 +627,15 @@ describe('quote errors', () => {
     );
     render(<App />);
     await fillBoth();
-    await within(card()).findByText('$167.60');
+    await within(await findCard()).findByText('$167.60');
     fireEvent.click(screen.getByRole('radio', { name: '2 weeks (+$40)' }));
     expect(await screen.findByText(ROUTE)).toBeTruthy();
-    expect(within(card()).queryByText('$167.60')).toBeNull();
+    expect(screen.queryByText('$167.60')).toBeNull();
+    // the price area holds the error instead of the old total, and the options stay to retry
+    expect(within(card()).getByRole('alert').textContent).toContain(
+      "couldn't price that route",
+    );
+    expect(screen.getByRole('radio', { name: '2 weeks (+$40)' })).toBeTruthy();
   });
 
   it('words the due line as deposit today and the rest on drop-off day', async () => {
@@ -619,8 +643,8 @@ describe('quote errors', () => {
     render(<App />);
     await fillBoth();
     expect(
-      await within(card()).findByText(
-        '$25.00 today · $142.60 charged on drop-off day',
+      await within(await findCard()).findByText(
+        '$25 deposit today · $142.60 charged on drop-off day',
       ),
     ).toBeTruthy();
   });
@@ -636,9 +660,10 @@ describe('home-size presets', () => {
   const counts = () =>
     Array.from(document.querySelectorAll('.count')).map((c) => c.textContent);
 
-  it('4+ bedrooms sets 4/2/1 and says what was added', () => {
+  it('4+ bedrooms sets 4/2/1 and says what was added', async () => {
     stubFetch();
     render(<App />);
+    await fillAndReveal();
     open();
     fireEvent.click(screen.getByRole('button', { name: '4+ bedrooms' }));
     expect(counts()).toEqual(['4', '2', '1']);
@@ -649,18 +674,20 @@ describe('home-size presets', () => {
     ).toBeTruthy();
   });
 
-  it('a studio adds nothing', () => {
+  it('a studio adds nothing', async () => {
     stubFetch();
     render(<App />);
+    await fillAndReveal();
     open();
     fireEvent.click(screen.getByRole('button', { name: 'Studio' }));
     expect(counts()).toEqual(['0', '0', '0']);
     expect(screen.getByText(/No extras added/)).toBeTruthy();
   });
 
-  it('wraps Tab and Shift+Tab inside the dialog', () => {
+  it('wraps Tab and Shift+Tab inside the dialog', async () => {
     stubFetch();
     render(<App />);
+    await fillAndReveal();
     open();
     const dlg = screen.getByRole('dialog');
     const buttons = within(dlg).getAllByRole('button');
@@ -681,16 +708,26 @@ describe('pricing from the API', () => {
       () => json(PRICING),
     );
     render(<App />);
+    // before any address: the hero price and the trust line come from the config
+    expect(await screen.findByText(/for \$129, with your total/)).toBeTruthy();
+    expect(
+      screen.getByText('First 15 road miles each way are free'),
+    ).toBeTruthy();
+    await fillBoth();
     expect(
       await screen.findByRole('radio', { name: '2 weeks (+$50)' }),
     ).toBeTruthy();
-    expect(screen.getByText(/for \$129\. See your total/)).toBeTruthy();
     expect(screen.getByText('+10 for $30')).toBeTruthy();
     expect(screen.getByText('+5 for $12.50')).toBeTruthy();
     expect(
       screen.getByRole('button', { name: 'Add 10 big totes' }),
     ).toBeTruthy();
-    expect(screen.getByText('Save $15. No pickup trip.')).toBeTruthy();
+    // the quote's pickup fee ($18) joins the $15 discount in the savings text
+    expect(
+      screen.getByText(
+        'Save $33. No pickup trip, and no mileage for the 9 mi past our free miles.',
+      ),
+    ).toBeTruthy();
     expect(
       screen.getByText(
         'Delivery and pickup (first 15 road miles each way free)',
@@ -705,8 +742,6 @@ describe('pricing from the API', () => {
     for (let i = 0; i < 6; i++) fireEvent.click(add);
     await waitFor(() => expect(add.hasAttribute('disabled')).toBe(true));
     expect(screen.getByText('4')).toBeTruthy();
-
-    await fillBoth();
     expect(await screen.findByText(/Over 40 road miles/)).toBeTruthy();
     expect(card().textContent).toContain(
       'The first 15 miles of each trip are free, then $3 a mile.',
@@ -716,9 +751,11 @@ describe('pricing from the API', () => {
   it('keeps the fallback numbers when the fetch fails', async () => {
     stubFetch();
     render(<App />);
-    await new Promise((r) => setTimeout(r, 20));
+    expect(
+      await screen.findByText('First 12 road miles each way are free'),
+    ).toBeTruthy();
+    await fillAndReveal();
     expect(screen.getByRole('radio', { name: '2 weeks (+$40)' })).toBeTruthy();
-    expect(screen.getByText(/for \$139\. See your total/)).toBeTruthy();
     expect(screen.getByText('+5 for $20')).toBeTruthy();
   });
 });

@@ -1,5 +1,5 @@
 import type { ComponentChildren } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import {
   createBooking,
   RequestError,
@@ -30,6 +30,16 @@ export interface Contact {
   email: string;
   notes: string;
 }
+
+export interface Draft {
+  contact: Contact;
+  agreedVersion: string | null;
+}
+
+export const EMPTY_DRAFT: Draft = {
+  contact: { name: '', phone: '', email: '', notes: '' },
+  agreedVersion: null,
+};
 
 export type Errors = Partial<Record<keyof Contact, string>>;
 
@@ -67,12 +77,50 @@ interface Props {
   quote: Quote;
   // The deposit shown on the button, from the price list.
   depositCents: number;
-  // Called just before the browser leaves for checkout, so the picker keeps the hold.
+  // Called just before the browser leaves for checkout, so the hold is kept for the booking.
   onRedirect: () => void;
+  // The form has no button of its own: a BookingSubmit elsewhere (the sticky bar) submits it by this id.
+  formId: string;
+  // The typed values and the terms tick live in the parent, so they survive leaving this step and coming back.
+  draft: Draft;
+  // Takes an updater, so a write after an await builds on the latest values rather than a stale render's.
+  onDraft: (update: (cur: Draft) => Draft) => void;
+  // Tells that button when to disable itself.
+  onSubmitState: (s: SubmitState) => void;
   // The version of the terms required by the API.
   termsVersion: string;
-  // The hold can't back this booking any more: the picker starts over with the message.
+  // The hold can't back this booking any more: the dates start over with the message.
   onHoldLost: (message: string) => void;
+}
+
+export interface SubmitState {
+  disabled: boolean;
+  sending: boolean;
+}
+
+export const IDLE_SUBMIT: SubmitState = { disabled: false, sending: false };
+
+// The pay button for a BookingForm, which may sit outside it: the form attribute ties it to the form by id.
+export function BookingSubmit(props: {
+  formId: string;
+  quote: Quote;
+  state: SubmitState;
+}) {
+  const { quote, state } = props;
+  return (
+    <button
+      type="submit"
+      form={props.formId}
+      class="cta"
+      disabled={state.disabled}
+    >
+      {state.sending
+        ? 'Starting checkout…'
+        : quote.needsReview
+          ? "Save card, we'll confirm"
+          : `Pay ${dollars(quote.depositCents)} deposit`}
+    </button>
+  );
 }
 
 function Field(props: {
@@ -100,18 +148,25 @@ function Field(props: {
 
 export function BookingForm(props: Props) {
   const { quote } = props;
-  const [c, setC] = useState<Contact>({
-    name: '',
-    phone: '',
-    email: '',
-    notes: '',
-  });
+  const { contact: c, agreedVersion } = props.draft;
+  const setC = (f: (cur: Contact) => Contact) =>
+    props.onDraft((d) => ({ ...d, contact: f(d.contact) }));
+  const setAgreedVersion = (v: string | null) =>
+    props.onDraft((d) => ({ ...d, agreedVersion: v }));
   const [shown, setShown] = useState(false);
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState('');
-  const [agreedVersion, setAgreedVersion] = useState<string | null>(null);
   const [termsRejected, setTermsRejected] = useState(false);
   const [tickError, setTickError] = useState(false);
+  // False once the form has been left (Back, browser back): a booking that finishes after that must not redirect.
+  const mounted = useRef(true);
+  // A layout effect, so its cleanup is registered at once rather than after the next paint.
+  useLayoutEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
   useEffect(() => track('booking_form_opened'), []);
   // The browser's back-forward cache can bring this page back after checkout, frozen as it was, with the button still
   // disabled. A restored page lets the customer try again.
@@ -128,6 +183,12 @@ export function BookingForm(props: Props) {
     termsRejected || props.termsVersion !== TERMS_VERSION;
   const agreed = !termsUnavailable && agreedVersion === TERMS_VERSION;
   const message = termsUnavailable ? TERMS_CHANGED : failure;
+  const disabled = sending || termsUnavailable;
+  const { onSubmitState } = props;
+  useEffect(
+    () => onSubmitState({ disabled, sending }),
+    [disabled, sending, onSubmitState],
+  );
 
   const set = (k: keyof Contact) => (e: Event) => {
     const value = (e.currentTarget as HTMLInputElement | HTMLTextAreaElement)
@@ -160,11 +221,14 @@ export function BookingForm(props: Props) {
         agreedTerms: true,
         termsVersion: agreedVersion,
       });
+      // The customer left this step while the request was out: don't send them to Stripe from a page they left.
+      if (!mounted.current) return;
       // Stay disabled: the page is on its way to Stripe.
       props.onRedirect();
       track('checkout_started');
       window.location.assign(checkoutUrl);
     } catch (err) {
+      if (!mounted.current) return;
       setSending(false);
       const code = err instanceof RequestError ? err.code : '';
       if (code === 'hold_expired') props.onHoldLost(HOLD_EXPIRED);
@@ -180,8 +244,13 @@ export function BookingForm(props: Props) {
   };
 
   return (
-    <form class="bf" onSubmit={submit} noValidate aria-label="Booking details">
-      <h3 class="dp-step">3. Your details</h3>
+    <form
+      id={props.formId}
+      class="bf"
+      onSubmit={submit}
+      noValidate
+      aria-label="Booking details"
+    >
       <Field id="bf-name" label="Full name" error={visible.name}>
         <input
           id="bf-name"
@@ -277,13 +346,6 @@ export function BookingForm(props: Props) {
           {message}
         </p>
       )}
-      <button type="submit" class="cta" disabled={sending || termsUnavailable}>
-        {sending
-          ? 'Starting checkout…'
-          : quote.needsReview
-            ? "Save card, we'll confirm"
-            : `Pay ${dollars(quote.depositCents)} deposit`}
-      </button>
     </form>
   );
 }

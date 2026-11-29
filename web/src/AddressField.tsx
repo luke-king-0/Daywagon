@@ -21,12 +21,22 @@ interface Props {
   tone: 'drop' | 'pickup';
   value: PickedAddress | null;
   onChange: (value: PickedAddress | null) => void;
+  // Focus the input when the field mounts, for Edit on a collapsed address.
+  autoFocus?: boolean;
 }
 
 // A labelled address input with debounced suggestions in a listbox. Choosing a suggestion resolves it to
 // coordinates and reports {placeId, label, lat, lng}; editing the text reports null.
-export function AddressField({ id, label, tone, value, onChange }: Props) {
-  const [text, setText] = useState('');
+export function AddressField({
+  id,
+  label,
+  tone,
+  value,
+  onChange,
+  autoFocus,
+}: Props) {
+  // Starts from the picked address, so the field comes back as it was when the page returns to the quote step.
+  const [text, setText] = useState(value?.label ?? '');
   const [term, setTerm] = useState('');
   const [lookup, setLookup] = useState<Lookup>('idle');
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
@@ -34,7 +44,12 @@ export function AddressField({ id, label, tone, value, onChange }: Props) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const pickSeq = useRef(0);
+  const input = useRef<HTMLInputElement>(null);
   const listId = `${id}-list`;
+
+  useEffect(() => {
+    if (autoFocus) input.current?.focus();
+  }, []);
 
   useEffect(() => {
     const q = term.trim();
@@ -142,6 +157,7 @@ export function AddressField({ id, label, tone, value, onChange }: Props) {
       <div class="field">
         <span class={`dot dot--${tone}`} aria-hidden="true" />
         <input
+          ref={input}
           id={id}
           type="text"
           role="combobox"

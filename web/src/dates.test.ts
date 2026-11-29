@@ -3,7 +3,9 @@ import {
   addDays,
   formatClock,
   formatCountdown,
+  chipParts,
   formatDay,
+  formatLongDay,
   todayInNewYork,
   weekStart,
 } from './dates';
@@ -54,5 +56,31 @@ describe('dates', () => {
     expect(formatCountdown(30 * 60_000)).toBe('30:00');
     expect(formatCountdown(65_400)).toBe('01:06');
     expect(formatCountdown(-5)).toBe('00:00');
+  });
+});
+
+describe('day labels', () => {
+  it('formats a single-digit day without padding', () => {
+    expect(chipParts('2026-12-05')).toEqual({
+      weekday: 'Sat',
+      day: '5',
+      month: 'Dec',
+    });
+    expect(formatLongDay('2026-12-05')).toBe('Saturday, December 5');
+  });
+
+  it('formats a month boundary', () => {
+    expect(chipParts('2026-12-31')).toEqual({
+      weekday: 'Thu',
+      day: '31',
+      month: 'Dec',
+    });
+    expect(chipParts('2027-01-01')).toEqual({
+      weekday: 'Fri',
+      day: '1',
+      month: 'Jan',
+    });
+    expect(formatLongDay('2026-12-31')).toBe('Thursday, December 31');
+    expect(formatLongDay('2027-01-01')).toBe('Friday, January 1');
   });
 });

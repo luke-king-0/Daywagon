@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -8,8 +9,8 @@ import {
   within,
 } from '@testing-library/preact';
 import { App } from './App';
-import { DatePicker } from './DatePicker';
-import type { AvailabilityDay, Quote } from './api';
+import { DatePicker, useDateSelection } from './DatePicker';
+import type { AvailabilityDay, QuoteRequest } from './api';
 
 vi.mock('./map', () => ({
   createMap: () => ({ setTrips() {}, fitToContent() {}, destroy() {} }),
@@ -19,24 +20,6 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status });
 
 const NO_ADD_ONS = { bigTotes: 0, smallTotes: 0, dollies: 0 };
-
-const QUOTE: Quote = {
-  lines: [],
-  trips: [],
-  subtotalCents: 15700,
-  taxCents: 0,
-  totalCents: 15700,
-  depositCents: 2500,
-  dueLaterCents: 13200,
-  needsReview: false,
-  pricingVersion: 'v1',
-};
-const BOOKING_PROPS = {
-  dropoffPlaceId: 'd1',
-  pickupPlaceId: 'p1',
-  quote: QUOTE,
-  depositCents: 2500,
-};
 
 // 2026-12-03 (Thu) through 2026-12-27 (Sun). Saturdays have two windows, Sundays one, other days none.
 function makeDays(
@@ -96,21 +79,57 @@ const releaseCalls = (f: ReturnType<typeof stub>) =>
 const availCalls = (f: ReturnType<typeof stub>) =>
   f.mock.calls.filter(([u]) => String(u).startsWith('/api/availability'));
 
+// The dates step as the quote page wires it: the selection hook, the picker, and the hold action the sticky bar
+// carries there.
+function Harness(props: {
+  plan: QuoteRequest['plan'];
+  planDays: number;
+  selfReturn: boolean;
+}) {
+  const sel = useDateSelection({
+    plan: props.plan,
+    planDays: props.planDays,
+    selfReturn: props.selfReturn,
+    addOns: NO_ADD_ONS,
+    active: true,
+    resetKey: '',
+  });
+  return (
+    <>
+      <DatePicker sel={sel} />
+      <button
+        type="button"
+        disabled={!sel.canHold}
+        onClick={() => void sel.submit()}
+      >
+        Hold these dates
+      </button>
+    </>
+  );
+}
+
 function picker(over: { selfReturn?: boolean; planDays?: number } = {}) {
   return render(
-    <DatePicker
+    <Harness
       plan={over.planDays === 14 ? '2w' : '1w'}
       planDays={over.planDays ?? 7}
       selfReturn={over.selfReturn ?? false}
-      addOns={NO_ADD_ONS}
-      {...BOOKING_PROPS}
     />,
   );
 }
 
 const btn = (name: string) => screen.findByRole('button', { name });
-const pickDropSat5 = async () =>
-  fireEvent.click(await btn('Drop-off Sat Dec 5, 8–11 AM'));
+const click = (name: string) =>
+  fireEvent.click(screen.getByRole('button', { name }));
+const pickDropSat5 = async () => {
+  fireEvent.click(await btn('Saturday, December 5'));
+  click('Drop-off Sat Dec 5, 8–11 AM');
+};
+// The pickup strip is up once a drop-off is chosen.
+const pickSat12 = () => {
+  click('Saturday, December 12');
+  click('Pickup Sat Dec 12, 1–4 PM');
+};
 
 afterEach(() => {
   cleanup();
@@ -122,7 +141,7 @@ describe('date picker', () => {
   it('asks for availability from today for the current packs and lists weekend days by week', async () => {
     const f = stub({});
     picker();
-    await btn('Drop-off Sat Dec 5, 8–11 AM');
+    await btn('Saturday, December 5');
     const url = new URL(String(availCalls(f)[0][0]), 'http://x');
     expect(url.searchParams.get('bigTotes')).toBe('0');
     expect(url.searchParams.get('dollies')).toBe('0');
@@ -131,13 +150,109 @@ describe('date picker', () => {
         Date.parse(url.searchParams.get('from')!)) /
       86_400_000;
     expect(span).toBe(61);
-    expect(screen.getByText('Week of Nov 30')).toBeTruthy();
-    expect(screen.getByText('Sat Dec 5')).toBeTruthy();
-    expect(screen.getByText('Sun Dec 6')).toBeTruthy();
-    expect(screen.queryByText('Mon Dec 7')).toBeNull();
+    // chips by weekend, with weekday, day and month; weekdays without windows are not offered
+    const strip = screen.getByRole('group', { name: 'Drop-off day' });
+    expect(within(strip).getByText('Weekend of Dec 5')).toBeTruthy();
+    expect(within(strip).getByText('Weekend of Dec 12')).toBeTruthy();
+    const sat5 = within(strip).getByRole('button', {
+      name: 'Saturday, December 5',
+    });
+    expect(sat5.textContent).toBe('Sat5Dec');
+    expect(sat5.getAttribute('aria-pressed')).toBe('false');
     expect(
-      screen.getByRole('button', { name: 'Drop-off Sat Dec 5, 1–4 PM' }),
+      within(strip).getByRole('button', { name: 'Sunday, December 6' }),
     ).toBeTruthy();
+    expect(
+      within(strip).queryByRole('button', { name: 'Monday, December 7' }),
+    ).toBeNull();
+    // windows only show for the selected day
+    expect(screen.queryByRole('button', { name: /^Drop-off Sat/ })).toBeNull();
+    fireEvent.click(sat5);
+    expect(sat5.getAttribute('aria-pressed')).toBe('true');
+    click('Drop-off Sat Dec 5, 1–4 PM');
+    expect(screen.queryByRole('group', { name: 'Drop-off day' })).toBeNull();
+  });
+
+  it('collapses the drop-off to a summary once a window is picked, and Change re-opens it and clears the pickup', async () => {
+    stub({});
+    picker();
+    await pickDropSat5();
+    expect(screen.getByText('Drop-off Sat Dec 5 · 8–11 AM')).toBeTruthy();
+    expect(screen.queryByRole('group', { name: 'Drop-off day' })).toBeNull();
+    // the pickup strip sits below it
+    pickSat12();
+    expect(
+      screen
+        .getByRole('button', { name: 'Hold these dates' })
+        .hasAttribute('disabled'),
+    ).toBe(false);
+    click('Change drop-off');
+    expect(screen.queryByText('Drop-off Sat Dec 5 · 8–11 AM')).toBeNull();
+    expect(
+      screen
+        .getByRole('button', { name: 'Saturday, December 5' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true');
+    expect(screen.queryByRole('group', { name: 'Pickup day' })).toBeNull();
+    expect(
+      screen
+        .getByRole('button', { name: 'Hold these dates' })
+        .hasAttribute('disabled'),
+    ).toBe(true);
+    // pick a different window
+    click('Drop-off Sat Dec 5, 1–4 PM');
+    expect(screen.getByText('Drop-off Sat Dec 5 · 1–4 PM')).toBeTruthy();
+    expect(
+      screen
+        .getByRole('button', { name: 'Saturday, December 12' })
+        .getAttribute('aria-pressed'),
+    ).toBe('false');
+  });
+
+  it('moves focus to the pickup heading after a window, and to the drop-off heading on Change', async () => {
+    stub({});
+    picker();
+    await pickDropSat5();
+    expect(document.activeElement).toBe(
+      screen.getByRole('heading', { name: '2. Pickup day' }),
+    );
+    click('Change drop-off');
+    expect(document.activeElement).toBe(
+      screen.getByRole('heading', { name: '1. Drop-off day' }),
+    );
+  });
+
+  it('keeps the hold status for screen readers only', async () => {
+    stub({});
+    picker();
+    await pickDropSat5();
+    pickSat12();
+    fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
+    await screen.findByText(/^Held until /);
+    expect(screen.getByRole('status').className).toBe('sr-only');
+  });
+
+  it('scrolls the pickup strip into view, smoothly unless the user prefers reduced motion', async () => {
+    stub({});
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    const mm = (reduce: boolean) =>
+      vi.stubGlobal('matchMedia', () => ({ matches: reduce }));
+    try {
+      mm(false);
+      const first = picker();
+      await pickDropSat5();
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(scroll.mock.calls[0][0]).toMatchObject({ behavior: 'smooth' });
+      first.unmount();
+      mm(true);
+      picker();
+      await pickDropSat5();
+      expect(scroll.mock.calls[1][0]).toMatchObject({ behavior: 'auto' });
+    } finally {
+      // @ts-expect-error restore jsdom's lack of scrollIntoView
+      delete Element.prototype.scrollIntoView;
+    }
   });
 
   it('disables booked drop-off days and labels them', async () => {
@@ -145,18 +260,14 @@ describe('date picker', () => {
       days: () => makeDays({ '2026-12-12': { available: false, fits: false } }),
     });
     picker();
-    const booked = await btn('Drop-off Sat Dec 12, 8–11 AM');
+    const booked = await btn('Saturday, December 12, booked');
     expect(booked.hasAttribute('disabled')).toBe(true);
-    expect(
-      screen
-        .getByRole('button', { name: 'Drop-off Sat Dec 12, 1–4 PM' })
-        .hasAttribute('disabled'),
-    ).toBe(true);
+    expect(booked.textContent).toContain('Booked');
     // Dec 12, and Sun Dec 27, which has no later day in the data to be picked up on
     expect(screen.getAllByText('Booked')).toHaveLength(2);
     expect(
       screen
-        .getByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' })
+        .getByRole('button', { name: 'Saturday, December 5' })
         .hasAttribute('disabled'),
     ).toBe(false);
   });
@@ -171,11 +282,11 @@ describe('date picker', () => {
         }),
     });
     picker();
-    const sun = await btn('Drop-off Sun Dec 6, 1–4 PM');
+    const sun = await btn('Sunday, December 6, booked');
     expect(sun.hasAttribute('disabled')).toBe(true);
     expect(
       screen
-        .getByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' })
+        .getByRole('button', { name: 'Saturday, December 5' })
         .hasAttribute('disabled'),
     ).toBe(false);
   });
@@ -185,24 +296,21 @@ describe('date picker', () => {
     const { unmount } = picker();
     await pickDropSat5();
     // 1 week: Sun Dec 6 and Sat Dec 12 are in range, Sun Dec 13 is day 8
-    expect(
-      screen.getByRole('button', { name: 'Pickup Sun Dec 6, 1–4 PM' }),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole('button', { name: 'Pickup Sat Dec 12, 1–4 PM' }),
-    ).toBeTruthy();
-    expect(
-      screen.queryByRole('button', { name: 'Pickup Sun Dec 13, 1–4 PM' }),
-    ).toBeNull();
+    const strip = () => screen.getByRole('group', { name: 'Pickup day' });
+    const names = () =>
+      within(strip())
+        .getAllByRole('button')
+        .map((b) => b.getAttribute('aria-label'));
+    expect(names()).toEqual(['Sunday, December 6', 'Saturday, December 12']);
     unmount();
     picker({ planDays: 14 });
     await pickDropSat5();
-    expect(
-      screen.getByRole('button', { name: 'Pickup Sat Dec 19, 1–4 PM' }),
-    ).toBeTruthy();
-    expect(
-      screen.queryByRole('button', { name: 'Pickup Sun Dec 20, 1–4 PM' }),
-    ).toBeNull();
+    expect(names()).toEqual([
+      'Sunday, December 6',
+      'Saturday, December 12',
+      'Sunday, December 13',
+      'Saturday, December 19',
+    ]);
   });
 
   it('makes later pickups infeasible after a day that does not fit', async () => {
@@ -215,19 +323,18 @@ describe('date picker', () => {
     });
     picker({ planDays: 14 });
     await pickDropSat5();
-    const pickups = screen.getByRole('heading', { name: '2. Pickup day' })
-      .nextElementSibling as HTMLElement;
+    const pickups = screen.getByRole('group', { name: 'Pickup day' });
     // before the gap
     expect(
       within(pickups)
-        .getByRole('button', { name: 'Pickup Sun Dec 6, 1–4 PM' })
+        .getByRole('button', { name: 'Sunday, December 6' })
         .hasAttribute('disabled'),
     ).toBe(false);
     // the gap day itself is skipped, and everything after it is booked even though those days fit
     for (const name of [
-      'Pickup Sat Dec 12, 8–11 AM',
-      'Pickup Sun Dec 13, 1–4 PM',
-      'Pickup Sat Dec 19, 1–4 PM',
+      'Saturday, December 12, booked',
+      'Sunday, December 13, booked',
+      'Saturday, December 19, booked',
     ]) {
       expect(
         within(pickups).getByRole('button', { name }).hasAttribute('disabled'),
@@ -236,19 +343,19 @@ describe('date picker', () => {
     expect(within(pickups).getAllByText('Booked')).toHaveLength(3);
   });
 
-  it('explains when no pickup day fits', async () => {
+  it('does not offer a drop-off day that has no feasible pickup', async () => {
     stub({
       days: () =>
         makeDays({ '2026-12-06': { fits: false, pickupFits: false } }),
     });
     picker();
-    await pickDropSat5();
-    // Sun Dec 6 does not fit, so no pickup in the 7 days works
-    expect(
-      screen.getByText(
-        'No pickup days fit this plan. Try the 2-week plan or another drop-off day.',
-      ),
-    ).toBeTruthy();
+    // Sun Dec 6 does not fit, so no pickup in the 7 days works for Sat Dec 5: it is Booked, and even a forced click
+    // opens no windows and no pickup strip
+    const sat5 = await btn('Saturday, December 5, booked');
+    expect(sat5.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(sat5);
+    expect(screen.queryByRole('button', { name: /^Drop-off Sat/ })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Pickup day' })).toBeNull();
   });
 
   it('marks the chosen window, shows the summary and holds the dates', async () => {
@@ -259,14 +366,8 @@ describe('date picker', () => {
     const hold = await btn('Hold these dates');
     expect(hold.hasAttribute('disabled')).toBe(true);
     await pickDropSat5();
-    expect(
-      screen
-        .getByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' })
-        .getAttribute('aria-pressed'),
-    ).toBe('true');
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Pickup Sat Dec 12, 1–4 PM' }),
-    );
+    expect(screen.getByText('Drop-off Sat Dec 5 · 8–11 AM')).toBeTruthy();
+    pickSat12();
     expect(
       screen.getByText(
         'Drop-off Sat Dec 5, 8–11 AM · Pickup Sat Dec 12, 1–4 PM',
@@ -277,7 +378,8 @@ describe('date picker', () => {
     await waitFor(() =>
       expect(status.textContent).toBe('Held for 30 minutes (until 10:42 AM).'),
     );
-    expect(screen.getByRole('timer').textContent).toBe('30:00 left');
+    expect(screen.getByText('Held until 10:42 AM')).toBeTruthy();
+    expect(screen.queryByRole('timer')).toBeNull();
     expect(holdBodies(f)).toEqual([
       {
         dropoffDate: '2026-12-05',
@@ -295,22 +397,18 @@ describe('date picker', () => {
     const f = stub({});
     const { unmount } = picker();
     await pickDropSat5();
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Pickup Sat Dec 12, 1–4 PM' }),
-    );
+    pickSat12();
     fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
-    await screen.findByRole('timer');
+    await screen.findByText(/^Held until /);
     expect(releaseCalls(f)).toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: 'Change dates' }));
     await waitFor(() => expect(releaseCalls(f)).toHaveLength(1));
     expect(releaseCalls(f)[0][0]).toBe('/api/holds/h1');
 
     await pickDropSat5();
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Pickup Sat Dec 12, 1–4 PM' }),
-    );
+    pickSat12();
     fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
-    await screen.findByRole('timer');
+    await screen.findByText(/^Held until /);
     // let the hold's passive effect run before the picker goes away
     await new Promise((r) => setTimeout(r, 50));
     unmount();
@@ -327,19 +425,16 @@ describe('date picker', () => {
         json({ holdId: 'h1', expiresAt: '2026-12-01T15:42:00Z' }, 201),
       );
     });
-    const props = { selfReturn: false, addOns: NO_ADD_ONS, ...BOOKING_PROPS };
     const { rerender } = render(
-      <DatePicker plan="1w" planDays={7} {...props} />,
+      <Harness plan="1w" planDays={7} selfReturn={false} />,
     );
     await pickDropSat5();
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Pickup Sat Dec 12, 1–4 PM' }),
-    );
+    pickSat12();
     fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
-    await screen.findByRole('timer');
-    rerender(<DatePicker plan="2w" planDays={14} {...props} />);
+    await screen.findByText(/^Held until /);
+    rerender(<Harness plan="2w" planDays={14} selfReturn={false} />);
     await waitFor(() => expect(releaseCalls(f)).toHaveLength(1));
-    expect(screen.getByRole('timer')).toBeTruthy();
+    expect(screen.getByText(/^Held until /)).toBeTruthy();
   });
 
   it('tells the customer when the hold expires and refetches', async () => {
@@ -348,21 +443,19 @@ describe('date picker', () => {
     const f = stub({});
     picker();
     await pickDropSat5();
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Pickup Sat Dec 12, 1–4 PM' }),
-    );
+    pickSat12();
     fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
-    await screen.findByRole('timer');
+    await screen.findByText(/^Held until /);
     expect(availCalls(f)).toHaveLength(1);
     vi.setSystemTime(new Date('2026-12-01T15:43:00Z'));
     expect(
       await screen.findByText(
-        'Your hold expired. Pick your dates again.',
+        'Your hold ran out. Pick your dates again.',
         {},
         { timeout: 3000 },
       ),
     ).toBeTruthy();
-    expect(screen.queryByRole('timer')).toBeNull();
+    expect(screen.queryByText(/^Held until /)).toBeNull();
     await waitFor(() => expect(availCalls(f)).toHaveLength(2));
   });
 
@@ -370,9 +463,7 @@ describe('date picker', () => {
     const f = stub({ hold: () => json({ error: 'sold_out' }, 409) });
     picker();
     await pickDropSat5();
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Pickup Sat Dec 12, 1–4 PM' }),
-    );
+    pickSat12();
     fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
     await waitFor(() =>
       expect(screen.getByRole('status').textContent).toBe(
@@ -382,7 +473,7 @@ describe('date picker', () => {
     await waitFor(() => expect(availCalls(f)).toHaveLength(2));
     expect(screen.queryByRole('heading', { name: '2. Pickup day' })).toBeNull();
     expect(
-      (await btn('Drop-off Sat Dec 5, 8–11 AM')).getAttribute('aria-pressed'),
+      (await btn('Saturday, December 5')).getAttribute('aria-pressed'),
     ).toBe('false');
   });
 
@@ -396,9 +487,7 @@ describe('date picker', () => {
     });
     picker();
     await pickDropSat5();
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Pickup Sat Dec 12, 1–4 PM' }),
-    );
+    pickSat12();
     const msg =
       "We couldn't hold those dates right now. Try again in a moment.";
     fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
@@ -421,9 +510,10 @@ describe('date picker', () => {
     const f = stub({});
     picker({ selfReturn: true });
     await pickDropSat5();
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Return by Sat Dec 12' }),
-    );
+    // the chip is the choice: self-return needs only the day
+    const sat12 = screen.getByRole('button', { name: 'Saturday, December 12' });
+    fireEvent.click(sat12);
+    expect(sat12.getAttribute('aria-pressed')).toBe('true');
     expect(
       screen.getByText('Drop-off Sat Dec 5, 8–11 AM · Return by Sat Dec 12'),
     ).toBeTruthy();
@@ -448,7 +538,87 @@ describe('date picker', () => {
     );
     ok = true;
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    await btn('Drop-off Sat Dec 5, 8–11 AM');
+    await btn('Saturday, December 5');
+  });
+});
+
+describe('hold timer', () => {
+  it('shows the end time, then a live countdown in the last 5 minutes only', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(new Date('2026-12-01T15:12:00Z'));
+    stub({});
+    picker();
+    await pickDropSat5();
+    pickSat12();
+    fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
+    await screen.findByText('Held until 10:42 AM');
+    expect(screen.queryByRole('timer')).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe(
+      'Held for 30 minutes (until 10:42 AM).',
+    );
+
+    // 6 minutes left: still the end time
+    await act(() => {
+      vi.setSystemTime(new Date('2026-12-01T15:36:00Z'));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(screen.getByText('Held until 10:42 AM')).toBeTruthy();
+    expect(screen.queryByRole('timer')).toBeNull();
+
+    // 4:59 left: the countdown replaces it, announced once through the status line, not the timer
+    await act(() => {
+      vi.setSystemTime(new Date('2026-12-01T15:37:01Z'));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    const timer = screen.getByRole('timer');
+    expect(timer.textContent).toBe('04:58 left');
+    expect(timer.hasAttribute('aria-live')).toBe(false);
+    expect(screen.queryByText(/^Held until /)).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe(
+      'Less than 5 minutes left on your hold (until 10:42 AM).',
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(screen.getByRole('timer').textContent).toBe('04:57 left');
+    expect(screen.getByRole('status').textContent).toBe(
+      'Less than 5 minutes left on your hold (until 10:42 AM).',
+    );
+  });
+});
+
+describe('hold countdown threshold', () => {
+  it('shows the timer at exactly 5:00 left', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(new Date('2026-12-01T15:12:00Z'));
+    stub({});
+    picker();
+    await pickDropSat5();
+    pickSat12();
+    fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
+    await screen.findByText('Held until 10:42 AM');
+    // let the hold's tick interval register (effects run after paint) before moving the clock
+    await new Promise((r) => setTimeout(r, 150));
+    await act(() => {
+      vi.setSystemTime(new Date('2026-12-01T15:36:57Z'));
+    });
+    // tick second by second: ticks fall on whole seconds, so the first one that shows the timer is the one at 5:00
+    let shown: string | undefined;
+    for (let i = 0; i < 5 && shown === undefined; i++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      shown = screen.queryByRole('timer')?.textContent ?? undefined;
+      if (shown === undefined) {
+        expect(screen.getByText('Held until 10:42 AM')).toBeTruthy();
+      }
+    }
+    expect(shown).toBe('05:00 left');
+    expect(screen.queryByText(/^Held until /)).toBeNull();
   });
 });
 
@@ -517,14 +687,15 @@ describe('quote page dates', () => {
     ).toBeNull();
     await quoted();
     expect(card().textContent).not.toContain('Booking opens soon');
-    const cta = within(card()).getByRole('button', {
-      name: 'Pick delivery dates',
-    });
+    expect(
+      within(card()).queryByRole('button', { name: 'Pick delivery dates' }),
+    ).toBeNull();
+    const cta = screen.getByRole('button', { name: 'Pick delivery dates' });
     expect(cta.hasAttribute('disabled')).toBe(false);
     expect(screen.queryByRole('region', { name: 'Delivery dates' })).toBeNull();
     fireEvent.click(cta);
     expect(screen.getByRole('region', { name: 'Delivery dates' })).toBeTruthy();
-    await btn('Drop-off Sat Dec 5, 8–11 AM');
+    await btn('Saturday, December 5');
     expect(availCalls(f as never)).toHaveLength(1);
   });
 
@@ -533,9 +704,7 @@ describe('quote page dates', () => {
     render(<App />);
     await quoted();
     expect(
-      within(card()).getByRole('button', {
-        name: "Pick dates (we'll confirm)",
-      }),
+      screen.getByRole('button', { name: "Pick dates (we'll confirm)" }),
     ).toBeTruthy();
   });
 
@@ -544,22 +713,34 @@ describe('quote page dates', () => {
     render(<App />);
     await quoted();
     fireEvent.click(
-      within(card()).getByRole('button', { name: 'Pick delivery dates' }),
+      screen.getByRole('button', { name: 'Pick delivery dates' }),
     );
     await pickDropSat5();
-    expect(
-      screen
-        .getByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' })
-        .getAttribute('aria-pressed'),
-    ).toBe('true');
+    expect(screen.getByText('Drop-off Sat Dec 5 · 8–11 AM')).toBeTruthy();
+    // packs are changed on the quote step, so go back to it and forward again
+    fireEvent.click(screen.getByRole('button', { name: /Back/ }));
     fireEvent.click(
-      screen.getByRole('button', { name: /Add 10 big totes|Add 5 big totes/ }),
+      await screen.findByRole('button', {
+        name: /Add 10 big totes|Add 5 big totes/,
+      }),
+    );
+    await screen.findAllByText('$148.73');
+    // the action stays disabled until the re-price settles
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole('button', { name: 'Pick delivery dates' })
+          .hasAttribute('disabled'),
+      ).toBe(false),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Pick delivery dates' }),
     );
     await waitFor(() => expect(availCalls(f as never)).toHaveLength(2));
     const url = new URL(String(availCalls(f as never)[1][0]), 'http://x');
     expect(url.searchParams.get('bigTotes')).toBe('1');
     expect(
-      (await btn('Drop-off Sat Dec 5, 8–11 AM')).getAttribute('aria-pressed'),
+      (await btn('Saturday, December 5')).getAttribute('aria-pressed'),
     ).toBe('false');
     expect(screen.queryByRole('heading', { name: '2. Return by' })).toBeNull();
   });
