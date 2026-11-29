@@ -11,12 +11,6 @@ import (
 
 const maxSuggestions = 5
 
-// biasLon and biasLat are [lon, lat] for Amelia, OH, a placeholder hub until the real one is decided.
-const (
-	biasLon = -84.218
-	biasLat = 39.028
-)
-
 // client is the slice of the geo-places client we use, so tests can fake it.
 type client interface {
 	Autocomplete(ctx context.Context, in *geoplaces.AutocompleteInput, optFns ...func(*geoplaces.Options)) (*geoplaces.AutocompleteOutput, error)
@@ -26,17 +20,21 @@ type client interface {
 // AWS is a Provider backed by Amazon Location Places V2.
 type AWS struct {
 	c client
+	// bias is the hub as [lon, lat]. It ranks suggestions only; nothing is filtered by distance.
+	bias []float64
 }
 
-// NewAWS wraps a geo-places client.
-func NewAWS(c *geoplaces.Client) *AWS { return &AWS{c: c} }
+// NewAWS wraps a geo-places client and biases suggestions toward the hub.
+func NewAWS(c *geoplaces.Client, hubLat, hubLng float64) *AWS {
+	return &AWS{c: c, bias: []float64{hubLng, hubLat}}
+}
 
 // Suggest runs Autocomplete. It leaves IntendedUse at its single-use default because results are not stored.
 func (a *AWS) Suggest(ctx context.Context, query string) ([]Suggestion, error) {
 	out, err := a.c.Autocomplete(ctx, &geoplaces.AutocompleteInput{
 		QueryText:    &query,
 		MaxResults:   int32Ptr(maxSuggestions),
-		BiasPosition: []float64{biasLon, biasLat},
+		BiasPosition: a.bias,
 		Filter: &types.AutocompleteFilter{
 			IncludeCountries: []string{"USA"},
 			IncludePlaceTypes: []types.AutocompleteFilterPlaceType{
@@ -62,11 +60,11 @@ func (a *AWS) Suggest(ctx context.Context, query string) ([]Suggestion, error) {
 	return res, nil
 }
 
-// Resolve runs GetPlace with storage intent, since the result may be kept later.
+// Resolve runs GetPlace with IntendedUse unset (SingleUse), since quotes use Core lookups and store nothing.
+// Slice 06 re-resolves with Stored when a booking is saved.
 func (a *AWS) Resolve(ctx context.Context, placeID string) (Place, error) {
 	out, err := a.c.GetPlace(ctx, &geoplaces.GetPlaceInput{
-		PlaceId:     &placeID,
-		IntendedUse: types.GetPlaceIntendedUseStorage,
+		PlaceId: &placeID,
 	})
 	if err != nil {
 		if isNotFound(err) {

@@ -3,6 +3,7 @@ import {
   ApiError,
   resolvePlace,
   suggestPlaces,
+  type MapConfig,
   type Place,
   type Suggestion,
 } from './api';
@@ -15,7 +16,8 @@ type Lookup = 'idle' | 'loading' | 'ok' | 'empty' | 'unavailable' | 'picked';
 type Pick = 'none' | 'resolving' | 'notfound' | 'unavailable';
 
 // Dev-only spike for slice 02: address lookup next to a map.
-export function DevMap({ styleUrl }: { styleUrl: string }) {
+export function DevMap({ config }: { config: MapConfig }) {
+  const { styleUrl, hub } = config;
   const [query, setQuery] = useState('');
   const [lookup, setLookup] = useState<Lookup>('idle');
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
@@ -34,7 +36,7 @@ export function DevMap({ styleUrl }: { styleUrl: string }) {
     import('./map')
       .then(({ createMap }) => {
         if (stopped || !container.current) return;
-        handle = createMap(container.current, styleUrl);
+        handle = createMap(container.current, styleUrl, hub);
         setMap(handle);
       })
       // A missing WebGL context makes createMap throw; a failed chunk load rejects the import.
@@ -45,7 +47,7 @@ export function DevMap({ styleUrl }: { styleUrl: string }) {
       stopped = true;
       handle?.destroy();
     };
-  }, [styleUrl]);
+  }, [styleUrl, hub.lat, hub.lng]);
 
   useEffect(() => {
     if (place) map?.showPlace(place.lat, place.lng);

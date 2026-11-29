@@ -1,6 +1,15 @@
 package config
 
-import "testing"
+import (
+	"bytes"
+	"log/slog"
+	"strings"
+	"testing"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
+)
+
+var defaultHub = pricing.Point{Lat: 39.028, Lng: -84.218}
 
 func TestLoadDefaults(t *testing.T) {
 	t.Setenv("STAGE", "")
@@ -8,9 +17,11 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("VERSION", "")
 	t.Setenv("MAP_KEY_NAME", "")
 	t.Setenv("AWS_REGION", "")
+	t.Setenv("HUB_LAT", "")
+	t.Setenv("HUB_LNG", "")
 
 	got := Load()
-	want := Config{Stage: "local", TableName: "", Version: "dev"}
+	want := Config{Stage: "local", TableName: "", Version: "dev", Hub: defaultHub}
 	if got != want {
 		t.Fatalf("Load() = %+v, want %+v", got, want)
 	}
@@ -22,10 +33,56 @@ func TestLoadFromEnv(t *testing.T) {
 	t.Setenv("VERSION", "abc123")
 	t.Setenv("MAP_KEY_NAME", "rb-dev-map")
 	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("HUB_LAT", "39.1")
+	t.Setenv("HUB_LNG", "-84.5")
 
 	got := Load()
-	want := Config{Stage: "dev", TableName: "rb-dev", Version: "abc123", MapKeyName: "rb-dev-map", Region: "us-east-1"}
+	want := Config{
+		Stage: "dev", TableName: "rb-dev", Version: "abc123", MapKeyName: "rb-dev-map", Region: "us-east-1",
+		Hub: pricing.Point{Lat: 39.1, Lng: -84.5},
+	}
 	if got != want {
 		t.Fatalf("Load() = %+v, want %+v", got, want)
+	}
+}
+
+func TestLoadInvalidHubFallsBackAndWarns(t *testing.T) {
+	for name, tc := range map[string]struct{ lat, lng string }{
+		"not a number":  {"north", "west"},
+		"out of range":  {"91", "-181"},
+		"not finite":    {"NaN", "Inf"},
+		"trailing junk": {"39.1abc", "-84.2x"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HUB_LAT", tc.lat)
+			t.Setenv("HUB_LNG", tc.lng)
+			var buf bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+
+			if got := Load().Hub; got != defaultHub {
+				t.Fatalf("Hub = %+v, want default", got)
+			}
+			logs := buf.String()
+			for _, name := range []string{"HUB_LAT", "HUB_LNG"} {
+				if !strings.Contains(logs, name) {
+					t.Errorf("log missing %s: %s", name, logs)
+				}
+			}
+			for _, v := range []string{tc.lat, tc.lng} {
+				if strings.Contains(logs, v) {
+					t.Errorf("log leaks value %q: %s", v, logs)
+				}
+			}
+		})
+	}
+}
+
+func TestLoadHubAcceptsBounds(t *testing.T) {
+	t.Setenv("HUB_LAT", "-90")
+	t.Setenv("HUB_LNG", "180")
+	if got := Load().Hub; got != (pricing.Point{Lat: -90, Lng: 180}) {
+		t.Fatalf("Hub = %+v", got)
 	}
 }

@@ -19,6 +19,12 @@ import (
 	"github.com/aws/jsii-runtime-go"
 )
 
+// Placeholder hub (Amelia, OH) until the real one is chosen. Set explicitly so the deployed value is visible.
+const (
+	hubLat = "39.028"
+	hubLng = "-84.218"
+)
+
 // StackProps configures the ReadyBorrow stack.
 type StackProps struct {
 	// Stage is "dev" or "prod".
@@ -89,6 +95,8 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 			"VERSION":    jsii.String(version),
 			// the key value is read at runtime with DescribeKey; CloudFormation never returns it.
 			"MAP_KEY_NAME": jsii.String(mapKeyName),
+			"HUB_LAT":      jsii.String(hubLat),
+			"HUB_LNG":      jsii.String(hubLng),
 		},
 	})
 	table.GrantReadWriteData(fn)

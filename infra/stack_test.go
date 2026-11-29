@@ -76,6 +76,8 @@ func TestLambda(t *testing.T) {
 				"TABLE_NAME":   assertions.Match_AnyValue(),
 				"VERSION":      "dev",
 				"MAP_KEY_NAME": "ReadyBorrow-dev-map",
+				"HUB_LAT":      "39.028",
+				"HUB_LNG":      "-84.218",
 			},
 		},
 	}))

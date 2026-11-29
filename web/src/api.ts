@@ -19,6 +19,7 @@ export class ApiError extends Error {
 export interface MapConfig {
   styleUrl: string;
   stage: string;
+  hub: { lat: number; lng: number };
 }
 
 export interface Suggestion {

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 )
 
 type fakeKeys struct {
@@ -25,7 +26,7 @@ func (f *fakeKeys) Value(_ context.Context, name string) (string, error) {
 }
 
 func devCfg() config.Config {
-	return config.Config{Stage: "dev", Region: "us-east-1", MapKeyName: "ReadyBorrow-dev-map"}
+	return config.Config{Stage: "dev", Region: "us-east-1", MapKeyName: "ReadyBorrow-dev-map", Hub: pricing.Point{Lat: 39.028, Lng: -84.218}}
 }
 
 func getMapConfig(cfg config.Config, k *fakeKeys) *httptest.ResponseRecorder {
@@ -41,7 +42,7 @@ func getWith(h http.Handler) *httptest.ResponseRecorder {
 func TestMapConfigSuccessIsCached(t *testing.T) {
 	k := &fakeKeys{value: "v1.public.abc"}
 	h := NewRouter(devCfg(), nil, k)
-	want := `{"stage":"dev","styleUrl":"https://maps.geo.us-east-1.amazonaws.com/v2/styles/Standard/descriptor?key=v1.public.abc"}`
+	want := `{"hub":{"lat":39.028,"lng":-84.218},"stage":"dev","styleUrl":"https://maps.geo.us-east-1.amazonaws.com/v2/styles/Standard/descriptor?key=v1.public.abc"}`
 	for range 2 {
 		rec := getWith(h)
 		if rec.Code != http.StatusOK {
