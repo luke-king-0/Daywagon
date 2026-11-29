@@ -65,7 +65,7 @@ func postQuoteWith(rp routes.Provider, rec demand.Recorder, body string) *httpte
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
-	NewRouter(config.Config{Hub: testHub}, nil, rp, nil, rec, nil, nil, nil, nil, nil, nil).ServeHTTP(w, r)
+	NewRouter(config.Config{Hub: testHub, Stage: "dev", SelfPickupEnabled: true}, nil, rp, nil, rec, nil, nil, nil, nil, nil, nil).ServeHTTP(w, r)
 	return w
 }
 

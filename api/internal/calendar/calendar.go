@@ -194,6 +194,25 @@ func (c Config) HandoffWindowsOn(d Date) []Window {
 	return out
 }
 
+// DropoffWindows lists every window a booking's drop-off or appointment can carry, for label lookups.
+func (c Config) DropoffWindows(selfPickup bool) []Window {
+	if selfPickup {
+		return c.Handoff.Windows
+	}
+	return c.Windows
+}
+
+// DevHandoff returns the clearly fake handoff used on the dev stage so self-pickup can be exercised there. It has
+// no placeholder marker. Windows are the configured ones.
+func DevHandoff(windows []Window) Handoff {
+	return Handoff{
+		Label:        "DEV TEST handoff spot (not real)",
+		Address:      "123 Test Rd, Amelia, OH (dev only)",
+		Instructions: "Dev test only. Not a real pickup location.",
+		Windows:      windows,
+	}
+}
+
 // DropoffWindowsOn lists the windows a drop-off (or self-pickup appointment) can use on d.
 func (c Config) DropoffWindowsOn(d Date, selfPickup bool) []Window {
 	if selfPickup {

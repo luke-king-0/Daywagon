@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -437,7 +438,7 @@ func TestSelfPickupRoundTripAndLegacy(t *testing.T) {
 	for name, s := range map[string]Store{"memory": NewMemory(), "aws": newAWS(&fakeDDB{}, "tbl")} {
 		t.Run(name, func(t *testing.T) {
 			b := sample()
-			b.SelfPickup, b.Handoff, b.Dropoff = true, &Handoff{Label: "Spot", Address: "1 Spot St", Instructions: "Text on arrival"}, Address{}
+			b.SelfPickup, b.Trip.SelfPickup, b.Handoff, b.Dropoff = true, true, &Handoff{Label: "Spot", Address: "1 Spot St", Instructions: "Text on arrival"}, Address{}
 			id, err := s.Create(ctx, b, "")
 			if err != nil {
 				t.Fatal(err)
@@ -446,7 +447,7 @@ func TestSelfPickupRoundTripAndLegacy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !got.SelfPickup || got.Handoff == nil || *got.Handoff != *b.Handoff || got.Dropoff != (Address{}) {
+			if !got.Trip.SelfPickup || !got.SelfPickup || got.Handoff == nil || *got.Handoff != *b.Handoff || got.Dropoff != (Address{}) {
 				t.Errorf("self-pickup booking = %+v handoff %+v", got, got.Handoff)
 			}
 			// A booking without the field reads as a doorstep booking.
@@ -454,7 +455,7 @@ func TestSelfPickupRoundTripAndLegacy(t *testing.T) {
 			old.HoldID = "fedcba9876543210fedcba9876543210"
 			id, _ = s.Create(ctx, old, "")
 			got, _ = s.Get(ctx, id)
-			if got.SelfPickup || got.Handoff != nil || got.Dropoff.PlaceID != "p1" {
+			if got.SelfPickup || got.Trip.SelfPickup || got.Handoff != nil || got.Dropoff.PlaceID != "p1" {
 				t.Errorf("legacy booking = %+v", got)
 			}
 		})
@@ -484,5 +485,20 @@ func TestAWSSelfPickupStoresNoDropoff(t *testing.T) {
 	}
 	if _, ok := item["handoff"]; ok {
 		t.Error("handoff stored for a doorstep booking")
+	}
+}
+
+func TestDecodeCorruptHandoff(t *testing.T) {
+	f := &fakeDDB{}
+	b := sample()
+	b.SelfPickup, b.Handoff, b.Dropoff = true, &Handoff{Label: "Spot"}, Address{}
+	if _, err := newTestAWS(f).Create(ctx, b, ""); err != nil {
+		t.Fatal(err)
+	}
+	item := f.txs[0].TransactItems[0].Put.Item
+	item["handoff"] = &types.AttributeValueMemberS{Value: "{not json"}
+	_, err := decode(item)
+	if err == nil || !strings.HasPrefix(err.Error(), "handoff:") {
+		t.Errorf("err = %v", err)
 	}
 }

@@ -77,6 +77,10 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.Hand
 		if !decodeJSON(w, r, maxBody, &req) {
 			return
 		}
+		if req.SelfPickup && !calendarFor(cfg).Handoff.Enabled {
+			writeSelfPickupUnavailable(w)
+			return
+		}
 		// A drop-off sent with selfPickup is ignored, so it is never routed or logged.
 		var dropoff *pricing.Point
 		if !req.SelfPickup {

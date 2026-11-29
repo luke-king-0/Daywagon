@@ -489,7 +489,7 @@ func windowLabel(ws []calendar.Window, id string) string {
 
 // getBooking returns a booking's status and dates. The unguessable id is the only secret, so it returns no contact
 // details or addresses.
-func getBooking(store bookings.Store) http.HandlerFunc {
+func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := chi.URLParam(r, "id")
 		if !bookings.ValidID(id) {
@@ -512,11 +512,8 @@ func getBooking(store bookings.Store) http.HandlerFunc {
 			storeUnavailable(w, "booking_unavailable")
 			return
 		}
-		cal := calendar.DefaultConfig()
-		dropWindows := cal.Windows
-		if b.SelfPickup {
-			dropWindows = cal.Handoff.Windows
-		}
+		cal := calendarFor(cfg)
+		dropWindows := cal.DropoffWindows(b.SelfPickup)
 		out := bookingStatusJSON{
 			Status:             b.Status,
 			DropoffDate:        b.Trip.DropoffDate.String(),

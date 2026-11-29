@@ -36,10 +36,14 @@ func sweepExpired(ctx context.Context, s stock.Store, now time.Time) {
 // defaultCalendar is the calendar the handlers start from. Tests replace it to supply a confirmed handoff.
 var defaultCalendar = calendar.DefaultConfig
 
-// calendarFor is the default calendar with the handoff switched on only when SELF_PICKUP_ENABLED is true and the
-// handoff text has no placeholders left, so unconfirmed values are never shown to customers.
+// calendarFor is the one way handlers get the calendar. The dev stage uses a fake fixture handoff; every other stage
+// uses the configured one. The handoff is switched on only when SELF_PICKUP_ENABLED is true and its text has no
+// placeholders left, so unconfirmed values are never shown to customers.
 func calendarFor(cfg config.Config) calendar.Config {
 	cal := defaultCalendar()
+	if cfg.Stage == "dev" {
+		cal.Handoff = calendar.DevHandoff(cal.Handoff.Windows)
+	}
 	cal.Handoff.Enabled = cfg.SelfPickupEnabled && !cal.Handoff.HasPlaceholders()
 	return cal
 }
@@ -47,8 +51,9 @@ func calendarFor(cfg config.Config) calendar.Config {
 // WarnSelfPickupPlaceholders logs once when SELF_PICKUP_ENABLED is true but the handoff config still has
 // placeholders, so self-pickup stays off. It logs no config values.
 func WarnSelfPickupPlaceholders(cfg config.Config) {
-	if cfg.SelfPickupEnabled && defaultCalendar().Handoff.HasPlaceholders() {
-		slog.Warn("SELF_PICKUP_ENABLED is true but the handoff config still has placeholders, self-pickup stays off")
+	if cfg.SelfPickupEnabled && !calendarFor(cfg).Handoff.Enabled {
+		slog.Warn("SELF_PICKUP_ENABLED is true but the handoff config still has placeholders, self-pickup stays off",
+			"kind", "self_pickup_placeholders")
 	}
 }
 

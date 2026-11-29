@@ -23,6 +23,7 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("STRIPE_WEBHOOK_PARAM", "")
 	t.Setenv("ORIGIN_VERIFY_PARAM", "")
 	t.Setenv("PUBLIC_BASE_URL", "")
+	t.Setenv("SELF_PICKUP_ENABLED", "")
 
 	got := Load()
 	want := Config{Stage: "local", TableName: "", Version: "dev", Hub: defaultHub}

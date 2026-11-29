@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 )
@@ -47,7 +46,7 @@ type pricingResponse struct {
 func pricingConfig(cfg config.Config) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		c := pricing.DefaultConfig()
-		planDays := calendar.DefaultConfig().PlanMaxDays
+		planDays := calendarFor(cfg).PlanMaxDays
 		pack := func(key string, p pricing.AddOnPack) addOnJSON {
 			return addOnJSON{Key: key, Qty: p.Qty, PriceCents: p.PriceCents, Max: p.Max}
 		}

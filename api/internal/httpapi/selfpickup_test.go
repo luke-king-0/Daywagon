@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
@@ -389,17 +392,19 @@ func TestSelfPickupPlaceholderGuard(t *testing.T) {
 		t.Error("enabled with placeholders")
 	}
 	// Each field alone blocks it.
-	for _, set := range []func(*calendar.Handoff){
-		func(h *calendar.Handoff) { h.Label = "[FOUNDER TO CONFIRM] x" },
-		func(h *calendar.Handoff) { h.Address = "[FOUNDER TO CONFIRM] x" },
-		func(h *calendar.Handoff) { h.Instructions = "[FOUNDER TO CONFIRM] x" },
+	for name, set := range map[string]func(*calendar.Handoff){
+		"label":        func(h *calendar.Handoff) { h.Label = "[FOUNDER TO CONFIRM] x" },
+		"address":      func(h *calendar.Handoff) { h.Address = "[FOUNDER TO CONFIRM] x" },
+		"instructions": func(h *calendar.Handoff) { h.Instructions = "[FOUNDER TO CONFIRM] x" },
 	} {
-		confirmedCalendar(t)
-		base := defaultCalendar
-		defaultCalendar = func() calendar.Config { c := base(); set(&c.Handoff); return c }
-		if calendarFor(e.cfg).Handoff.Enabled {
-			t.Error("enabled with one placeholder field")
-		}
+		t.Run(name, func(t *testing.T) {
+			confirmedCalendar(t)
+			base := defaultCalendar
+			defaultCalendar = func() calendar.Config { c := base(); set(&c.Handoff); return c }
+			if calendarFor(e.cfg).Handoff.Enabled {
+				t.Error("enabled with one placeholder field")
+			}
+		})
 	}
 	// Confirmed values and the env var enable it; without the env var it stays off.
 	confirmedCalendar(t)
@@ -430,5 +435,92 @@ func TestWarnSelfPickupPlaceholders(t *testing.T) {
 	WarnSelfPickupPlaceholders(config.Config{SelfPickupEnabled: true})
 	if buf.Len() != 0 {
 		t.Errorf("warned with confirmed values: %s", buf.String())
+	}
+}
+
+func TestSelfPickupStageFixtures(t *testing.T) {
+	// Dev uses the fake fixture handoff, which has no placeholder marker, so the env var enables it.
+	dev := calendarFor(config.Config{Stage: "dev", SelfPickupEnabled: true}).Handoff
+	if !dev.Enabled || dev.Label != "DEV TEST handoff spot (not real)" || dev.Address != "123 Test Rd, Amelia, OH (dev only)" ||
+		dev.Instructions != "Dev test only. Not a real pickup location." || len(dev.Windows) != 2 {
+		t.Errorf("dev handoff = %+v", dev)
+	}
+	if calendarFor(config.Config{Stage: "dev"}).Handoff.Enabled {
+		t.Error("dev enabled without the env var")
+	}
+	// Prod and other stages keep the placeholders, so the env var leaves it off.
+	for _, stage := range []string{"prod", "", "local"} {
+		if calendarFor(config.Config{Stage: stage, SelfPickupEnabled: true}).Handoff.Enabled {
+			t.Errorf("stage %q enabled with placeholders", stage)
+		}
+	}
+	// The dev warning does not fire.
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	WarnSelfPickupPlaceholders(config.Config{Stage: "dev", SelfPickupEnabled: true})
+	if buf.Len() != 0 {
+		t.Errorf("dev warned: %s", buf.String())
+	}
+	WarnSelfPickupPlaceholders(config.Config{Stage: "prod", SelfPickupEnabled: true})
+	if !strings.Contains(buf.String(), "kind=self_pickup_placeholders") {
+		t.Errorf("prod log = %q", buf.String())
+	}
+}
+
+func TestQuoteSelfPickupUnavailableWhenOff(t *testing.T) {
+	rec := &fakeRecorder{}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(`{"selfPickup":true,"selfReturn":true}`))
+	r.Header.Set("Content-Type", "application/json")
+	NewRouter(config.Config{Hub: testHub, Stage: "prod", SelfPickupEnabled: true}, nil, newFakeRoutes(), nil, rec, nil, nil, nil, nil, nil, nil).ServeHTTP(w, r)
+	if w.Code != http.StatusBadRequest || errCode(t, w) != "self_pickup_unavailable" || len(rec.got) != 0 {
+		t.Errorf("status %d body %s rows %d", w.Code, w.Body, len(rec.got))
+	}
+	// Doorstep quotes are unaffected.
+	if res := quoteRes(t, func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(`{"selfReturn":true,"dropoff":{"lat":39.036,"lng":-84.23}}`))
+		r.Header.Set("Content-Type", "application/json")
+		NewRouter(config.Config{Hub: testHub}, nil, newFakeRoutes(), nil, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(w, r)
+		return w
+	}()); res.SubtotalCents != 11900 {
+		t.Errorf("doorstep subtotal = %d", res.SubtotalCents)
+	}
+}
+
+func TestGetSelfPickupBookingWithoutHandoff(t *testing.T) {
+	e := pickupEnv(t)
+	b := bookings.Booking{
+		Status: bookings.StatusConfirmed, Mode: bookings.ModePayment, HoldID: strings.Repeat("a", 32), SelfPickup: true,
+		Trip: stock.Trip{DropoffDate: "2026-12-05", DropoffWindow: "pickup-sat-am", PickupDate: "2026-12-06", PickupWindow: "sun-pm", Plan: "1w", SelfPickup: true},
+	}
+	id, err := e.bookings.Create(context.Background(), b, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := e.do(http.MethodGet, "/api/bookings/"+id, "")
+	var got map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &got)
+	if w.Code != http.StatusOK || got["selfPickup"] != true || got["handoffLabel"] != nil || got["handoffAddress"] != nil || got["handoffInstructions"] != nil {
+		t.Errorf("status %d body %s", w.Code, w.Body)
+	}
+}
+
+func TestBookingSelfPickupRetainedPickupOutOfArea(t *testing.T) {
+	e := pickupEnv(t)
+	e.places.known["ooa"] = places.Place{PlaceID: "ooa", Label: "Far Away", Lat: 41, Lng: -80}
+	holdID := e.holdWith(t, "pickup-sat-am", true, 0)
+	body := strings.Replace(pickupBookBody(holdID, true, false, ""), `"pickup":{"placeId":"near"}`, `"pickup":{"placeId":"ooa"}`, 1)
+	w := e.do(http.MethodPost, "/api/bookings", body)
+	if w.Code != http.StatusBadRequest || errCode(t, w) != "out_of_area" {
+		t.Fatalf("status %d body %s", w.Code, w.Body)
+	}
+	if len(e.pay.Inputs()) != 0 {
+		t.Error("payment session created")
+	}
+	if _, err := e.bookings.HoldOwner(context.Background(), holdID); !errors.Is(err, bookings.ErrNotFound) {
+		t.Errorf("booking stored: %v", err)
 	}
 }

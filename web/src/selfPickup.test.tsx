@@ -373,3 +373,114 @@ describe('self-pickup dates and booking', () => {
     expect(bookings[0]).toHaveProperty('pickup');
   });
 });
+
+function fillContactAndPay() {
+  const form = within(screen.getByRole('form', { name: 'Booking details' }));
+  fireEvent.input(form.getByLabelText('Full name'), {
+    target: { value: 'Pat Lee' },
+  });
+  fireEvent.input(form.getByLabelText('Mobile phone'), {
+    target: { value: '(513) 555-0142' },
+  });
+  fireEvent.input(form.getByLabelText('Email'), {
+    target: { value: 'pat@example.com' },
+  });
+  fireEvent.click(form.getByLabelText('I agree to the rental terms'));
+  fireEvent.click(screen.getByRole('button', { name: /Pay \$25 deposit/ }));
+}
+
+describe('self-pickup changed after dates were chosen', () => {
+  it('drops a delivery selection when self-pickup is turned on, and holds a handoff window', async () => {
+    const { holds } = stub(true);
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Pick delivery dates' }),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Saturday, December 5' }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Drop-off Sat Dec 5, 1–4 PM' }),
+    );
+    expect(screen.getByText('Drop-off Sat Dec 5 · 1–4 PM')).toBeTruthy();
+    // back to the options, turn self-pickup on, and return to the dates
+    fireEvent.click(screen.getByRole('button', { name: /Back/ }));
+    fireEvent.click(await screen.findByRole('switch', PICKUP_SWITCH));
+    // the new quote must land before the step action is enabled
+    await waitFor(() =>
+      expect(
+        (
+          screen.getByRole('button', {
+            name: 'Pick delivery dates',
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Pick delivery dates' }),
+    );
+    await screen.findByRole('heading', { name: '1. Pick-up appointment' });
+    expect(screen.queryByText(/Drop-off Sat Dec 5/)).toBeNull();
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Hold these dates',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Saturday, December 5' }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Pick up Sat Dec 5, 9–10 AM' }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Saturday, December 12' }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Collection Sat Dec 12, 1–4 PM' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
+    await screen.findByRole('form', { name: 'Booking details' });
+    expect(holds).toHaveLength(1);
+    expect(holds[0]).toMatchObject({
+      selfPickup: true,
+      dropoffWindow: 'pickup-sat-am',
+    });
+  });
+
+  it('holds and books with both stops self-service and no addresses', async () => {
+    const { holds, bookings } = stub(true);
+    render(<App />);
+    fireEvent.click(await screen.findByRole('switch', PICKUP_SWITCH));
+    fireEvent.click(screen.getByRole('switch', RETURN_SWITCH));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Pick your dates' }),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Saturday, December 5' }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Pick up Sat Dec 5, 9–10 AM' }),
+    );
+    // self-return needs only the day
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Saturday, December 12' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
+    await screen.findByRole('form', { name: 'Booking details' });
+    expect(holds[0]).toMatchObject({
+      selfPickup: true,
+      selfReturn: true,
+      dropoffWindow: 'pickup-sat-am',
+      pickupWindow: 'sat-pm',
+    });
+    fillContactAndPay();
+    await waitFor(() => expect(bookings).toHaveLength(1));
+    expect(bookings[0]).toMatchObject({ selfPickup: true, selfReturn: true });
+    expect(bookings[0]).not.toHaveProperty('dropoff');
+    expect(bookings[0]).not.toHaveProperty('pickup');
+  });
+});
