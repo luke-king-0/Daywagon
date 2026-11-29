@@ -58,16 +58,20 @@ func TestBudgetAction(t *testing.T) {
 			"IamActionDefinition": map[string]any{
 				"PolicyArn": assertions.Match_AnyValue(),
 				"Roles": []any{
-					map[string]any{"Fn::Join": []any{"-", []any{
-						"cdk-hnb659fds-cfn-exec-role", map[string]any{"Ref": "AWS::AccountId"}, map[string]any{"Ref": "AWS::Region"},
-					}}},
-					map[string]any{"Fn::Join": []any{"-", []any{
-						"cdk-hnb659fds-deploy-role", map[string]any{"Ref": "AWS::AccountId"}, map[string]any{"Ref": "AWS::Region"},
-					}}},
+					bootstrapRoleName("cfn-exec"),
+					bootstrapRoleName("deploy"),
 				},
 			},
 		},
 	}))
+}
+
+func bootstrapRoleName(kind string) map[string]any {
+	return map[string]any{"Fn::Join": []any{"-", []any{
+		"cdk-hnb659fds-" + kind + "-role",
+		map[string]any{"Ref": "AWS::AccountId"},
+		map[string]any{"Ref": "AWS::Region"},
+	}}}
 }
 
 func TestDenyPolicy(t *testing.T) {
@@ -105,12 +109,30 @@ func TestExecutionRole(t *testing.T) {
 			}},
 		},
 	}))
-	tpl.HasResourceProperties(jsii.String("AWS::IAM::Policy"), m(map[string]any{
-		"PolicyDocument": map[string]any{
-			"Statement": []any{assertions.Match_ObjectLike(m(map[string]any{
-				"Effect": "Allow",
-				"Action": []any{"iam:AttachRolePolicy", "iam:DetachRolePolicy"},
-			}))},
+	denyPolicyID := tpl.GetResourceId(jsii.String("AWS::IAM::ManagedPolicy"), m(map[string]any{}))
+	roleARN := func(kind string) map[string]any {
+		return map[string]any{"Fn::Join": []any{"", []any{
+			"arn:", map[string]any{"Ref": "AWS::Partition"},
+			":iam::", map[string]any{"Ref": "AWS::AccountId"},
+			":role/", bootstrapRoleName(kind),
+		}}}
+	}
+	execPolicyID := tpl.GetResourceId(jsii.String("AWS::IAM::Policy"), m(map[string]any{
+		"Properties": map[string]any{
+			"PolicyDocument": map[string]any{
+				"Statement": []any{assertions.Match_Exact(map[string]any{
+					"Effect":   "Allow",
+					"Action":   []any{"iam:AttachRolePolicy", "iam:DetachRolePolicy"},
+					"Resource": []any{roleARN("cfn-exec"), roleARN("deploy")},
+					"Condition": map[string]any{
+						"ArnEquals": map[string]any{"iam:PolicyARN": map[string]any{"Ref": *denyPolicyID}},
+					},
+				})},
+			},
 		},
+	}))
+	budgetID := tpl.GetResourceId(jsii.String("AWS::Budgets::Budget"), m(map[string]any{}))
+	tpl.HasResource(jsii.String("AWS::Budgets::BudgetsAction"), m(map[string]any{
+		"DependsOn": []any{*budgetID, *execPolicyID},
 	}))
 }

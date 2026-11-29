@@ -91,7 +91,7 @@ func NewAccountStack(scope constructs.Construct, p AccountStackProps) awscdk.Sta
 		AssumedBy:   awsiam.NewServicePrincipal(jsii.String("budgets.amazonaws.com"), nil),
 		Description: jsii.String("Assumed by AWS Budgets to attach the deny policy to the CDK bootstrap roles."),
 	})
-	execRole.AddToPolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+	execPermissions := execRole.AddToPrincipalPolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 		Actions:   &[]*string{jsii.String("iam:AttachRolePolicy"), jsii.String("iam:DetachRolePolicy")},
 		Resources: &roleArns,
 		Conditions: &map[string]any{
@@ -116,7 +116,7 @@ func NewAccountStack(scope constructs.Construct, p AccountStackProps) awscdk.Sta
 			{Type: jsii.String("EMAIL"), Address: jsii.String(p.AlertEmail)},
 		},
 	})
-	action.Node().AddDependency(budget)
+	action.Node().AddDependency(budget, execPermissions.PolicyDependable)
 
 	return stack
 }

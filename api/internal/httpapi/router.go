@@ -3,7 +3,10 @@ package httpapi
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -24,7 +27,25 @@ func NewRouter(cfg config.Config) http.Handler {
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 	})
-	r.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
+	// Chi's default handler sets Allow, but a custom handler must find the allowed methods itself.
+	methods := make(map[string]struct{})
+	_ = chi.Walk(r, func(method, _ string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		methods[method] = struct{}{}
+		return nil
+	})
+	registeredMethods := slices.Sorted(maps.Keys(methods))
+	r.MethodNotAllowed(func(w http.ResponseWriter, req *http.Request) {
+		path := req.URL.Path
+		if req.URL.RawPath != "" {
+			path = req.URL.RawPath
+		}
+		var allowed []string
+		for _, method := range registeredMethods {
+			if r.Match(chi.NewRouteContext(), method, path) {
+				allowed = append(allowed, method)
+			}
+		}
+		w.Header().Set("Allow", strings.Join(allowed, ", "))
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 	})
 	return r

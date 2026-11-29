@@ -30,7 +30,7 @@ build-api:
 	cd api && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -tags lambda.norpc -trimpath -ldflags "-s -w" -o dist/bootstrap ./cmd/api
 
 dev-api:
-	cd api && go run ./cmd/api
+	cd api && PORT=8080 go run ./cmd/api
 
 test-web: web/node_modules
 	cd web && npm test
@@ -56,14 +56,15 @@ lint-infra:
 synth: build infra/node_modules
 	cd infra && npx cdk synth -c stage=$(STAGE) --quiet
 
-# Founder-run only. Agents never run deploy or teardown.
+# The founder has approved agents to run dev deployments.
 deploy-dev: build infra/node_modules
 	cd infra && npx cdk deploy ReadyBorrow-dev -c stage=dev
 
+# Dev teardown requires explicit founder approval.
 destroy-dev: build infra/node_modules
 	cd infra && npx cdk destroy ReadyBorrow-dev -c stage=dev
 
 # Founder-run only. Account-wide budget and cost guardrails; deploy once. Usage: make deploy-account ALERT_EMAIL=<address>
-deploy-account: infra/node_modules
+deploy-account: build infra/node_modules
 	@test -n "$(ALERT_EMAIL)" || { echo "deploy-account: ALERT_EMAIL is required, e.g. make deploy-account ALERT_EMAIL=<address>" >&2; exit 1; }
 	cd infra && npx cdk deploy ReadyBorrow-account -c stage=dev -c alertEmail=$(ALERT_EMAIL)

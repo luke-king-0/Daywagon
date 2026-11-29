@@ -124,7 +124,21 @@ func TestProdBucketKeepsObjects(t *testing.T) {
 
 func TestDistribution(t *testing.T) {
 	tpl := synth(t, "dev")
+	apiID := tpl.GetResourceId(jsii.String("AWS::ApiGatewayV2::Api"), m(map[string]any{}))
+	apiOriginID := assertions.NewCapture(nil)
 	tpl.ResourceCountIs(jsii.String("AWS::CloudFront::OriginAccessControl"), jsii.Number(1))
+	tpl.HasResourceProperties(jsii.String("AWS::CloudFront::Distribution"), m(map[string]any{
+		"DistributionConfig": map[string]any{
+			"Origins": assertions.Match_ArrayWith(&[]any{
+				assertions.Match_ObjectLike(m(map[string]any{
+					"Id": apiOriginID,
+					"DomainName": map[string]any{"Fn::Select": []any{2, map[string]any{
+						"Fn::Split": []any{"/", map[string]any{"Fn::GetAtt": []any{*apiID, "ApiEndpoint"}}},
+					}}},
+				})),
+			}),
+		},
+	}))
 	tpl.HasResourceProperties(jsii.String("AWS::CloudFront::Distribution"), m(map[string]any{
 		"DistributionConfig": map[string]any{
 			"DefaultRootObject": "index.html",
@@ -135,6 +149,7 @@ func TestDistribution(t *testing.T) {
 			"CacheBehaviors": []any{
 				assertions.Match_ObjectLike(m(map[string]any{
 					"PathPattern":          "/api/*",
+					"TargetOriginId":       *apiOriginID.AsString(),
 					"ViewerProtocolPolicy": "redirect-to-https",
 					"FunctionAssociations": assertions.Match_Absent(),
 				})),
