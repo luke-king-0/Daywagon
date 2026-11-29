@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -18,14 +19,20 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/geoplaces"
 	"github.com/aws/aws-sdk-go-v2/service/georoutes"
 	"github.com/aws/aws-sdk-go-v2/service/location"
+	"github.com/aws/aws-sdk-go-v2/service/ssm"
+	"github.com/aws/smithy-go"
 	"github.com/awslabs/aws-lambda-go-api-proxy/httpadapter"
 
+	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/demand"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/httpapi"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/mapkey"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/routes"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/secrets"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
@@ -37,8 +44,8 @@ const (
 
 func main() {
 	cfg := config.Load()
-	provider, routeProvider, keys, demandLog, holdStore := newAWSClients(cfg)
-	handler := httpapi.NewRouter(cfg, provider, routeProvider, keys, demandLog, holdStore)
+	provider, routeProvider, keys, demandLog, holdStore, pay, bookingStore := newAWSClients(cfg)
+	handler := httpapi.NewRouter(cfg, provider, routeProvider, keys, demandLog, holdStore, pay, bookingStore, notify.Noop{})
 
 	if os.Getenv("AWS_LAMBDA_RUNTIME_API") != "" {
 		lambda.Start(httpadapter.NewV2(handler).ProxyWithContext)
@@ -50,26 +57,56 @@ func main() {
 	}
 }
 
-// newAWSClients returns nils when AWS config fails, so the places, quote and map-config endpoints answer 503
+// newAWSClients returns nils when AWS config fails, so the places, quote, map-config and payments endpoints answer 503
 // and /api/health still works. The demand recorder and hold store are nil without a table, so quotes still work locally.
-func newAWSClients(cfg config.Config) (places.Provider, routes.Provider, mapkey.Source, demand.Recorder, stock.Store) {
+func newAWSClients(cfg config.Config) (places.Provider, routes.Provider, mapkey.Source, demand.Recorder, stock.Store, payments.Checkout, bookings.Store) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx)
 	if err != nil {
-		slog.Error("aws config failed, places, routes and map disabled", "err", err)
-		return nil, nil, nil, nil, nil
+		slog.Error("aws config failed, places, routes, map and payments disabled", "err", err)
+		return nil, nil, nil, nil, nil, nil, nil
 	}
 	var rec demand.Recorder
 	var holdStore stock.Store
+	var bookingStore bookings.Store
 	if cfg.TableName != "" {
 		ddb := dynamodb.NewFromConfig(awsCfg)
 		rec = demand.NewAWS(ddb, cfg.TableName)
 		holdStore = stock.NewAWS(ddb, cfg.TableName, stock.DefaultConfig().Limits)
+		bookingStore = bookings.NewAWS(ddb, cfg.TableName)
 	} else if cfg.Stage != "local" {
-		slog.Warn("TABLE_NAME unset, demand logging and holds disabled")
+		slog.Warn("TABLE_NAME unset, demand logging, holds and bookings disabled")
 	}
-	return places.NewAWS(geoplaces.NewFromConfig(awsCfg), cfg.Hub.Lat, cfg.Hub.Lng), routes.NewCached(routes.NewAWS(georoutes.NewFromConfig(awsCfg)), routeCacheTTL, routeCacheMax), mapkey.NewAWS(location.NewFromConfig(awsCfg)), rec, holdStore
+	return places.NewAWS(geoplaces.NewFromConfig(awsCfg), cfg.Hub.Lat, cfg.Hub.Lng), routes.NewCached(routes.NewAWS(georoutes.NewFromConfig(awsCfg)), routeCacheTTL, routeCacheMax), mapkey.NewAWS(location.NewFromConfig(awsCfg)), rec, holdStore, newPayments(ctx, cfg, secrets.NewSSM(ssm.NewFromConfig(awsCfg))), bookingStore
+}
+
+// newPayments reads the Stripe secrets once at cold start. It returns nil when either parameter name is unset
+// or a read fails, so payment endpoints answer 503. Only the failure kind is logged, never a value.
+func newPayments(ctx context.Context, cfg config.Config, loader secrets.Loader) payments.Checkout {
+	if cfg.StripeSecretParam == "" || cfg.StripeWebhookParam == "" {
+		return nil
+	}
+	secretKey, err := loader.Get(ctx, cfg.StripeSecretParam)
+	if err != nil {
+		slog.Error("stripe secret key unavailable, payments disabled", "param", cfg.StripeSecretParam, "kind", errorKind(err))
+		return nil
+	}
+	webhookSecret, err := loader.Get(ctx, cfg.StripeWebhookParam)
+	if err != nil {
+		slog.Error("stripe webhook secret unavailable, payments disabled", "param", cfg.StripeWebhookParam, "kind", errorKind(err))
+		return nil
+	}
+	return payments.NewStripe(secretKey, webhookSecret)
+}
+
+// errorKind names why a call failed without echoing its message: the AWS error code, else the Go type.
+func errorKind(err error) string {
+	var ae smithy.APIError
+	if errors.As(err, &ae) {
+		return ae.ErrorCode()
+	}
+	return fmt.Sprintf("%T", err)
 }
 
 func serve(handler http.Handler) error {

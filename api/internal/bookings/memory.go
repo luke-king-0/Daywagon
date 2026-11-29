@@ -1,0 +1,123 @@
+package bookings
+
+import (
+	"context"
+	"sync"
+	"time"
+)
+
+// Memory is an in-memory Store with the same conditional semantics as AWS. Used by tests.
+type Memory struct {
+	mu       sync.Mutex
+	bookings map[string]Booking
+	events   map[string]struct{}
+	claims   map[string]string // holdID to bookingID
+	now      func() time.Time
+}
+
+// NewMemory returns an empty store.
+func NewMemory() *Memory {
+	return &Memory{bookings: map[string]Booking{}, events: map[string]struct{}{}, claims: map[string]string{}, now: time.Now}
+}
+
+// Create implements Store.
+func (m *Memory) Create(_ context.Context, b Booking, replaces string) (string, error) {
+	id, err := newID(defaultRand)
+	if err != nil {
+		return "", err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if owner, ok := m.claims[b.HoldID]; ok && owner != replaces {
+		return "", ErrHoldClaimed
+	}
+	m.claims[b.HoldID] = id
+	b.ID = id
+	b.CreatedAt = m.now().UTC().Format(time.RFC3339)
+	b.SessionID, b.CheckoutURL = "", ""
+	m.bookings[id] = b
+	return id, nil
+}
+
+// HoldOwner implements Store.
+func (m *Memory) HoldOwner(_ context.Context, holdID string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id, ok := m.claims[holdID]
+	if !ok {
+		return "", ErrNotFound
+	}
+	return id, nil
+}
+
+// Get implements Store.
+func (m *Memory) Get(_ context.Context, id string) (Booking, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.bookings[id]
+	if !ok {
+		return Booking{}, ErrNotFound
+	}
+	return b, nil
+}
+
+// SetStatus implements Store.
+func (m *Memory) SetStatus(_ context.Context, id, from, to string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.bookings[id]
+	if !ok || b.Status != from {
+		return ErrWrongStatus
+	}
+	b.Status = to
+	m.bookings[id] = b
+	return nil
+}
+
+// SetSession implements Store.
+func (m *Memory) SetSession(_ context.Context, id, sessionID, checkoutURL string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.bookings[id]
+	if !ok {
+		return ErrNotFound
+	}
+	b.SessionID = sessionID
+	if checkoutURL != "" {
+		b.CheckoutURL = checkoutURL
+	}
+	m.bookings[id] = b
+	return nil
+}
+
+// MarkCardSaved implements Store.
+func (m *Memory) MarkCardSaved(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.bookings[id]
+	if !ok {
+		return ErrNotFound
+	}
+	b.CardSaved = true
+	m.bookings[id] = b
+	return nil
+}
+
+// MarkEvent implements Store.
+func (m *Memory) MarkEvent(_ context.Context, eventID string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.events[eventID]; ok {
+		return false, nil
+	}
+	m.events[eventID] = struct{}{}
+	return true, nil
+}
+
+// HasEvent implements Store.
+func (m *Memory) HasEvent(_ context.Context, eventID string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.events[eventID]
+	return ok, nil
+}

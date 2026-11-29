@@ -1,0 +1,166 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, render, screen } from '@testing-library/preact';
+import { App } from './App';
+import type { Booking } from './api';
+
+vi.mock('./map', () => ({
+  createMap: () => ({ setTrips() {}, fitToContent() {}, destroy() {} }),
+}));
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status });
+
+const booking = (over: Partial<Booking> = {}): Booking => ({
+  status: 'confirmed',
+  dropoffDate: '2026-12-05',
+  dropoffWindow: 'sat-am',
+  dropoffWindowLabel: 'Sat 8–11 AM',
+  pickupDate: '2026-12-12',
+  pickupWindow: 'sun-pm',
+  pickupWindowLabel: 'Sun 1–4 PM',
+  depositCents: 2500,
+  ...over,
+});
+
+function visit(search: string, responses: (() => Response)[]) {
+  window.history.replaceState(null, '', `/${search}`);
+  let i = 0;
+  const f = vi.fn<(url: string) => Promise<Response>>(() =>
+    Promise.resolve(responses[Math.min(i++, responses.length - 1)]()),
+  );
+  vi.stubGlobal('fetch', f);
+  render(<App />);
+  return f;
+}
+
+const advance = (ms: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+const flush = () => advance(50);
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  window.history.replaceState(null, '', '/');
+});
+
+describe('return page', () => {
+  it('shows a confirmed booking with its dates and windows', async () => {
+    vi.useFakeTimers();
+    const f = visit('?booking=b1&status=success', [() => json(booking())]);
+    await flush();
+    expect(f.mock.calls[0][0]).toBe('/api/bookings/b1');
+    expect(
+      screen.getByRole('heading', { name: 'Booking confirmed' }),
+    ).toBeTruthy();
+    expect(screen.getByText('Drop-off: Sat Dec 5, 8–11 AM')).toBeTruthy();
+    expect(screen.getByText('Pickup: Sat Dec 12, 1–4 PM')).toBeTruthy();
+    expect(screen.getByRole('status')).toBeTruthy();
+  });
+
+  it('polls every 2 seconds until the booking settles', async () => {
+    vi.useFakeTimers();
+    const f = visit('?booking=b1&status=success', [
+      () => json(booking({ status: 'pending_payment' })),
+      () => json(booking({ status: 'pending_payment' })),
+      () => json(booking()),
+    ]);
+    await flush();
+    expect(f).toHaveBeenCalledTimes(1);
+    await advance(2000);
+    expect(f).toHaveBeenCalledTimes(2);
+    await advance(2000);
+    expect(f).toHaveBeenCalledTimes(3);
+    expect(
+      screen.getByRole('heading', { name: 'Booking confirmed' }),
+    ).toBeTruthy();
+    await advance(10_000);
+    expect(f).toHaveBeenCalledTimes(3);
+  });
+
+  it('says card saved for a booking in review', async () => {
+    vi.useFakeTimers();
+    visit('?booking=b1&status=success', [
+      () => json(booking({ status: 'pending_review' })),
+    ]);
+    await flush();
+    expect(
+      screen.getByText("Card saved. We'll confirm your trip within a day."),
+    ).toBeTruthy();
+  });
+
+  it('stops polling after 30 seconds and tells the customer to check back', async () => {
+    vi.useFakeTimers();
+    const f = visit('?booking=b1&status=success', [
+      () => json(booking({ status: 'pending_payment' })),
+    ]);
+    await flush();
+    await advance(60_000);
+    expect(f.mock.calls.length).toBeLessThanOrEqual(16);
+    expect(
+      screen.getByText(
+        'Payment received, confirming… Check back here shortly.',
+      ),
+    ).toBeTruthy();
+    const n = f.mock.calls.length;
+    await advance(10_000);
+    expect(f).toHaveBeenCalledTimes(n);
+  });
+
+  it('keeps polling through a failed poll', async () => {
+    vi.useFakeTimers();
+    visit('?booking=b1&status=success', [
+      () => json({}, 503),
+      () => json(booking()),
+    ]);
+    await flush();
+    await advance(2000);
+    expect(
+      screen.getByRole('heading', { name: 'Booking confirmed' }),
+    ).toBeTruthy();
+  });
+
+  it('handles needs_attention', async () => {
+    vi.useFakeTimers();
+    visit('?booking=b1&status=success', [
+      () => json(booking({ status: 'needs_attention' })),
+    ]);
+    await flush();
+    expect(
+      screen.getByText("Payment received. We'll contact you about your dates."),
+    ).toBeTruthy();
+  });
+
+  it.each(['expired', 'failed'] as const)(
+    'links home when the booking is %s',
+    async (status) => {
+      vi.useFakeTimers();
+      visit('?booking=b1&status=success', [() => json(booking({ status }))]);
+      await flush();
+      expect(screen.getByRole('link').getAttribute('href')).toBe('/');
+    },
+  );
+
+  it('links home when the booking is not found', async () => {
+    vi.useFakeTimers();
+    visit('?booking=b1&status=success', [
+      () => json({ error: 'not_found' }, 404),
+    ]);
+    await flush();
+    expect(screen.getByText("We couldn't find that booking.")).toBeTruthy();
+    expect(screen.getByRole('link').getAttribute('href')).toBe('/');
+  });
+
+  it('shows the cancel message without polling', async () => {
+    const f = visit('?booking=b1&status=cancel', [() => json(booking())]);
+    expect(
+      screen.getByText(
+        'Checkout cancelled. Your dates are held until the timer runs out.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByRole('link').getAttribute('href')).toBe('/');
+    expect(f).not.toHaveBeenCalled();
+  });
+});

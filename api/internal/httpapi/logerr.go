@@ -7,17 +7,23 @@ import (
 	"log/slog"
 
 	"github.com/aws/smithy-go"
+	"github.com/stripe/stripe-go/v87"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/routes"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
-// logErrorKind logs the error kind only: SDK and pricing errors can echo addresses, place IDs or coordinates.
+// logErrorKind logs the error kind only: SDK and pricing errors can echo addresses, place IDs or coordinates. A
+// Stripe error also logs its code, type and HTTP status, never its message, which can echo request values.
 func logErrorKind(msg string, err error) {
 	kind := fmt.Sprintf("%T", err)
 	var ae smithy.APIError
+	var se *stripe.Error
 	switch {
+	case errors.As(err, &se):
+		slog.Error(msg, "kind", "stripe_error", "code", string(se.Code), "type", string(se.Type), "status", se.HTTPStatusCode)
+		return
 	case errors.As(err, &ae):
 		kind = ae.ErrorCode()
 	case errors.Is(err, context.DeadlineExceeded):

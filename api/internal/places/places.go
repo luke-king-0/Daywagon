@@ -27,4 +27,6 @@ type Place struct {
 type Provider interface {
 	Suggest(ctx context.Context, query string) ([]Suggestion, error)
 	Resolve(ctx context.Context, placeID string) (Place, error)
+	// ResolveForStorage is Resolve with IntendedUse=Storage, required before the label or position is saved.
+	ResolveForStorage(ctx context.Context, placeID string) (Place, error)
 }

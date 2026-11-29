@@ -1,0 +1,383 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/preact';
+import { DatePicker } from './DatePicker';
+import { validate } from './BookingForm';
+import type { Quote } from './api';
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status });
+
+const ADD_ONS = { bigTotes: 1, smallTotes: 0, dollies: 0 };
+const QUOTE: Quote = {
+  lines: [],
+  trips: [],
+  subtotalCents: 15700,
+  taxCents: 0,
+  totalCents: 15700,
+  depositCents: 2500,
+  dueLaterCents: 13200,
+  needsReview: false,
+  pricingVersion: 'v1',
+};
+
+// Dec 3 to Dec 27; only Saturdays have windows.
+const DAYS = Array.from({ length: 25 }, (_, i) => {
+  const date = `2026-12-${String(3 + i).padStart(2, '0')}`;
+  const sat = new Date(`${date}T12:00:00Z`).getUTCDay() === 6;
+  return {
+    date,
+    windows: sat
+      ? [
+          { id: 'sat-am', label: 'Sat 8–11 AM' },
+          { id: 'sat-pm', label: 'Sat 1–4 PM' },
+        ]
+      : [],
+    available: sat,
+    fits: true,
+    pickupFits: true,
+  };
+});
+
+function stub(
+  booking: () => Response | Promise<Response> = () =>
+    json({ bookingId: 'b1', checkoutUrl: 'https://pay.example/s' }, 201),
+) {
+  const f = vi.fn((url: string, init?: RequestInit) => {
+    if (url.startsWith('/api/availability'))
+      return Promise.resolve(json({ days: DAYS }));
+    if (url.startsWith('/api/holds/') && init?.method === 'DELETE')
+      return Promise.resolve(new Response(null, { status: 204 }));
+    if (url === '/api/holds')
+      return Promise.resolve(
+        json({ holdId: 'h1', expiresAt: '2026-12-01T15:42:00Z' }, 201),
+      );
+    if (url === '/api/bookings') return Promise.resolve(booking());
+    return Promise.reject(new Error(`unexpected ${url}`));
+  });
+  vi.stubGlobal('fetch', f);
+  return f;
+}
+
+const bookingBodies = (f: ReturnType<typeof stub>) =>
+  f.mock.calls
+    .filter(([u]) => u === '/api/bookings')
+    .map(([, init]) => JSON.parse(init!.body as string));
+const releaseCalls = (f: ReturnType<typeof stub>) =>
+  f.mock.calls.filter(([, init]) => init?.method === 'DELETE');
+
+const assign = vi.fn();
+
+async function openForm(over: { quote?: Quote; selfReturn?: boolean } = {}) {
+  const view = render(
+    <DatePicker
+      plan="1w"
+      planDays={7}
+      selfReturn={over.selfReturn ?? false}
+      addOns={ADD_ONS}
+      dropoffPlaceId="d1"
+      pickupPlaceId="p1"
+      quote={over.quote ?? QUOTE}
+      depositCents={2500}
+    />,
+  );
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' }),
+  );
+  fireEvent.click(
+    screen.getByRole('button', {
+      name: over.selfReturn
+        ? 'Return by Sat Dec 12'
+        : 'Pickup Sat Dec 12, 1–4 PM',
+    }),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Continue to booking' }),
+  );
+  return view;
+}
+
+const type = (label: string | RegExp, value: string) =>
+  fireEvent.input(screen.getByLabelText(label), { target: { value } });
+function fill() {
+  type('Full name', ' Pat Lee ');
+  type('Mobile phone', '(513) 555-0142');
+  type('Email', 'pat@example.com');
+}
+const pay = () =>
+  fireEvent.click(screen.getByRole('button', { name: /Pay \$25 deposit/ }));
+
+// The stubbed hold expires at 15:42Z, so pin the clock before it.
+function pinClock() {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-01T15:12:00Z'));
+}
+
+afterEach(async () => {
+  cleanup();
+  vi.useRealTimers();
+  // unmount releases run on a later tick; let them land on this test's stub, not the next one's
+  await new Promise((r) => setTimeout(r, 50));
+  assign.mockReset();
+  vi.unstubAllGlobals();
+});
+
+function stubLocation() {
+  vi.stubGlobal('location', { ...window.location, assign });
+}
+
+describe('validate', () => {
+  const ok = { name: 'Pat', phone: '5135550142', email: 'a@b.co', notes: '' };
+  it('accepts a good contact, a leading 1 and formatting', () => {
+    expect(validate(ok)).toEqual({});
+    expect(validate({ ...ok, phone: '+1 (513) 555-0142' })).toEqual({});
+  });
+  it('rejects each bad field', () => {
+    expect(validate({ ...ok, name: '  ' }).name).toBeTruthy();
+    expect(validate({ ...ok, name: 'x'.repeat(81) }).name).toBeTruthy();
+    expect(validate({ ...ok, phone: '555-0142' }).phone).toBeTruthy();
+    expect(validate({ ...ok, phone: '25135550142' }).phone).toBeTruthy();
+    expect(validate({ ...ok, email: 'pat@example' }).email).toBeTruthy();
+    expect(validate({ ...ok, email: 'pat example@x.com' }).email).toBeTruthy();
+    expect(validate({ ...ok, notes: 'x'.repeat(501) }).notes).toBeTruthy();
+    expect(validate({ ...ok, notes: 'x'.repeat(500) })).toEqual({});
+  });
+});
+
+describe('booking form', () => {
+  it('has labelled fields with autocomplete and a summary', async () => {
+    stub();
+    await openForm();
+    expect(
+      screen.getByLabelText('Full name').getAttribute('autocomplete'),
+    ).toBe('name');
+    expect(
+      screen.getByLabelText('Mobile phone').getAttribute('autocomplete'),
+    ).toBe('tel');
+    expect(screen.getByLabelText('Email').getAttribute('autocomplete')).toBe(
+      'email',
+    );
+    expect(screen.getByLabelText(/Notes/)).toBeTruthy();
+    expect(
+      screen.getAllByText(
+        /Drop-off Sat Dec 5, 8–11 AM · Pickup Sat Dec 12, 1–4 PM/,
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(screen.getByText('$157.00')).toBeTruthy();
+    expect(screen.getByText('$25.00')).toBeTruthy();
+  });
+
+  it('shows inline errors and does not post an invalid form', async () => {
+    const f = stub();
+    await openForm();
+    pay();
+    expect(screen.getByText('Enter your name.')).toBeTruthy();
+    expect(screen.getByText('Enter a 10-digit US phone number.')).toBeTruthy();
+    expect(screen.getByText('Enter a valid email address.')).toBeTruthy();
+    expect(
+      screen.getByLabelText('Full name').getAttribute('aria-invalid'),
+    ).toBe('true');
+    expect(bookingBodies(f)).toHaveLength(0);
+  });
+
+  it('posts the booking with place ids and dates, then redirects without releasing the hold', async () => {
+    stubLocation();
+    pinClock();
+    const f = stub();
+    const { unmount } = await openForm();
+    fill();
+    type(/Notes/, 'Gate code 42');
+    pay();
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith('https://pay.example/s'),
+    );
+    expect(bookingBodies(f)).toEqual([
+      {
+        holdId: 'h1',
+        plan: '1w',
+        selfReturn: false,
+        addOns: ADD_ONS,
+        dropoff: { placeId: 'd1' },
+        pickup: { placeId: 'p1' },
+        contact: {
+          name: 'Pat Lee',
+          phone: '(513) 555-0142',
+          email: 'pat@example.com',
+        },
+        notes: 'Gate code 42',
+        dropoffDate: '2026-12-05',
+        dropoffWindow: 'sat-am',
+        pickupDate: '2026-12-12',
+        pickupWindow: 'sat-pm',
+      },
+    ]);
+    // the picker going away during navigation must not give the stock back
+    unmount();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(releaseCalls(f)).toHaveLength(0);
+  });
+
+  it('omits pickup and notes on self-return', async () => {
+    stubLocation();
+    const f = stub();
+    await openForm({ selfReturn: true });
+    fill();
+    pay();
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    const body = bookingBodies(f)[0];
+    expect(body.pickup).toBeUndefined();
+    expect(body.notes).toBeUndefined();
+    expect(body.selfReturn).toBe(true);
+  });
+
+  it('reads "Save card, we\'ll confirm" for a review quote', async () => {
+    stub();
+    await openForm({ quote: { ...QUOTE, needsReview: true } });
+    expect(
+      screen.getByRole('button', { name: "Save card, we'll confirm" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Pay \$25/ })).toBeNull();
+  });
+
+  const failWith = (status: number, error: string) => () =>
+    json({ error }, status);
+
+  it.each([
+    [409, 'hold_expired', 'Your hold ran out. Pick your dates again.'],
+    [409, 'hold_mismatch', 'Your selection changed. Pick your dates again.'],
+  ])(
+    'on %i %s sends the customer back to pick dates',
+    async (status, code, text) => {
+      const f = stub(failWith(status, code));
+      await openForm();
+      fill();
+      pay();
+      expect((await screen.findAllByText(text)).length).toBeGreaterThan(0);
+      expect(screen.queryByLabelText('Full name')).toBeNull();
+      expect(
+        screen.getByRole('button', { name: 'Hold these dates' }),
+      ).toBeTruthy();
+      await waitFor(() => expect(releaseCalls(f)).toHaveLength(1));
+    },
+  );
+
+  it.each([
+    [
+      400,
+      'invalid_contact',
+      'Check your name, phone and email, then try again.',
+    ],
+    [
+      503,
+      'payments_unavailable',
+      'Online booking opens soon. Text us at [FOUNDER TO CONFIRM] to book.',
+    ],
+    [
+      502,
+      'payments_unavailable',
+      'Online booking opens soon. Text us at [FOUNDER TO CONFIRM] to book.',
+    ],
+    [500, '', "We couldn't start checkout. Try again in a moment."],
+    [
+      503,
+      'hold_unavailable',
+      "We couldn't start checkout. Try again in a moment.",
+    ],
+    [
+      503,
+      'booking_unavailable',
+      "We couldn't start checkout. Try again in a moment.",
+    ],
+    [
+      400,
+      'invalid_location',
+      "We couldn't start checkout. Try again in a moment.",
+    ],
+  ])(
+    'on %i %s shows a message and lets the customer retry',
+    async (status, code, text) => {
+      stubLocation();
+      stub(failWith(status, code));
+      await openForm();
+      fill();
+      pay();
+      expect((await screen.findByRole('alert')).textContent).toBe(text);
+      expect(assign).not.toHaveBeenCalled();
+      expect(
+        screen
+          .getByRole('button', { name: /Pay \$25 deposit/ })
+          .hasAttribute('disabled'),
+      ).toBe(false);
+    },
+  );
+
+  it('shows the retry message and re-enables the button when the network fails', async () => {
+    stubLocation();
+    stub(() => Promise.reject(new TypeError('Failed to fetch')));
+    await openForm();
+    fill();
+    pay();
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      "We couldn't start checkout. Try again in a moment.",
+    );
+    expect(assign).not.toHaveBeenCalled();
+    expect(
+      screen
+        .getByRole('button', { name: /Pay \$25 deposit/ })
+        .hasAttribute('disabled'),
+    ).toBe(false);
+  });
+
+  it('keeps the button disabled after success, while the page leaves for checkout', async () => {
+    stubLocation();
+    stub();
+    await openForm();
+    fill();
+    pay();
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(
+      screen
+        .getByRole('button', { name: 'Starting checkout…' })
+        .hasAttribute('disabled'),
+    ).toBe(true);
+  });
+
+  const pageshow = (persisted: boolean) =>
+    act(() => {
+      window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted }));
+    });
+
+  it('works again when the browser restores the page from its back-forward cache', async () => {
+    stubLocation();
+    const f = stub();
+    const { unmount } = await openForm();
+    fill();
+    pay();
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+
+    // A pageshow that is not a restore changes nothing.
+    pageshow(false);
+    expect(
+      screen
+        .getByRole('button', { name: 'Starting checkout…' })
+        .hasAttribute('disabled'),
+    ).toBe(true);
+
+    pageshow(true);
+    expect(
+      screen
+        .getByRole('button', { name: /Pay \$25 deposit/ })
+        .hasAttribute('disabled'),
+    ).toBe(false);
+    // The picker no longer keeps the hold for a booking that is on its way, so leaving releases it again.
+    unmount();
+    await waitFor(() => expect(releaseCalls(f)).toHaveLength(1));
+  });
+});

@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 )
@@ -27,6 +28,12 @@ type Config struct {
 	Region string
 	// Hub is where deliveries start: the Places search bias, the map centre and the quote distance origin.
 	Hub pricing.Point
+	// StripeSecretParam and StripeWebhookParam are SSM parameter names (not secrets) for the Stripe API key and
+	// webhook signing secret. Payments are off unless both are set.
+	StripeSecretParam  string
+	StripeWebhookParam string
+	// PublicBaseURL is the site origin, without a trailing slash, for Checkout success and cancel URLs.
+	PublicBaseURL string
 }
 
 // Load reads the environment, applying defaults for local development.
@@ -42,6 +49,10 @@ func Load() Config {
 			Lat: getenvCoord("HUB_LAT", defaultHubLat, 90),
 			Lng: getenvCoord("HUB_LNG", defaultHubLng, 180),
 		},
+
+		StripeSecretParam:  getenv("STRIPE_SECRET_PARAM", ""),
+		StripeWebhookParam: getenv("STRIPE_WEBHOOK_PARAM", ""),
+		PublicBaseURL:      strings.TrimRight(getenv("PUBLIC_BASE_URL", ""), "/"),
 	}
 }
 

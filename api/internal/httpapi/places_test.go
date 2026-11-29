@@ -15,16 +15,22 @@ import (
 )
 
 type fakeProvider struct {
-	suggestions []places.Suggestion
-	place       places.Place
-	err         error
-	gotQuery    string
-	gotID       string
+	suggestions  []places.Suggestion
+	place        places.Place
+	err          error
+	gotQuery     string
+	gotID        string
+	gotStorageID string
 }
 
 func (f *fakeProvider) Suggest(_ context.Context, q string) ([]places.Suggestion, error) {
 	f.gotQuery = q
 	return f.suggestions, f.err
+}
+
+func (f *fakeProvider) ResolveForStorage(_ context.Context, id string) (places.Place, error) {
+	f.gotStorageID = id
+	return f.place, f.err
 }
 
 func (f *fakeProvider) Resolve(_ context.Context, id string) (places.Place, error) {
@@ -34,7 +40,7 @@ func (f *fakeProvider) Resolve(_ context.Context, id string) (places.Place, erro
 
 func get(p places.Provider, target string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
-	NewRouter(config.Config{}, p, nil, nil, nil, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+	NewRouter(config.Config{}, p, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
 	return rec
 }
 

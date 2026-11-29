@@ -81,3 +81,7 @@ export function formatCountdown(ms: number): string {
   const ss = String(total % 60).padStart(2, '0');
   return `${mm}:${ss}`;
 }
+
+// "Sat 8–11 AM" from the API becomes "8–11 AM", for places that show the day beside it.
+export const shortLabel = (label: string) =>
+  label.replace(/^[A-Za-z]{3}\s+/, '');

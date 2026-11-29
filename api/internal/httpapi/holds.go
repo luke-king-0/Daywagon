@@ -210,6 +210,11 @@ func holds(store stock.Store) http.HandlerFunc {
 			Days:      calendar.HeldDays(drop, pick, cal.BufferDays),
 			Need:      stock.NeedFor(stock.DefaultConfig(), pcfg, addOns),
 			ExpiresAt: expires,
+			Trip: stock.Trip{
+				DropoffDate: drop, DropoffWindow: req.DropoffWindow,
+				PickupDate: pick, PickupWindow: req.PickupWindow,
+				Plan: req.Plan,
+			},
 		})
 		if errors.Is(err, stock.ErrSoldOut) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "sold_out"})

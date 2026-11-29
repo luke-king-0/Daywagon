@@ -15,6 +15,7 @@ type memHold struct {
 	expiresAt time.Time
 	days      []calendar.Date
 	need      Need
+	trip      Trip
 }
 
 // Memory is an in-memory Store with the same all-or-nothing and conditional semantics as AWS. Used by tests.
@@ -70,7 +71,7 @@ func (m *Memory) Hold(_ context.Context, req HoldReq) (string, error) {
 			need[t] = q
 		}
 	}
-	m.holds[id] = &memHold{status: StatusPending, expiresAt: req.ExpiresAt, days: append([]calendar.Date(nil), req.Days...), need: need}
+	m.holds[id] = &memHold{status: StatusPending, expiresAt: req.ExpiresAt, days: append([]calendar.Date(nil), req.Days...), need: need, trip: req.Trip}
 	return id, nil
 }
 
@@ -112,6 +113,33 @@ func (m *Memory) Confirm(_ context.Context, id string) error {
 		return nil
 	}
 	return ErrNotPending
+}
+
+// Get implements Store.
+func (m *Memory) Get(_ context.Context, id string) (Info, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h := m.holds[id]
+	if h == nil {
+		return Info{}, ErrNotFound
+	}
+	need := make(Need, len(h.need))
+	for t, q := range h.need {
+		need[t] = q
+	}
+	return Info{Status: h.status, ExpiresAt: h.expiresAt, Days: append([]calendar.Date(nil), h.days...), Need: need, Trip: h.trip}, nil
+}
+
+// Extend implements Store.
+func (m *Memory) Extend(_ context.Context, id string, until time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h := m.holds[id]
+	if h == nil || h.status != StatusPending {
+		return ErrNotPending
+	}
+	h.expiresAt = until
+	return nil
 }
 
 // Used implements Store.

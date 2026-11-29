@@ -1,0 +1,81 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"strings"
+	"testing"
+
+	"github.com/aws/smithy-go"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+)
+
+type fakeLoader struct {
+	values map[string]string
+	err    error
+	calls  int
+}
+
+func (f *fakeLoader) Get(_ context.Context, name string) (string, error) {
+	f.calls++
+	if f.err != nil {
+		return "", f.err
+	}
+	return f.values[name], nil
+}
+
+func TestNewPayments(t *testing.T) {
+	both := config.Config{StripeSecretParam: "/s", StripeWebhookParam: "/w"}
+	values := map[string]string{"/s": "sk_test_x", "/w": "whsec_x"}
+	for name, tc := range map[string]struct {
+		cfg       config.Config
+		loader    *fakeLoader
+		wantNil   bool
+		wantCalls int
+	}{
+		"both set":       {both, &fakeLoader{values: values}, false, 2},
+		"neither set":    {config.Config{}, &fakeLoader{values: values}, true, 0},
+		"only secret":    {config.Config{StripeSecretParam: "/s"}, &fakeLoader{values: values}, true, 0},
+		"only webhook":   {config.Config{StripeWebhookParam: "/w"}, &fakeLoader{values: values}, true, 0},
+		"loader failure": {both, &fakeLoader{err: errors.New("denied")}, true, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := newPayments(context.Background(), tc.cfg, tc.loader)
+			if (got == nil) != tc.wantNil {
+				t.Fatalf("payments nil = %v, want %v", got == nil, tc.wantNil)
+			}
+			if tc.loader.calls != tc.wantCalls {
+				t.Fatalf("loader calls = %d, want %d", tc.loader.calls, tc.wantCalls)
+			}
+		})
+	}
+}
+
+// A failed SSM read logs which parameter and what kind of failure, never a value.
+func TestNewPaymentsLogsFailureCause(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	cfg := config.Config{StripeSecretParam: "/rb/stripe/secret", StripeWebhookParam: "/rb/stripe/webhook"} //nolint:gosec // SSM parameter names, not credentials
+	denied := &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "sk_live_leak not allowed"}
+	if newPayments(context.Background(), cfg, &fakeLoader{err: denied}) != nil {
+		t.Fatal("payments should be nil")
+	}
+	if newPayments(context.Background(), cfg, &fakeLoader{err: errors.New("sk_live_leak")}) != nil {
+		t.Fatal("payments should be nil")
+	}
+	log := buf.String()
+	for _, want := range []string{"param=/rb/stripe/secret", "kind=AccessDeniedException", "kind=*errors.errorString"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("log missing %q:\n%s", want, log)
+		}
+	}
+	if strings.Contains(log, "sk_live_leak") || strings.Contains(log, "whsec") {
+		t.Errorf("log leaks a secret value:\n%s", log)
+	}
+}

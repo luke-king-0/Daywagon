@@ -251,3 +251,57 @@ export function createHold(
 ): Promise<Hold> {
   return postJSON<Hold>('/api/holds', req, signal);
 }
+
+export interface BookingRequest {
+  holdId: string;
+  plan: QuoteRequest['plan'];
+  selfReturn: boolean;
+  addOns: QuoteRequest['addOns'];
+  dropoff: { placeId: string };
+  pickup?: { placeId: string };
+  contact: { name: string; phone: string; email: string };
+  notes?: string;
+  dropoffDate: string;
+  dropoffWindow: string;
+  pickupDate: string;
+  pickupWindow: string;
+}
+
+export interface BookingCreated {
+  bookingId: string;
+  checkoutUrl: string;
+}
+
+// A failure rejects with a RequestError: 400 invalid_contact, invalid_hold or invalid_location, 409 hold_expired or
+// hold_mismatch, 502 or 503 payments_unavailable, 503 hold_unavailable or booking_unavailable, plus the quote error
+// codes. A repeat request for a booking already waiting on payment returns 200 with the same body.
+export function createBooking(
+  req: BookingRequest,
+  signal?: AbortSignal,
+): Promise<BookingCreated> {
+  return postJSON<BookingCreated>('/api/bookings', req, signal);
+}
+
+export type BookingStatus =
+  | 'pending_payment'
+  | 'pending_review'
+  | 'confirmed'
+  | 'expired'
+  | 'failed'
+  | 'needs_attention';
+
+export interface Booking {
+  status: BookingStatus;
+  dropoffDate: string;
+  dropoffWindow: string;
+  // The calendar's label for the window, such as "Sat 8–11 AM".
+  dropoffWindowLabel: string;
+  pickupDate: string;
+  pickupWindow: string;
+  pickupWindowLabel: string;
+  depositCents: number;
+}
+
+export function getBooking(id: string, signal?: AbortSignal): Promise<Booking> {
+  return getJSON<Booking>(`/api/bookings/${encodeURIComponent(id)}`, signal);
+}

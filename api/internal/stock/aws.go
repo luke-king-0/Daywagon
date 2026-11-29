@@ -30,6 +30,7 @@ const (
 	maxAttempts    = 6
 	backoffBase    = 20 * time.Millisecond
 	backoffCap     = 300 * time.Millisecond
+	extendAttempts = 3
 	sweepKeySuffix = "#~" // sorts after every hex id, so a hold expiring exactly at now is included
 )
 
@@ -106,6 +107,9 @@ func (a *AWS) Hold(ctx context.Context, req HoldReq) (string, error) {
 		"items":     encodeItems(req.Days, req.Need),
 		"createdAt": str(a.now().UTC().Format(time.RFC3339)),
 		"ttl":       numInt(int(exp.AddDate(0, 0, holdTTLDays).Unix())),
+	}
+	if t := req.Trip; t != (Trip{}) {
+		hold["trip"] = encodeTrip(t)
 	}
 	items = append(items,
 		types.TransactWriteItem{Put: &types.Put{
@@ -311,6 +315,7 @@ type holdRecord struct {
 	expiresAt string
 	days      []calendar.Date
 	need      Need
+	trip      Trip
 }
 
 // get reads a hold strongly consistently. A missing hold returns nil.
@@ -333,7 +338,66 @@ func (a *AWS) get(ctx context.Context, id string) (*holdRecord, error) {
 	if err != nil {
 		return nil, fmt.Errorf("stock: malformed hold %s: %w", id, err)
 	}
+	// Holds made before trips were recorded have none.
+	h.trip = decodeTrip(res.Item["trip"])
 	return h, nil
+}
+
+// Get implements Store.
+func (a *AWS) Get(ctx context.Context, id string) (Info, error) {
+	h, err := a.get(ctx, id)
+	if err != nil {
+		return Info{}, err
+	}
+	if h == nil {
+		return Info{}, ErrNotFound
+	}
+	exp, err := time.Parse(time.RFC3339, h.expiresAt)
+	if err != nil {
+		return Info{}, fmt.Errorf("stock: malformed hold %s: %w", id, err)
+	}
+	return Info{Status: h.status, ExpiresAt: exp, Days: h.days, Need: h.need, Trip: h.trip}, nil
+}
+
+// Extend moves a pending hold's expiry in one transaction: it updates expiresAt and the ttl, deletes the old
+// pending index item and puts the new one. The update is conditioned on the hold still being pending with the
+// expiresAt that was read. If another writer changed expiresAt in between, Extend re-reads and tries again, a few
+// times. A hold that is not pending, or unknown, returns ErrNotPending.
+func (a *AWS) Extend(ctx context.Context, id string, until time.Time) error {
+	until = until.UTC()
+	newExp := until.Format(time.RFC3339)
+	for range extendAttempts {
+		h, err := a.get(ctx, id)
+		if err != nil {
+			return err
+		}
+		if h == nil || h.status != StatusPending {
+			return ErrNotPending
+		}
+		items := []types.TransactWriteItem{
+			{Update: &types.Update{
+				TableName:                 &a.table,
+				Key:                       holdKey(id),
+				UpdateExpression:          ptr("SET expiresAt = :new, #ttl = :ttl"),
+				ConditionExpression:       ptr("#s = :pending AND expiresAt = :old"),
+				ExpressionAttributeNames:  map[string]string{"#s": "status", "#ttl": "ttl"},
+				ExpressionAttributeValues: map[string]types.AttributeValue{":new": str(newExp), ":ttl": numInt(int(until.AddDate(0, 0, holdTTLDays).Unix())), ":pending": str(StatusPending), ":old": str(h.expiresAt)},
+			}},
+			a.deleteIndex(h.expiresAt, id),
+			{Put: &types.Put{
+				TableName: &a.table,
+				Item:      map[string]types.AttributeValue{"pk": str(pendingPK), "sk": str(pendingSK(newExp, id)), "holdId": str(id)},
+			}},
+		}
+		err = a.transact(ctx, items)
+		if err == nil {
+			return nil
+		}
+		if !conditionFailed(err) {
+			return err
+		}
+	}
+	return ErrConflict
 }
 
 func (a *AWS) deleteIndex(expiresAt, id string) types.TransactWriteItem {
@@ -487,6 +551,32 @@ func decodeItems(av types.AttributeValue) ([]calendar.Date, Need, error) {
 		need[t] = q
 	}
 	return days, need, nil
+}
+
+func encodeTrip(t Trip) types.AttributeValue {
+	return &types.AttributeValueMemberM{Value: map[string]types.AttributeValue{
+		"dropoffDate":   str(string(t.DropoffDate)),
+		"dropoffWindow": str(t.DropoffWindow),
+		"pickupDate":    str(string(t.PickupDate)),
+		"pickupWindow":  str(t.PickupWindow),
+		"plan":          str(t.Plan),
+	}}
+}
+
+// decodeTrip returns the zero Trip for a missing or malformed attribute.
+func decodeTrip(av types.AttributeValue) Trip {
+	m, ok := av.(*types.AttributeValueMemberM)
+	if !ok {
+		return Trip{}
+	}
+	get := func(k string) string { s, _ := stringAttr(m.Value, k); return s }
+	return Trip{
+		DropoffDate:   calendar.Date(get("dropoffDate")),
+		DropoffWindow: get("dropoffWindow"),
+		PickupDate:    calendar.Date(get("pickupDate")),
+		PickupWindow:  get("pickupWindow"),
+		Plan:          get("plan"),
+	}
 }
 
 func stringAttr(it map[string]types.AttributeValue, k string) (string, bool) {

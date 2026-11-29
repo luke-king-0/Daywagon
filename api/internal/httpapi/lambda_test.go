@@ -12,7 +12,7 @@ import (
 )
 
 func TestLambdaAdapterV2Health(t *testing.T) {
-	adapter := httpadapter.NewV2(NewRouter(config.Config{Version: "abc123"}, nil, nil, nil, nil, nil))
+	adapter := httpadapter.NewV2(NewRouter(config.Config{Version: "abc123"}, nil, nil, nil, nil, nil, nil, nil, nil))
 
 	req := events.APIGatewayV2HTTPRequest{
 		Version:  "2.0",

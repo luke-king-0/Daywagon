@@ -26,6 +26,7 @@ var (
 	ErrSoldOut    = errors.New("sold out")
 	ErrNotPending = errors.New("hold is not pending")
 	ErrInvalid    = errors.New("invalid hold request")
+	ErrNotFound   = errors.New("hold not found")
 	// ErrConflict means concurrent transactions kept cancelling this one past the retry limit. Nothing was written.
 	ErrConflict = errors.New("too much contention")
 )
@@ -84,6 +85,26 @@ type HoldReq struct {
 	Days      []calendar.Date
 	Need      Need
 	ExpiresAt time.Time
+	// Trip describes the booking the hold is for. Callers that only reserve stock may leave it zero.
+	Trip Trip
+}
+
+// Trip is the drop-off and pickup a hold was made for, recorded so a later booking can check it matches.
+type Trip struct {
+	DropoffDate   calendar.Date
+	DropoffWindow string
+	PickupDate    calendar.Date
+	PickupWindow  string
+	Plan          string
+}
+
+// Info is a stored hold as Get reads it.
+type Info struct {
+	Status    string
+	ExpiresAt time.Time
+	Days      []calendar.Date
+	Need      Need
+	Trip      Trip
 }
 
 // Store reserves stock. Hold is all or nothing. Release and Confirm are idempotent.
@@ -94,6 +115,11 @@ type Store interface {
 	Release(ctx context.Context, id string) error
 	// Confirm keeps a pending hold for good. Confirming a released or unknown hold returns ErrNotPending.
 	Confirm(ctx context.Context, id string) error
+	// Get reads a hold. An unknown id returns ErrNotFound.
+	Get(ctx context.Context, id string) (Info, error)
+	// Extend moves a pending hold's expiry to until, so the sweep uses the new time. A hold that is not pending,
+	// or unknown, returns ErrNotPending.
+	Extend(ctx context.Context, id string, until time.Time) error
 	// Used reads the day counters from..to inclusive. Days never held are absent.
 	Used(ctx context.Context, from, to calendar.Date) (map[calendar.Date]map[string]int, error)
 	// Sweep releases up to limit pending holds whose expiresAt is at or before now.

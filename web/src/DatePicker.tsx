@@ -1,18 +1,21 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   createHold,
   getAvailability,
   releaseHold,
   RequestError,
   type AvailabilityDay,
+  type Quote,
   type QuoteRequest,
 } from './api';
+import { BookingForm } from './BookingForm';
 import {
   addDays,
   formatClock,
   formatCountdown,
   formatDay,
   formatMonthDay,
+  shortLabel,
   todayInNewYork,
   weekStart,
 } from './dates';
@@ -60,9 +63,6 @@ export function pickupOptions(
   }
   return out;
 }
-
-// "Sat 8–11 AM" from the API becomes "8–11 AM", since the day is already shown beside it.
-const shortLabel = (label: string) => label.replace(/^[A-Za-z]{3}\s+/, '');
 
 function DayList(props: {
   id: string;
@@ -140,11 +140,25 @@ interface Props {
   planDays: number;
   selfReturn: boolean;
   addOns: QuoteRequest['addOns'];
+  // The chosen addresses, for the booking. pickupPlaceId is unused on self-return.
+  dropoffPlaceId: string;
+  pickupPlaceId?: string;
+  quote: Quote;
+  depositCents: number;
 }
 
 // The parent remounts this (by key) when the addresses, plan, self-return or packs change, which clears the
 // selection and any hold. A server-side hold simply expires.
-export function DatePicker({ plan, planDays, selfReturn, addOns }: Props) {
+export function DatePicker({
+  plan,
+  planDays,
+  selfReturn,
+  addOns,
+  dropoffPlaceId,
+  pickupPlaceId,
+  quote,
+  depositCents,
+}: Props) {
   const [days, setDays] = useState<AvailabilityDay[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [reload, setReload] = useState(0);
@@ -156,6 +170,9 @@ export function DatePicker({ plan, planDays, selfReturn, addOns }: Props) {
   const [now, setNow] = useState(Date.now());
   const [holding, setHolding] = useState(false);
   const [notice, setNotice] = useState('');
+  const [booking, setBooking] = useState(false);
+  // Set just before the redirect to checkout, so the unmount that follows keeps the hold for the booking.
+  const keepHold = useRef(false);
 
   const { bigTotes, smallTotes, dollies } = addOns;
   useEffect(() => {
@@ -180,14 +197,26 @@ export function DatePicker({ plan, planDays, selfReturn, addOns }: Props) {
   }, [bigTotes, smallTotes, dollies, reload]);
 
   // Give the stock back when the hold is dropped (Change dates, expiry), or the picker goes away or its plan or packs
-  // change. Fire and forget: a failed release only leaves the hold to expire on the server.
+  // change. Not once the booking is on its way to checkout: that hold now belongs to the booking. Fire and forget: a
+  // failed release only leaves the hold to expire on the server.
   const holdId = hold?.id;
   useEffect(() => {
     if (holdId === undefined) return;
     return () => {
+      if (keepHold.current) return;
       releaseHold(holdId).catch(() => {});
     };
   }, [holdId, plan, bigTotes, smallTotes, dollies]);
+
+  // Back from checkout through the browser's back-forward cache the page comes back as it was, with this picker still
+  // mounted. The hold now belongs to the form again, so leaving must release it as usual.
+  useEffect(() => {
+    const restored = (e: PageTransitionEvent) => {
+      if (e.persisted) keepHold.current = false;
+    };
+    window.addEventListener('pageshow', restored);
+    return () => window.removeEventListener('pageshow', restored);
+  }, []);
 
   const holdExpiresAt = hold?.expiresAt;
   useEffect(() => {
@@ -197,6 +226,7 @@ export function DatePicker({ plan, planDays, selfReturn, addOns }: Props) {
       setNow(t);
       if (t >= holdExpiresAt) {
         setHold(null);
+        setBooking(false);
         setDrop(null);
         setPick(null);
         setNotice(EXPIRED);
@@ -275,7 +305,7 @@ export function DatePicker({ plan, planDays, selfReturn, addOns }: Props) {
     : '';
 
   const status = hold
-    ? `Held for 30 minutes (until ${formatClock(hold.expiresAt)}). Booking details come next.`
+    ? `Held for 30 minutes (until ${formatClock(hold.expiresAt)}).`
     : notice;
 
   return (
@@ -354,6 +384,7 @@ export function DatePicker({ plan, planDays, selfReturn, addOns }: Props) {
             class="dp-secondary"
             onClick={() => {
               setHold(null);
+              setBooking(false);
               setDrop(null);
               setPick(null);
               setReload((r) => r + 1);
@@ -361,6 +392,43 @@ export function DatePicker({ plan, planDays, selfReturn, addOns }: Props) {
           >
             Change dates
           </button>
+          {!booking && (
+            <button type="button" class="cta" onClick={() => setBooking(true)}>
+              Continue to booking
+            </button>
+          )}
+          {booking && drop && pick && (
+            <BookingForm
+              request={{
+                holdId: hold.id,
+                plan,
+                selfReturn,
+                addOns: { bigTotes, smallTotes, dollies },
+                dropoff: { placeId: dropoffPlaceId },
+                ...(!selfReturn && pickupPlaceId
+                  ? { pickup: { placeId: pickupPlaceId } }
+                  : {}),
+                dropoffDate: drop.date,
+                dropoffWindow: drop.windowId,
+                pickupDate: pick.date,
+                pickupWindow: pick.windowId,
+              }}
+              summary={summary}
+              quote={quote}
+              depositCents={depositCents}
+              onRedirect={() => {
+                keepHold.current = true;
+              }}
+              onHoldLost={(message) => {
+                setHold(null);
+                setBooking(false);
+                setDrop(null);
+                setPick(null);
+                setNotice(message);
+                setReload((r) => r + 1);
+              }}
+            />
+          )}
         </>
       )}
       <p

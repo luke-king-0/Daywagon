@@ -69,7 +69,7 @@ func TestLambda(t *testing.T) {
 		"Architectures": []any{"arm64"},
 		"Handler":       "bootstrap",
 		"MemorySize":    256,
-		"Timeout":       10,
+		"Timeout":       25,
 		"Environment": map[string]any{
 			"Variables": map[string]any{
 				"STAGE":        "dev",

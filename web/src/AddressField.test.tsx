@@ -107,6 +107,7 @@ describe('address field races', () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange).toHaveBeenCalledWith({
+      placeId: 'p2',
       label: 'Second',
       lat: 40,
       lng: -85,
@@ -143,6 +144,7 @@ describe('address field keyboard', () => {
     fireEvent.keyDown(input(), { key: 'Enter' });
     await waitFor(() =>
       expect(onChange).toHaveBeenCalledWith({
+        placeId: 'p1',
         label: '1 Main St, Amelia',
         lat: 39.03,
         lng: -84.2,

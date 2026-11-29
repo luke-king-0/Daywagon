@@ -65,10 +65,20 @@ func (a *AWS) Suggest(ctx context.Context, query string) ([]Suggestion, error) {
 }
 
 // Resolve runs GetPlace with IntendedUse unset (SingleUse), since quotes use Core lookups and store nothing.
-// Slice 06 re-resolves with Stored when a booking is saved.
 func (a *AWS) Resolve(ctx context.Context, placeID string) (Place, error) {
+	return a.getPlace(ctx, placeID, "")
+}
+
+// ResolveForStorage runs GetPlace with IntendedUse=Storage. Bookings save the label and position, which the
+// SingleUse default does not allow. The IAM action is the same, geo-places:GetPlace.
+func (a *AWS) ResolveForStorage(ctx context.Context, placeID string) (Place, error) {
+	return a.getPlace(ctx, placeID, types.GetPlaceIntendedUseStorage)
+}
+
+func (a *AWS) getPlace(ctx context.Context, placeID string, use types.GetPlaceIntendedUse) (Place, error) {
 	out, err := a.c.GetPlace(ctx, &geoplaces.GetPlaceInput{
-		PlaceId: &placeID,
+		PlaceId:     &placeID,
+		IntendedUse: use,
 	})
 	if err != nil {
 		if isNotFound(err) {

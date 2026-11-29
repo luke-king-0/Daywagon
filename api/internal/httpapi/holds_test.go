@@ -44,7 +44,7 @@ func newMem() *stock.Memory { return stock.NewMemory(stock.DefaultConfig().Limit
 func serve(store stock.Store, method, target, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(method, target, strings.NewReader(body))
-	NewRouter(config.Config{}, nil, nil, nil, nil, store).ServeHTTP(w, r)
+	NewRouter(config.Config{}, nil, nil, nil, nil, store, nil, nil, nil).ServeHTTP(w, r)
 	return w
 }
 
@@ -368,7 +368,28 @@ func TestHoldBusyOnConflict(t *testing.T) {
 
 type failStore struct {
 	stock.Store
-	holdErr, usedErr, sweepErr, releaseErr error
+	holdErr, usedErr, sweepErr, releaseErr, getErr, extendErr, confirmErr error
+}
+
+func (f failStore) Get(ctx context.Context, id string) (stock.Info, error) {
+	if f.getErr != nil {
+		return stock.Info{}, f.getErr
+	}
+	return f.Store.Get(ctx, id)
+}
+
+func (f failStore) Extend(ctx context.Context, id string, until time.Time) error {
+	if f.extendErr != nil {
+		return f.extendErr
+	}
+	return f.Store.Extend(ctx, id, until)
+}
+
+func (f failStore) Confirm(ctx context.Context, id string) error {
+	if f.confirmErr != nil {
+		return f.confirmErr
+	}
+	return f.Store.Confirm(ctx, id)
 }
 
 func (f failStore) Hold(ctx context.Context, req stock.HoldReq) (string, error) {
@@ -514,5 +535,25 @@ func TestReleaseHoldErrors(t *testing.T) {
 	w = serve(nil, http.MethodDelete, "/api/holds/"+unknownID, "")
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "hold_unavailable" {
 		t.Errorf("nil store: status %d body %s", w.Code, w.Body)
+	}
+}
+
+func TestHoldRecordsTrip(t *testing.T) {
+	sat := nextSaturday(3)
+	mem := newMem()
+	w := serve(mem, http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), ""))
+	var out struct {
+		HoldID string `json:"holdId"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	got, err := mem.Get(context.Background(), out.HoldID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := stock.Trip{DropoffDate: sat, DropoffWindow: "sat-am", PickupDate: sat.AddDays(1), PickupWindow: "sun-pm", Plan: "1w"}
+	if got.Trip != want {
+		t.Errorf("trip = %+v, want %+v", got.Trip, want)
 	}
 }
