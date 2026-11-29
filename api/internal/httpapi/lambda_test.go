@@ -54,7 +54,7 @@ func TestLambdaAdapterV2Health(t *testing.T) {
 // Stripe-Signature is "t=…,v1=…". The v2 adapter splits header values on commas, so the webhook must rejoin them or
 // every real delivery fails verification. This goes through the real adapter with a signed, ignored event type.
 func TestLambdaAdapterV2StripeSignature(t *testing.T) {
-	const secret = "whsec_adapter_test"
+	const secret = "whsec_adapter_test" //nolint:gosec // fake test value
 	router := NewRouter(config.Config{}, nil, nil, nil, nil, stock.NewMemory(map[string]int{}),
 		payments.NewStripe("sk_test_adapter", secret), bookings.NewMemory(), nil, nil, nil)
 	adapter := httpadapter.NewV2(router)
