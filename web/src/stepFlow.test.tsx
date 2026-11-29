@@ -167,16 +167,26 @@ async function toDates() {
   fireEvent.click(
     await screen.findByRole('button', { name: 'Pick delivery dates' }),
   );
-  await screen.findByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' });
+  await screen.findByRole('button', { name: 'Saturday, December 5' });
 }
 
 function chooseDates() {
+  fireEvent.click(screen.getByRole('button', { name: 'Saturday, December 5' }));
   fireEvent.click(
     screen.getByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' }),
   );
   fireEvent.click(
+    screen.getByRole('button', { name: 'Saturday, December 12' }),
+  );
+  fireEvent.click(
     screen.getByRole('button', { name: 'Pickup Sat Dec 12, 1–4 PM' }),
   );
+}
+
+// A retry after a partial attempt: re-open a collapsed drop-off so the choices start from the top.
+function cleanChoices() {
+  const change = screen.queryByRole('button', { name: 'Change drop-off' });
+  if (change) fireEvent.click(change);
 }
 
 async function toDetails() {
@@ -265,10 +275,16 @@ describe('step flow', () => {
     )!;
     expect(help.textContent).toBe('Pick a drop-off day to hold your dates.');
     fireEvent.click(
+      screen.getByRole('button', { name: 'Saturday, December 5' }),
+    );
+    fireEvent.click(
       screen.getByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' }),
     );
     expect(hold.disabled).toBe(true);
     expect(help.textContent).toBe('Pick a pickup day to hold your dates.');
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Saturday, December 12' }),
+    );
     fireEvent.click(
       screen.getByRole('button', { name: 'Pickup Sat Dec 12, 1–4 PM' }),
     );
@@ -283,7 +299,9 @@ describe('step flow', () => {
     expect(calls.filter((c) => c.url === '/api/holds')).toHaveLength(1);
     expect(step()).toBe('details');
     expect(screen.getByText('Step 3 of 3 · Your details')).toBeTruthy();
-    expect(document.activeElement).toBe(heading('Your details'));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(heading('Your details')),
+    );
     expect(primary()).toHaveLength(1);
     expect(primary()[0].textContent).toBe('Pay $25 deposit');
     // the header's green Get a quote link is not a second primary button here
@@ -292,7 +310,7 @@ describe('step flow', () => {
     const form = screen.getByRole('form', { name: 'Booking details' });
     expect(form.contains(primary()[0])).toBe(false);
     expect(primary()[0].getAttribute('form')).toBe(form.id);
-    expect(screen.getByRole('timer')).toBeTruthy();
+    expect(screen.getByText(/Held until \d{1,2}:\d{2} [AP]M/)).toBeTruthy();
   });
 
   it('submits the booking from the sticky bar', async () => {
@@ -333,7 +351,7 @@ describe('step flow', () => {
     await goBackInBrowser('dates');
     expect(screen.getByText('Step 2 of 3 · Dates')).toBeTruthy();
     // still held: the timer and Change dates show, and the bar offers to continue
-    expect(screen.getByRole('timer')).toBeTruthy();
+    expect(screen.getByText(/Held until \d{1,2}:\d{2} [AP]M/)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Change dates' })).toBeTruthy();
     expect(primary()).toHaveLength(1);
     expect(primary()[0].textContent).toBe('Continue to details');
@@ -383,9 +401,12 @@ describe('step flow', () => {
     await goBackInBrowser(null);
     await screen.findByRole('button', { name: 'Pick delivery dates' });
     window.history.forward();
-    await screen.findByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' });
+    await screen.findByRole('button', { name: 'Saturday, December 5' });
     // the list is refetched on re-entry, so retry until the fresh one is there
-    await waitFor(() => chooseDates());
+    await waitFor(() => {
+      cleanChoices();
+      chooseDates();
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
     await screen.findByRole('form', { name: 'Booking details' });
     expect(val('Full name')).toBe('');
@@ -421,7 +442,7 @@ describe('step flow', () => {
     expect(
       (
         await screen.findByRole('button', {
-          name: 'Drop-off Sat Dec 5, 8–11 AM',
+          name: 'Saturday, December 5',
         })
       ).getAttribute('aria-pressed'),
     ).toBe('false');
@@ -540,10 +561,10 @@ describe('step flow', () => {
     );
     await screen.findByText('Loading dates…');
     expect(
-      screen.queryByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' }),
+      screen.queryByRole('button', { name: 'Saturday, December 5' }),
     ).toBeNull();
     avail.open();
-    await screen.findByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' });
+    await screen.findByRole('button', { name: 'Saturday, December 5' });
   });
 
   it('leaves the state alone when an in-page #anchor is followed on step 1', async () => {

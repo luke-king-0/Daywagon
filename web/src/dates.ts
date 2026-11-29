@@ -20,6 +20,13 @@ const dayFormat = new Intl.DateTimeFormat('en-US', {
   day: 'numeric',
 });
 
+const longFormat = new Intl.DateTimeFormat('en-US', {
+  timeZone: ZONE,
+  weekday: 'long',
+  month: 'long',
+  day: 'numeric',
+});
+
 const timeFormat = new Intl.DateTimeFormat('en-US', {
   timeZone: ZONE,
   hour: 'numeric',
@@ -40,6 +47,24 @@ export function formatDay(date: string): string {
     dayFormat.formatToParts(noonInstant(date)).map((x) => [x.type, x.value]),
   );
   return `${p.weekday} ${p.month} ${p.day}`;
+}
+
+// "Saturday, December 5", for accessible names.
+export function formatLongDay(date: string): string {
+  const p = Object.fromEntries(
+    longFormat.formatToParts(noonInstant(date)).map((x) => [x.type, x.value]),
+  );
+  return `${p.weekday}, ${p.month} ${p.day}`;
+}
+
+// The three parts a date chip shows: "Sat", "5", "Dec".
+export function chipParts(date: string): {
+  weekday: string;
+  day: string;
+  month: string;
+} {
+  const [weekday, month, day] = formatDay(date).split(' ');
+  return { weekday, day, month };
 }
 
 // "Dec 5"

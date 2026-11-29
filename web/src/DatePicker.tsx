@@ -10,9 +10,11 @@ import {
 } from './api';
 import {
   addDays,
+  chipParts,
   formatClock,
   formatCountdown,
   formatDay,
+  formatLongDay,
   formatMonthDay,
   shortLabel,
   todayInNewYork,
@@ -23,6 +25,8 @@ import {
 // inclusive), and the API clamps it to its own lead time and horizon, so the two never need to agree.
 const SPAN_DAYS = 61;
 const TICK_MS = 1000;
+// The hold shows its end time until this little is left, then a live countdown.
+const COUNTDOWN_MS = 5 * 60 * 1000;
 
 const TAKEN = 'Those dates just got taken. Pick another day.';
 const EXPIRED = 'Your hold expired. Pick your dates again.';
@@ -63,76 +67,99 @@ export function pickupOptions(
   return out;
 }
 
-function DayList(props: {
+// The days as a horizontally scrollable strip of chips, grouped by weekend. The chips are plain buttons, so touch
+// scrolling and Tab both work.
+function DayStrip(props: {
   id: string;
+  label: string;
   options: DayOption[];
-  chosen: Choice | null;
-  // Self-return needs only the day, so each day is one button instead of one per window.
-  dayOnly?: boolean;
-  // Starts each button's accessible name, since both lists show the same dates.
-  verb: string;
-  onChoose: (c: Choice) => void;
+  selected: string | null;
+  onSelect: (date: string) => void;
 }) {
-  const weeks = new Map<string, DayOption[]>();
+  const weekends = new Map<string, DayOption[]>();
   for (const o of props.options) {
     const key = weekStart(o.day.date);
-    weeks.set(key, [...(weeks.get(key) ?? []), o]);
+    weekends.set(key, [...(weekends.get(key) ?? []), o]);
   }
   return (
-    <div class="dp-weeks">
-      {[...weeks].map(([start, opts]) => {
+    <div class="dp-strip" role="group" aria-label={props.label}>
+      {[...weekends].map(([start, opts]) => {
         const hid = `${props.id}-${start}`;
         return (
-          <div class="dp-week" role="group" aria-labelledby={hid} key={start}>
-            <h4 class="dp-week-h" id={hid}>
-              Week of {formatMonthDay(start)}
-            </h4>
-            {opts.map(({ day, enabled }) => (
-              <div class="dp-day" key={day.date}>
-                <span class="dp-date">
-                  {formatDay(day.date)}
-                  {!enabled && <span class="dp-booked">Booked</span>}
-                </span>
-                <span class="dp-windows">
-                  {(props.dayOnly ? day.windows.slice(0, 1) : day.windows).map(
-                    (w) => {
-                      const on =
-                        props.chosen?.date === day.date &&
-                        (props.dayOnly || props.chosen.windowId === w.id);
-                      return (
-                        <button
-                          type="button"
-                          key={w.id}
-                          class={on ? 'dp-win on' : 'dp-win'}
-                          disabled={!enabled}
-                          aria-pressed={on}
-                          aria-label={
-                            props.dayOnly
-                              ? `${props.verb} ${formatDay(day.date)}`
-                              : `${props.verb} ${formatDay(day.date)}, ${shortLabel(w.label)}`
-                          }
-                          onClick={() =>
-                            props.onChoose({
-                              date: day.date,
-                              windowId: w.id,
-                              label: shortLabel(w.label),
-                            })
-                          }
-                        >
-                          {props.dayOnly ? 'Select' : shortLabel(w.label)}
-                        </button>
-                      );
-                    },
-                  )}
-                </span>
-              </div>
-            ))}
+          <div class="dp-wkd" role="group" aria-labelledby={hid} key={start}>
+            <span class="dp-wkd-h" id={hid}>
+              Weekend of {formatMonthDay(addDays(start, 5))}
+            </span>
+            <div class="dp-chips">
+              {opts.map(({ day, enabled }) => {
+                const p = chipParts(day.date);
+                const on = props.selected === day.date;
+                return (
+                  <button
+                    type="button"
+                    key={day.date}
+                    class={on ? 'dp-chip on' : 'dp-chip'}
+                    disabled={!enabled}
+                    aria-pressed={on}
+                    aria-label={
+                      formatLongDay(day.date) + (enabled ? '' : ', booked')
+                    }
+                    onClick={() => props.onSelect(day.date)}
+                  >
+                    <span class="dp-chip-wd">{p.weekday}</span>
+                    <span class="dp-chip-day">{p.day}</span>
+                    <span class="dp-chip-mo">{p.month}</span>
+                    {!enabled && <span class="dp-booked">Booked</span>}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         );
       })}
     </div>
   );
 }
+
+// The window buttons of one day.
+function Windows(props: {
+  day: AvailabilityDay;
+  chosen: Choice | null;
+  verb: string;
+  onChoose: (c: Choice) => void;
+}) {
+  const { day } = props;
+  return (
+    <div class="dp-windows" role="group" aria-label={formatLongDay(day.date)}>
+      {day.windows.map((w) => {
+        const on =
+          props.chosen?.date === day.date && props.chosen.windowId === w.id;
+        return (
+          <button
+            type="button"
+            key={w.id}
+            class={on ? 'dp-win on' : 'dp-win'}
+            aria-pressed={on}
+            aria-label={`${props.verb} ${formatDay(day.date)}, ${shortLabel(w.label)}`}
+            onClick={() =>
+              props.onChoose({
+                date: day.date,
+                windowId: w.id,
+                label: shortLabel(w.label),
+              })
+            }
+          >
+            {shortLabel(w.label)}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+const reducedMotion = () =>
+  typeof window.matchMedia === 'function' &&
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 interface SelectionInput {
   plan: QuoteRequest['plan'];
@@ -272,6 +299,13 @@ export function useDateSelection({
     setPick(null);
     setNotice('');
   };
+  // Back to choosing the drop-off day. The pickup depends on it, so it goes too.
+  const changeDrop = () => {
+    setDrop(null);
+    setPick(null);
+    setNotice('');
+  };
+  const clearPick = () => setPick(null);
   const choosePick = (c: Choice) => {
     setPick(c);
     setNotice('');
@@ -355,37 +389,170 @@ export function useDateSelection({
     canHold: drop !== null && pick !== null && !holding,
     chooseDrop,
     choosePick,
+    clearPick,
+    changeDrop,
     submit,
     changeDates: () => startOver(),
     holdLost: startOver,
     keepForCheckout: () => {
       keepHold.current = true;
     },
+    // Announced once when the hold lands and once when the countdown starts, not on every tick.
     status: hold
-      ? `Held for 30 minutes (until ${formatClock(hold.expiresAt)}).`
+      ? hold.expiresAt - now <= COUNTDOWN_MS
+        ? `Less than 5 minutes left on your hold (until ${formatClock(hold.expiresAt)}).`
+        : `Held for 30 minutes (until ${formatClock(hold.expiresAt)}).`
       : notice,
   };
 }
 
 export type DateSelection = ReturnType<typeof useDateSelection>;
 
-// The held trip and the time left, shown on the dates and details steps.
+// The held trip and when the hold ends. The live countdown only shows in the last 5 minutes, and only then is it a
+// timer (which assistive tech does not announce on every tick).
 export function HeldSummary({ sel }: { sel: DateSelection }) {
   if (!sel.hold) return null;
+  const left = sel.hold.expiresAt - sel.now;
   return (
     <>
       <p class="dp-summary">{sel.summary}</p>
-      <p class="dp-countdown" role="timer">
-        {formatCountdown(sel.hold.expiresAt - sel.now)} left
-      </p>
+      {left <= COUNTDOWN_MS ? (
+        <p class="dp-countdown dp-urgent" role="timer">
+          {formatCountdown(left)} left
+        </p>
+      ) : (
+        <p class="dp-held">Held until {formatClock(sel.hold.expiresAt)}</p>
+      )}
     </>
   );
 }
 
-// Step 2: the lists of days, or the held trip. The hold itself is made by the step's action in the sticky bar.
+// The steps' day pickers. Which day's windows are showing is local, and this only renders while the days are loaded
+// and no hold is shown, so any restart (reload, hold lost) remounts it fresh.
+function DayChoices({ sel }: { sel: DateSelection }) {
+  const { drop, pick, selfReturn } = sel;
+  const [dropDay, setDropDay] = useState<string | null>(drop?.date ?? null);
+  const [pickDay, setPickDay] = useState<string | null>(pick?.date ?? null);
+  const pickRef = useRef<HTMLDivElement>(null);
+  const pickHeadRef = useRef<HTMLHeadingElement>(null);
+  const dropHeadRef = useRef<HTMLHeadingElement>(null);
+  const prevDrop = useRef(drop?.date);
+
+  // The pickup strip sits right below the collapsed drop-off, so bring it into view when it appears.
+  const dropDate = drop?.date;
+  useEffect(() => {
+    if (dropDate === undefined) return;
+    pickRef.current?.scrollIntoView?.({
+      behavior: reducedMotion() ? 'auto' : 'smooth',
+      block: 'start',
+    });
+    // The control that was clicked is gone (the strip collapsed, or Change), so focus moves on with the flow.
+    if (prevDrop.current === undefined) pickHeadRef.current?.focus();
+  }, [dropDate]);
+
+  useEffect(() => {
+    if (prevDrop.current !== undefined && dropDate === undefined)
+      dropHeadRef.current?.focus();
+    prevDrop.current = dropDate;
+  }, [dropDate]);
+
+  const dropDayOpt = sel.dropOptions.find((o) => o.day.date === dropDay);
+  const pickDayOpt = sel.pickOptions.find((o) => o.day.date === pickDay);
+
+  return (
+    <>
+      <h3 class="dp-step" tabIndex={-1} ref={dropHeadRef}>
+        1. Drop-off day
+      </h3>
+      {drop ? (
+        <p class="dp-collapsed">
+          <span>
+            Drop-off {formatDay(drop.date)} · {drop.label}
+          </span>
+          <button
+            type="button"
+            class="dp-change"
+            aria-label="Change drop-off"
+            onClick={() => {
+              sel.changeDrop();
+              setPickDay(null);
+            }}
+          >
+            Change
+          </button>
+        </p>
+      ) : sel.dropOptions.length === 0 ? (
+        <p class="dp-note">No drop-off days are open right now.</p>
+      ) : (
+        <>
+          <DayStrip
+            id="dp-drop"
+            label="Drop-off day"
+            options={sel.dropOptions}
+            selected={dropDay}
+            onSelect={setDropDay}
+          />
+          {dropDayOpt?.enabled && (
+            <Windows
+              day={dropDayOpt.day}
+              chosen={drop}
+              verb="Drop-off"
+              onChoose={sel.chooseDrop}
+            />
+          )}
+        </>
+      )}
+      {drop && (
+        <div ref={pickRef} class="dp-next">
+          <h3 class="dp-step" tabIndex={-1} ref={pickHeadRef}>
+            2. {selfReturn ? 'Return by' : 'Pickup day'}
+          </h3>
+          {sel.anyPickup ? (
+            <>
+              <DayStrip
+                id="dp-pick"
+                label={selfReturn ? 'Return-by day' : 'Pickup day'}
+                options={sel.pickOptions}
+                selected={selfReturn ? (pick?.date ?? null) : pickDay}
+                onSelect={(date) => {
+                  const opt = sel.pickOptions.find((o) => o.day.date === date);
+                  if (!opt) return;
+                  if (selfReturn) {
+                    // Self-return needs only the day, so the chip is the choice.
+                    const w = opt.day.windows[0];
+                    sel.choosePick({
+                      date,
+                      windowId: w.id,
+                      label: shortLabel(w.label),
+                    });
+                    return;
+                  }
+                  if (pick && pick.date !== date) sel.clearPick();
+                  setPickDay(date);
+                }}
+              />
+              {!selfReturn && pickDayOpt?.enabled && (
+                <Windows
+                  day={pickDayOpt.day}
+                  chosen={pick}
+                  verb="Pickup"
+                  onChoose={sel.choosePick}
+                />
+              )}
+            </>
+          ) : (
+            <p class="dp-note">{NO_PICKUPS}</p>
+          )}
+          {pick && <p class="dp-summary">{sel.summary}</p>}
+        </div>
+      )}
+    </>
+  );
+}
+
+// Step 2: the strips of days, or the held trip. The hold itself is made by the step's action in the sticky bar.
 export function DatePicker({ sel }: { sel: DateSelection }) {
-  const { days, hold, drop, pick, selfReturn, summary, status, loadFailed } =
-    sel;
+  const { days, hold, status, loadFailed } = sel;
   return (
     <section class="dates" id="dates" aria-label="Delivery dates">
       {days === null && !loadFailed && !hold && (
@@ -401,42 +568,7 @@ export function DatePicker({ sel }: { sel: DateSelection }) {
           </button>
         </>
       )}
-      {days !== null && !hold && (
-        <>
-          <h3 class="dp-step">1. Drop-off day</h3>
-          {sel.dropOptions.length === 0 ? (
-            <p class="dp-note">No drop-off days are open right now.</p>
-          ) : (
-            <DayList
-              id="dp-drop"
-              verb="Drop-off"
-              options={sel.dropOptions}
-              chosen={drop}
-              onChoose={sel.chooseDrop}
-            />
-          )}
-          {drop && (
-            <>
-              <h3 class="dp-step">
-                2. {selfReturn ? 'Return by' : 'Pickup day'}
-              </h3>
-              {sel.anyPickup ? (
-                <DayList
-                  id="dp-pick"
-                  verb={selfReturn ? 'Return by' : 'Pickup'}
-                  options={sel.pickOptions}
-                  chosen={pick}
-                  dayOnly={selfReturn}
-                  onChoose={sel.choosePick}
-                />
-              ) : (
-                <p class="dp-note">{NO_PICKUPS}</p>
-              )}
-            </>
-          )}
-          {summary && <p class="dp-summary">{summary}</p>}
-        </>
-      )}
+      {days !== null && !hold && <DayChoices sel={sel} />}
       {hold && (
         <>
           <HeldSummary sel={sel} />
@@ -446,7 +578,7 @@ export function DatePicker({ sel }: { sel: DateSelection }) {
         </>
       )}
       <p
-        class={status ? 'dp-status' : 'sr-only'}
+        class={status && !hold ? 'dp-status' : 'sr-only'}
         role="status"
         aria-live="polite"
       >

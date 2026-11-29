@@ -867,35 +867,100 @@ label,
   font-size: var(--fs-15);
 }
 
-.dp-weeks {
+.dp-strip {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-12);
+  gap: var(--space-16);
+  overflow-x: auto;
+  padding-bottom: var(--space-8);
+  scroll-snap-type: x proximity;
+  -webkit-overflow-scrolling: touch;
 }
 
-.dp-week-h {
-  margin: 0 0 var(--space-4);
+.dp-wkd {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  scroll-snap-align: start;
+}
+
+.dp-wkd + .dp-wkd {
+  padding-left: var(--space-16);
+  border-left: 1px solid var(--hairline);
+}
+
+.dp-wkd-h {
   font-size: var(--fs-12);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--subtle);
+  white-space: nowrap;
 }
 
-.dp-day {
+.dp-chips {
+  display: flex;
+  gap: var(--space-8);
+}
+
+.dp-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 64px;
+  min-height: 76px;
+  padding: var(--space-8);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-12);
+  background: var(--surface);
+  color: var(--fg);
+  font-size: var(--fs-12);
+}
+
+.dp-chip-day {
+  font-family: var(--display);
+  font-size: var(--fs-20);
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.dp-chip.on {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: var(--white);
+}
+
+.dp-chip:disabled {
+  background: var(--hairline);
+  color: var(--muted);
+}
+
+.dp-collapsed {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: var(--space-8);
-  padding: var(--space-8) 0;
-  border-top: 1px solid var(--hairline);
+  margin: 0;
+  font-size: var(--fs-14);
+  font-weight: 600;
 }
 
-.dp-date {
+.dp-change {
+  min-height: 44px;
+  padding: 0 var(--space-8);
+  border: 0;
+  background: none;
+  color: var(--blue);
+  font-weight: 600;
+  font-size: var(--fs-14);
+}
+
+.dp-next {
   display: flex;
   flex-direction: column;
-  font-weight: 600;
+  gap: var(--space-12);
+  scroll-margin-top: var(--space-12);
 }
 
 .dp-booked {
@@ -906,6 +971,7 @@ label,
 
 .dp-windows {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-8);
 }
 
@@ -945,10 +1011,21 @@ label,
   font-weight: 600;
 }
 
+.dp-held {
+  margin: 0;
+  color: var(--fg);
+  font-size: var(--fs-15);
+  font-weight: 400;
+}
+
 .dp-countdown {
   font-family: var(--display);
   font-size: var(--fs-24);
   color: var(--fg);
+}
+
+.dp-urgent {
+  color: var(--orange-text);
 }
 
 .dp-status {

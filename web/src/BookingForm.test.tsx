@@ -165,15 +165,18 @@ async function openForm(
     />,
   );
   fireEvent.click(
-    await screen.findByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' }),
+    await screen.findByRole('button', { name: 'Saturday, December 5' }),
   );
   fireEvent.click(
-    screen.getByRole('button', {
-      name: over.selfReturn
-        ? 'Return by Sat Dec 12'
-        : 'Pickup Sat Dec 12, 1–4 PM',
-    }),
+    screen.getByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' }),
   );
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Saturday, December 12' }),
+  );
+  if (!over.selfReturn)
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Pickup Sat Dec 12, 1–4 PM' }),
+    );
   fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
   await screen.findByRole('form', { name: 'Booking details' });
   return view;
