@@ -95,6 +95,9 @@ function Logo() {
   );
 }
 
+const pickupKey = (dropoff: PickedAddress, pickup: PickedAddress, plan: Plan) =>
+  `${dropoff.lat},${dropoff.lng}|${pickup.lat},${pickup.lng}|${plan}`;
+
 export function QuotePage() {
   const [dropoff, setDropoff] = useState<PickedAddress | null>(null);
   const [pickup, setPickup] = useState<PickedAddress | null>(null);
@@ -106,6 +109,12 @@ export function QuotePage() {
     dollies: 0,
   });
   const [result, setResult] = useState<Quote | null>(null);
+  // The pickup trip's fee from the latest non-self-return quote, tagged with the inputs it was quoted for.
+  const [pickupSaving, setPickupSaving] = useState<{
+    key: string;
+    feeCents: number;
+    billableMiles: number;
+  } | null>(null);
   const [spots, setSpots] = useState<QuotedSpots | null>(null);
   const [status, setStatus] = useState<QuoteStatus>('idle');
   const [errorCode, setErrorCode] = useState<string | null>(null);
@@ -172,6 +181,18 @@ export function QuotePage() {
           // the signal check also covers a fetch that ignores abort, so only the latest response lands.
           if (ctrl.signal.aborted) return;
           setResult(q);
+          if (!selfReturn && pickup) {
+            const t = q.trips.find((x) => x.kind === 'pickup');
+            setPickupSaving(
+              t
+                ? {
+                    key: pickupKey(dropoff, pickup, plan),
+                    feeCents: t.feeCents,
+                    billableMiles: t.billableMiles,
+                  }
+                : null,
+            );
+          }
           track('quote_shown');
           setSpots({
             dropoff: { lat: dropoff.lat, lng: dropoff.lng },
@@ -196,6 +217,15 @@ export function QuotePage() {
       ctrl.abort();
     };
   }, [dropoff, pickup, selfReturn, plan, bigTotes, smallTotes, dollies]);
+
+  // Only trust the remembered fee while it matches the current pickup, drop-off and plan.
+  const saving =
+    pickup &&
+    dropoff &&
+    pickupSaving?.key === pickupKey(dropoff, pickup, plan) &&
+    pickupSaving.feeCents > 0
+      ? pickupSaving
+      : null;
 
   const planDays =
     pricing.plans.find((p) => p.code === plan)?.days ??
@@ -345,8 +375,9 @@ export function QuotePage() {
               <span class="switch-text">
                 <span class="switch-label">I&apos;ll return it myself</span>
                 <span class="switch-sub">
-                  Save {dollars(pricing.selfReturnDiscountCents)}. No pickup
-                  trip.
+                  {saving
+                    ? `Save ${dollars(pricing.selfReturnDiscountCents + saving.feeCents)}. No pickup trip, and no mileage for the ${Number(saving.billableMiles.toFixed(1))} mi past our free miles.`
+                    : `Save ${dollars(pricing.selfReturnDiscountCents)}. No pickup trip.`}
                 </span>
               </span>
               <span

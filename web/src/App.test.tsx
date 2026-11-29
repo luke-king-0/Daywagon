@@ -366,6 +366,72 @@ describe('quote page', () => {
   });
 });
 
+describe('self-return savings', () => {
+  const switchBtn = () =>
+    screen.getByRole('switch', { name: /I'll return it myself/ });
+  const quoteFor = (b: Record<string, unknown>) =>
+    json(b.selfReturn ? selfReturnQuote() : makeQuote());
+  const withFee = (feeCents: number, billableMiles: number) => {
+    const q = makeQuote();
+    q.trips[1] = { ...q.trips[1], feeCents, billableMiles };
+    return q;
+  };
+
+  it('shows the flat text when the pickup is inside the free miles', async () => {
+    stubFetch(() => json(withFee(0, 0)));
+    render(<App />);
+    await fillBoth();
+    await within(card()).findByText('$167.60');
+    expect(switchBtn().textContent).toContain('Save $20. No pickup trip.');
+    expect(switchBtn().textContent).not.toContain('mileage');
+  });
+
+  it('adds the pickup fee and keeps it after self-return is on, with no extra quotes', async () => {
+    const f = stubFetch((b) =>
+      json(b.selfReturn ? selfReturnQuote() : withFee(1400, 7)),
+    );
+    render(<App />);
+    await fillBoth();
+    await within(card()).findByText('$167.60');
+    const text =
+      'Save $34. No pickup trip, and no mileage for the 7 mi past our free miles.';
+    expect(switchBtn().textContent).toContain(text);
+    expect(quoteBodies(f)).toHaveLength(1);
+    fireEvent.click(switchBtn());
+    await within(card()).findByText('$120.00');
+    expect(switchBtn().textContent).toContain(text);
+    expect(quoteBodies(f)).toHaveLength(2);
+  });
+
+  it('drops back to the flat text when the pickup changes until a new quote arrives', async () => {
+    let release: (() => void) | undefined;
+    const f = stubFetch(async (b) => {
+      if (b.selfReturn) return quoteFor(b);
+      const pickupLat = (b.pickup as { lat: number }).lat;
+      if (pickupLat !== 39.02) await new Promise<void>((r) => (release = r));
+      return json(withFee(1400, 7));
+    });
+    render(<App />);
+    await fillBoth();
+    await within(card()).findByText('$167.60');
+    expect(switchBtn().textContent).toContain('Save $34.');
+    // re-picking resolves a pickup whose coordinates differ
+    places.p1 = { ...places.p1, lat: 39.5 };
+    try {
+      await pickAddress(PICK_LABEL, 'pick again');
+      expect(switchBtn().textContent).toContain('Save $20. No pickup trip.');
+      await waitFor(() => expect(release).toBeDefined());
+      release!();
+      await waitFor(() =>
+        expect(switchBtn().textContent).toContain('Save $34.'),
+      );
+      expect(quoteBodies(f).every((b) => !b.selfReturn)).toBe(true);
+    } finally {
+      places.p1 = { ...places.p1, lat: 39.02 };
+    }
+  });
+});
+
 describe('address field states', () => {
   it('shows no matches', async () => {
     stubFetch();
