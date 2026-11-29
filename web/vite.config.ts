@@ -9,6 +9,7 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    setupFiles: ['./src/test-setup.ts'],
     // Process styles.css so tokens.test.ts can read it with ?raw; other CSS stays stubbed.
     css: { include: [/styles\.css/] },
   },
