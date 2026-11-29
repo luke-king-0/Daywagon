@@ -68,6 +68,12 @@ func TestSuggestRequestAndMapping(t *testing.T) {
 	}
 }
 
+func TestNewAWSBiasIsLonLat(t *testing.T) {
+	if got := newAWS(&fakeClient{}, 39.028, -84.218).bias; !slices.Equal(got, []float64{-84.218, 39.028}) {
+		t.Fatalf("bias = %v", got)
+	}
+}
+
 func TestSuggestCapsResults(t *testing.T) {
 	var items []types.AutocompleteResultItem
 	for range 8 {

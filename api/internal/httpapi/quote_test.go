@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -50,14 +52,14 @@ func TestQuoteSelfReturn(t *testing.T) {
 		t.Fatalf("recorded %d entries, want 1", len(rec.got))
 	}
 	e := rec.got[0]
-	if !e.SelfReturn || e.Pickup != nil || e.Plan != "1w" || e.TripMiles != res.Trips[0].Miles || e.Time.IsZero() {
+	if !e.SelfReturn || e.PickupMiles != nil || e.Plan != "1w" || e.TripMiles != res.Trips[0].Miles || e.Time.IsZero() {
 		t.Fatalf("entry = %+v", e)
 	}
 }
 
 func TestQuoteWithPickup(t *testing.T) {
 	rec := &fakeRecorder{}
-	w := postQuote(rec, `{"dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":39.077,"lng":-84.177},"plan":"2w","addOns":{"bigTotes":1,"dollies":2}}`)
+	w := postQuote(rec, `{"dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":39.077,"lng":-84.177},"plan":"2w","addOns":{"bigTotes":1,"smallTotes":3,"dollies":2}}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", w.Code, w.Body)
 	}
@@ -66,15 +68,46 @@ func TestQuoteWithPickup(t *testing.T) {
 	if len(res.Trips) != 2 {
 		t.Fatalf("trips = %d, want 2", len(res.Trips))
 	}
-	if len(rec.got) != 1 || rec.got[0].Pickup == nil || rec.got[0].BigTotePacks != 1 || rec.got[0].DollyPacks != 2 || rec.got[0].Plan != "2w" {
+	if len(rec.got) != 1 {
 		t.Fatalf("entries = %+v", rec.got)
+	}
+	e := rec.got[0]
+	if e.PickupMiles == nil || math.Abs(e.DropoffMiles-res.Trips[0].Miles) > 0.01 || math.Abs(*e.PickupMiles-res.Trips[1].Miles) > 0.01 {
+		t.Fatalf("miles = %+v", e)
+	}
+	if math.Abs(e.TripMiles-(res.Trips[0].Miles+res.Trips[1].Miles)) > 0.01 {
+		t.Fatalf("TripMiles = %v", e.TripMiles)
+	}
+	if e.BigTotePacks != 1 || e.SmallTotePacks != 3 || e.DollyPacks != 2 || e.Plan != "2w" || e.SelfReturn {
+		t.Fatalf("entry = %+v", e)
+	}
+}
+
+func TestQuoteFarDropoffNeedsReview(t *testing.T) {
+	rec := &fakeRecorder{}
+	w := postQuote(rec, `{"dropoff":{"lat":40.0,"lng":-84.2},"selfReturn":true}`)
+	if w.Code != http.StatusOK || len(rec.got) != 1 || !rec.got[0].NeedsReview {
+		t.Fatalf("status = %d, entries = %+v", w.Code, rec.got)
+	}
+}
+
+func TestWriteQuoteErrorMapping(t *testing.T) {
+	w := httptest.NewRecorder()
+	writeQuoteError(w, pricing.ErrTotalBelowDeposit)
+	if w.Code != http.StatusInternalServerError || errCode(t, w) != "quote_failed" {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body)
+	}
+	w = httptest.NewRecorder()
+	writeQuoteError(w, fmt.Errorf("x: %w", pricing.ErrInvalidPlan))
+	if w.Code != http.StatusBadRequest || errCode(t, w) != "invalid_plan" {
+		t.Fatalf("wrapped: status = %d, body %s", w.Code, w.Body)
 	}
 }
 
 func TestQuoteSelfReturnIgnoresPickup(t *testing.T) {
 	rec := &fakeRecorder{}
 	w := postQuote(rec, `{"dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":40,"lng":-80},"selfReturn":true}`)
-	if w.Code != http.StatusOK || len(rec.got) != 1 || rec.got[0].Pickup != nil {
+	if w.Code != http.StatusOK || len(rec.got) != 1 || rec.got[0].PickupMiles != nil {
 		t.Fatalf("status = %d, entries = %+v", w.Code, rec.got)
 	}
 }
@@ -95,6 +128,10 @@ func TestQuoteErrors(t *testing.T) {
 		"oversized body":   {big, "invalid_json"},
 		"lat out of range": {`{"dropoff":{"lat":91,"lng":-84},"selfReturn":true}`, "invalid_location"},
 		"missing dropoff":  {`{"selfReturn":true}`, "invalid_location"},
+		"empty dropoff":    {`{"dropoff":{},"selfReturn":true}`, "invalid_location"},
+		"dropoff no lng":   {`{"dropoff":{"lat":39},"selfReturn":true}`, "invalid_location"},
+		"pickup no lat":    {`{"dropoff":{"lat":39,"lng":-84},"pickup":{"lng":-84}}`, "invalid_location"},
+		"trailing garbage": {`{"dropoff":{"lat":39,"lng":-84},"selfReturn":true} xyz`, "invalid_json"},
 		"bad plan":         {`{"dropoff":{"lat":39,"lng":-84},"selfReturn":true,"plan":"3w"}`, "invalid_plan"},
 		"packs 11":         {`{"dropoff":{"lat":39,"lng":-84},"selfReturn":true,"addOns":{"dollies":11}}`, "invalid_add_ons"},
 		"pickup missing":   {`{"dropoff":{"lat":39,"lng":-84}}`, "pickup_required"},

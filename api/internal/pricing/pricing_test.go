@@ -119,13 +119,18 @@ func TestPickupWhyAndSubtotal(t *testing.T) {
 
 func TestNeedsReview(t *testing.T) {
 	cfg := DefaultConfig()
-	// Boundary on the raw value via the same comparison Quote uses.
 	for _, tt := range []struct {
 		raw  float64
 		want bool
-	}{{25.0, false}, {25.01, true}, {24.99, false}} {
-		if got := tt.raw > cfg.ReviewMiles; got != tt.want {
-			t.Errorf("raw %v: review %v, want %v", tt.raw, got, tt.want)
+	}{{24.99, false}, {25.0, false}, {25.01, true}} {
+		pt := at(tt.raw)
+		// at() round-trips through haversine and can land an ulp over; nudge it back so 25.0 is exact.
+		for tt.raw == cfg.ReviewMiles && Miles(hub, *pt) > tt.raw {
+			pt.Lat -= 1e-12
+		}
+		r, err := Quote(cfg, base(pt))
+		if err != nil || r.NeedsReview != tt.want {
+			t.Errorf("raw %v: err %v review %v, want %v", tt.raw, err, r.NeedsReview, tt.want)
 		}
 	}
 	for _, tt := range []struct {

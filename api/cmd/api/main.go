@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/aws/aws-lambda-go/lambda"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -53,6 +54,8 @@ func newAWSClients(cfg config.Config) (places.Provider, mapkey.Source, demand.Re
 	var rec demand.Recorder
 	if cfg.TableName != "" {
 		rec = demand.NewAWS(dynamodb.NewFromConfig(awsCfg), cfg.TableName)
+	} else if cfg.Stage != "local" {
+		slog.Warn("TABLE_NAME unset, demand logging disabled")
 	}
 	return places.NewAWS(geoplaces.NewFromConfig(awsCfg), cfg.Hub.Lat, cfg.Hub.Lng), mapkey.NewAWS(location.NewFromConfig(awsCfg)), rec
 }

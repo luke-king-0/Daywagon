@@ -3,16 +3,12 @@ package demand
 import (
 	"context"
 	"errors"
-	"regexp"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-
-	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 )
 
 type fakeClient struct {
@@ -48,17 +44,31 @@ func s(t *testing.T, item map[string]types.AttributeValue, k string) string {
 	return ""
 }
 
+func bl(t *testing.T, item map[string]types.AttributeValue, k string) bool {
+	t.Helper()
+	v, ok := item[k].(*types.AttributeValueMemberBOOL)
+	if !ok {
+		t.Fatalf("attribute %q missing or not BOOL: %v", k, item[k])
+	}
+	return v.Value
+}
+
 func TestRecordItemShape(t *testing.T) {
 	fc := &fakeClient{}
 	// 2026-12-01 03:00 UTC is still November in New York.
 	at := time.Date(2026, 12, 1, 3, 0, 0, 123, time.UTC)
+	pickup := 3.04
 	err := newTestAWS(fc).Record(context.Background(), Entry{
-		Dropoff:      pricing.Point{Lat: 39.03649, Lng: -84.23551},
-		Pickup:       &pricing.Point{Lat: 39.07749, Lng: -84.17751},
-		TripMiles:    6.349,
-		Plan:         "2w",
-		BigTotePacks: 2,
-		Time:         at,
+		DropoffMiles:   3.349,
+		PickupMiles:    &pickup,
+		TripMiles:      6.389,
+		NeedsReview:    true,
+		SelfReturn:     true,
+		Plan:           "2w",
+		BigTotePacks:   2,
+		SmallTotePacks: 3,
+		DollyPacks:     4,
+		Time:           at,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -73,14 +83,26 @@ func TestRecordItemShape(t *testing.T) {
 	if got, want := s(t, it, "sk"), at.Format(time.RFC3339Nano)+"#deadbeef"; got != want {
 		t.Fatalf("sk = %q, want %q", got, want)
 	}
-	if s(t, it, "type") != "demand" || s(t, it, "plan") != "2w" || s(t, it, "bigTotes") != "2" {
+	if s(t, it, "type") != "demand" || s(t, it, "plan") != "2w" {
 		t.Fatalf("item = %v", it)
 	}
+	if !bl(t, it, "needsReview") || !bl(t, it, "selfReturn") {
+		t.Fatalf("bools = %v", it)
+	}
+	if got := s(t, it, "createdAt"); got != at.Format(time.RFC3339Nano) {
+		t.Errorf("createdAt = %q", got)
+	}
 	for k, want := range map[string]string{
-		"dropoffLat": "39.04", "dropoffLng": "-84.24", "pickupLat": "39.08", "pickupLng": "-84.18", "tripMiles": "6.3",
+		"bigTotes": "2", "smallTotes": "3", "dollies": "4",
+		"dropoffMiles": "3.3", "pickupMiles": "3.0", "tripMiles": "6.4",
 	} {
 		if got := s(t, it, k); got != want {
 			t.Errorf("%s = %q, want %q", k, got, want)
+		}
+	}
+	for _, k := range []string{"dropoffLat", "dropoffLng", "pickupLat", "pickupLng"} {
+		if _, ok := it[k]; ok {
+			t.Errorf("item has coordinate attribute %s", k)
 		}
 	}
 }
@@ -100,42 +122,13 @@ func TestRecordTTL(t *testing.T) {
 	}
 }
 
-func TestRecordLeaksNoPrecision(t *testing.T) {
-	fc := &fakeClient{}
-	e := Entry{
-		Dropoff:   pricing.Point{Lat: 39.036491234, Lng: -84.235512345},
-		Pickup:    &pricing.Point{Lat: 39.077491234, Lng: -84.177512345},
-		TripMiles: 6.3491234,
-		Time:      time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC),
-	}
-	if err := newTestAWS(fc).Record(context.Background(), e); err != nil {
-		t.Fatal(err)
-	}
-	long := regexp.MustCompile(`\d+\.\d{3,}`)
-	for k, v := range fc.in.Item {
-		var val string
-		switch v := v.(type) {
-		case *types.AttributeValueMemberS:
-			val = v.Value
-		case *types.AttributeValueMemberN:
-			val = v.Value
-		}
-		if long.MatchString(val) || strings.Contains(val, "036491") || strings.Contains(val, "235512") {
-			t.Errorf("attribute %s = %q has extra precision", k, val)
-		}
-	}
-	if _, ok := fc.in.Item["address"]; ok {
-		t.Error("item has an address attribute")
-	}
-}
-
 func TestRecordOmitsPickupWhenNil(t *testing.T) {
 	fc := &fakeClient{}
 	if err := newTestAWS(fc).Record(context.Background(), Entry{SelfReturn: true, Time: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := fc.in.Item["pickupLat"]; ok {
-		t.Fatal("pickupLat set without a pickup")
+	if _, ok := fc.in.Item["pickupMiles"]; ok {
+		t.Fatal("pickupMiles set without a pickup")
 	}
 }
 
@@ -143,5 +136,18 @@ func TestRecordClientErrorPropagates(t *testing.T) {
 	want := errors.New("boom")
 	if err := newTestAWS(&fakeClient{err: want}).Record(context.Background(), Entry{Time: time.Now()}); !errors.Is(err, want) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRecordRandErrorSkipsPut(t *testing.T) {
+	want := errors.New("no entropy")
+	fc := &fakeClient{}
+	a := newTestAWS(fc)
+	a.randRead = func([]byte) (int, error) { return 0, want }
+	if err := a.Record(context.Background(), Entry{Time: time.Now()}); !errors.Is(err, want) {
+		t.Fatalf("err = %v", err)
+	}
+	if fc.in != nil {
+		t.Fatal("PutItem called after rand failure")
 	}
 }

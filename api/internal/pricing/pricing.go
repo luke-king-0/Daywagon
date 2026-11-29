@@ -45,6 +45,12 @@ type Config struct {
 	Version string
 }
 
+// Trip kinds, shared with callers that read Result.Trips.
+const (
+	KindDropoff = "dropoff"
+	KindPickup  = "pickup"
+)
+
 // DefaultConfig returns the launch prices. PROPOSED, not founder-confirmed (roadmap D16): the add-on prices
 // and the 2w plan with its +$40.
 func DefaultConfig() Config {
@@ -150,12 +156,12 @@ func Quote(cfg Config, in Input) (Result, error) {
 	legs := []struct {
 		kind, label string
 		to          Point
-	}{{"dropoff", "Drop-off", in.Dropoff}}
+	}{{KindDropoff, "Drop-off", in.Dropoff}}
 	if !in.SelfReturn {
 		legs = append(legs, struct {
 			kind, label string
 			to          Point
-		}{"pickup", "Pickup", *in.Pickup})
+		}{KindPickup, "Pickup", *in.Pickup})
 	}
 	for _, l := range legs {
 		raw := Miles(in.Hub, l.to)

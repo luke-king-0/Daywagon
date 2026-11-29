@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"time"
 
@@ -14,13 +15,21 @@ import (
 
 const (
 	maxQuoteBody  = 16 << 10
-	demandTimeout = 2 * time.Second
+	demandTimeout = 500 * time.Millisecond
 	defaultPlan   = "1w"
 )
 
 type pointJSON struct {
-	Lat float64 `json:"lat"`
-	Lng float64 `json:"lng"`
+	Lat *float64 `json:"lat"`
+	Lng *float64 `json:"lng"`
+}
+
+// point converts to a pricing point; ok is false when either coordinate was omitted.
+func (p pointJSON) point() (pricing.Point, bool) {
+	if p.Lat == nil || p.Lng == nil {
+		return pricing.Point{}, false
+	}
+	return pricing.Point{Lat: *p.Lat, Lng: *p.Lng}, true
 }
 
 type quoteRequest struct {
@@ -41,12 +50,22 @@ func quote(cfg config.Config, rec demand.Recorder) http.HandlerFunc {
 		var req quoteRequest
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxQuoteBody))
 		dec.DisallowUnknownFields()
-		if err := dec.Decode(&req); err != nil || req.Dropoff == nil {
-			code := "invalid_json"
-			if err == nil {
-				code = "invalid_location"
-			}
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": code})
+		if err := dec.Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			return
+		}
+		// A second decode must hit EOF, otherwise there is trailing content.
+		if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			return
+		}
+		var dropoff pricing.Point
+		ok := req.Dropoff != nil
+		if ok {
+			dropoff, ok = req.Dropoff.point()
+		}
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_location"})
 			return
 		}
 		if req.Plan == "" {
@@ -55,7 +74,7 @@ func quote(cfg config.Config, rec demand.Recorder) http.HandlerFunc {
 
 		in := pricing.Input{
 			Hub:        cfg.Hub,
-			Dropoff:    pricing.Point{Lat: req.Dropoff.Lat, Lng: req.Dropoff.Lng},
+			Dropoff:    dropoff,
 			SelfReturn: req.SelfReturn,
 			Plan:       req.Plan,
 			AddOns: pricing.AddOns{
@@ -66,7 +85,12 @@ func quote(cfg config.Config, rec demand.Recorder) http.HandlerFunc {
 		}
 		// A pickup sent with selfReturn is ignored, so it is never priced or logged.
 		if !req.SelfReturn && req.Pickup != nil {
-			in.Pickup = &pricing.Point{Lat: req.Pickup.Lat, Lng: req.Pickup.Lng}
+			p, ok := req.Pickup.point()
+			if !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_location"})
+				return
+			}
+			in.Pickup = &p
 		}
 
 		res, err := pricing.Quote(pricing.DefaultConfig(), in)
@@ -103,16 +127,19 @@ func writeQuoteError(w http.ResponseWriter, err error) {
 
 // recordDemand never fails the quote; a write error is logged by kind only.
 func recordDemand(ctx context.Context, rec demand.Recorder, in pricing.Input, res pricing.Result) {
-	var miles float64
+	var dropoff, pickup float64
+	var hasPickup bool
 	for _, t := range res.Trips {
-		miles += t.Miles
+		switch t.Kind {
+		case pricing.KindDropoff:
+			dropoff = t.Miles
+		case pricing.KindPickup:
+			pickup, hasPickup = t.Miles, true
+		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, demandTimeout)
-	defer cancel()
-	err := rec.Record(ctx, demand.Entry{
-		Dropoff:        in.Dropoff,
-		Pickup:         in.Pickup,
-		TripMiles:      miles,
+	e := demand.Entry{
+		DropoffMiles:   dropoff,
+		TripMiles:      dropoff + pickup,
 		NeedsReview:    res.NeedsReview,
 		Plan:           in.Plan,
 		BigTotePacks:   in.AddOns.BigTotePacks,
@@ -120,7 +147,14 @@ func recordDemand(ctx context.Context, rec demand.Recorder, in pricing.Input, re
 		DollyPacks:     in.AddOns.DollyPacks,
 		SelfReturn:     in.SelfReturn,
 		Time:           time.Now(),
-	})
+	}
+	if hasPickup {
+		e.PickupMiles = &pickup
+	}
+	// A slow table must not hold up the quote.
+	ctx, cancel := context.WithTimeout(ctx, demandTimeout)
+	defer cancel()
+	err := rec.Record(ctx, e)
 	if err != nil {
 		logErrorKind("demand record failed", err)
 	}

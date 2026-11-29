@@ -65,9 +65,9 @@ func TestLoadInvalidHubFallsBackAndWarns(t *testing.T) {
 				t.Fatalf("Hub = %+v, want default", got)
 			}
 			logs := buf.String()
-			for _, name := range []string{"HUB_LAT", "HUB_LNG"} {
-				if !strings.Contains(logs, name) {
-					t.Errorf("log missing %s: %s", name, logs)
+			for _, key := range []string{"HUB_LAT", "HUB_LNG"} {
+				if !strings.Contains(logs, key) {
+					t.Errorf("log missing %s: %s", key, logs)
 				}
 			}
 			for _, v := range []string{tc.lat, tc.lng} {
@@ -76,6 +76,14 @@ func TestLoadInvalidHubFallsBackAndWarns(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLoadHubFallsBackPerField(t *testing.T) {
+	t.Setenv("HUB_LAT", "39.5")
+	t.Setenv("HUB_LNG", "west")
+	if got := Load().Hub; got != (pricing.Point{Lat: 39.5, Lng: -84.218}) {
+		t.Fatalf("Hub = %+v", got)
 	}
 }
 

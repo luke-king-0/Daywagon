@@ -26,6 +26,10 @@ type AWS struct {
 
 // NewAWS wraps a geo-places client and biases suggestions toward the hub.
 func NewAWS(c *geoplaces.Client, hubLat, hubLng float64) *AWS {
+	return newAWS(c, hubLat, hubLng)
+}
+
+func newAWS(c client, hubLat, hubLng float64) *AWS {
 	return &AWS{c: c, bias: []float64{hubLng, hubLat}}
 }
 
