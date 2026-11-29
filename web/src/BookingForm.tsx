@@ -170,7 +170,9 @@ export function BookingForm(props: Props) {
   useEffect(() => track('booking_form_opened'), []);
   // The browser's back-forward cache can bring this page back after checkout, frozen as it was, with the button still
   // disabled. A restored page lets the customer try again.
-  useEffect(() => {
+  // A layout effect, so the listener is added in the commit itself: a deferred effect can run after a test
+  // environment is torn down ("window is not defined").
+  useLayoutEffect(() => {
     const restored = (e: PageTransitionEvent) => {
       if (e.persisted) setSending(false);
     };
