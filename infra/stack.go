@@ -161,56 +161,48 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 		jsii.String("; connect-src 'self' "), mapHost,
 		jsii.String("; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"),
 	})
-	// Prod enforces the CSP. Outside prod it is report-only and violations go to /api/csp-report (logged without
-	// URLs), so a blocked map or font shows up in the Lambda logs instead of breaking the dev site.
-	var enforcedCSP *awscloudfront.ResponseHeadersContentSecurityPolicy
-	var customHeaders *awscloudfront.ResponseCustomHeadersBehavior
-	if isProd {
-		enforcedCSP = &awscloudfront.ResponseHeadersContentSecurityPolicy{ContentSecurityPolicy: csp, Override: jsii.Bool(true)}
-	} else {
-		customHeaders = &awscloudfront.ResponseCustomHeadersBehavior{CustomHeaders: &[]*awscloudfront.ResponseCustomHeader{{
-			Header:   jsii.String("Content-Security-Policy-Report-Only"),
-			Value:    awscdk.Fn_Join(jsii.String(""), &[]*string{csp, jsii.String("; report-uri /api/csp-report")}),
-			Override: jsii.Bool(true),
-		}}}
-	}
-	headers := awscloudfront.NewResponseHeadersPolicy(stack, jsii.String("SecurityHeaders"), &awscloudfront.ResponseHeadersPolicyProps{
-		SecurityHeadersBehavior: &awscloudfront.ResponseSecurityHeadersBehavior{
-			StrictTransportSecurity: &awscloudfront.ResponseHeadersStrictTransportSecurity{
-				AccessControlMaxAge: awscdk.Duration_Days(jsii.Number(365)),
-				IncludeSubdomains:   jsii.Bool(true),
-				Override:            jsii.Bool(true),
-			},
-			ContentTypeOptions: &awscloudfront.ResponseHeadersContentTypeOptions{Override: jsii.Bool(true)},
-			ReferrerPolicy: &awscloudfront.ResponseHeadersReferrerPolicy{
-				ReferrerPolicy: awscloudfront.HeadersReferrerPolicy_STRICT_ORIGIN_WHEN_CROSS_ORIGIN,
-				Override:       jsii.Bool(true),
-			},
-			FrameOptions: &awscloudfront.ResponseHeadersFrameOptions{
-				FrameOption: awscloudfront.HeadersFrameOption_DENY,
-				Override:    jsii.Bool(true),
-			},
-			ContentSecurityPolicy: enforcedCSP,
-		},
-		CustomHeadersBehavior: customHeaders,
+	// The headers are set by a viewer-response CloudFront Function, not a response headers policy: the CloudFront
+	// Free flat-rate plan (founder, 2026-11-29) does not allow custom response headers policies. The CSP is enforced
+	// on every stage, and violations go to /api/csp-report, which logs only the directive and blocked host.
+	headersCode := awscdk.Fn_Join(jsii.String(""), &[]*string{
+		jsii.String(`function handler(event) {
+  var h = event.response.headers;
+  h['strict-transport-security'] = { value: 'max-age=31536000; includeSubDomains' };
+  h['x-content-type-options'] = { value: 'nosniff' };
+  h['referrer-policy'] = { value: 'strict-origin-when-cross-origin' };
+  h['x-frame-options'] = { value: 'DENY' };
+  h['content-security-policy'] = { value: "`),
+		csp,
+		jsii.String(`; report-uri /api/csp-report" };
+  return event.response;
+}`),
 	})
+	headers := awscloudfront.NewFunction(stack, jsii.String("SecurityHeadersFn"), &awscloudfront.FunctionProps{
+		Code:    awscloudfront.FunctionCode_FromInline(headersCode),
+		Runtime: awscloudfront.FunctionRuntime_JS_2_0(),
+		Comment: jsii.String("Security response headers"),
+	})
+	headerFns := &[]*awscloudfront.FunctionAssociation{{
+		EventType: awscloudfront.FunctionEventType_VIEWER_RESPONSE,
+		Function:  headers,
+	}}
 
 	// No error-response mapping (no SPA fallback): API 403/404 must reach the client unchanged.
 	dist := awscloudfront.NewDistribution(stack, jsii.String("Distribution"), &awscloudfront.DistributionProps{
 		DefaultRootObject: jsii.String("index.html"),
 		DefaultBehavior: &awscloudfront.BehaviorOptions{
-			Origin:                awscloudfrontorigins.S3BucketOrigin_WithOriginAccessControl(bucket, nil),
-			ViewerProtocolPolicy:  awscloudfront.ViewerProtocolPolicy_REDIRECT_TO_HTTPS,
-			ResponseHeadersPolicy: headers,
+			Origin:               awscloudfrontorigins.S3BucketOrigin_WithOriginAccessControl(bucket, nil),
+			ViewerProtocolPolicy: awscloudfront.ViewerProtocolPolicy_REDIRECT_TO_HTTPS,
+			FunctionAssociations: headerFns,
 		},
 		AdditionalBehaviors: &map[string]*awscloudfront.BehaviorOptions{
 			"/api/*": {
-				Origin:                apiOrigin,
-				ViewerProtocolPolicy:  awscloudfront.ViewerProtocolPolicy_REDIRECT_TO_HTTPS,
-				AllowedMethods:        awscloudfront.AllowedMethods_ALLOW_ALL(),
-				CachePolicy:           awscloudfront.CachePolicy_CACHING_DISABLED(),
-				OriginRequestPolicy:   awscloudfront.OriginRequestPolicy_ALL_VIEWER_EXCEPT_HOST_HEADER(),
-				ResponseHeadersPolicy: headers,
+				Origin:               apiOrigin,
+				ViewerProtocolPolicy: awscloudfront.ViewerProtocolPolicy_REDIRECT_TO_HTTPS,
+				AllowedMethods:       awscloudfront.AllowedMethods_ALLOW_ALL(),
+				CachePolicy:          awscloudfront.CachePolicy_CACHING_DISABLED(),
+				OriginRequestPolicy:  awscloudfront.OriginRequestPolicy_ALL_VIEWER_EXCEPT_HOST_HEADER(),
+				FunctionAssociations: headerFns,
 			},
 		},
 	})

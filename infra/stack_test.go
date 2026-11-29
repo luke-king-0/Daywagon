@@ -207,14 +207,12 @@ func TestDistribution(t *testing.T) {
 			"DefaultRootObject": "index.html",
 			"DefaultCacheBehavior": assertions.Match_ObjectLike(m(map[string]any{
 				"ViewerProtocolPolicy": "redirect-to-https",
-				"FunctionAssociations": assertions.Match_Absent(),
 			})),
 			"CacheBehaviors": []any{
 				assertions.Match_ObjectLike(m(map[string]any{
 					"PathPattern":          "/api/*",
 					"TargetOriginId":       *apiOriginID.AsString(),
 					"ViewerProtocolPolicy": "redirect-to-https",
-					"FunctionAssociations": assertions.Match_Absent(),
 				})),
 			},
 			"CustomErrorResponses": assertions.Match_Absent(),
@@ -223,62 +221,55 @@ func TestDistribution(t *testing.T) {
 }
 
 func TestSecurityHeaders(t *testing.T) {
-	tpl := synth(t, "dev")
-	policyID := tpl.GetResourceId(jsii.String("AWS::CloudFront::ResponseHeadersPolicy"), m(map[string]any{}))
-	tpl.ResourceCountIs(jsii.String("AWS::CloudFront::ResponseHeadersPolicy"), jsii.Number(1))
-	tpl.HasResourceProperties(jsii.String("AWS::CloudFront::ResponseHeadersPolicy"), m(map[string]any{
-		"ResponseHeadersPolicyConfig": map[string]any{
-			"SecurityHeadersConfig": map[string]any{
-				"StrictTransportSecurity": map[string]any{"AccessControlMaxAgeSec": 31536000, "IncludeSubdomains": true, "Override": true},
-				"ContentTypeOptions":      map[string]any{"Override": true},
-				"ReferrerPolicy":          map[string]any{"ReferrerPolicy": "strict-origin-when-cross-origin", "Override": true},
-				"FrameOptions":            map[string]any{"FrameOption": "DENY", "Override": true},
-			},
-		},
-	}))
+	for _, stage := range []string{"dev", "prod"} {
+		t.Run(stage, func(t *testing.T) {
+			tpl := synth(t, stage)
+			// The CloudFront Free plan rejects custom response headers policies, so there must be none.
+			tpl.ResourceCountIs(jsii.String("AWS::CloudFront::ResponseHeadersPolicy"), jsii.Number(0))
+			tpl.ResourceCountIs(jsii.String("AWS::CloudFront::Function"), jsii.Number(1))
+			tpl.HasResourceProperties(jsii.String("AWS::CloudFront::Function"), m(map[string]any{
+				"FunctionConfig": assertions.Match_ObjectLike(m(map[string]any{"Runtime": "cloudfront-js-2.0"})),
+			}))
+			fnArn := map[string]any{"Fn::GetAtt": []any{*tpl.GetResourceId(jsii.String("AWS::CloudFront::Function"), m(map[string]any{})), "FunctionARN"}}
+			assoc := []any{map[string]any{"EventType": "viewer-response", "FunctionARN": fnArn}}
+			tpl.HasResourceProperties(jsii.String("AWS::CloudFront::Distribution"), m(map[string]any{
+				"DistributionConfig": map[string]any{
+					"DefaultCacheBehavior": assertions.Match_ObjectLike(m(map[string]any{"FunctionAssociations": assoc})),
+					"CacheBehaviors": []any{assertions.Match_ObjectLike(m(map[string]any{
+						"PathPattern": "/api/*", "FunctionAssociations": assoc,
+					}))},
+				},
+			}))
 
-	csp, reportOnly := cspOf(t, tpl)
-	if !reportOnly || !strings.HasSuffix(csp, "; report-uri /api/csp-report") {
-		t.Errorf("dev CSP must be report-only with a report-uri, got reportOnly=%v %q", reportOnly, csp)
+			code := functionCode(t, tpl)
+			for _, want := range []string{
+				"'strict-transport-security'] = { value: 'max-age=31536000; includeSubDomains' }",
+				"'x-content-type-options'] = { value: 'nosniff' }",
+				"'referrer-policy'] = { value: 'strict-origin-when-cross-origin' }",
+				"'x-frame-options'] = { value: 'DENY' }",
+				"'content-security-policy']",
+				"default-src 'self'",
+				"style-src 'self' https://fonts.googleapis.com;",
+				"font-src https://fonts.gstatic.com;",
+				"img-src 'self' data: blob: https://maps.geo.<region>.amazonaws.com;",
+				"connect-src 'self' https://maps.geo.<region>.amazonaws.com;",
+				"worker-src 'self' blob:",
+				"frame-ancestors 'none'",
+				"base-uri 'self'",
+				"form-action 'self'",
+				"report-uri /api/csp-report",
+			} {
+				if !strings.Contains(code, want) {
+					t.Errorf("function code is missing %q:\n%s", want, code)
+				}
+			}
+			for _, bad := range []string{"unsafe-eval", "unsafe-inline", "stripe", "Report-Only"} {
+				if strings.Contains(code, bad) {
+					t.Errorf("function code must not contain %q", bad)
+				}
+			}
+		})
 	}
-	if prodCSP, prodReportOnly := cspOf(t, synth(t, "prod")); prodReportOnly || strings.Contains(prodCSP, "report-uri") ||
-		!strings.Contains(prodCSP, "default-src 'self'") {
-		t.Errorf("prod CSP must be enforced without a report-uri, got reportOnly=%v %q", prodReportOnly, prodCSP)
-	}
-	for _, want := range []string{
-		"default-src 'self'",
-		"style-src 'self' https://fonts.googleapis.com;",
-		"font-src https://fonts.gstatic.com;",
-		"img-src 'self' data: blob: https://maps.geo.<region>.amazonaws.com;",
-		"connect-src 'self' https://maps.geo.<region>.amazonaws.com;",
-		"worker-src 'self' blob:",
-		"frame-ancestors 'none'",
-		"base-uri 'self'",
-		"form-action 'self'",
-	} {
-		if !strings.Contains(csp, want) {
-			t.Errorf("CSP %q is missing %q", csp, want)
-		}
-	}
-	for _, bad := range []string{"unsafe-eval", "unsafe-inline", "stripe"} {
-		if strings.Contains(csp, bad) {
-			t.Errorf("CSP %q must not contain %q", csp, bad)
-		}
-	}
-
-	tpl.HasResourceProperties(jsii.String("AWS::CloudFront::Distribution"), m(map[string]any{
-		"DistributionConfig": map[string]any{
-			"DefaultCacheBehavior": assertions.Match_ObjectLike(m(map[string]any{
-				"ResponseHeadersPolicyId": map[string]any{"Ref": *policyID},
-			})),
-			"CacheBehaviors": []any{
-				assertions.Match_ObjectLike(m(map[string]any{
-					"PathPattern":             "/api/*",
-					"ResponseHeadersPolicyId": map[string]any{"Ref": *policyID},
-				})),
-			},
-		},
-	}))
 }
 
 func TestOutputs(t *testing.T) {
@@ -368,9 +359,8 @@ func TestDescribeKeyPolicy(t *testing.T) {
 	}
 }
 
-// cspOf returns the CloudFront CSP, flattened (the Location host's region becomes <region>), and whether it is sent
-// as the report-only header.
-func cspOf(t *testing.T, tpl assertions.Template) (string, bool) {
+// functionCode returns the headers function's code, flattened (the Location host's region becomes <region>).
+func functionCode(t *testing.T, tpl assertions.Template) string {
 	t.Helper()
 	var doc map[string]any
 	raw, err := json.Marshal(tpl.ToJSON())
@@ -380,44 +370,29 @@ func cspOf(t *testing.T, tpl assertions.Template) (string, bool) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
 	}
-	flatten := func(v any) string {
-		var out string
-		var walk func(any)
-		walk = func(v any) {
-			switch x := v.(type) {
-			case string:
-				out += x
-			case map[string]any:
-				if j, ok := x["Fn::Join"]; ok {
-					for _, part := range j.([]any)[1].([]any) {
-						walk(part)
-					}
-					return
+	var out string
+	var walk func(any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case string:
+			out += x
+		case map[string]any:
+			if j, ok := x["Fn::Join"]; ok {
+				for _, part := range j.([]any)[1].([]any) {
+					walk(part)
 				}
-				out += "<region>"
+				return
 			}
+			out += "<region>"
 		}
-		walk(v)
-		return out
 	}
 	for _, r := range doc["Resources"].(map[string]any) {
 		res := r.(map[string]any)
-		if res["Type"] != "AWS::CloudFront::ResponseHeadersPolicy" {
-			continue
-		}
-		cfg := res["Properties"].(map[string]any)["ResponseHeadersPolicyConfig"].(map[string]any)
-		if sec, ok := cfg["SecurityHeadersConfig"].(map[string]any)["ContentSecurityPolicy"].(map[string]any); ok {
-			return flatten(sec["ContentSecurityPolicy"]), false
-		}
-		if custom, ok := cfg["CustomHeadersConfig"].(map[string]any); ok {
-			for _, h := range custom["Items"].([]any) {
-				item := h.(map[string]any)
-				if item["Header"] == "Content-Security-Policy-Report-Only" {
-					return flatten(item["Value"]), true
-				}
-			}
+		if res["Type"] == "AWS::CloudFront::Function" {
+			walk(res["Properties"].(map[string]any)["FunctionCode"])
+			return out
 		}
 	}
-	t.Fatal("no CSP found")
-	return "", false
+	t.Fatal("no CloudFront function found")
+	return ""
 }
