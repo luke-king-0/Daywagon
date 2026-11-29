@@ -140,3 +140,23 @@ func TestHealthWorksWithNilProvider(t *testing.T) {
 		t.Fatalf("status = %d", rec.Code)
 	}
 }
+
+func TestAcceptedEdges(t *testing.T) {
+	for name, target := range map[string]string{
+		"three chars":    suggestURL("abc"),
+		"100 ascii":      suggestURL(strings.Repeat("a", 100)),
+		"100 runes":      suggestURL(strings.Repeat("é", 100)),
+		"512-char place": "/api/places/" + strings.Repeat("a", 512),
+	} {
+		if rec := get(&fakeProvider{}, target); rec.Code != http.StatusOK {
+			t.Errorf("%s: status %d body %s", name, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestSuggestRejects101Runes(t *testing.T) {
+	rec := get(&fakeProvider{}, suggestURL(strings.Repeat("é", 101)))
+	if rec.Code != http.StatusBadRequest || errCode(t, rec) != "invalid_query" {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body)
+	}
+}

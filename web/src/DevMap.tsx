@@ -22,6 +22,7 @@ export function DevMap({ styleUrl }: { styleUrl: string }) {
   const [pick, setPick] = useState<Pick>('none');
   const [place, setPlace] = useState<Place | null>(null);
   const [map, setMap] = useState<MapHandle | null>(null);
+  const [mapFailed, setMapFailed] = useState(false);
   const container = useRef<HTMLDivElement>(null);
   const pickSeq = useRef(0);
 
@@ -29,11 +30,17 @@ export function DevMap({ styleUrl }: { styleUrl: string }) {
   useEffect(() => {
     let handle: MapHandle | undefined;
     let stopped = false;
-    import('./map').then(({ createMap }) => {
-      if (stopped || !container.current) return;
-      handle = createMap(container.current, styleUrl);
-      setMap(handle);
-    });
+    setMapFailed(false);
+    import('./map')
+      .then(({ createMap }) => {
+        if (stopped || !container.current) return;
+        handle = createMap(container.current, styleUrl);
+        setMap(handle);
+      })
+      // A missing WebGL context makes createMap throw; a failed chunk load rejects the import.
+      .catch(() => {
+        if (!stopped) setMapFailed(true);
+      });
     return () => {
       stopped = true;
       handle?.destroy();
@@ -104,8 +111,14 @@ export function DevMap({ styleUrl }: { styleUrl: string }) {
         id="address"
         type="search"
         autocomplete="off"
+        maxLength={100}
         value={query}
-        onInput={(e) => setQuery(e.currentTarget.value)}
+        onInput={(e) => {
+          // Invalidate any in-flight pick so a late resolve can't land and old pick messages clear.
+          pickSeq.current++;
+          setPick('none');
+          setQuery(e.currentTarget.value);
+        }}
       />
       <div aria-live="polite">
         {lookup === 'idle' && <p>Type at least {MIN_CHARS} characters.</p>}
@@ -132,6 +145,7 @@ export function DevMap({ styleUrl }: { styleUrl: string }) {
           ))}
         </ul>
       )}
+      {mapFailed && <p>Map unavailable</p>}
       <div class="map" ref={container} />
     </main>
   );

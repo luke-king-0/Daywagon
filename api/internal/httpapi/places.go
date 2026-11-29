@@ -78,6 +78,7 @@ func resolve(p places.Provider) http.HandlerFunc {
 		defer cancel()
 		got, err := p.Resolve(ctx, id)
 		if errors.Is(err, places.ErrNotFound) {
+			slog.Warn("place not found", "kind", "not_found")
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 			return
 		}

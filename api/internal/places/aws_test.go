@@ -51,6 +51,14 @@ func TestSuggestRequestAndMapping(t *testing.T) {
 	if !slices.Equal(in.Filter.IncludeCountries, []string{"USA"}) {
 		t.Fatalf("countries = %v", in.Filter.IncludeCountries)
 	}
+	wantTypes := []types.AutocompleteFilterPlaceType{
+		types.AutocompleteFilterPlaceTypePointAddress,
+		types.AutocompleteFilterPlaceTypeInterpolatedAddress,
+		types.AutocompleteFilterPlaceTypeStreet,
+	}
+	if !slices.Equal(in.Filter.IncludePlaceTypes, wantTypes) {
+		t.Fatalf("place types = %v", in.Filter.IncludePlaceTypes)
+	}
 	if in.IntendedUse != "" {
 		t.Fatalf("intended use = %q, want unset", in.IntendedUse)
 	}
@@ -114,5 +122,24 @@ func TestResolveOtherErrorAndMissingPosition(t *testing.T) {
 	}
 	if _, err := (&AWS{c: &fakeClient{gpOut: &geoplaces.GetPlaceOutput{}}}).Resolve(context.Background(), "x"); err == nil {
 		t.Fatal("want error for missing position")
+	}
+}
+
+func TestResolveBadPositionLength(t *testing.T) {
+	for _, pos := range [][]float64{{1}, {1, 2, 3}} {
+		if _, err := (&AWS{c: &fakeClient{gpOut: &geoplaces.GetPlaceOutput{Position: pos}}}).Resolve(context.Background(), "x"); err == nil {
+			t.Errorf("position %v: want error", pos)
+		}
+	}
+}
+
+func TestResolveFallbacks(t *testing.T) {
+	f := &fakeClient{gpOut: &geoplaces.GetPlaceOutput{Title: sp("Town Hall"), Position: []float64{-84.2, 39.0}}}
+	got, err := (&AWS{c: f}).Resolve(context.Background(), "req-id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PlaceID != "req-id" || got.Label != "Town Hall" {
+		t.Fatalf("got %+v", got)
 	}
 }

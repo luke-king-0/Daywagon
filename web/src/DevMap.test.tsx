@@ -195,4 +195,77 @@ describe('map view', () => {
     expect(screen.queryByRole('button', { name: 'Older' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Newer' })).toBeTruthy();
   });
+
+  it('shows the second pick when the first resolve settles later', async () => {
+    const pending: Record<string, (r: Response) => void> = {};
+    const second = { ...place, placeId: 'p2', lat: 40, lng: -85 };
+    stubFetch((url) => {
+      if (url.startsWith('/api/places/suggest')) {
+        return json({
+          suggestions: [
+            { placeId: 'p1', label: 'First St' },
+            { placeId: 'p2', label: 'Second St' },
+          ],
+        });
+      }
+      return new Promise<Response>((resolve) => {
+        pending[url.split('/').pop()!] = resolve;
+      });
+    });
+    render(<App />);
+    await typeAddress('Some');
+    fireEvent.click(await screen.findByRole('button', { name: 'First St' }));
+    await typeAddress('Some St');
+    fireEvent.click(await screen.findByRole('button', { name: 'Second St' }));
+    await waitFor(() => expect(pending['p1'] && pending['p2']).toBeTruthy());
+
+    pending['p2'](json(second));
+    await screen.findByText(/\(40\.00000, -85\.00000\)/);
+    pending['p1'](json(place));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(handle.showPlace).toHaveBeenCalledTimes(1);
+    expect(handle.showPlace).toHaveBeenCalledWith(40, -85);
+  });
+
+  it('clears a failed pick message when the query changes', async () => {
+    stubFetch((url) =>
+      url.startsWith('/api/places/suggest')
+        ? json({ suggestions: [{ placeId: 'p1', label: '1 Main St' }] })
+        : json({ error: 'not_found' }, 404),
+    );
+    render(<App />);
+    await typeAddress('1 Main');
+    fireEvent.click(await screen.findByRole('button', { name: '1 Main St' }));
+    await screen.findByText('Address not found');
+    await typeAddress('1 Main S');
+    expect(screen.queryByText('Address not found')).toBeNull();
+  });
+
+  it('stays on the home page when stage is prod', async () => {
+    stubFetch(
+      () => json({ status: 'ok', version: 'dev' }),
+      json({ ...config, stage: 'prod' }),
+    );
+    render(<App />);
+    expect(await screen.findByText('API: ok')).toBeTruthy();
+    expect(screen.queryByLabelText('Address')).toBeNull();
+  });
+
+  it('destroys the map on unmount', async () => {
+    stubFetch(() => json({ suggestions: [] }));
+    render(<App />);
+    await waitFor(() => expect(createMap).toHaveBeenCalled());
+    cleanup();
+    await waitFor(() => expect(handle.destroy).toHaveBeenCalledTimes(1));
+  });
+
+  it('shows Map unavailable when the map fails to start', async () => {
+    createMap.mockImplementationOnce(() => {
+      throw new Error('no webgl');
+    });
+    stubFetch(() => json({ suggestions: [] }));
+    render(<App />);
+    expect(await screen.findByText('Map unavailable')).toBeTruthy();
+    expect(screen.getByLabelText('Address')).toBeTruthy();
+  });
 });

@@ -37,7 +37,14 @@ func (a *AWS) Suggest(ctx context.Context, query string) ([]Suggestion, error) {
 		QueryText:    &query,
 		MaxResults:   int32Ptr(maxSuggestions),
 		BiasPosition: []float64{biasLon, biasLat},
-		Filter:       &types.AutocompleteFilter{IncludeCountries: []string{"USA"}},
+		Filter: &types.AutocompleteFilter{
+			IncludeCountries: []string{"USA"},
+			IncludePlaceTypes: []types.AutocompleteFilterPlaceType{
+				types.AutocompleteFilterPlaceTypePointAddress,
+				types.AutocompleteFilterPlaceTypeInterpolatedAddress,
+				types.AutocompleteFilterPlaceTypeStreet,
+			},
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -79,8 +86,7 @@ func (a *AWS) Resolve(ctx context.Context, placeID string) (Place, error) {
 }
 
 // isNotFound treats a validation error as not found: the SDK models no not-found error for GetPlace,
-// and the handler already bounds the ID, so a rejected ID means the place doesn't exist.
-// todo: confirm against the real service what an unknown place ID returns.
+// and the handler already bounds the ID. A live check showed an unknown place ID returns ValidationException.
 func isNotFound(err error) bool {
 	var ve *types.ValidationException
 	if errors.As(err, &ve) {

@@ -95,3 +95,13 @@ func TestMapConfigProdIs404(t *testing.T) {
 		t.Fatalf("status %d body %s calls %d", rec.Code, rec.Body, k.calls)
 	}
 }
+
+func TestMapConfigMissingRegion(t *testing.T) {
+	cfg := devCfg()
+	cfg.Region = ""
+	k := &fakeKeys{value: "x"}
+	rec := getMapConfig(cfg, k)
+	if rec.Code != http.StatusServiceUnavailable || errCode(t, rec) != "map_unavailable" || k.calls != 0 {
+		t.Fatalf("status %d body %s calls %d", rec.Code, rec.Body, k.calls)
+	}
+}

@@ -32,6 +32,10 @@ func TestValueErrors(t *testing.T) {
 	if _, err := (&AWS{c: &fakeClient{err: errors.New("boom")}}).Value(context.Background(), "k"); err == nil {
 		t.Fatal("want error")
 	}
+	empty := ""
+	if _, err := (&AWS{c: &fakeClient{out: &location.DescribeKeyOutput{Key: &empty}}}).Value(context.Background(), "k"); err == nil {
+		t.Fatal("want error for blank key")
+	}
 	if _, err := (&AWS{c: &fakeClient{out: &location.DescribeKeyOutput{}}}).Value(context.Background(), "k"); err == nil {
 		t.Fatal("want error for empty key")
 	}
