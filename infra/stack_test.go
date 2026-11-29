@@ -17,6 +17,12 @@ import (
 // synth builds the stack against tiny temp asset dirs so tests don't depend on `make build`.
 func synth(t *testing.T, stage string) assertions.Template {
 	t.Helper()
+	return synthProps(t, StackProps{Stage: stage})
+}
+
+// synthProps is synth with extra props; the asset paths are filled in.
+func synthProps(t *testing.T, p StackProps) assertions.Template {
+	t.Helper()
 	apiDir, webDir := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(apiDir, "bootstrap"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -25,7 +31,8 @@ func synth(t *testing.T, stage string) assertions.Template {
 		t.Fatal(err)
 	}
 	app := awscdk.NewApp(nil)
-	stack := NewSiteStack(app, StackProps{Stage: stage, APIAssetPath: apiDir, WebAssetPath: webDir})
+	p.APIAssetPath, p.WebAssetPath = apiDir, webDir
+	stack := NewSiteStack(app, p)
 	return assertions.Template_FromStack(stack, nil)
 }
 
@@ -489,4 +496,13 @@ func TestOriginVerify(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The CloudFront Free plan attaches a web ACL and refuses its removal, so a deploy must pass the attached one back.
+func TestWebACL(t *testing.T) {
+	const arn = "arn:aws:wafv2:us-east-1:111122223333:global/webacl/CreatedByCloudFront-test/abc"
+	synthProps(t, StackProps{Stage: "dev", WebACLArn: arn}).HasResourceProperties(jsii.String("AWS::CloudFront::Distribution"),
+		m(map[string]any{"DistributionConfig": assertions.Match_ObjectLike(m(map[string]any{"WebACLId": arn}))}))
+	synth(t, "dev").HasResourceProperties(jsii.String("AWS::CloudFront::Distribution"),
+		m(map[string]any{"DistributionConfig": assertions.Match_ObjectLike(m(map[string]any{"WebACLId": assertions.Match_Absent()}))}))
 }

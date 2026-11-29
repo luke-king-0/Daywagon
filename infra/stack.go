@@ -35,6 +35,9 @@ type StackProps struct {
 	APIAssetPath string
 	// WebAssetPath is the directory holding the built web app.
 	WebAssetPath string
+	// WebACLArn is the web ACL already attached to the distribution, if any. The CloudFront Free plan attaches one
+	// and refuses its removal, so deploys pass it back in (the Makefile looks it up; empty on a first deploy).
+	WebACLArn string
 }
 
 // ValidateStage returns an error unless stage is dev or prod.
@@ -214,6 +217,7 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	// No error-response mapping (no SPA fallback): API 403/404 must reach the client unchanged.
 	dist := awscloudfront.NewDistribution(stack, jsii.String("Distribution"), &awscloudfront.DistributionProps{
 		DefaultRootObject: jsii.String("index.html"),
+		WebAclId:          optionalString(p.WebACLArn),
 		DefaultBehavior: &awscloudfront.BehaviorOptions{
 			Origin:               awscloudfrontorigins.S3BucketOrigin_WithOriginAccessControl(bucket, nil),
 			ViewerProtocolPolicy: awscloudfront.ViewerProtocolPolicy_REDIRECT_TO_HTTPS,
@@ -262,4 +266,12 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	})
 
 	return stack
+}
+
+// optionalString returns nil for "", so an unset optional property is left out of the template.
+func optionalString(v string) *string {
+	if v == "" {
+		return nil
+	}
+	return jsii.String(v)
 }

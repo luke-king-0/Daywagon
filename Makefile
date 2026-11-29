@@ -57,20 +57,20 @@ synth: build infra/node_modules
 	cd infra && npx cdk synth -c stage=$(STAGE) --quiet
 
 # Creates the origin-verify secret as a plain SSM String only if missing (never overwrites; rotate by hand, see README).
-# The value goes from openssl into printf (a shell builtin, so no argv) and on to aws via stdin: no variable, no output.
+# The value goes from openssl straight to aws on stdin (--value file:///dev/stdin): no argv, no variable, no output.
 origin-secret:
 	@if aws ssm get-parameter --name /readyborrow/$(STAGE)/origin-verify --query Parameter.Name --output text >/dev/null 2>&1; then \
 		echo "origin-secret: /readyborrow/$(STAGE)/origin-verify exists"; \
 	else \
-		printf '{"Name":"/readyborrow/$(STAGE)/origin-verify","Type":"String","Value":"%s"}' "$$(openssl rand -hex 32)" \
-			| aws ssm put-parameter --cli-input-json file:///dev/stdin >/dev/null \
+		openssl rand -hex 32 | tr -d '\n' \
+			| aws ssm put-parameter --name /readyborrow/$(STAGE)/origin-verify --type String --value file:///dev/stdin >/dev/null \
 			&& echo "origin-secret: created /readyborrow/$(STAGE)/origin-verify"; \
 	fi
 
 # The founder has approved agents to run dev deployments. The secret must exist first so the dynamic reference resolves.
 deploy-dev: build infra/node_modules
 	$(MAKE) origin-secret STAGE=dev
-	cd infra && npx cdk deploy ReadyBorrow-dev -c stage=dev
+	cd infra && npx cdk deploy ReadyBorrow-dev -c stage=dev -c webAclArn="$$(sh web-acl.sh ReadyBorrow-dev)"
 
 # Dev teardown requires explicit founder approval.
 destroy-dev: build infra/node_modules

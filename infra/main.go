@@ -19,6 +19,7 @@ func main() {
 		stage = "dev"
 	}
 	version, _ := app.Node().TryGetContext(jsii.String("version")).(string)
+	webACLArn, _ := app.Node().TryGetContext(jsii.String("webAclArn")).(string)
 
 	if err := ValidateStage(stage); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -28,6 +29,7 @@ func main() {
 	NewSiteStack(app, StackProps{
 		Stage:        stage,
 		Version:      version,
+		WebACLArn:    webACLArn,
 		APIAssetPath: "../api/dist",
 		WebAssetPath: "../web/dist",
 	})
