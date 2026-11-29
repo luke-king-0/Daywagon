@@ -74,12 +74,13 @@ func TestLambda(t *testing.T) {
 		"Timeout":       25,
 		"Environment": map[string]any{
 			"Variables": map[string]any{
-				"STAGE":        "dev",
-				"TABLE_NAME":   assertions.Match_AnyValue(),
-				"VERSION":      "dev",
-				"MAP_KEY_NAME": "ReadyBorrow-dev-map",
-				"HUB_LAT":      "39.028",
-				"HUB_LNG":      "-84.218",
+				"STAGE":               "dev",
+				"TABLE_NAME":          assertions.Match_AnyValue(),
+				"VERSION":             "dev",
+				"MAP_KEY_NAME":        "ReadyBorrow-dev-map",
+				"HUB_LAT":             "39.028",
+				"HUB_LNG":             "-84.218",
+				"ORIGIN_VERIFY_PARAM": "/readyborrow/dev/origin-verify",
 			},
 		},
 	}))
@@ -398,4 +399,94 @@ func functionCode(t *testing.T, tpl assertions.Template) string {
 	}
 	t.Fatal("no CloudFront function found")
 	return ""
+}
+
+// statements returns every IAM policy statement in the template.
+func statements(tpl assertions.Template) []map[string]any {
+	var out []map[string]any
+	policies := tpl.FindResources(jsii.String("AWS::IAM::Policy"), m(map[string]any{}))
+	for _, res := range *policies {
+		doc := (*res)["Properties"].(map[string]any)["PolicyDocument"].(map[string]any)
+		for _, st := range doc["Statement"].([]any) {
+			out = append(out, st.(map[string]any))
+		}
+	}
+	return out
+}
+
+func TestDynamoPolicyIsScoped(t *testing.T) {
+	tpl := synth(t, "dev")
+	tableID := tpl.GetResourceId(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{}))
+	want := map[string]any{
+		"Effect":   "Allow",
+		"Action":   []any{"dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Query"},
+		"Resource": map[string]any{"Fn::GetAtt": []any{*tableID, "Arn"}},
+	}
+	var found int
+	for _, stmt := range statements(tpl) {
+		if !strings.Contains(fmt.Sprint(stmt["Action"]), "dynamodb:") {
+			continue
+		}
+		found++
+		if !reflect.DeepEqual(stmt, want) {
+			t.Fatalf("dynamodb statement = %v, want %v", stmt, want)
+		}
+	}
+	if found != 1 {
+		t.Fatalf("found %d dynamodb statements, want 1", found)
+	}
+	raw, err := json.Marshal(tpl.ToJSON())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, banned := range []string{"dynamodb:Scan", "dynamodb:BatchWriteItem", "dynamodb:BatchGetItem", "dynamodb:DescribeTable", "dynamodb:*"} {
+		if strings.Contains(string(raw), banned) {
+			t.Fatalf("template contains %s", banned)
+		}
+	}
+}
+
+func TestOriginVerify(t *testing.T) {
+	for _, stage := range []string{"dev", "prod"} {
+		t.Run(stage, func(t *testing.T) {
+			tpl := synth(t, stage)
+			param := "/readyborrow/" + stage + "/origin-verify"
+			tpl.HasResourceProperties(jsii.String("AWS::CloudFront::Distribution"), m(map[string]any{
+				"DistributionConfig": map[string]any{
+					"Origins": assertions.Match_ArrayWith(&[]any{
+						assertions.Match_ObjectLike(m(map[string]any{
+							"OriginCustomHeaders": []any{
+								map[string]any{"HeaderName": "X-Origin-Verify", "HeaderValue": "{{resolve:ssm:" + param + "}}"},
+							},
+						})),
+					}),
+				},
+			}))
+			tpl.HasResourceProperties(jsii.String("AWS::Lambda::Function"), m(map[string]any{
+				"Environment": map[string]any{"Variables": assertions.Match_ObjectLike(m(map[string]any{
+					"ORIGIN_VERIFY_PARAM": param,
+				}))},
+			}))
+			want := map[string]any{
+				"Effect": "Allow",
+				"Action": "ssm:GetParameter",
+				"Resource": map[string]any{"Fn::Join": []any{"", []any{
+					"arn:aws:ssm:", map[string]any{"Ref": "AWS::Region"}, ":", map[string]any{"Ref": "AWS::AccountId"}, ":parameter" + param,
+				}}},
+			}
+			var found int
+			for _, stmt := range statements(tpl) {
+				if !strings.Contains(fmt.Sprint(stmt["Action"]), "ssm:") {
+					continue
+				}
+				found++
+				if !reflect.DeepEqual(stmt, want) {
+					t.Fatalf("ssm statement = %v, want %v", stmt, want)
+				}
+			}
+			if found != 1 {
+				t.Fatalf("found %d ssm statements, want 1", found)
+			}
+		})
+	}
 }
