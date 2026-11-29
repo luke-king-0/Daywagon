@@ -9,7 +9,9 @@ import {
 } from '@testing-library/preact';
 import { DatePicker } from './DatePicker';
 import { validate } from './BookingForm';
-import type { Quote } from './api';
+import { resetTracking, type Quote } from './api';
+import { TERMS_VERSION } from './pricing';
+import { resetSource } from './source';
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status });
@@ -59,6 +61,8 @@ function stub(
         json({ holdId: 'h1', expiresAt: '2026-12-01T15:42:00Z' }, 201),
       );
     if (url === '/api/bookings') return Promise.resolve(booking());
+    if (url === '/api/events')
+      return Promise.resolve(new Response(null, { status: 204 }));
     return Promise.reject(new Error(`unexpected ${url}`));
   });
   vi.stubGlobal('fetch', f);
@@ -74,7 +78,9 @@ const releaseCalls = (f: ReturnType<typeof stub>) =>
 
 const assign = vi.fn();
 
-async function openForm(over: { quote?: Quote; selfReturn?: boolean } = {}) {
+async function openForm(
+  over: { quote?: Quote; selfReturn?: boolean; termsVersion?: string } = {},
+) {
   const view = render(
     <DatePicker
       plan="1w"
@@ -85,6 +91,7 @@ async function openForm(over: { quote?: Quote; selfReturn?: boolean } = {}) {
       pickupPlaceId="p1"
       quote={over.quote ?? QUOTE}
       depositCents={2500}
+      termsVersion={over.termsVersion ?? TERMS_VERSION}
     />,
   );
   fireEvent.click(
@@ -110,7 +117,10 @@ function fill() {
   type('Full name', ' Pat Lee ');
   type('Mobile phone', '(513) 555-0142');
   type('Email', 'pat@example.com');
+  agree();
 }
+const agree = () => fireEvent.click(screen.getByLabelText(AGREE));
+const AGREE = 'I agree to the rental terms';
 const pay = () =>
   fireEvent.click(screen.getByRole('button', { name: /Pay \$25 deposit/ }));
 
@@ -122,6 +132,9 @@ function pinClock() {
 
 afterEach(async () => {
   cleanup();
+  resetTracking();
+  resetSource();
+  sessionStorage.clear();
   vi.useRealTimers();
   // unmount releases run on a later tick; let them land on this test's stub, not the next one's
   await new Promise((r) => setTimeout(r, 50));
@@ -187,6 +200,60 @@ describe('booking form', () => {
     expect(bookingBodies(f)).toHaveLength(0);
   });
 
+  it('links the terms in a new tab and blocks Pay until the box is ticked', async () => {
+    const f = stub();
+    await openForm();
+    const link = screen.getByRole('link', { name: 'rental terms' });
+    expect(link.getAttribute('href')).toBe(
+      `/?page=terms&version=${TERMS_VERSION}`,
+    );
+    expect(link.getAttribute('target')).toBe('_blank');
+    type('Full name', 'Pat Lee');
+    type('Mobile phone', '(513) 555-0142');
+    type('Email', 'pat@example.com');
+    pay();
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Tick the box to agree to the rental terms.',
+    );
+    expect(screen.getByLabelText(AGREE).getAttribute('aria-invalid')).toBe(
+      'true',
+    );
+    expect(bookingBodies(f)).toHaveLength(0);
+    agree();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('blocks checkout when pricing requires a different terms document', async () => {
+    const f = stub();
+    await openForm({ termsVersion: 'next-version' });
+    fill();
+    expect(screen.getByRole('alert').textContent).toContain('Reload this page');
+    expect((screen.getByLabelText(AGREE) as HTMLInputElement).disabled).toBe(
+      true,
+    );
+    pay();
+    expect(bookingBodies(f)).toHaveLength(0);
+  });
+
+  it('on 409 terms_changed clears consent and blocks retries until reload', async () => {
+    stubLocation();
+    const f = stub(() => json({ error: 'terms_changed' }, 409));
+    await openForm();
+    fill();
+    pay();
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Our rental terms have changed. Reload this page and review the current terms before booking.',
+    );
+    expect((screen.getByLabelText(AGREE) as HTMLInputElement).checked).toBe(
+      false,
+    );
+    expect(assign).not.toHaveBeenCalled();
+    agree();
+    pay();
+    expect(bookingBodies(f)).toHaveLength(1);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
   it('posts the booking with place ids and dates, then redirects without releasing the hold', async () => {
     stubLocation();
     pinClock();
@@ -216,6 +283,8 @@ describe('booking form', () => {
         dropoffWindow: 'sat-am',
         pickupDate: '2026-12-12',
         pickupWindow: 'sat-pm',
+        agreedTerms: true,
+        termsVersion: TERMS_VERSION,
       },
     ]);
     // the picker going away during navigation must not give the stock back

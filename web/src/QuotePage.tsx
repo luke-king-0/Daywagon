@@ -3,6 +3,7 @@ import {
   getPricing,
   quote,
   RequestError,
+  track,
   type Pricing,
   type Quote,
   type QuoteRequest,
@@ -140,6 +141,7 @@ export function QuotePage() {
     });
   }, [scrollTick]);
   const openDates = () => {
+    track('dates_opened');
     setDatesOpen(true);
     setScrollTick((t) => t + 1);
   };
@@ -170,6 +172,7 @@ export function QuotePage() {
           // the signal check also covers a fetch that ignores abort, so only the latest response lands.
           if (ctrl.signal.aborted) return;
           setResult(q);
+          track('quote_shown');
           setSpots({
             dropoff: { lat: dropoff.lat, lng: dropoff.lng },
             pickup: pickup ? { lat: pickup.lat, lng: pickup.lng } : null,
@@ -275,6 +278,7 @@ export function QuotePage() {
                   pickupPlaceId={pickup?.placeId}
                   quote={result}
                   depositCents={pricing.depositCents}
+                  termsVersion={pricing.termsVersion}
                 />
               </div>
             )}

@@ -12,7 +12,7 @@ import (
 
 func TestPricingEndpoint(t *testing.T) {
 	w := httptest.NewRecorder()
-	NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/pricing", nil))
+	NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/pricing", nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d", w.Code)
 	}
@@ -22,7 +22,7 @@ func TestPricingEndpoint(t *testing.T) {
 	}
 	c := pricing.DefaultConfig()
 	if got.FreeRoadMiles != c.FreeRoadMilesPerTrip || got.PerMileCents != c.PerMileCents || got.ReviewRoadMiles != c.ReviewRoadMiles ||
-		got.BaseCents != c.BaseCents || got.SelfReturnDiscountCents != c.SelfReturnDiscountCents || got.DepositCents != c.DepositCents || got.Version != c.Version {
+		got.BaseCents != c.BaseCents || got.SelfReturnDiscountCents != c.SelfReturnDiscountCents || got.DepositCents != c.DepositCents || got.Version != c.Version || got.TermsVersion != c.TermsVersion || got.TermsVersion == "" {
 		t.Fatalf("scalars = %+v", got)
 	}
 	if len(got.Plans) != 2 || got.Plans[0] != (planJSON{"1w", "1-week rental", 0, 7}) || got.Plans[1] != (planJSON{"2w", "2-week rental", 4000, 14}) {

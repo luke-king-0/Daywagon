@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/luke-king-0/ReadyBorrow/api/internal/attribution"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
@@ -57,6 +58,10 @@ type bookingRequest struct {
 	Pickup     *placeRef   `json:"pickup"`
 	Contact    contactJSON `json:"contact"`
 	Notes      string      `json:"notes"`
+	// AgreedTerms and TermsVersion record that the customer agreed to the draft of the terms they saw.
+	AgreedTerms  bool               `json:"agreedTerms"`
+	TermsVersion string             `json:"termsVersion"`
+	Source       attribution.Source `json:"source"`
 	// The dates are optional. When sent they must equal the hold's, which guards a page showing stale dates. The
 	// booking always takes its dates from the hold.
 	DropoffDate   string `json:"dropoffDate"`
@@ -185,10 +190,18 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_contact"})
 			return
 		}
+		pcfg := pricing.DefaultConfig()
+		if !req.AgreedTerms {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "terms_not_accepted"})
+			return
+		}
+		if req.TermsVersion != pcfg.TermsVersion {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "terms_changed"})
+			return
+		}
 		if req.Plan == "" {
 			req.Plan = defaultPlan
 		}
-		pcfg := pricing.DefaultConfig()
 		addOns := pricing.AddOns{
 			BigTotePacks:   req.AddOns.BigTotes,
 			SmallTotePacks: req.AddOns.SmallTotes,
@@ -289,15 +302,18 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		}
 
 		b := bookings.Booking{
-			Status:     bookings.StatusPendingPayment,
-			Mode:       bookings.ModePayment,
-			HoldID:     req.HoldID,
-			Trip:       hold.Trip,
-			SelfReturn: req.SelfReturn,
-			AddOns:     addOns,
-			Contact:    contact,
-			Dropoff:    bookings.Address{PlaceID: dropPlace.PlaceID, Label: dropPlace.Label, Lat: dropPlace.Lat, Lng: dropPlace.Lng},
-			Quote:      pr.res,
+			Status:       bookings.StatusPendingPayment,
+			Mode:         bookings.ModePayment,
+			HoldID:       req.HoldID,
+			Trip:         hold.Trip,
+			SelfReturn:   req.SelfReturn,
+			AddOns:       addOns,
+			Contact:      contact,
+			Dropoff:      bookings.Address{PlaceID: dropPlace.PlaceID, Label: dropPlace.Label, Lat: dropPlace.Lat, Lng: dropPlace.Lng},
+			Quote:        pr.res,
+			TermsVersion: pcfg.TermsVersion,
+			AgreedAt:     now.UTC().Format(time.RFC3339),
+			Source:       attribution.Sanitize(req.Source),
 		}
 		mode := payments.ModePayment
 		if pr.res.NeedsReview {

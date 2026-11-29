@@ -70,6 +70,15 @@ func (a *AWS) Create(ctx context.Context, b Booking, replaces string) (string, e
 		"selfReturn":    &types.AttributeValueMemberBOOL{Value: b.SelfReturn},
 		"depositCents":  num(b.Quote.DepositCents),
 		"createdAt":     str(a.now().UTC().Format(time.RFC3339)),
+		"termsVersion":  str(b.TermsVersion),
+		"agreedAt":      str(b.AgreedAt),
+	}
+	if !b.Source.IsZero() {
+		raw, err := json.Marshal(b.Source)
+		if err != nil {
+			return "", err
+		}
+		item["source"] = str(string(raw))
 	}
 	for k, v := range map[string]any{"addOns": b.AddOns, "contact": b.Contact, "dropoff": b.Dropoff, "quote": b.Quote} {
 		raw, err := json.Marshal(v)
@@ -261,6 +270,12 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 		Plan:          s("plan"),
 	}
 	b.SessionID, b.CheckoutURL, b.CreatedAt = s("sessionId"), s("checkoutUrl"), s("createdAt")
+	b.TermsVersion, b.AgreedAt = s("termsVersion"), s("agreedAt")
+	if raw := s("source"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &b.Source); err != nil {
+			return Booking{}, fmt.Errorf("source: %w", err)
+		}
+	}
 	if v, ok := it["cardSaved"].(*types.AttributeValueMemberBOOL); ok {
 		b.CardSaved = v.Value
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
+	"github.com/luke-king-0/ReadyBorrow/api/internal/attribution"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
@@ -27,8 +28,10 @@ func sample() Booking {
 		Contact: Contact{
 			Name: "Pat Doe", Phone: "5135550100", Email: "pat@example.com", Notes: "Gate code 1",
 		},
-		Dropoff: Address{PlaceID: "p1", Label: "1 Main St", Lat: 39.03, Lng: -84.22},
-		Pickup:  &Address{PlaceID: "p2", Label: "2 Oak Ave", Lat: 39.04, Lng: -84.23},
+		Dropoff:      Address{PlaceID: "p1", Label: "1 Main St", Lat: 39.03, Lng: -84.22},
+		TermsVersion: "2026-11-29.draft", AgreedAt: "2026-12-01T09:29:00Z",
+		Source: attribution.Source{UTMSource: "flyer", Referrer: "example.org"},
+		Pickup: &Address{PlaceID: "p2", Label: "2 Oak Ave", Lat: 39.04, Lng: -84.23},
 		Quote: pricing.Result{
 			Lines:        []pricing.Line{{Code: "kit", Label: "Starter kit", AmountCents: 9900}},
 			TotalCents:   9900,
@@ -324,6 +327,24 @@ func TestAWSShape(t *testing.T) {
 	u := f.ups[0]
 	if *u.ConditionExpression != "#s = :from" || u.ExpressionAttributeNames["#s"] != "status" {
 		t.Errorf("update = %q %v", *u.ConditionExpression, u.ExpressionAttributeNames)
+	}
+}
+
+func TestTermsAndSourceRoundTrip(t *testing.T) {
+	for name, s := range map[string]Store{"memory": NewMemory(), "aws": newAWS(&fakeDDB{}, "tbl")} {
+		t.Run(name, func(t *testing.T) {
+			id, err := s.Create(ctx, sample(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.Get(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.TermsVersion != "2026-11-29.draft" || got.AgreedAt != "2026-12-01T09:29:00Z" || got.Source != sample().Source {
+				t.Errorf("terms/source = %q %q %+v", got.TermsVersion, got.AgreedAt, got.Source)
+			}
+		})
 	}
 }
 

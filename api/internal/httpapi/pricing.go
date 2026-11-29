@@ -34,6 +34,7 @@ type pricingResponse struct {
 	Plans                   []planJSON  `json:"plans"`
 	AddOns                  []addOnJSON `json:"addOns"`
 	Version                 string      `json:"version"`
+	TermsVersion            string      `json:"termsVersion"`
 }
 
 // pricingConfig publishes the price list so the site never hard-codes numbers.
@@ -59,6 +60,7 @@ func pricingConfig() http.HandlerFunc {
 			Plans:                   plans,
 			AddOns:                  []addOnJSON{pack("bigTotes", c.BigTotes), pack("smallTotes", c.SmallTotes), pack("dollies", c.Dollies)},
 			Version:                 c.Version,
+			TermsVersion:            c.TermsVersion,
 		})
 	}
 }

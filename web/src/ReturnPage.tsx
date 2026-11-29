@@ -1,6 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { ApiError, getBooking, type Booking } from './api';
+import { ApiError, getBooking, track, type Booking } from './api';
 import { formatDay, shortLabel } from './dates';
 
 const POLL_MS = 2000;
@@ -71,6 +71,7 @@ export function ReturnPage(props: {
         (b) => {
           if (ctrl.signal.aborted) return;
           if (SETTLED.includes(b.status)) {
+            if (b.status === 'confirmed') track('booking_confirmed_view');
             setView({ kind: 'booking', booking: b });
             return;
           }

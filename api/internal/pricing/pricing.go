@@ -43,6 +43,8 @@ type Config struct {
 	// Plans maps plan code to its price and display name; presence makes the plan valid.
 	Plans   map[string]PlanOption
 	Version string
+	// TermsVersion names the draft of the rental terms a customer agrees to. A booking must quote it back.
+	TermsVersion string
 }
 
 // Trip kinds, shared with callers that read Result.Trips.
@@ -69,7 +71,8 @@ func DefaultConfig() Config {
 			"1w": {ExtraCents: 0, Name: "1-week rental"},
 			"2w": {ExtraCents: 4000, Name: "2-week rental"},
 		},
-		Version: "2026-11-29.1",
+		Version:      "2026-11-29.1",
+		TermsVersion: "2026-11-29.draft",
 	}
 }
 
