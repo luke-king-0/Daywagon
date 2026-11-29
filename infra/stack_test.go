@@ -46,6 +46,7 @@ func TestTable(t *testing.T) {
 		},
 		"TimeToLiveSpecification":          map[string]any{"AttributeName": "ttl", "Enabled": true},
 		"PointInTimeRecoverySpecification": map[string]any{"PointInTimeRecoveryEnabled": false},
+		"DeletionProtectionEnabled":        false,
 	}))
 	tpl.HasResource(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{
 		"DeletionPolicy": "Delete",
@@ -56,6 +57,7 @@ func TestProdTable(t *testing.T) {
 	tpl := synth(t, "prod")
 	tpl.HasResourceProperties(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{
 		"PointInTimeRecoverySpecification": map[string]any{"PointInTimeRecoveryEnabled": true},
+		"DeletionProtectionEnabled":        true,
 	}))
 	tpl.HasResource(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{
 		"DeletionPolicy": "Retain",
@@ -247,6 +249,7 @@ func TestSecurityHeaders(t *testing.T) {
 				"'x-content-type-options'] = { value: 'nosniff' }",
 				"'referrer-policy'] = { value: 'strict-origin-when-cross-origin' }",
 				"'x-frame-options'] = { value: 'DENY' }",
+				"'permissions-policy'] = { value: 'camera=(), microphone=(), payment=(), usb=()' }",
 				"'content-security-policy']",
 				"default-src 'self'",
 				"style-src 'self' https://fonts.googleapis.com;",

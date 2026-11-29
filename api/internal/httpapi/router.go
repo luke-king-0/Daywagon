@@ -3,7 +3,10 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"maps"
+	"mime"
 	"net/http"
 	"slices"
 	"strings"
@@ -90,4 +93,26 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.WriteHeader(status)
 	// the status line is already sent, so an encode failure has nowhere to go.
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// decodeJSON reads one JSON object of at most limit bytes into dst, rejecting unknown fields and trailing content.
+// It answers 415 unsupported_media_type unless the Content-Type is application/json, which keeps a cross-site form
+// post (text/plain) from reaching a handler, and 400 invalid_json for a bad body. It reports whether to carry on.
+func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "unsupported_media_type"})
+		return false
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		return false
+	}
+	// A second decode must hit EOF, otherwise there is trailing content.
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		return false
+	}
+	return true
 }

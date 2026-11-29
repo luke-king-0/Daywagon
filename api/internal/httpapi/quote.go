@@ -2,9 +2,7 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -73,15 +71,7 @@ type addOnsJSON struct {
 func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req quoteRequest
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
-			return
-		}
-		// A second decode must hit EOF, otherwise there is trailing content.
-		if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		if !decodeJSON(w, r, maxBody, &req) {
 			return
 		}
 		var dropoff pricing.Point
@@ -169,8 +159,13 @@ func (e routeError) Error() string { return e.err.Error() }
 func (e routeError) Unwrap() error { return e.err }
 
 // priceTrip routes the hub to the drop-off and pickup (nil when selfReturn) and prices the trip. The quote and
-// booking handlers share it, so a booking is priced exactly as it was quoted.
+// booking handlers share it, so a booking is priced exactly as it was quoted. A point farther from the hub than
+// the service radius fails with pricing.ErrOutOfArea before any route lookup is paid for.
 func priceTrip(ctx context.Context, hub pricing.Point, rp routes.Provider, dropoff pricing.Point, pickup *pricing.Point, selfReturn bool, plan string, addOns pricing.AddOns) (priced, error) {
+	maxMiles := pricing.DefaultConfig().MaxServiceMiles
+	if pricing.Miles(hub, dropoff) > maxMiles || (pickup != nil && pricing.Miles(hub, *pickup) > maxMiles) {
+		return priced{}, pricing.ErrOutOfArea
+	}
 	dropRoute, pickRoute, err := fetchRoutes(ctx, rp, hub, dropoff, pickup)
 	if err != nil {
 		return priced{}, routeError{err}
@@ -192,7 +187,8 @@ func priceTrip(ctx context.Context, hub pricing.Point, rp routes.Provider, dropo
 	return priced{in: in, res: res, dropRoute: dropRoute, pickRoute: pickRoute}, nil
 }
 
-// writePriceError answers a priceTrip failure: route lookups map to 422 or 502, anything else as a quote error.
+// writePriceError answers a priceTrip failure: route lookups map to 422 or 502, anything else as a quote error
+// (400 out_of_area for a point beyond the service radius).
 func writePriceError(w http.ResponseWriter, err error) {
 	var re routeError
 	if errors.As(err, &re) {
@@ -249,6 +245,7 @@ func writeQuoteError(w http.ResponseWriter, err error) {
 		{pricing.ErrInvalidPlan, "invalid_plan"},
 		{pricing.ErrInvalidAddOns, "invalid_add_ons"},
 		{pricing.ErrPickupRequired, "pickup_required"},
+		{pricing.ErrOutOfArea, "out_of_area"},
 	}
 	for _, c := range codes {
 		if errors.Is(err, c.err) {

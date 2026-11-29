@@ -2,9 +2,7 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"maps"
 	"net/http"
 	"net/mail"
@@ -122,10 +120,14 @@ func plausibleEmail(s string) bool {
 
 // checkoutBase is the site origin for Checkout return URLs: PUBLIC_BASE_URL when set, otherwise the request's
 // Origin header, but only if it is https or a localhost address. Anything else is refused. A caller who forges the
-// Origin only changes the return URLs of the checkout it starts itself, so it affects nobody else's booking.
+// Origin only changes the return URLs of the checkout it starts itself, so it affects nobody else's booking. Prod
+// never falls back to the Origin header: without PUBLIC_BASE_URL its payments are unavailable.
 func checkoutBase(cfg config.Config, r *http.Request) (string, bool) {
 	if cfg.PublicBaseURL != "" {
 		return cfg.PublicBaseURL, true
+	}
+	if cfg.Stage == "prod" {
+		return "", false
 	}
 	u, err := url.Parse(r.Header.Get("Origin"))
 	if err != nil || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
@@ -171,14 +173,7 @@ func compactNeed(n stock.Need) stock.Need {
 func createBooking(cfg config.Config, provider places.Provider, rp routes.Provider, holdStore stock.Store, pay payments.Checkout, store bookings.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req bookingRequest
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
-			return
-		}
-		if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		if !decodeJSON(w, r, maxBody, &req) {
 			return
 		}
 		if !stock.ValidID(req.HoldID) {

@@ -2,9 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"time"
 
@@ -19,14 +16,7 @@ func recordEvent(counter funnel.Counter) http.HandlerFunc {
 		var req struct {
 			Name string `json:"name"`
 		}
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxEventBody))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
-			return
-		}
-		if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		if !decodeJSON(w, r, maxEventBody, &req) {
 			return
 		}
 		if !funnel.Valid(req.Name) {

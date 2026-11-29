@@ -71,7 +71,8 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 		PointInTimeRecoverySpecification: &awsdynamodb.PointInTimeRecoverySpecification{
 			PointInTimeRecoveryEnabled: jsii.Bool(isProd),
 		},
-		RemovalPolicy: removal,
+		DeletionProtection: jsii.Bool(isProd),
+		RemovalPolicy:      removal,
 	})
 
 	logGroup := awslogs.NewLogGroup(stack, jsii.String("ApiLogGroup"), &awslogs.LogGroupProps{
@@ -171,6 +172,7 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
   h['x-content-type-options'] = { value: 'nosniff' };
   h['referrer-policy'] = { value: 'strict-origin-when-cross-origin' };
   h['x-frame-options'] = { value: 'DENY' };
+  h['permissions-policy'] = { value: 'camera=(), microphone=(), payment=(), usb=()' };
   h['content-security-policy'] = { value: "`),
 		csp,
 		jsii.String(`; report-uri /api/csp-report" };

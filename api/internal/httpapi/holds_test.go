@@ -44,6 +44,9 @@ func newMem() *stock.Memory { return stock.NewMemory(stock.DefaultConfig().Limit
 func serve(store stock.Store, method, target, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(method, target, strings.NewReader(body))
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
 	NewRouter(config.Config{}, nil, nil, nil, nil, store, nil, nil, nil, nil, nil).ServeHTTP(w, r)
 	return w
 }

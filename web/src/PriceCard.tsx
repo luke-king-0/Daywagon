@@ -12,9 +12,12 @@ const OTHER_ERROR =
 const NO_ROUTE_ERROR =
   "We couldn't find a driving route to that address. Check the address or try a nearby one.";
 
+const OUT_OF_AREA_ERROR = 'That address is outside our delivery area.';
+
 // A null or '' code (network failure, non-JSON body) or a 5xx is an outage, so the advice is to retry.
 export function quoteErrorMessage(code: string | null, status = 0): string {
   if (code === 'no_route') return NO_ROUTE_ERROR;
+  if (code === 'out_of_area') return OUT_OF_AREA_ERROR;
   return code === null ||
     code === '' ||
     code === 'route_unavailable' ||

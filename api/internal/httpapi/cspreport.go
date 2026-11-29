@@ -12,11 +12,15 @@ import (
 // endpoint is public and its body is untrusted.
 var cspWord = regexp.MustCompile(`^[a-z-]{1,40}$`)
 
+// A hostname as the endpoint will log it. Anything else is replaced with "other".
+var cspHost = regexp.MustCompile(`^[a-z0-9.-]{1,100}$`)
+
 const maxCSPReportBody = 8 << 10
 
-// cspReport logs a browser's Content-Security-Policy violation report (report-uri, sent by dev's report-only
-// policy). It logs the violated directive and the blocked resource's scheme and host only: a full URL can carry a
-// map key or query values. It always answers 204, so a bad report never shows as an error in the browser.
+// cspReport logs a browser's Content-Security-Policy violation report (report-uri, sent by the enforced
+// policy on every stage). It logs the violated directive and the blocked resource's scheme and host only: a full
+// URL can carry a map key or query values. It always answers 204, so a bad report never shows as an error in the
+// browser.
 func cspReport() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -31,7 +35,7 @@ func cspReport() http.HandlerFunc {
 			if directive == "" {
 				directive = body.Report.Violated
 			}
-			slog.Warn("csp violation", "directive", word(directive), "blocked", blockedOrigin(body.Report.Blocked))
+			slog.Warn("csp violation", "kind", "csp_violation", "directive", word(directive), "blocked", blockedOrigin(body.Report.Blocked))
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
@@ -47,11 +51,18 @@ func blockedOrigin(raw string) string {
 	if u.Host == "" {
 		return word(u.Scheme) + ":"
 	}
-	return word(u.Scheme) + "://" + u.Hostname()
+	return word(u.Scheme) + "://" + blockedHost(u.Hostname())
 }
 
 func word(s string) string {
 	if cspWord.MatchString(s) {
+		return s
+	}
+	return "other"
+}
+
+func blockedHost(s string) string {
+	if cspHost.MatchString(s) {
 		return s
 	}
 	return "other"
