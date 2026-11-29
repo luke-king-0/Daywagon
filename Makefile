@@ -1,0 +1,70 @@
+.PHONY: test lint build dev test-api lint-api build-api dev-api test-web lint-web build-web dev-web test-infra lint-infra synth deploy-dev destroy-dev deploy-account
+
+test: test-api test-web test-infra
+lint: lint-api lint-web lint-infra
+build: build-api build-web
+dev:
+	$(MAKE) -j2 dev-api dev-web
+
+# Installs only when node_modules is missing or the lockfile changed.
+web/node_modules: web/package-lock.json
+	cd web && npm ci
+	touch web/node_modules
+
+infra/node_modules: infra/package-lock.json
+	cd infra && npm ci
+	touch infra/node_modules
+
+# Only selects the synth stage; deploy-dev/destroy-dev are fixed to dev by name.
+STAGE ?= dev
+
+test-api:
+	cd api && go test -race ./...
+
+lint-api:
+	cd api && golangci-lint run
+	cd api && test -z "$$(gofmt -l .)" || { gofmt -d .; exit 1; }
+
+# lambda.norpc drops the unused RPC server. Version comes from the VERSION env at runtime, not ldflags.
+build-api:
+	cd api && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -tags lambda.norpc -trimpath -ldflags "-s -w" -o dist/bootstrap ./cmd/api
+
+dev-api:
+	cd api && PORT=8080 go run ./cmd/api
+
+test-web: web/node_modules
+	cd web && npm test
+
+lint-web: web/node_modules
+	cd web && npm run lint && npm run format:check
+
+build-web: web/node_modules
+	cd web && npm run build
+
+dev-web: web/node_modules
+	cd web && npm run dev
+
+# Tests synth against temp asset dirs, so they don't need `make build`. Package `.` only: node_modules holds stray .go files.
+test-infra:
+	cd infra && go test .
+
+lint-infra:
+	cd infra && golangci-lint run --config ../api/.golangci.yml .
+	cd infra && test -z "$$(gofmt -l *.go)" || { gofmt -d *.go; exit 1; }
+
+# Offline: no AWS credentials or lookups needed.
+synth: build infra/node_modules
+	cd infra && npx cdk synth -c stage=$(STAGE) --quiet
+
+# The founder has approved agents to run dev deployments.
+deploy-dev: build infra/node_modules
+	cd infra && npx cdk deploy ReadyBorrow-dev -c stage=dev
+
+# Dev teardown requires explicit founder approval.
+destroy-dev: build infra/node_modules
+	cd infra && npx cdk destroy ReadyBorrow-dev -c stage=dev
+
+# Founder-run only. Account-wide budget and cost guardrails; deploy once. Usage: make deploy-account ALERT_EMAIL=<address>
+deploy-account: build infra/node_modules
+	@test -n "$(ALERT_EMAIL)" || { echo "deploy-account: ALERT_EMAIL is required, e.g. make deploy-account ALERT_EMAIL=<address>" >&2; exit 1; }
+	cd infra && npx cdk deploy ReadyBorrow-account -c stage=dev -c alertEmail=$(ALERT_EMAIL)

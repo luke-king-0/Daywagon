@@ -1,0 +1,188 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/aws/aws-cdk-go/awscdk/v2"
+	"github.com/aws/aws-cdk-go/awscdk/v2/assertions"
+	"github.com/aws/jsii-runtime-go"
+)
+
+// synth builds the stack against tiny temp asset dirs so tests don't depend on `make build`.
+func synth(t *testing.T, stage string) assertions.Template {
+	t.Helper()
+	apiDir, webDir := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(apiDir, "bootstrap"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(webDir, "index.html"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app := awscdk.NewApp(nil)
+	stack := NewSiteStack(app, StackProps{Stage: stage, APIAssetPath: apiDir, WebAssetPath: webDir})
+	return assertions.Template_FromStack(stack, nil)
+}
+
+func m(v map[string]any) *map[string]any { return &v }
+
+func TestTable(t *testing.T) {
+	tpl := synth(t, "dev")
+	tpl.ResourceCountIs(jsii.String("AWS::DynamoDB::Table"), jsii.Number(1))
+	tpl.HasResourceProperties(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{
+		"BillingMode": "PAY_PER_REQUEST",
+		"KeySchema": []any{
+			map[string]any{"AttributeName": "pk", "KeyType": "HASH"},
+			map[string]any{"AttributeName": "sk", "KeyType": "RANGE"},
+		},
+		"AttributeDefinitions": []any{
+			map[string]any{"AttributeName": "pk", "AttributeType": "S"},
+			map[string]any{"AttributeName": "sk", "AttributeType": "S"},
+		},
+		"TimeToLiveSpecification":          map[string]any{"AttributeName": "ttl", "Enabled": true},
+		"PointInTimeRecoverySpecification": map[string]any{"PointInTimeRecoveryEnabled": false},
+	}))
+	tpl.HasResource(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{
+		"DeletionPolicy": "Delete",
+	}))
+}
+
+func TestProdTable(t *testing.T) {
+	tpl := synth(t, "prod")
+	tpl.HasResourceProperties(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{
+		"PointInTimeRecoverySpecification": map[string]any{"PointInTimeRecoveryEnabled": true},
+	}))
+	tpl.HasResource(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{
+		"DeletionPolicy": "Retain",
+	}))
+}
+
+func TestLambda(t *testing.T) {
+	tpl := synth(t, "dev")
+	tpl.HasResourceProperties(jsii.String("AWS::Lambda::Function"), m(map[string]any{
+		"Runtime":       "provided.al2023",
+		"Architectures": []any{"arm64"},
+		"Handler":       "bootstrap",
+		"MemorySize":    256,
+		"Timeout":       10,
+		"Environment": map[string]any{
+			"Variables": map[string]any{
+				"STAGE":      "dev",
+				"TABLE_NAME": assertions.Match_AnyValue(),
+				"VERSION":    "dev",
+			},
+		},
+	}))
+}
+
+func TestLogGroup(t *testing.T) {
+	tpl := synth(t, "dev")
+	tpl.HasResourceProperties(jsii.String("AWS::Logs::LogGroup"), m(map[string]any{
+		"RetentionInDays": 14,
+	}))
+}
+
+func TestHTTPAPI(t *testing.T) {
+	tpl := synth(t, "dev")
+	tpl.HasResourceProperties(jsii.String("AWS::ApiGatewayV2::Api"), m(map[string]any{
+		"ProtocolType": "HTTP",
+	}))
+	tpl.HasResourceProperties(jsii.String("AWS::ApiGatewayV2::Route"), m(map[string]any{
+		"RouteKey": "ANY /api/{proxy+}",
+	}))
+	tpl.HasResourceProperties(jsii.String("AWS::ApiGatewayV2::Integration"), m(map[string]any{
+		"IntegrationType":      "AWS_PROXY",
+		"PayloadFormatVersion": "2.0",
+	}))
+	tpl.HasResourceProperties(jsii.String("AWS::ApiGatewayV2::Stage"), m(map[string]any{
+		"DefaultRouteSettings": map[string]any{
+			"ThrottlingRateLimit":  10,
+			"ThrottlingBurstLimit": 20,
+		},
+	}))
+}
+
+func TestBucket(t *testing.T) {
+	tpl := synth(t, "dev")
+	tpl.HasResourceProperties(jsii.String("AWS::S3::Bucket"), m(map[string]any{
+		"PublicAccessBlockConfiguration": map[string]any{
+			"BlockPublicAcls":       true,
+			"BlockPublicPolicy":     true,
+			"IgnorePublicAcls":      true,
+			"RestrictPublicBuckets": true,
+		},
+	}))
+	tpl.HasResourceProperties(jsii.String("Custom::S3AutoDeleteObjects"), m(map[string]any{}))
+}
+
+func TestProdBucketKeepsObjects(t *testing.T) {
+	tpl := synth(t, "prod")
+	tpl.ResourceCountIs(jsii.String("Custom::S3AutoDeleteObjects"), jsii.Number(0))
+	tpl.HasResource(jsii.String("AWS::S3::Bucket"), m(map[string]any{"DeletionPolicy": "Retain"}))
+}
+
+func TestDistribution(t *testing.T) {
+	tpl := synth(t, "dev")
+	apiID := tpl.GetResourceId(jsii.String("AWS::ApiGatewayV2::Api"), m(map[string]any{}))
+	apiOriginID := assertions.NewCapture(nil)
+	tpl.ResourceCountIs(jsii.String("AWS::CloudFront::OriginAccessControl"), jsii.Number(1))
+	tpl.HasResourceProperties(jsii.String("AWS::CloudFront::Distribution"), m(map[string]any{
+		"DistributionConfig": map[string]any{
+			"Origins": assertions.Match_ArrayWith(&[]any{
+				assertions.Match_ObjectLike(m(map[string]any{
+					"Id": apiOriginID,
+					"DomainName": map[string]any{"Fn::Select": []any{2, map[string]any{
+						"Fn::Split": []any{"/", map[string]any{"Fn::GetAtt": []any{*apiID, "ApiEndpoint"}}},
+					}}},
+				})),
+			}),
+		},
+	}))
+	tpl.HasResourceProperties(jsii.String("AWS::CloudFront::Distribution"), m(map[string]any{
+		"DistributionConfig": map[string]any{
+			"DefaultRootObject": "index.html",
+			"DefaultCacheBehavior": assertions.Match_ObjectLike(m(map[string]any{
+				"ViewerProtocolPolicy": "redirect-to-https",
+				"FunctionAssociations": assertions.Match_Absent(),
+			})),
+			"CacheBehaviors": []any{
+				assertions.Match_ObjectLike(m(map[string]any{
+					"PathPattern":          "/api/*",
+					"TargetOriginId":       *apiOriginID.AsString(),
+					"ViewerProtocolPolicy": "redirect-to-https",
+					"FunctionAssociations": assertions.Match_Absent(),
+				})),
+			},
+			"CustomErrorResponses": assertions.Match_Absent(),
+		},
+	}))
+}
+
+func TestOutputs(t *testing.T) {
+	tpl := synth(t, "dev")
+	tpl.HasOutput(jsii.String("SiteUrl"), m(map[string]any{}))
+	tpl.HasOutput(jsii.String("ApiUrl"), m(map[string]any{}))
+}
+
+func TestInvalidStagePanics(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected panic for invalid stage")
+		}
+	}()
+	NewSiteStack(awscdk.NewApp(nil), StackProps{Stage: "staging"})
+}
+
+func TestValidateStage(t *testing.T) {
+	for _, s := range []string{"dev", "prod"} {
+		if err := ValidateStage(s); err != nil {
+			t.Errorf("%s: %v", s, err)
+		}
+	}
+	for _, s := range []string{"", "staging", "DEV"} {
+		if err := ValidateStage(s); err == nil {
+			t.Errorf("%q: expected error", s)
+		}
+	}
+}
