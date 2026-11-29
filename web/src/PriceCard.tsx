@@ -38,6 +38,7 @@ function TripStrip({ quote, pricing }: { quote: Quote; pricing: Pricing }) {
   const dropoff = quote.trips.find((t) => t.kind === 'dropoff');
   const pickup = quote.trips.find((t) => t.kind === 'pickup');
   const selfReturn = quote.lines.find((l) => l.code === 'self_return');
+  const selfPickup = quote.lines.find((l) => l.code === 'self_pickup');
   return (
     <div class="trips">
       <ul>
@@ -47,6 +48,17 @@ function TripStrip({ quote, pricing }: { quote: Quote; pricing: Pricing }) {
             <span class="trip-text">
               <strong>Amelia → Drop-off</strong>
               <span>{tripDetail(dropoff)}</span>
+            </span>
+          </li>
+        )}
+        {!dropoff && selfPickup && (
+          <li>
+            <span class="pin pin--muted" />
+            <span class="trip-text">
+              <strong>Drop-off</strong>
+              <span>
+                You pick it up · {formatMoney(selfPickup.amountCents)}
+              </span>
             </span>
           </li>
         )}
@@ -81,6 +93,8 @@ function TripStrip({ quote, pricing }: { quote: Quote; pricing: Pricing }) {
 // The step 1 action in the sticky bar. Shown only once a quote exists, so it is always enabled.
 export function Cta(props: {
   needsReview: boolean;
+  // Both stops are self-service, so nothing is delivered.
+  bothSelf?: boolean;
   onClick: () => void;
   disabled?: boolean;
   // The id of the text that says why the button is disabled.
@@ -94,7 +108,11 @@ export function Cta(props: {
       aria-describedby={props.disabled ? props.describedBy : undefined}
       onClick={props.onClick}
     >
-      {props.needsReview ? "Pick dates (we'll confirm)" : 'Pick delivery dates'}
+      {props.needsReview
+        ? "Pick dates (we'll confirm)"
+        : props.bothSelf
+          ? 'Pick your dates'
+          : 'Pick delivery dates'}
     </button>
   );
 }

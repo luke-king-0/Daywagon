@@ -1,0 +1,375 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/preact';
+import { App } from './App';
+import { resetTracking } from './api';
+import { FALLBACK_PRICING } from './pricing';
+import { resetSource } from './source';
+
+vi.mock('./map', () => ({
+  createMap: () => ({ setTrips() {}, fitToContent() {}, destroy() {} }),
+}));
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status });
+
+const line = (code: string, label: string, amountCents: number) => ({
+  code,
+  label,
+  amountCents,
+  why: '',
+});
+const trip = (kind: 'dropoff' | 'pickup', feeCents = 0) => ({
+  kind,
+  roadMiles: 5,
+  billedMiles: 5 + feeCents / 200,
+  billableMiles: feeCents / 200,
+  feeCents,
+  needsReview: false,
+  freePath: [],
+  paidPath: [],
+});
+const quoteOf = (over: Record<string, unknown>) => ({
+  lines: [line('base', 'Starter kit', 13900)],
+  trips: [trip('dropoff'), trip('pickup')],
+  subtotalCents: 13900,
+  taxCents: 0,
+  totalCents: 13900,
+  depositCents: 2500,
+  dueLaterCents: 11400,
+  needsReview: false,
+  pricingVersion: 'v1',
+  ...over,
+});
+
+const DELIVERY = [{ id: 'sat-pm', label: 'Sat 1–4 PM' }];
+const HANDOFF = [{ id: 'pickup-sat-am', label: 'Sat 9–10 AM' }];
+// Dec 3 to Dec 27, with windows on Saturdays only.
+const days = (windows: typeof DELIVERY) =>
+  Array.from({ length: 25 }, (_, i) => {
+    const date = `2026-12-${String(3 + i).padStart(2, '0')}`;
+    const isSat = new Date(`${date}T12:00:00Z`).getUTCDay() === 6;
+    return {
+      date,
+      windows: isSat ? windows : [],
+      available: isSat,
+      fits: true,
+      pickupFits: true,
+    };
+  });
+
+const PLACES: Record<string, { label: string; lat: number; lng: number }> = {
+  d1: { label: '10 Drop St, Batavia', lat: 39.07, lng: -84.17 },
+  p1: { label: '20 Pick Rd, Mt Orab', lat: 39.02, lng: -83.92 },
+};
+
+// available: what /api/pricing says about self-pickup. Records the quote, availability, hold and booking requests.
+function stub(available: boolean) {
+  const quotes: Record<string, unknown>[] = [];
+  const urls: string[] = [];
+  const holds: Record<string, unknown>[] = [];
+  const bookings: Record<string, unknown>[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string, init?: RequestInit) => {
+      const body = () => JSON.parse(init!.body as string);
+      if (url === '/api/events')
+        return Promise.resolve(new Response(null, { status: 204 }));
+      if (url === '/api/pricing')
+        return Promise.resolve(
+          json({
+            ...FALLBACK_PRICING,
+            selfPickupAvailable: available,
+            ...(available ? { handoffLabel: 'Amelia Library lot' } : {}),
+          }),
+        );
+      if (url === '/api/map-config')
+        return Promise.resolve(new Response('{}', { status: 503 }));
+      if (url.startsWith('/api/places/suggest')) {
+        const q = new URL(url, 'http://x').searchParams.get('q') ?? '';
+        const id = q.startsWith('pick') ? 'p1' : 'd1';
+        return Promise.resolve(
+          json({ suggestions: [{ placeId: id, label: PLACES[id].label }] }),
+        );
+      }
+      if (url.startsWith('/api/places/'))
+        return Promise.resolve(
+          json({
+            placeId: url.slice('/api/places/'.length),
+            ...PLACES[url.slice('/api/places/'.length)],
+          }),
+        );
+      if (url === '/api/quote') {
+        const b = body();
+        quotes.push(b);
+        const sp = b.selfPickup === true;
+        const sr = b.selfReturn === true;
+        return Promise.resolve(
+          json(
+            quoteOf({
+              lines: [
+                line('base', 'Starter kit', 13900),
+                ...(sp
+                  ? [line('self_pickup', 'Pick it up yourself', -1000)]
+                  : []),
+                ...(sr
+                  ? [line('self_return', 'Return it yourself', -2000)]
+                  : []),
+              ],
+              trips: [
+                ...(sp ? [] : [trip('dropoff', 400)]),
+                ...(sr ? [] : [trip('pickup')]),
+              ],
+            }),
+          ),
+        );
+      }
+      if (url.startsWith('/api/availability')) {
+        urls.push(url);
+        const selfPickup = new URL(url, 'http://x').searchParams.has(
+          'selfPickup',
+        );
+        return Promise.resolve(
+          json({ days: days(selfPickup ? HANDOFF : DELIVERY) }),
+        );
+      }
+      if (url === '/api/holds') {
+        holds.push(body());
+        return Promise.resolve(
+          json({ holdId: 'h1', expiresAt: '2099-01-01T00:00:00Z' }, 201),
+        );
+      }
+      if (url.startsWith('/api/holds/'))
+        return Promise.resolve(new Response(null, { status: 204 }));
+      if (url === '/api/bookings') {
+        bookings.push(body());
+        return Promise.resolve(
+          json({ bookingId: 'b1', checkoutUrl: 'https://pay.example/s' }, 201),
+        );
+      }
+      return Promise.reject(new Error(`unexpected ${url}`));
+    }),
+  );
+  // Checkout leaves the page, which jsdom cannot do.
+  const real = window.location;
+  vi.stubGlobal('location', {
+    get href() {
+      return real.href;
+    },
+    get pathname() {
+      return real.pathname;
+    },
+    get search() {
+      return real.search;
+    },
+    get hash() {
+      return real.hash;
+    },
+    get origin() {
+      return real.origin;
+    },
+    assign: vi.fn(),
+  });
+  return { quotes, urls, holds, bookings };
+}
+
+const DROP = "Drop-off address (where you're moving from)";
+const PICK = "Pickup address (where you're moving to)";
+const PICKUP_SWITCH = { name: /pick it up myself/ };
+const RETURN_SWITCH = { name: /return it myself/ };
+
+async function pick(label: string, typed: string) {
+  fireEvent.input(screen.getByLabelText(label), { target: { value: typed } });
+  fireEvent.click(await screen.findByRole('option'));
+  await waitFor(() =>
+    expect((screen.getByLabelText(label) as HTMLInputElement).value).not.toBe(
+      typed,
+    ),
+  );
+}
+
+beforeEach(() => {
+  window.history.replaceState(null, '', '/');
+  vi.stubGlobal('scrollTo', vi.fn());
+});
+
+afterEach(async () => {
+  cleanup();
+  resetTracking();
+  resetSource();
+  sessionStorage.clear();
+  await new Promise((r) => setTimeout(r, 20));
+  vi.unstubAllGlobals();
+  window.history.replaceState(null, '', '/');
+});
+
+describe('self-pickup unavailable', () => {
+  it('shows no self-pickup choice, before or after a quote', async () => {
+    const { quotes } = stub(false);
+    render(<App />);
+    await screen.findByRole('switch', RETURN_SWITCH);
+    expect(screen.queryByRole('switch', PICKUP_SWITCH)).toBeNull();
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await screen.findByRole('heading', { name: 'Your price' });
+    expect(screen.queryByRole('switch', PICKUP_SWITCH)).toBeNull();
+    expect(screen.queryByText(/handoff/i)).toBeNull();
+    expect(quotes.at(-1)).not.toHaveProperty('selfPickup');
+    expect(quotes.at(-1)).toHaveProperty('dropoff');
+  });
+});
+
+describe('self-pickup on the quote screen', () => {
+  async function quoted() {
+    const s = stub(true);
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await screen.findByRole('heading', { name: 'Your price' });
+    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    return s;
+  }
+
+  it('offers the choice off by default, with the credit, the avoided mileage and the spot', async () => {
+    await quoted();
+    const sw = screen.getByRole('switch', PICKUP_SWITCH);
+    expect(sw.getAttribute('aria-checked')).toBe('false');
+    expect(sw.textContent).toContain('at Amelia Library lot');
+    // $10 credit plus the $4 delivery mileage the delivered quote charged
+    expect(sw.textContent).toContain('Save $14 before tax');
+    expect(sw.textContent).toContain('$10 off plus $4 in delivery mileage');
+  });
+
+  it('hides the drop-off field, keeps its address and re-quotes with selfPickup', async () => {
+    const { quotes } = await quoted();
+    fireEvent.click(screen.getByRole('switch', PICKUP_SWITCH));
+    await waitFor(() =>
+      expect(quotes.at(-1)).toMatchObject({ selfPickup: true }),
+    );
+    expect(quotes.at(-1)).not.toHaveProperty('dropoff');
+    expect(quotes.at(-1)).toHaveProperty('pickup');
+    const slots = [...document.querySelectorAll('.addresses .slot')];
+    expect((slots[0] as HTMLElement).hidden).toBe(true);
+    expect((slots[1] as HTMLElement).hidden).toBe(false);
+    // the credit line renders from the server's lines
+    await screen.findByText('Pick it up yourself');
+    expect(screen.getByText(/You pick it up/)).toBeTruthy();
+    // toggling back shows the typed address again and delivers
+    fireEvent.click(screen.getByRole('switch', PICKUP_SWITCH));
+    await waitFor(() => expect(quotes.at(-1)).toHaveProperty('dropoff'));
+    expect(quotes.at(-1)).not.toHaveProperty('selfPickup');
+    expect((slots[0] as HTMLElement).hidden).toBe(false);
+    expect(
+      within(slots[0] as HTMLElement).getByText('10 Drop St, Batavia'),
+    ).toBeTruthy();
+  });
+
+  it('quotes with no addresses when both stops are self-service, and draws no map', async () => {
+    const { quotes } = stub(true);
+    render(<App />);
+    fireEvent.click(await screen.findByRole('switch', PICKUP_SWITCH));
+    expect(quotes).toHaveLength(0);
+    fireEvent.click(screen.getByRole('switch', RETURN_SWITCH));
+    await screen.findByRole('heading', { name: 'Your price' });
+    expect(quotes).toHaveLength(1);
+    expect(quotes[0]).toEqual(
+      expect.objectContaining({ selfPickup: true, selfReturn: true }),
+    );
+    expect(quotes[0]).not.toHaveProperty('dropoff');
+    expect(quotes[0]).not.toHaveProperty('pickup');
+    expect(screen.getByText('Pick it up yourself')).toBeTruthy();
+    expect(screen.getByText('Return it yourself')).toBeTruthy();
+    expect(document.querySelector('.route-map')).toBeNull();
+    // nothing is delivered, so the button does not say delivery
+    expect(
+      screen.getByRole('button', { name: 'Pick your dates' }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole('button', { name: 'Pick delivery dates' }),
+    ).toBeNull();
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Pick your dates',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
+  });
+});
+
+describe('self-pickup dates and booking', () => {
+  async function toDates() {
+    const s = stub(true);
+    render(<App />);
+    fireEvent.click(await screen.findByRole('switch', PICKUP_SWITCH));
+    await pick(PICK, 'pick rd');
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Pick delivery dates' }),
+    );
+    await screen.findByRole('button', { name: 'Saturday, December 5' });
+    return s;
+  }
+
+  it('uses the handoff windows, asks availability with selfPickup, and holds and books it', async () => {
+    const { urls, holds, bookings } = await toDates();
+    expect(
+      urls.some(
+        (u) => new URL(u, 'http://x').searchParams.get('selfPickup') === 'true',
+      ),
+    ).toBe(true);
+    expect(
+      screen.getByRole('heading', { name: '1. Pick-up appointment' }),
+    ).toBeTruthy();
+    expect(
+      screen.getByText('Pick-up appointment at Amelia Library lot'),
+    ).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Saturday, December 5' }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Pick up Sat Dec 5, 9–10 AM' }),
+    );
+    expect(screen.getByText('Pick up Sat Dec 5 · 9–10 AM')).toBeTruthy();
+    // the collection day uses the delivery schedule, not the handoff one
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Saturday, December 12' }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Collection Sat Dec 12, 1–4 PM' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
+    await screen.findByRole('form', { name: 'Booking details' });
+    expect(holds).toHaveLength(1);
+    expect(holds[0]).toMatchObject({
+      selfPickup: true,
+      dropoffWindow: 'pickup-sat-am',
+      pickupWindow: 'sat-pm',
+    });
+    expect(
+      screen.getAllByText(/^Pick up Sat Dec 5 · 9–10 AM/).length,
+    ).toBeGreaterThan(0);
+
+    const form = within(screen.getByRole('form', { name: 'Booking details' }));
+    fireEvent.input(form.getByLabelText('Full name'), {
+      target: { value: 'Pat Lee' },
+    });
+    fireEvent.input(form.getByLabelText('Mobile phone'), {
+      target: { value: '(513) 555-0142' },
+    });
+    fireEvent.input(form.getByLabelText('Email'), {
+      target: { value: 'pat@example.com' },
+    });
+    fireEvent.click(form.getByLabelText('I agree to the rental terms'));
+    fireEvent.click(screen.getByRole('button', { name: /Pay \$25 deposit/ }));
+    await waitFor(() => expect(bookings).toHaveLength(1));
+    expect(bookings[0]).toMatchObject({ selfPickup: true, holdId: 'h1' });
+    expect(bookings[0]).not.toHaveProperty('dropoff');
+    expect(bookings[0]).toHaveProperty('pickup');
+  });
+});

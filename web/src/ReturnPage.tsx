@@ -20,15 +20,45 @@ const SETTLED = [
   'failed',
 ];
 
+// The last stop. A self-return has only a return-by day (its window is a placeholder); a doorstep pickup keeps its
+// window. With self-pickup the doorstep pickup is called a collection, so it does not read like the handoff pick-up.
+function LastStop({ b }: { b: Booking }) {
+  if (b.selfReturn) return <li>Return by: {formatDay(b.pickupDate)}</li>;
+  return (
+    <li>
+      {b.selfPickup ? 'Collection' : 'Pickup'}: {formatDay(b.pickupDate)},{' '}
+      {shortLabel(b.pickupWindowLabel)}
+    </li>
+  );
+}
+
 function Trip({ b }: { b: Booking }) {
+  if (b.selfPickup) {
+    return (
+      <>
+        <ul class="rp-trip">
+          <li>
+            Pick-up appointment: {formatDay(b.dropoffDate)},{' '}
+            {shortLabel(b.dropoffWindowLabel)}
+          </li>
+          <LastStop b={b} />
+        </ul>
+        <div class="rp-handoff">
+          <p>
+            <strong>{b.handoffLabel}</strong>
+          </p>
+          {b.handoffAddress && <p>{b.handoffAddress}</p>}
+          {b.handoffInstructions && <p>{b.handoffInstructions}</p>}
+        </div>
+      </>
+    );
+  }
   return (
     <ul class="rp-trip">
       <li>
         Drop-off: {formatDay(b.dropoffDate)}, {shortLabel(b.dropoffWindowLabel)}
       </li>
-      <li>
-        Pickup: {formatDay(b.pickupDate)}, {shortLabel(b.pickupWindowLabel)}
-      </li>
+      <LastStop b={b} />
     </ul>
   );
 }

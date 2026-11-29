@@ -194,7 +194,8 @@ function AddressRow(props: {
   );
 }
 
-function SelfReturnSwitch(props: {
+function ServiceSwitch(props: {
+  label: string;
   checked: boolean;
   onToggle: () => void;
   sub: string;
@@ -208,7 +209,7 @@ function SelfReturnSwitch(props: {
       onClick={props.onToggle}
     >
       <span class="switch-text">
-        <span class="switch-label">I&apos;ll return it myself</span>
+        <span class="switch-label">{props.label}</span>
         <span class="switch-sub">{props.sub}</span>
       </span>
       <span class={props.checked ? 'track on' : 'track'} aria-hidden="true">
@@ -218,13 +219,14 @@ function SelfReturnSwitch(props: {
   );
 }
 
-const pickupKey = (dropoff: PickedAddress, pickup: PickedAddress) =>
-  `${dropoff.lat},${dropoff.lng}|${pickup.lat},${pickup.lng}`;
+// A doorstep trip's fee depends on its own address only.
+const spotKey = (a: PickedAddress) => `${a.lat},${a.lng}`;
 
 export function QuotePage() {
   const [dropoff, setDropoff] = useState<PickedAddress | null>(null);
   const [pickup, setPickup] = useState<PickedAddress | null>(null);
   const [selfReturn, setSelfReturn] = useState(false);
+  const [selfPickupOn, setSelfPickupOn] = useState(false);
   const [plan, setPlan] = useState<Plan>('1w');
   const [addOns, setAddOns] = useState({
     bigTotes: 0,
@@ -236,6 +238,12 @@ export function QuotePage() {
   const [hadQuote, setHadQuote] = useState(false);
   // The pickup trip's fee from the latest non-self-return quote, tagged with the inputs it was quoted for.
   const [pickupSaving, setPickupSaving] = useState<{
+    key: string;
+    feeCents: number;
+    billableMiles: number;
+  } | null>(null);
+  // The same for the drop-off trip, from the latest quote that delivered.
+  const [dropSaving, setDropSaving] = useState<{
     key: string;
     feeCents: number;
     billableMiles: number;
@@ -269,11 +277,17 @@ export function QuotePage() {
   }, []);
 
   const { bigTotes, smallTotes, dollies } = addOns;
+  // Self-pickup exists only where the API says it can be booked. Otherwise the choice stays off and hidden.
+  const pickupAvailable = pricing.selfPickupAvailable === true;
+  const selfPickup = pickupAvailable && selfPickupOn;
+  // Only the doorstep trips that remain need an address.
+  const needDrop = !selfPickup;
+  const needPickup = !selfReturn;
   // While an address is being edited, the previous quote stays (dimmed) until the new address is confirmed.
   const editingRef = useRef(editing);
   editingRef.current = editing;
   useEffect(() => {
-    if (!dropoff || (!selfReturn && !pickup)) {
+    if ((needDrop && !dropoff) || (needPickup && !pickup)) {
       if (!editingRef.current) {
         setResult(null);
         setSpots(null);
@@ -283,11 +297,14 @@ export function QuotePage() {
       return;
     }
     const req: QuoteRequest = {
-      dropoff: { lat: dropoff.lat, lng: dropoff.lng },
       selfReturn,
       plan,
       addOns: { bigTotes, smallTotes, dollies },
     };
+    if (selfPickup) req.selfPickup = true;
+    if (!selfPickup && dropoff) {
+      req.dropoff = { lat: dropoff.lat, lng: dropoff.lng };
+    }
     if (!selfReturn && pickup) {
       req.pickup = { lat: pickup.lat, lng: pickup.lng };
     }
@@ -305,7 +322,19 @@ export function QuotePage() {
             setPickupSaving(
               t
                 ? {
-                    key: pickupKey(dropoff, pickup),
+                    key: spotKey(pickup),
+                    feeCents: t.feeCents,
+                    billableMiles: t.billableMiles,
+                  }
+                : null,
+            );
+          }
+          if (!selfPickup && dropoff) {
+            const t = q.trips.find((x) => x.kind === 'dropoff');
+            setDropSaving(
+              t
+                ? {
+                    key: spotKey(dropoff),
                     feeCents: t.feeCents,
                     billableMiles: t.billableMiles,
                   }
@@ -314,9 +343,13 @@ export function QuotePage() {
           }
           track('quote_shown');
           setSpots({
-            dropoff: { lat: dropoff.lat, lng: dropoff.lng },
+            dropoff:
+              !selfPickup && dropoff
+                ? { lat: dropoff.lat, lng: dropoff.lng }
+                : null,
             pickup: pickup ? { lat: pickup.lat, lng: pickup.lng } : null,
             selfReturn,
+            selfPickup,
           });
           setErrorCode(null);
           setHadQuote(true);
@@ -336,13 +369,22 @@ export function QuotePage() {
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [dropoff, pickup, selfReturn, plan, bigTotes, smallTotes, dollies]);
+  }, [
+    dropoff,
+    pickup,
+    selfReturn,
+    selfPickup,
+    plan,
+    bigTotes,
+    smallTotes,
+    dollies,
+  ]);
 
   // The pickup fee comes from distance, so changing the rental length does not invalidate it.
   const saving =
-    pickup && dropoff && pickupSaving?.key === pickupKey(dropoff, pickup)
-      ? pickupSaving
-      : null;
+    pickup && pickupSaving?.key === spotKey(pickup) ? pickupSaving : null;
+  const dropSavingNow =
+    dropoff && dropSaving?.key === spotKey(dropoff) ? dropSaving : null;
 
   const planDays =
     pricing.plans.find((p) => p.code === plan)?.days ??
@@ -353,10 +395,12 @@ export function QuotePage() {
     plan,
     planDays,
     selfReturn,
+    selfPickup,
+    handoffLabel: pricing.handoffLabel,
     addOns,
     active: step === 'dates',
-    // Addresses, plan, self-return or pack changes drop the selection and the hold.
-    resetKey: `${dropoff?.lat},${dropoff?.lng}|${selfReturn ? '' : `${pickup?.lat},${pickup?.lng}`}|${selfReturn}|${plan}|${bigTotes},${smallTotes},${dollies}`,
+    // Addresses, plan, self-return or self-pickup or pack changes drop the selection and the hold.
+    resetKey: `${selfPickup ? '' : `${dropoff?.lat},${dropoff?.lng}`}|${selfReturn ? '' : `${pickup?.lat},${pickup?.lng}`}|${selfReturn}|${plan}|${bigTotes},${smallTotes},${dollies}${selfPickup ? '|pickup' : ''}`,
   });
 
   // The latest values for the popstate listener, which is registered once.
@@ -416,7 +460,7 @@ export function QuotePage() {
     headingRef.current?.focus({ preventScroll: true });
   }, [step]);
 
-  const ready = !!dropoff && (selfReturn || !!pickup);
+  const ready = (!needDrop || !!dropoff) && (!needPickup || !!pickup);
   // revealed: a quote is showing (dimmed while it re-prices). requote: no valid price right now, after one existed.
   const view: 'empty' | 'pricing' | 'error' | 'revealed' | 'requote' =
     result && (ready || editing !== null)
@@ -486,12 +530,36 @@ export function QuotePage() {
         : `Save ${baseSaving}. No pickup trip.`;
   }
   const selfReturnSwitch = (
-    <SelfReturnSwitch
+    <ServiceSwitch
+      label="I'll return it myself"
       checked={selfReturn}
       onToggle={() => setSelfReturn(!selfReturn)}
       sub={savingText}
     />
   );
+  const basePickupSaving = dollars(pricing.selfPickupDiscountCents);
+  const spotText = pricing.handoffLabel
+    ? `at ${pricing.handoffLabel}`
+    : 'at our handoff spot';
+  let pickupText = `Collect it ${spotText}. Save ${basePickupSaving} and skip any delivery mileage fees.`;
+  if (dropSavingNow) {
+    pickupText =
+      dropSavingNow.feeCents > 0
+        ? `Collect it ${spotText}. Save ${dollars(pricing.selfPickupDiscountCents + dropSavingNow.feeCents)} before tax. ${basePickupSaving} off plus ${dollars(dropSavingNow.feeCents)} in delivery mileage (${dropSavingNow.billableMiles} mi past our free miles).`
+        : `Collect it ${spotText}. Save ${basePickupSaving}. No delivery trip.`;
+  }
+  const selfPickupSwitch = pickupAvailable ? (
+    <ServiceSwitch
+      label="I'll pick it up myself"
+      checked={selfPickup}
+      onToggle={() => {
+        // The drop-off field is going away, so don't leave it waiting for an edit.
+        if (!selfPickup && editing === 'drop') setEditing(null);
+        setSelfPickupOn(!selfPickupOn);
+      }}
+      sub={pickupText}
+    />
+  ) : null;
 
   const onQuoteStep = step === 'quote' || !result;
   const heldId = selection.hold?.id;
@@ -499,8 +567,10 @@ export function QuotePage() {
     !onQuoteStep && step === 'details' && heldId !== undefined;
   const helpId = 'hold-help';
   const holdHelp = !selection.drop
-    ? 'Pick a drop-off day to hold your dates.'
-    : `Pick a ${selfReturn ? 'return-by' : 'pickup'} day to hold your dates.`;
+    ? selfPickup
+      ? 'Pick a pick-up appointment to hold your dates.'
+      : 'Pick a drop-off day to hold your dates.'
+    : `Pick a ${selfReturn ? 'return-by' : selfPickup ? 'collection' : 'pickup'} day to hold your dates.`;
 
   return (
     <>
@@ -536,7 +606,12 @@ export function QuotePage() {
             )}
 
             <section class="addresses card-plain" aria-label="Addresses">
-              <div class="slot" onBlurCapture={(e) => closeEdit('drop', e)}>
+              {/* Hidden, not unmounted, so a typed drop-off survives toggling self-pickup. */}
+              <div
+                class="slot"
+                hidden={selfPickup}
+                onBlurCapture={(e) => closeEdit('drop', e)}
+              >
                 {view !== 'empty' && dropoff && editing !== 'drop' ? (
                   <AddressRow
                     tone="drop"
@@ -585,6 +660,7 @@ export function QuotePage() {
                   />
                 )}
               </div>
+              {(view === 'empty' || view === 'error') && selfPickupSwitch}
               {(view === 'empty' || view === 'error') && selfReturnSwitch}
             </section>
 
@@ -643,11 +719,14 @@ export function QuotePage() {
                         quote={result}
                         reviewMiles={pricing.reviewRoadMiles}
                       />
-                      <RouteMap
-                        quote={result}
-                        spots={spots}
-                        freeMiles={pricing.freeRoadMiles}
-                      />
+                      {/* Only doorstep legs are drawn: with both stops self-service there is nothing to map. */}
+                      {result.trips.length > 0 && (
+                        <RouteMap
+                          quote={result}
+                          spots={spots}
+                          freeMiles={pricing.freeRoadMiles}
+                        />
+                      )}
                       <PriceLines quote={result} pricing={pricing} />
                     </div>
                   ) : status === 'error' ? (
@@ -663,6 +742,7 @@ export function QuotePage() {
                 </section>
 
                 <section class="options" aria-label="Options">
+                  {selfPickupSwitch}
                   {selfReturnSwitch}
 
                   <div class="group">
@@ -744,8 +824,11 @@ export function QuotePage() {
                     holdId: heldId,
                     plan,
                     selfReturn,
+                    ...(selfPickup ? { selfPickup: true } : {}),
                     addOns: { bigTotes, smallTotes, dollies },
-                    dropoff: { placeId: dropoff?.placeId ?? '' },
+                    ...(!selfPickup
+                      ? { dropoff: { placeId: dropoff?.placeId ?? '' } }
+                      : {}),
                     ...(!selfReturn && pickup?.placeId
                       ? { pickup: { placeId: pickup.placeId } }
                       : {}),
@@ -779,6 +862,7 @@ export function QuotePage() {
             <>
               <Cta
                 needsReview={result.needsReview}
+                bothSelf={selfPickup && selfReturn}
                 onClick={openDates}
                 disabled={!canPickDates}
                 describedBy="dates-help"

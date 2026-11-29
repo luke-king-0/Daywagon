@@ -77,6 +77,43 @@ describe('return page', () => {
     ]);
   });
 
+  it('shows the handoff spot, address and instructions for a self-pickup booking', async () => {
+    vi.useFakeTimers();
+    visit('?booking=b1&status=success', [
+      () =>
+        json(
+          booking({
+            selfPickup: true,
+            dropoffWindow: 'pickup-sat-am',
+            dropoffWindowLabel: 'Sat 9–10 AM',
+            handoffLabel: 'Amelia Library lot',
+            handoffAddress: '1 Main St, Amelia, OH',
+            handoffInstructions: 'Park by the blue sign and text us.',
+          }),
+        ),
+    ]);
+    await flush();
+    expect(
+      screen.getByText('Pick-up appointment: Sat Dec 5, 9–10 AM'),
+    ).toBeTruthy();
+    expect(screen.getByText('Collection: Sat Dec 12, 1–4 PM')).toBeTruthy();
+    expect(screen.getByText('Amelia Library lot')).toBeTruthy();
+    expect(screen.getByText('1 Main St, Amelia, OH')).toBeTruthy();
+    expect(screen.getByText('Park by the blue sign and text us.')).toBeTruthy();
+    expect(screen.queryByText(/^Drop-off:/)).toBeNull();
+  });
+
+  it('says Return by, without a window, for a self-return booking', async () => {
+    vi.useFakeTimers();
+    visit('?booking=b1&status=success', [
+      () => json(booking({ selfReturn: true })),
+    ]);
+    await flush();
+    expect(screen.getByText('Return by: Sat Dec 12')).toBeTruthy();
+    expect(screen.queryByText(/^Pickup:/)).toBeNull();
+    expect(screen.getByText('Drop-off: Sat Dec 5, 8–11 AM')).toBeTruthy();
+  });
+
   it('does not count a confirmed view for a booking in review', async () => {
     vi.useFakeTimers();
     visit('?booking=b1&status=success', [

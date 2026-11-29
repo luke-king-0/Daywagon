@@ -469,7 +469,9 @@ type bookingStatusJSON struct {
 	DepositCents       int64  `json:"depositCents"`
 	// SelfPickup is omitted when false, so a doorstep booking reads exactly as before. When true the handoff fields are set
 	// from the booking's snapshot and the drop-off window label is the appointment label.
-	SelfPickup          bool   `json:"selfPickup,omitempty"`
+	SelfPickup bool `json:"selfPickup,omitempty"`
+	// SelfReturn is omitted when false: the customer brings the kit back, so the pickup date is a return-by day.
+	SelfReturn          bool   `json:"selfReturn,omitempty"`
 	HandoffLabel        string `json:"handoffLabel,omitempty"`
 	HandoffAddress      string `json:"handoffAddress,omitempty"`
 	HandoffInstructions string `json:"handoffInstructions,omitempty"`
@@ -525,6 +527,7 @@ func getBooking(store bookings.Store) http.HandlerFunc {
 			PickupWindowLabel:  windowLabel(cal.Windows, b.Trip.PickupWindow),
 			DepositCents:       b.Quote.DepositCents,
 			SelfPickup:         b.SelfPickup,
+			SelfReturn:         b.SelfReturn,
 		}
 		if b.SelfPickup && b.Handoff != nil {
 			out.HandoffLabel, out.HandoffAddress, out.HandoffInstructions = b.Handoff.Label, b.Handoff.Address, b.Handoff.Instructions

@@ -5,10 +5,12 @@ import { formatMoney } from './money';
 
 // What the quote was priced for. The pins use the addresses, the paths come from the quote.
 export interface QuotedSpots {
-  dropoff: LatLng;
+  // Null when the customer picks the kit up themselves.
+  dropoff: LatLng | null;
   // The entered pickup address, if any. Kept in self-return mode so the grey pin can show.
   pickup: LatLng | null;
   selfReturn: boolean;
+  selfPickup?: boolean;
 }
 
 interface Props {
@@ -25,7 +27,11 @@ function miles(t: QuoteTrip): string {
   return `${t.billedMiles} road ${t.billedMiles === 1 ? 'mile' : 'miles'}`;
 }
 
-export function summaryText(q: Quote, selfReturn: boolean): string {
+export function summaryText(
+  q: Quote,
+  selfReturn: boolean,
+  selfPickup = false,
+): string {
   const parts: string[] = [];
   const part = (name: string, t: QuoteTrip) => {
     const price = t.needsReview
@@ -38,6 +44,7 @@ export function summaryText(q: Quote, selfReturn: boolean): string {
   const drop = q.trips.find((t) => t.kind === 'dropoff');
   const pick = q.trips.find((t) => t.kind === 'pickup');
   if (drop) part('Drop-off', drop);
+  else if (selfPickup) parts.push('Drop-off: you pick it up.');
   if (pick) part('Pickup', pick);
   else if (selfReturn) parts.push('Pickup: you return it.');
   return parts.join(' ');
@@ -60,7 +67,7 @@ export function buildTrips(
   const drop = q.trips.find((t) => t.kind === 'dropoff');
   const pick = q.trips.find((t) => t.kind === 'pickup');
   const out: TripsDraw = { ...empty, needsReview: q.needsReview };
-  if (drop) {
+  if (drop && spots.dropoff) {
     out.drop = {
       pin: spots.dropoff,
       freePath: drop.freePath,
@@ -155,7 +162,9 @@ export function RouteMap({ quote, spots, freeMiles }: Props) {
         {failed && <p class="map-failed">Map unavailable</p>}
       </div>
       <p class="sr-only" aria-live="polite">
-        {quote && spots ? summaryText(quote, spots.selfReturn) : ''}
+        {quote && spots
+          ? summaryText(quote, spots.selfReturn, spots.selfPickup)
+          : ''}
       </p>
     </div>
   );

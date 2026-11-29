@@ -11,6 +11,8 @@ export const FALLBACK_PRICING: Pricing = {
   reviewRoadMiles: 30,
   baseCents: 13900,
   selfReturnDiscountCents: 2000,
+  selfPickupDiscountCents: 1000,
+  selfPickupAvailable: false,
   depositCents: 2500,
   plans: [
     { code: '1w', name: '1-week rental', extraCents: 0, days: 7 },

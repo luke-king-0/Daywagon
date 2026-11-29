@@ -33,3 +33,26 @@ func TestPricingEndpoint(t *testing.T) {
 		t.Fatalf("addOns = %+v", got.AddOns)
 	}
 }
+
+func TestPricingSelfPickupAvailable(t *testing.T) {
+	get := func(cfg config.Config) pricingResponse {
+		w := httptest.NewRecorder()
+		NewRouter(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/pricing", nil))
+		var got pricingResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	// Placeholders remain, so the env var alone leaves it off.
+	if r := get(config.Config{SelfPickupEnabled: true}); r.SelfPickupAvailable || r.HandoffLabel != "" {
+		t.Errorf("available with placeholders: %+v", r)
+	}
+	confirmedCalendar(t)
+	if r := get(config.Config{}); r.SelfPickupAvailable || r.HandoffLabel != "" {
+		t.Errorf("available without the env var: %+v", r)
+	}
+	if r := get(config.Config{SelfPickupEnabled: true}); !r.SelfPickupAvailable || r.HandoffLabel != "Test spot" {
+		t.Errorf("not available when enabled and confirmed: %+v", r)
+	}
+}
