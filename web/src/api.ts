@@ -56,3 +56,77 @@ export async function suggestPlaces(
 export function resolvePlace(id: string): Promise<Place> {
   return getJSON<Place>(`/api/places/${encodeURIComponent(id)}`);
 }
+
+export interface LatLng {
+  lat: number;
+  lng: number;
+}
+
+export interface QuoteRequest {
+  dropoff: LatLng;
+  pickup?: LatLng;
+  selfReturn: boolean;
+  plan: '1w' | '2w';
+  addOns: { bigTotes: number; smallTotes: number; dollies: number };
+}
+
+export interface QuoteLine {
+  code: string;
+  label: string;
+  amountCents: number;
+  why: string;
+}
+
+export interface QuoteTrip {
+  kind: 'dropoff' | 'pickup';
+  roadMiles: number;
+  billedMiles: number;
+  billableMiles: number;
+  feeCents: number;
+  freePath: [number, number][];
+  paidPath: [number, number][];
+}
+
+export interface Quote {
+  lines: QuoteLine[];
+  trips: QuoteTrip[];
+  subtotalCents: number;
+  taxCents: number;
+  totalCents: number;
+  depositCents: number;
+  dueLaterCents: number;
+  needsReview: boolean;
+  pricingVersion: string;
+}
+
+// QuoteError carries the API's snake_case error code (e.g. route_unavailable). The code is '' when the body had none.
+export class QuoteError extends ApiError {
+  constructor(
+    status: number,
+    public code: string,
+  ) {
+    super(status);
+  }
+}
+
+export async function quote(
+  req: QuoteRequest,
+  signal?: AbortSignal,
+): Promise<Quote> {
+  const res = await fetch('/api/quote', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+    signal,
+  });
+  if (!res.ok) {
+    let code = '';
+    try {
+      code = ((await res.json()) as { error?: string }).error ?? '';
+    } catch {
+      // a non-JSON error body (e.g. a gateway 502) leaves the code empty
+    }
+    throw new QuoteError(res.status, code);
+  }
+  return (await res.json()) as Quote;
+}
