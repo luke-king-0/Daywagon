@@ -96,6 +96,9 @@ type Trip struct {
 	PickupDate    calendar.Date
 	PickupWindow  string
 	Plan          string
+	// SelfPickup means DropoffWindow is a handoff appointment and the customer collects the kit. Holds made
+	// before the field existed read as false.
+	SelfPickup bool
 }
 
 // Info is a stored hold as Get reads it.

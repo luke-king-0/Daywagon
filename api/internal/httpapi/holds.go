@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
@@ -29,6 +31,29 @@ func sweepExpired(ctx context.Context, s stock.Store, now time.Time) {
 	if _, err := s.Sweep(ctx, now, sweepBatch); err != nil {
 		logErrorKind("hold sweep failed", err)
 	}
+}
+
+// defaultCalendar is the calendar the handlers start from. Tests replace it to supply a confirmed handoff.
+var defaultCalendar = calendar.DefaultConfig
+
+// calendarFor is the default calendar with the handoff switched on only when SELF_PICKUP_ENABLED is true and the
+// handoff text has no placeholders left, so unconfirmed values are never shown to customers.
+func calendarFor(cfg config.Config) calendar.Config {
+	cal := defaultCalendar()
+	cal.Handoff.Enabled = cfg.SelfPickupEnabled && !cal.Handoff.HasPlaceholders()
+	return cal
+}
+
+// WarnSelfPickupPlaceholders logs once when SELF_PICKUP_ENABLED is true but the handoff config still has
+// placeholders, so self-pickup stays off. It logs no config values.
+func WarnSelfPickupPlaceholders(cfg config.Config) {
+	if cfg.SelfPickupEnabled && defaultCalendar().Handoff.HasPlaceholders() {
+		slog.Warn("SELF_PICKUP_ENABLED is true but the handoff config still has placeholders, self-pickup stays off")
+	}
+}
+
+func writeSelfPickupUnavailable(w http.ResponseWriter) {
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": "self_pickup_unavailable"})
 }
 
 type windowJSON struct {
@@ -56,10 +81,26 @@ type availabilityDay struct {
 }
 
 // availability reports per-day stock for a pack set. A nil store answers 503.
-func availability(store stock.Store) http.HandlerFunc {
+//
+// With selfPickup=true each day's windows are the handoff appointment windows instead of delivery windows; the stock
+// and cleaning-buffer rules are the same. It answers 400 self_pickup_unavailable while self-pickup is off.
+func availability(cfg config.Config, store stock.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		cal := calendar.DefaultConfig()
+		cal := calendarFor(cfg)
 		q := r.URL.Query()
+		selfPickup := false
+		if raw := q.Get("selfPickup"); raw != "" {
+			v, err := strconv.ParseBool(raw)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_self_pickup"})
+				return
+			}
+			selfPickup = v
+		}
+		if selfPickup && !cal.Handoff.Enabled {
+			writeSelfPickupUnavailable(w)
+			return
+		}
 		from, errFrom := calendar.ParseDate(q.Get("from"))
 		to, errTo := calendar.ParseDate(q.Get("to"))
 		if errFrom != nil || errTo != nil {
@@ -118,7 +159,7 @@ func availability(store stock.Store) http.HandlerFunc {
 		days := make([]availabilityDay, 0, from.DaysUntil(to)+1)
 		for d := from; d <= to; d = d.AddDays(1) {
 			ws := []windowJSON{}
-			for _, win := range cal.WindowsOn(d) {
+			for _, win := range cal.DropoffWindowsOn(d, selfPickup) {
 				ws = append(ws, windowJSON{ID: win.ID, Label: win.Label})
 			}
 			days = append(days, availabilityDay{
@@ -149,17 +190,19 @@ func packsFromQuery(big, small, dolly string) (pricing.AddOns, bool) {
 }
 
 type holdRequest struct {
-	DropoffDate   string     `json:"dropoffDate"`
-	DropoffWindow string     `json:"dropoffWindow"`
-	PickupDate    string     `json:"pickupDate"`
-	PickupWindow  string     `json:"pickupWindow"`
-	Plan          string     `json:"plan"`
-	SelfReturn    bool       `json:"selfReturn"`
-	AddOns        addOnsJSON `json:"addOns"`
+	DropoffDate   string `json:"dropoffDate"`
+	DropoffWindow string `json:"dropoffWindow"`
+	PickupDate    string `json:"pickupDate"`
+	PickupWindow  string `json:"pickupWindow"`
+	Plan          string `json:"plan"`
+	SelfReturn    bool   `json:"selfReturn"`
+	// SelfPickup means the customer collects the kit at the handoff spot; DropoffWindow is then a handoff window.
+	SelfPickup bool       `json:"selfPickup"`
+	AddOns     addOnsJSON `json:"addOns"`
 }
 
 // holds reserves stock for a booking's dates as a pending hold. A nil store answers 503.
-func holds(store stock.Store) http.HandlerFunc {
+func holds(cfg config.Config, store stock.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req holdRequest
 		if !decodeJSON(w, r, maxBody, &req) {
@@ -169,10 +212,14 @@ func holds(store stock.Store) http.HandlerFunc {
 			req.Plan = defaultPlan
 		}
 
-		cal := calendar.DefaultConfig()
+		cal := calendarFor(cfg)
+		if req.SelfPickup && !cal.Handoff.Enabled {
+			writeSelfPickupUnavailable(w)
+			return
+		}
 		now := time.Now()
 		drop, pick := calendar.Date(req.DropoffDate), calendar.Date(req.PickupDate)
-		if err := calendar.ValidateBooking(cal, now, drop, req.DropoffWindow, pick, req.PickupWindow, req.Plan); err != nil {
+		if err := calendar.ValidateTrip(cal, now, req.SelfPickup, drop, req.DropoffWindow, pick, req.PickupWindow, req.Plan); err != nil {
 			writeHoldError(w, err)
 			return
 		}
@@ -203,7 +250,7 @@ func holds(store stock.Store) http.HandlerFunc {
 			Trip: stock.Trip{
 				DropoffDate: drop, DropoffWindow: req.DropoffWindow,
 				PickupDate: pick, PickupWindow: req.PickupWindow,
-				Plan: req.Plan,
+				Plan: req.Plan, SelfPickup: req.SelfPickup,
 			},
 		})
 		if errors.Is(err, stock.ErrSoldOut) {

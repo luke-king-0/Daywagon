@@ -432,3 +432,57 @@ func TestValidID(t *testing.T) {
 		}
 	}
 }
+
+func TestSelfPickupRoundTripAndLegacy(t *testing.T) {
+	for name, s := range map[string]Store{"memory": NewMemory(), "aws": newAWS(&fakeDDB{}, "tbl")} {
+		t.Run(name, func(t *testing.T) {
+			b := sample()
+			b.SelfPickup, b.Handoff, b.Dropoff = true, &Handoff{Label: "Spot", Address: "1 Spot St", Instructions: "Text on arrival"}, Address{}
+			id, err := s.Create(ctx, b, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.Get(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !got.SelfPickup || got.Handoff == nil || *got.Handoff != *b.Handoff || got.Dropoff != (Address{}) {
+				t.Errorf("self-pickup booking = %+v handoff %+v", got, got.Handoff)
+			}
+			// A booking without the field reads as a doorstep booking.
+			old := sample()
+			old.HoldID = "fedcba9876543210fedcba9876543210"
+			id, _ = s.Create(ctx, old, "")
+			got, _ = s.Get(ctx, id)
+			if got.SelfPickup || got.Handoff != nil || got.Dropoff.PlaceID != "p1" {
+				t.Errorf("legacy booking = %+v", got)
+			}
+		})
+	}
+}
+
+func TestAWSSelfPickupStoresNoDropoff(t *testing.T) {
+	f := &fakeDDB{}
+	b := sample()
+	b.SelfPickup, b.Handoff, b.Dropoff = true, &Handoff{Label: "Spot"}, Address{}
+	if _, err := newTestAWS(f).Create(ctx, b, ""); err != nil {
+		t.Fatal(err)
+	}
+	item := f.txs[0].TransactItems[0].Put.Item
+	if _, ok := item["dropoff"]; ok {
+		t.Error("dropoff stored for a self-pickup booking")
+	}
+	if v, _ := item["selfPickup"].(*types.AttributeValueMemberBOOL); v == nil || !v.Value {
+		t.Error("selfPickup flag not stored")
+	}
+	// A doorstep booking stores neither new attribute.
+	f = &fakeDDB{}
+	_, _ = newTestAWS(f).Create(ctx, sample(), "")
+	item = f.txs[0].TransactItems[0].Put.Item
+	if _, ok := item["selfPickup"]; ok {
+		t.Error("selfPickup stored for a doorstep booking")
+	}
+	if _, ok := item["handoff"]; ok {
+		t.Error("handoff stored for a doorstep booking")
+	}
+}

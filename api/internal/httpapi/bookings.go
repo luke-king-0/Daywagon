@@ -48,9 +48,12 @@ type contactJSON struct {
 }
 
 type bookingRequest struct {
-	HoldID     string      `json:"holdId"`
-	Plan       string      `json:"plan"`
-	SelfReturn bool        `json:"selfReturn"`
+	HoldID     string `json:"holdId"`
+	Plan       string `json:"plan"`
+	SelfReturn bool   `json:"selfReturn"`
+	// SelfPickup means the customer collects the kit at the handoff spot. It must equal the hold's, and then
+	// Dropoff is not needed and is ignored.
+	SelfPickup bool        `json:"selfPickup"`
 	AddOns     addOnsJSON  `json:"addOns"`
 	Dropoff    *placeRef   `json:"dropoff"`
 	Pickup     *placeRef   `json:"pickup"`
@@ -176,6 +179,11 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		if !decodeJSON(w, r, maxBody, &req) {
 			return
 		}
+		cal := calendarFor(cfg)
+		if req.SelfPickup && !cal.Handoff.Enabled {
+			writeSelfPickupUnavailable(w)
+			return
+		}
 		if !stock.ValidID(req.HoldID) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_hold"})
 			return
@@ -206,7 +214,8 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			writeQuoteError(w, err)
 			return
 		}
-		if req.Dropoff == nil || req.Dropoff.PlaceID == "" || len(req.Dropoff.PlaceID) > maxPlaceIDLen {
+		// A drop-off sent with selfPickup is ignored, so it is never looked up or stored.
+		if !req.SelfPickup && (req.Dropoff == nil || req.Dropoff.PlaceID == "" || len(req.Dropoff.PlaceID) > maxPlaceIDLen) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_location"})
 			return
 		}
@@ -230,11 +239,13 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			unavailable(w, http.StatusServiceUnavailable)
 			return
 		}
-		if provider == nil {
+		// Two skipped stops need no place or route lookup at all.
+		doorstep := !req.SelfPickup || !req.SelfReturn
+		if doorstep && provider == nil {
 			lookupUnavailable(w, http.StatusServiceUnavailable)
 			return
 		}
-		if rp == nil {
+		if doorstep && rp == nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "route_unavailable"})
 			return
 		}
@@ -258,7 +269,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			return
 		}
 		need := stock.NeedFor(stock.DefaultConfig(), pcfg, addOns)
-		if !maps.Equal(compactNeed(hold.Need), compactNeed(need)) || hold.Trip.Plan != req.Plan ||
+		if !maps.Equal(compactNeed(hold.Need), compactNeed(need)) || hold.Trip.Plan != req.Plan || hold.Trip.SelfPickup != req.SelfPickup ||
 			hold.Trip.DropoffDate == "" || hold.Trip.PickupDate == "" || !req.datesMatch(hold.Trip) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_mismatch"})
 			return
@@ -271,11 +282,16 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			return
 		}
 
-		dropPlace, ok := resolveForStorage(r.Context(), w, provider, req.Dropoff.PlaceID)
-		if !ok {
-			return
+		var dropPlace places.Place
+		var dropoff *pricing.Point
+		if !req.SelfPickup {
+			p, ok := resolveForStorage(r.Context(), w, provider, req.Dropoff.PlaceID)
+			if !ok {
+				return
+			}
+			dropPlace = p
+			dropoff = &pricing.Point{Lat: p.Lat, Lng: p.Lng}
 		}
-		dropoff := pricing.Point{Lat: dropPlace.Lat, Lng: dropPlace.Lng}
 		var pickPlace *places.Place
 		var pickup *pricing.Point
 		if !req.SelfReturn {
@@ -286,12 +302,11 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			pickPlace = &p
 			pickup = &pricing.Point{Lat: p.Lat, Lng: p.Lng}
 		}
-		if !validPoint(dropoff) || (pickup != nil && !validPoint(*pickup)) {
+		if (dropoff != nil && !validPoint(*dropoff)) || (pickup != nil && !validPoint(*pickup)) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_location"})
 			return
 		}
-		// selfPickup is always false here until booking supports it (07r commit 2).
-		pr, err := priceTrip(r.Context(), cfg.Hub, rp, &dropoff, pickup, false, req.SelfReturn, req.Plan, addOns)
+		pr, err := priceTrip(r.Context(), cfg.Hub, rp, dropoff, pickup, req.SelfPickup, req.SelfReturn, req.Plan, addOns)
 		if err != nil {
 			writePriceError(w, err)
 			return
@@ -305,7 +320,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			SelfReturn:   req.SelfReturn,
 			AddOns:       addOns,
 			Contact:      contact,
-			Dropoff:      bookings.Address{PlaceID: dropPlace.PlaceID, Label: dropPlace.Label, Lat: dropPlace.Lat, Lng: dropPlace.Lng},
+			SelfPickup:   req.SelfPickup,
 			Quote:        pr.res,
 			TermsVersion: pcfg.TermsVersion,
 			AgreedAt:     now.UTC().Format(time.RFC3339),
@@ -314,6 +329,11 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		mode := payments.ModePayment
 		if pr.res.NeedsReview {
 			b.Status, b.Mode, mode = bookings.StatusPendingReview, bookings.ModeSetup, payments.ModeSetup
+		}
+		if req.SelfPickup {
+			b.Handoff = &bookings.Handoff{Label: cal.Handoff.Label, Address: cal.Handoff.Address, Instructions: cal.Handoff.Instructions}
+		} else {
+			b.Dropoff = bookings.Address{PlaceID: dropPlace.PlaceID, Label: dropPlace.Label, Lat: dropPlace.Lat, Lng: dropPlace.Lng}
 		}
 		if pickPlace != nil {
 			b.Pickup = &bookings.Address{PlaceID: pickPlace.PlaceID, Label: pickPlace.Label, Lat: pickPlace.Lat, Lng: pickPlace.Lng}
@@ -447,11 +467,17 @@ type bookingStatusJSON struct {
 	PickupWindow       string `json:"pickupWindow"`
 	PickupWindowLabel  string `json:"pickupWindowLabel"`
 	DepositCents       int64  `json:"depositCents"`
+	// SelfPickup is omitted when false, so a doorstep booking reads exactly as before. When true the handoff fields are set
+	// from the booking's snapshot and the drop-off window label is the appointment label.
+	SelfPickup          bool   `json:"selfPickup,omitempty"`
+	HandoffLabel        string `json:"handoffLabel,omitempty"`
+	HandoffAddress      string `json:"handoffAddress,omitempty"`
+	HandoffInstructions string `json:"handoffInstructions,omitempty"`
 }
 
 // windowLabel is the calendar's label for a window id, or the id itself when the calendar has no such window.
-func windowLabel(cal calendar.Config, id string) string {
-	for _, w := range cal.Windows {
+func windowLabel(ws []calendar.Window, id string) string {
+	for _, w := range ws {
 		if w.ID == id {
 			return w.Label
 		}
@@ -485,15 +511,24 @@ func getBooking(store bookings.Store) http.HandlerFunc {
 			return
 		}
 		cal := calendar.DefaultConfig()
-		writeJSON(w, http.StatusOK, bookingStatusJSON{
+		dropWindows := cal.Windows
+		if b.SelfPickup {
+			dropWindows = cal.Handoff.Windows
+		}
+		out := bookingStatusJSON{
 			Status:             b.Status,
 			DropoffDate:        b.Trip.DropoffDate.String(),
 			DropoffWindow:      b.Trip.DropoffWindow,
-			DropoffWindowLabel: windowLabel(cal, b.Trip.DropoffWindow),
+			DropoffWindowLabel: windowLabel(dropWindows, b.Trip.DropoffWindow),
 			PickupDate:         b.Trip.PickupDate.String(),
 			PickupWindow:       b.Trip.PickupWindow,
-			PickupWindowLabel:  windowLabel(cal, b.Trip.PickupWindow),
+			PickupWindowLabel:  windowLabel(cal.Windows, b.Trip.PickupWindow),
 			DepositCents:       b.Quote.DepositCents,
-		})
+			SelfPickup:         b.SelfPickup,
+		}
+		if b.SelfPickup && b.Handoff != nil {
+			out.HandoffLabel, out.HandoffAddress, out.HandoffInstructions = b.Handoff.Label, b.Handoff.Address, b.Handoff.Instructions
+		}
+		writeJSON(w, http.StatusOK, out)
 	}
 }

@@ -36,6 +36,9 @@ type Config struct {
 	OriginVerifyParam string
 	// PublicBaseURL is the site origin, without a trailing slash, for Checkout success and cancel URLs.
 	PublicBaseURL string
+	// SelfPickupEnabled turns on scheduled kit pickup at the handoff spot (SELF_PICKUP_ENABLED=true). Off by
+	// default, so holds and bookings with selfPickup answer 400 self_pickup_unavailable.
+	SelfPickupEnabled bool
 }
 
 // Load reads the environment, applying defaults for local development.
@@ -56,6 +59,7 @@ func Load() Config {
 		StripeWebhookParam: getenv("STRIPE_WEBHOOK_PARAM", ""),
 		OriginVerifyParam:  getenv("ORIGIN_VERIFY_PARAM", ""),
 		PublicBaseURL:      strings.TrimRight(getenv("PUBLIC_BASE_URL", ""), "/"),
+		SelfPickupEnabled:  getenv("SELF_PICKUP_ENABLED", "") == "true",
 	}
 }
 

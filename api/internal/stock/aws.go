@@ -554,13 +554,18 @@ func decodeItems(av types.AttributeValue) ([]calendar.Date, Need, error) {
 }
 
 func encodeTrip(t Trip) types.AttributeValue {
-	return &types.AttributeValueMemberM{Value: map[string]types.AttributeValue{
+	m := map[string]types.AttributeValue{
 		"dropoffDate":   str(string(t.DropoffDate)),
 		"dropoffWindow": str(t.DropoffWindow),
 		"pickupDate":    str(string(t.PickupDate)),
 		"pickupWindow":  str(t.PickupWindow),
 		"plan":          str(t.Plan),
-	}}
+	}
+	// Written only when true, so a hold without self-pickup is stored exactly as before.
+	if t.SelfPickup {
+		m["selfPickup"] = &types.AttributeValueMemberBOOL{Value: true}
+	}
+	return &types.AttributeValueMemberM{Value: m}
 }
 
 // decodeTrip returns the zero Trip for a missing or malformed attribute.
@@ -570,7 +575,9 @@ func decodeTrip(av types.AttributeValue) Trip {
 		return Trip{}
 	}
 	get := func(k string) string { s, _ := stringAttr(m.Value, k); return s }
+	selfPickup, _ := m.Value["selfPickup"].(*types.AttributeValueMemberBOOL)
 	return Trip{
+		SelfPickup:    selfPickup != nil && selfPickup.Value,
 		DropoffDate:   calendar.Date(get("dropoffDate")),
 		DropoffWindow: get("dropoffWindow"),
 		PickupDate:    calendar.Date(get("pickupDate")),

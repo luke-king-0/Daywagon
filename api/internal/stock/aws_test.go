@@ -661,3 +661,19 @@ func TestAWSExtendRetries(t *testing.T) {
 		t.Errorf("other error = %v", err)
 	}
 }
+
+func TestAWSTripSelfPickup(t *testing.T) {
+	trip := Trip{DropoffDate: "2026-12-05", DropoffWindow: "pickup-sat-am", PickupDate: "2026-12-06", PickupWindow: "sun-pm", Plan: "1w", SelfPickup: true}
+	if got := decodeTrip(encodeTrip(trip)); got != trip {
+		t.Errorf("round trip = %+v", got)
+	}
+	// A hold without the flag stores no attribute, and a stored trip without it reads as false.
+	trip.SelfPickup = false
+	m := encodeTrip(trip).(*types.AttributeValueMemberM)
+	if _, ok := m.Value["selfPickup"]; ok {
+		t.Error("selfPickup stored when false")
+	}
+	if got := decodeTrip(m); got != trip || got.SelfPickup {
+		t.Errorf("legacy trip = %+v", got)
+	}
+}

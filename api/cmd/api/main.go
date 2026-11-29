@@ -62,6 +62,7 @@ func main() {
 }
 
 func newAPIHandler(cfg config.Config) http.Handler {
+	httpapi.WarnSelfPickupPlaceholders(cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx)

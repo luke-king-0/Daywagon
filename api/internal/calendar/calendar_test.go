@@ -182,3 +182,29 @@ func TestValidateBooking(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateTripSelfPickupWindows(t *testing.T) {
+	cfg := DefaultConfig()
+	now := ny(t, 2026, time.November, 29, 12, 0)
+	// 2026-12-05 is a Saturday, 2026-12-06 a Sunday.
+	if err := ValidateTrip(cfg, now, true, "2026-12-05", "pickup-sat-am", "2026-12-06", "sun-pm", "1w"); err != nil {
+		t.Errorf("handoff window: %v", err)
+	}
+	if err := ValidateTrip(cfg, now, true, "2026-12-05", "sat-am", "2026-12-06", "sun-pm", "1w"); !errors.Is(err, ErrInvalidWindow) {
+		t.Errorf("delivery window with selfPickup: %v", err)
+	}
+	if err := ValidateTrip(cfg, now, false, "2026-12-05", "pickup-sat-am", "2026-12-06", "sun-pm", "1w"); !errors.Is(err, ErrInvalidWindow) {
+		t.Errorf("handoff window without selfPickup: %v", err)
+	}
+	// The return window is never a handoff window.
+	if err := ValidateTrip(cfg, now, true, "2026-12-05", "pickup-sat-am", "2026-12-06", "pickup-sun-am", "1w"); !errors.Is(err, ErrInvalidWindow) {
+		t.Errorf("handoff window as return: %v", err)
+	}
+	// Other rules still apply: a Monday has no handoff window.
+	if err := ValidateTrip(cfg, now, true, "2026-12-07", "pickup-sat-am", "2026-12-12", "sat-am", "1w"); !errors.Is(err, ErrInvalidWindow) {
+		t.Errorf("weekday: %v", err)
+	}
+	if cfg.Handoff.Enabled {
+		t.Error("handoff must be disabled by default")
+	}
+}
