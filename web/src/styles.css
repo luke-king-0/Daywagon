@@ -216,6 +216,10 @@ html {
   order: 4;
 }
 
+.dates-wrap {
+  order: 5;
+}
+
 /* Address fields */
 .card-plain {
   display: flex;
@@ -758,7 +762,6 @@ label,
   color: var(--muted);
 }
 
-.soon,
 .due {
   margin: 0;
   font-size: 0.75rem;
@@ -766,8 +769,122 @@ label,
   text-align: center;
 }
 
-.soon {
-  margin-top: -6px;
+/* Date picker */
+.dates-wrap {
+  scroll-margin-top: 12px;
+}
+
+.dates {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 16px;
+  box-shadow: 0 4px 16px rgba(20, 33, 43, 0.06);
+}
+
+.dates h2 {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 1.25rem;
+}
+
+.dp-step {
+  margin: 4px 0 0;
+  font-size: 0.9375rem;
+}
+
+.dp-weeks {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dp-week-h {
+  margin: 0 0 4px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--subtle);
+}
+
+.dp-day {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--hairline);
+}
+
+.dp-date {
+  display: flex;
+  flex-direction: column;
+  font-weight: 600;
+}
+
+.dp-booked {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--orange-text);
+}
+
+.dp-windows {
+  display: flex;
+  gap: 8px;
+}
+
+.dp-win,
+.dp-secondary {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--fg);
+  font-weight: 600;
+  font-size: 0.875rem;
+}
+
+.dp-win.on {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #fff;
+}
+
+.dp-win:disabled {
+  background: var(--hairline);
+  color: var(--muted);
+}
+
+.dp-note,
+.dp-summary,
+.dp-countdown {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.dp-summary {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.dp-countdown {
+  font-family: var(--display);
+  font-size: 1.5rem;
+  color: var(--fg);
+}
+
+.dp-status {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--fg);
 }
 
 /* Sticky bottom bar (phone only) */
@@ -1166,17 +1283,13 @@ label,
 
   .map-box,
   .helper,
-  .price-card {
+  .price-card,
+  .dates-wrap {
     order: 0;
   }
 
   .map-box {
     border-radius: 20px 20px 20px 4px;
-  }
-
-  .price-card {
-    position: sticky;
-    top: 24px;
   }
 
   .sticky-bar {

@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	maxQuoteBody  = 16 << 10
+	maxBody       = 16 << 10 // JSON request bodies, shared by quote and holds
 	demandTimeout = 500 * time.Millisecond
 	defaultPlan   = "1w"
 )
@@ -57,18 +57,21 @@ type quoteRequest struct {
 	Pickup     *pointJSON `json:"pickup"`
 	SelfReturn bool       `json:"selfReturn"`
 	Plan       string     `json:"plan"`
-	AddOns     struct {
-		BigTotes   int `json:"bigTotes"`
-		SmallTotes int `json:"smallTotes"`
-		Dollies    int `json:"dollies"`
-	} `json:"addOns"`
+	AddOns     addOnsJSON `json:"addOns"`
+}
+
+// addOnsJSON is add-on pack counts, as sent to quote and holds.
+type addOnsJSON struct {
+	BigTotes   int `json:"bigTotes"`
+	SmallTotes int `json:"smallTotes"`
+	Dollies    int `json:"dollies"`
 }
 
 // quote prices a request over road miles and logs a demand entry. A nil recorder skips logging.
 func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req quoteRequest
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxQuoteBody))
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})

@@ -75,10 +75,11 @@ function TripStrip({ quote, pricing }: { quote: Quote; pricing: Pricing }) {
   );
 }
 
-export function Cta() {
+// Shown only once a quote exists, so it is always enabled.
+export function Cta(props: { needsReview: boolean; onClick: () => void }) {
   return (
-    <button type="button" class="cta" disabled>
-      Pick delivery dates
+    <button type="button" class="cta" onClick={props.onClick}>
+      {props.needsReview ? "Pick dates (we'll confirm)" : 'Pick delivery dates'}
     </button>
   );
 }
@@ -89,6 +90,7 @@ interface Props {
   errorCode: string | null;
   errorStatus: number;
   pricing: Pricing;
+  onPickDates: () => void;
 }
 
 export function PriceCard({
@@ -97,6 +99,7 @@ export function PriceCard({
   errorCode,
   errorStatus,
   pricing,
+  onPickDates,
 }: Props) {
   return (
     <section class="price-card" id="price" aria-label="Your price">
@@ -143,8 +146,7 @@ export function PriceCard({
               within a day. Your card is saved, not charged, until we do.
             </p>
           )}
-          <Cta />
-          <p class="soon">Booking opens soon</p>
+          <Cta needsReview={quote.needsReview} onClick={onPickDates} />
           <p class="due">
             {quote.needsReview
               ? 'Nothing is charged until we confirm.'

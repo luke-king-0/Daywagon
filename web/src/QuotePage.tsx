@@ -1,13 +1,14 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   getPricing,
   quote,
-  QuoteError,
+  RequestError,
   type Pricing,
   type Quote,
   type QuoteRequest,
 } from './api';
 import { AddressField, type PickedAddress } from './AddressField';
+import { DatePicker } from './DatePicker';
 import { Cta, PriceCard, type QuoteStatus } from './PriceCard';
 import { formatMoney } from './money';
 import { dollars, FALLBACK_PRICING, planLabel } from './pricing';
@@ -109,6 +110,8 @@ export function QuotePage() {
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [errorStatus, setErrorStatus] = useState(0);
   const [pricing, setPricing] = useState<Pricing>(FALLBACK_PRICING);
+  const [datesOpen, setDatesOpen] = useState(false);
+  const datesRef = useRef<HTMLDivElement>(null);
 
   // The literals in FALLBACK_PRICING stand in until this lands, and if it fails.
   useEffect(() => {
@@ -123,6 +126,23 @@ export function QuotePage() {
       cancelled = true;
     };
   }, []);
+
+  // Bring the picker into view when it opens (and when the button is pressed again), mainly for phones.
+  const [scrollTick, setScrollTick] = useState(0);
+  useEffect(() => {
+    if (scrollTick === 0) return;
+    const calm = window.matchMedia?.(
+      '(prefers-reduced-motion: reduce)',
+    ).matches;
+    datesRef.current?.scrollIntoView?.({
+      behavior: calm ? 'auto' : 'smooth',
+      block: 'start',
+    });
+  }, [scrollTick]);
+  const openDates = () => {
+    setDatesOpen(true);
+    setScrollTick((t) => t + 1);
+  };
 
   const { bigTotes, smallTotes, dollies } = addOns;
   useEffect(() => {
@@ -162,8 +182,8 @@ export function QuotePage() {
           if (ctrl.signal.aborted) return;
           setResult(null);
           setSpots(null);
-          setErrorCode(err instanceof QuoteError ? err.code : null);
-          setErrorStatus(err instanceof QuoteError ? err.status : 0);
+          setErrorCode(err instanceof RequestError ? err.code : null);
+          setErrorStatus(err instanceof RequestError ? err.status : 0);
           setStatus('error');
         },
       );
@@ -173,6 +193,11 @@ export function QuotePage() {
       ctrl.abort();
     };
   }, [dropoff, pickup, selfReturn, plan, bigTotes, smallTotes, dollies]);
+
+  const planDays =
+    pricing.plans.find((p) => p.code === plan)?.days ??
+    FALLBACK_PRICING.plans.find((p) => p.code === plan)?.days ??
+    7;
 
   return (
     <>
@@ -235,7 +260,20 @@ export function QuotePage() {
               errorCode={errorCode}
               errorStatus={errorStatus}
               pricing={pricing}
+              onPickDates={openDates}
             />
+            {result && datesOpen && (
+              <div class="dates-wrap" ref={datesRef}>
+                {/* A new key remounts the picker, which clears its selection and hold and refetches availability. */}
+                <DatePicker
+                  key={`${dropoff?.lat},${dropoff?.lng}|${selfReturn ? '' : `${pickup?.lat},${pickup?.lng}`}|${selfReturn}|${plan}|${bigTotes},${smallTotes},${dollies}`}
+                  plan={plan}
+                  planDays={planDays}
+                  selfReturn={selfReturn}
+                  addOns={addOns}
+                />
+              </div>
+            )}
           </div>
 
           <section class="options" aria-label="Options">
@@ -320,7 +358,7 @@ export function QuotePage() {
             <span>Total</span>
             <strong>{formatMoney(result.totalCents)}</strong>
           </div>
-          <Cta />
+          <Cta needsReview={result.needsReview} onClick={openDates} />
         </div>
       )}
     </>

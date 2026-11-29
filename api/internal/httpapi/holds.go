@@ -1,0 +1,278 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
+)
+
+const (
+	holdTTL       = 30 * time.Minute
+	sweepTimeout  = time.Second
+	sweepBatch    = 25
+	maxAvailRange = 62 // days, inclusive
+)
+
+// sweepExpired releases expired pending holds before a request reads or writes stock. A failure is logged by kind
+// and never fails the request: stale holds only make availability look tighter until the next sweep.
+func sweepExpired(ctx context.Context, s stock.Store, now time.Time) {
+	ctx, cancel := context.WithTimeout(ctx, sweepTimeout)
+	defer cancel()
+	if _, err := s.Sweep(ctx, now, sweepBatch); err != nil {
+		logErrorKind("hold sweep failed", err)
+	}
+}
+
+type windowJSON struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
+// availabilityDay describes one calendar day. All three flags are computed server-side against the same stock
+// data, so the client can build contiguous drop-off to pickup ranges without another call:
+//
+//   - Fits: the need fits on this day alone.
+//   - PickupFits: the need fits on this day and each cleaning-buffer day after it, so a pickup here is feasible.
+//   - Available: a necessary condition for a booking to start (drop off) here. The day has at least one window, and
+//     the shortest range [D, D+MinDays+buffer] fits, that is Fits(D) and PickupFits(D+MinDays). It does not prove a
+//     pickup exists: the first pickup window may fall later (a Sunday drop's is the next Saturday) or past the plan.
+//
+// A booking from D to pickup P is feasible when Fits holds on every day D..P-1 and PickupFits(P) holds, and P has a
+// pickup window within the plan. Clients check that before offering the day.
+type availabilityDay struct {
+	Date       string       `json:"date"`
+	Windows    []windowJSON `json:"windows"`
+	Available  bool         `json:"available"`
+	Fits       bool         `json:"fits"`
+	PickupFits bool         `json:"pickupFits"`
+}
+
+// availability reports per-day stock for a pack set. A nil store answers 503.
+func availability(store stock.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		cal := calendar.DefaultConfig()
+		q := r.URL.Query()
+		from, errFrom := calendar.ParseDate(q.Get("from"))
+		to, errTo := calendar.ParseDate(q.Get("to"))
+		if errFrom != nil || errTo != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_date"})
+			return
+		}
+		if from > to || from.DaysUntil(to)+1 > maxAvailRange {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_range"})
+			return
+		}
+		addOns, ok := packsFromQuery(q.Get("bigTotes"), q.Get("smallTotes"), q.Get("dollies"))
+		if !ok || pricing.Validate(pricing.DefaultConfig(), defaultPlan, addOns) != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_add_ons"})
+			return
+		}
+		if store == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "availability_unavailable"})
+			return
+		}
+
+		now := time.Now()
+		today := cal.Today(now)
+		// Days outside the bookable window are dropped, not rejected, so a client can ask for a fixed span.
+		from = max(from, today.AddDays(cal.LeadDays))
+		to = min(to, today.AddDays(cal.HorizonDays))
+		if from > to {
+			writeJSON(w, http.StatusOK, map[string]any{"days": []availabilityDay{}})
+			return
+		}
+
+		sweepExpired(r.Context(), store, now)
+
+		scfg := stock.DefaultConfig()
+		need := stock.NeedFor(scfg, pricing.DefaultConfig(), addOns)
+		// The longest look-ahead any flag needs is to's next day plus the buffer. Usage on those later days counts.
+		last := to.AddDays(1 + cal.BufferDays)
+		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
+		defer cancel()
+		used, err := store.Used(ctx, from, last)
+		if err != nil {
+			logErrorKind("availability read failed", err)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "availability_unavailable"})
+			return
+		}
+		fits := stock.Availability(used, scfg.Limits, need, calendar.HeldDays(from, last, 0))
+		// pickupFits is the day plus its buffer days; days past last are never asked for.
+		pickupFits := func(d calendar.Date) bool {
+			for i := 0; i <= cal.BufferDays; i++ {
+				if !fits[d.AddDays(i)] {
+					return false
+				}
+			}
+			return true
+		}
+
+		days := make([]availabilityDay, 0, from.DaysUntil(to)+1)
+		for d := from; d <= to; d = d.AddDays(1) {
+			ws := []windowJSON{}
+			for _, win := range cal.WindowsOn(d) {
+				ws = append(ws, windowJSON{ID: win.ID, Label: win.Label})
+			}
+			days = append(days, availabilityDay{
+				Date:       d.String(),
+				Windows:    ws,
+				Available:  len(ws) > 0 && fits[d] && pickupFits(d.AddDays(cal.MinDays)),
+				Fits:       fits[d],
+				PickupFits: pickupFits(d),
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"days": days})
+	}
+}
+
+// packsFromQuery parses add-on pack counts; an empty value is zero and a non-integer is rejected.
+func packsFromQuery(big, small, dolly string) (pricing.AddOns, bool) {
+	parse := func(s string) (int, bool) {
+		if s == "" {
+			return 0, true
+		}
+		n, err := strconv.Atoi(s)
+		return n, err == nil
+	}
+	b, ok1 := parse(big)
+	s, ok2 := parse(small)
+	d, ok3 := parse(dolly)
+	return pricing.AddOns{BigTotePacks: b, SmallTotePacks: s, DollyPacks: d}, ok1 && ok2 && ok3
+}
+
+type holdRequest struct {
+	DropoffDate   string     `json:"dropoffDate"`
+	DropoffWindow string     `json:"dropoffWindow"`
+	PickupDate    string     `json:"pickupDate"`
+	PickupWindow  string     `json:"pickupWindow"`
+	Plan          string     `json:"plan"`
+	SelfReturn    bool       `json:"selfReturn"`
+	AddOns        addOnsJSON `json:"addOns"`
+}
+
+// holds reserves stock for a booking's dates as a pending hold. A nil store answers 503.
+func holds(store stock.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req holdRequest
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			return
+		}
+		// A second decode must hit EOF, otherwise there is trailing content.
+		if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			return
+		}
+		if req.Plan == "" {
+			req.Plan = defaultPlan
+		}
+
+		cal := calendar.DefaultConfig()
+		now := time.Now()
+		drop, pick := calendar.Date(req.DropoffDate), calendar.Date(req.PickupDate)
+		if err := calendar.ValidateBooking(cal, now, drop, req.DropoffWindow, pick, req.PickupWindow, req.Plan); err != nil {
+			writeHoldError(w, err)
+			return
+		}
+		pcfg := pricing.DefaultConfig()
+		addOns := pricing.AddOns{
+			BigTotePacks:   req.AddOns.BigTotes,
+			SmallTotePacks: req.AddOns.SmallTotes,
+			DollyPacks:     req.AddOns.Dollies,
+		}
+		if err := pricing.Validate(pcfg, req.Plan, addOns); err != nil {
+			writeHoldError(w, err)
+			return
+		}
+		if store == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_unavailable"})
+			return
+		}
+
+		sweepExpired(r.Context(), store, now)
+
+		expires := now.Add(holdTTL).UTC()
+		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
+		defer cancel()
+		id, err := store.Hold(ctx, stock.HoldReq{
+			Days:      calendar.HeldDays(drop, pick, cal.BufferDays),
+			Need:      stock.NeedFor(stock.DefaultConfig(), pcfg, addOns),
+			ExpiresAt: expires,
+		})
+		if errors.Is(err, stock.ErrSoldOut) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "sold_out"})
+			return
+		}
+		if errors.Is(err, stock.ErrConflict) {
+			logErrorKind("hold failed", err)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_busy"})
+			return
+		}
+		if err != nil {
+			logErrorKind("hold failed", err)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_unavailable"})
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]string{"holdId": id, "expiresAt": expires.Format(time.RFC3339)})
+	}
+}
+
+func writeHoldError(w http.ResponseWriter, err error) {
+	codes := []struct {
+		err  error
+		code string
+	}{
+		{calendar.ErrInvalidDate, "invalid_date"},
+		{calendar.ErrInvalidWindow, "invalid_window"},
+		{calendar.ErrTooSoon, "too_soon"},
+		{calendar.ErrTooFar, "too_far"},
+		{calendar.ErrBadRange, "invalid_range"},
+		{calendar.ErrInvalidPlan, "invalid_plan"},
+		{pricing.ErrInvalidPlan, "invalid_plan"},
+		{pricing.ErrInvalidAddOns, "invalid_add_ons"},
+	}
+	for _, c := range codes {
+		if errors.Is(err, c.err) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": c.code})
+			return
+		}
+	}
+	logErrorKind("hold validation failed", err)
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "hold_failed"})
+}
+
+// releaseHold gives a pending hold's stock back. It is idempotent: a released, confirmed or unknown id answers 204
+// too, and the id is never logged. A nil store answers 503.
+func releaseHold(store stock.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := chi.URLParam(r, "id")
+		if !stock.ValidID(id) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_hold"})
+			return
+		}
+		if store == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_unavailable"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
+		defer cancel()
+		if err := store.Release(ctx, id); err != nil {
+			logErrorKind("hold release failed", err)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_unavailable"})
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
