@@ -161,6 +161,19 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 		jsii.String("; connect-src 'self' "), mapHost,
 		jsii.String("; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"),
 	})
+	// Prod enforces the CSP. Outside prod it is report-only and violations go to /api/csp-report (logged without
+	// URLs), so a blocked map or font shows up in the Lambda logs instead of breaking the dev site.
+	var enforcedCSP *awscloudfront.ResponseHeadersContentSecurityPolicy
+	var customHeaders *awscloudfront.ResponseCustomHeadersBehavior
+	if isProd {
+		enforcedCSP = &awscloudfront.ResponseHeadersContentSecurityPolicy{ContentSecurityPolicy: csp, Override: jsii.Bool(true)}
+	} else {
+		customHeaders = &awscloudfront.ResponseCustomHeadersBehavior{CustomHeaders: &[]*awscloudfront.ResponseCustomHeader{{
+			Header:   jsii.String("Content-Security-Policy-Report-Only"),
+			Value:    awscdk.Fn_Join(jsii.String(""), &[]*string{csp, jsii.String("; report-uri /api/csp-report")}),
+			Override: jsii.Bool(true),
+		}}}
+	}
 	headers := awscloudfront.NewResponseHeadersPolicy(stack, jsii.String("SecurityHeaders"), &awscloudfront.ResponseHeadersPolicyProps{
 		SecurityHeadersBehavior: &awscloudfront.ResponseSecurityHeadersBehavior{
 			StrictTransportSecurity: &awscloudfront.ResponseHeadersStrictTransportSecurity{
@@ -177,11 +190,9 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 				FrameOption: awscloudfront.HeadersFrameOption_DENY,
 				Override:    jsii.Bool(true),
 			},
-			ContentSecurityPolicy: &awscloudfront.ResponseHeadersContentSecurityPolicy{
-				ContentSecurityPolicy: csp,
-				Override:              jsii.Bool(true),
-			},
+			ContentSecurityPolicy: enforcedCSP,
 		},
+		CustomHeadersBehavior: customHeaders,
 	})
 
 	// No error-response mapping (no SPA fallback): API 403/404 must reach the client unchanged.

@@ -54,6 +54,7 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		r.Get("/bookings/{id}", getBooking(bookingStore))
 		r.Post("/events", recordEvent(funnelCounter))
 		r.Post("/waitlist", joinWaitlist(waitlistStore))
+		r.Post("/csp-report", cspReport())
 		r.Post("/stripe/webhook", stripeWebhook(pay, bookingStore, holdStore, notifier))
 	})
 

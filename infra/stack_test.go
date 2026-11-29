@@ -233,35 +233,17 @@ func TestSecurityHeaders(t *testing.T) {
 				"ContentTypeOptions":      map[string]any{"Override": true},
 				"ReferrerPolicy":          map[string]any{"ReferrerPolicy": "strict-origin-when-cross-origin", "Override": true},
 				"FrameOptions":            map[string]any{"FrameOption": "DENY", "Override": true},
-				"ContentSecurityPolicy":   map[string]any{"Override": true},
 			},
 		},
 	}))
 
-	// The CSP is a Fn::Join because the Location host carries the stack region; flatten it for substring checks.
-	var doc map[string]any
-	raw, err := json.Marshal(tpl.ToJSON())
-	if err != nil {
-		t.Fatal(err)
+	csp, reportOnly := cspOf(t, tpl)
+	if !reportOnly || !strings.HasSuffix(csp, "; report-uri /api/csp-report") {
+		t.Errorf("dev CSP must be report-only with a report-uri, got reportOnly=%v %q", reportOnly, csp)
 	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatal(err)
-	}
-	var csp string
-	for _, r := range doc["Resources"].(map[string]any) {
-		res := r.(map[string]any)
-		if res["Type"] != "AWS::CloudFront::ResponseHeadersPolicy" {
-			continue
-		}
-		cfg := res["Properties"].(map[string]any)["ResponseHeadersPolicyConfig"].(map[string]any)
-		joined := cfg["SecurityHeadersConfig"].(map[string]any)["ContentSecurityPolicy"].(map[string]any)["ContentSecurityPolicy"]
-		for _, part := range joined.(map[string]any)["Fn::Join"].([]any)[1].([]any) {
-			if s, ok := part.(string); ok {
-				csp += s
-			} else {
-				csp += "<region>"
-			}
-		}
+	if prodCSP, prodReportOnly := cspOf(t, synth(t, "prod")); prodReportOnly || strings.Contains(prodCSP, "report-uri") ||
+		!strings.Contains(prodCSP, "default-src 'self'") {
+		t.Errorf("prod CSP must be enforced without a report-uri, got reportOnly=%v %q", prodReportOnly, prodCSP)
 	}
 	for _, want := range []string{
 		"default-src 'self'",
@@ -384,4 +366,58 @@ func TestDescribeKeyPolicy(t *testing.T) {
 	if found != 1 {
 		t.Fatalf("found %d geo: statements, want 1", found)
 	}
+}
+
+// cspOf returns the CloudFront CSP, flattened (the Location host's region becomes <region>), and whether it is sent
+// as the report-only header.
+func cspOf(t *testing.T, tpl assertions.Template) (string, bool) {
+	t.Helper()
+	var doc map[string]any
+	raw, err := json.Marshal(tpl.ToJSON())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	flatten := func(v any) string {
+		var out string
+		var walk func(any)
+		walk = func(v any) {
+			switch x := v.(type) {
+			case string:
+				out += x
+			case map[string]any:
+				if j, ok := x["Fn::Join"]; ok {
+					for _, part := range j.([]any)[1].([]any) {
+						walk(part)
+					}
+					return
+				}
+				out += "<region>"
+			}
+		}
+		walk(v)
+		return out
+	}
+	for _, r := range doc["Resources"].(map[string]any) {
+		res := r.(map[string]any)
+		if res["Type"] != "AWS::CloudFront::ResponseHeadersPolicy" {
+			continue
+		}
+		cfg := res["Properties"].(map[string]any)["ResponseHeadersPolicyConfig"].(map[string]any)
+		if sec, ok := cfg["SecurityHeadersConfig"].(map[string]any)["ContentSecurityPolicy"].(map[string]any); ok {
+			return flatten(sec["ContentSecurityPolicy"]), false
+		}
+		if custom, ok := cfg["CustomHeadersConfig"].(map[string]any); ok {
+			for _, h := range custom["Items"].([]any) {
+				item := h.(map[string]any)
+				if item["Header"] == "Content-Security-Policy-Report-Only" {
+					return flatten(item["Value"]), true
+				}
+			}
+		}
+	}
+	t.Fatal("no CSP found")
+	return "", false
 }
