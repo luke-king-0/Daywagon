@@ -56,6 +56,8 @@ function stub(opts: {
   const f = vi.fn((url: string, init?: RequestInit) => {
     if (url.startsWith('/api/availability'))
       return Promise.resolve(json({ days: (opts.days ?? makeDays)() }));
+    if (url.startsWith('/api/holds/') && init?.method === 'DELETE')
+      return Promise.resolve(new Response(null, { status: 204 }));
     if (url === '/api/holds')
       return Promise.resolve(
         opts.hold?.(JSON.parse(init!.body as string)) ??
@@ -71,6 +73,8 @@ const holdBodies = (f: ReturnType<typeof stub>) =>
   f.mock.calls
     .filter(([u]) => u === '/api/holds')
     .map(([, init]) => JSON.parse(init!.body as string));
+const releaseCalls = (f: ReturnType<typeof stub>) =>
+  f.mock.calls.filter(([, init]) => init?.method === 'DELETE');
 const availCalls = (f: ReturnType<typeof stub>) =>
   f.mock.calls.filter(([u]) => String(u).startsWith('/api/availability'));
 
@@ -107,7 +111,7 @@ describe('date picker', () => {
       (Date.parse(url.searchParams.get('to')!) -
         Date.parse(url.searchParams.get('from')!)) /
       86_400_000;
-    expect(span).toBe(60);
+    expect(span).toBe(61);
     expect(screen.getByText('Week of Nov 30')).toBeTruthy();
     expect(screen.getByText('Sat Dec 5')).toBeTruthy();
     expect(screen.getByText('Sun Dec 6')).toBeTruthy();
@@ -129,7 +133,27 @@ describe('date picker', () => {
         .getByRole('button', { name: 'Drop-off Sat Dec 12, 1–4 PM' })
         .hasAttribute('disabled'),
     ).toBe(true);
-    expect(screen.getAllByText('Booked')).toHaveLength(1);
+    // Dec 12, and Sun Dec 27, which has no later day in the data to be picked up on
+    expect(screen.getAllByText('Booked')).toHaveLength(2);
+    expect(
+      screen
+        .getByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' })
+        .hasAttribute('disabled'),
+    ).toBe(false);
+  });
+
+  it('books a Sunday drop-off whose following Saturday does not fit', async () => {
+    // Sun Dec 6's first pickup window is Sat Dec 12; it does not fit, so no pickup in the 7 days works.
+    // Sat Dec 5 still has Sun Dec 6 to be picked up on.
+    stub({
+      days: () =>
+        makeDays({
+          '2026-12-12': { fits: false, pickupFits: false },
+        }),
+    });
+    picker();
+    const sun = await btn('Drop-off Sun Dec 6, 1–4 PM');
+    expect(sun.hasAttribute('disabled')).toBe(true);
     expect(
       screen
         .getByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' })
@@ -248,6 +272,57 @@ describe('date picker', () => {
         addOns: NO_ADD_ONS,
       },
     ]);
+  });
+
+  it('releases the hold on Change dates, and on unmount', async () => {
+    const f = stub({});
+    const { unmount } = picker();
+    await pickDropSat5();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Pickup Sat Dec 12, 1–4 PM' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
+    await screen.findByRole('timer');
+    expect(releaseCalls(f)).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Change dates' }));
+    await waitFor(() => expect(releaseCalls(f)).toHaveLength(1));
+    expect(releaseCalls(f)[0][0]).toBe('/api/holds/h1');
+
+    await pickDropSat5();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Pickup Sat Dec 12, 1–4 PM' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
+    await screen.findByRole('timer');
+    // let the hold's passive effect run before the picker goes away
+    await new Promise((r) => setTimeout(r, 50));
+    unmount();
+    await waitFor(() => expect(releaseCalls(f)).toHaveLength(2));
+  });
+
+  it('releases the hold when the plan changes, and ignores a failed release', async () => {
+    const f = stub({});
+    f.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === 'DELETE') return Promise.reject(new Error('net'));
+      if (url.startsWith('/api/availability'))
+        return Promise.resolve(json({ days: makeDays() }));
+      return Promise.resolve(
+        json({ holdId: 'h1', expiresAt: '2026-12-01T15:42:00Z' }, 201),
+      );
+    });
+    const props = { selfReturn: false, addOns: NO_ADD_ONS };
+    const { rerender } = render(
+      <DatePicker plan="1w" planDays={7} {...props} />,
+    );
+    await pickDropSat5();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Pickup Sat Dec 12, 1–4 PM' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
+    await screen.findByRole('timer');
+    rerender(<DatePicker plan="2w" planDays={14} {...props} />);
+    await waitFor(() => expect(releaseCalls(f)).toHaveLength(1));
+    expect(screen.getByRole('timer')).toBeTruthy();
   });
 
   it('tells the customer when the hold expires and refetches', async () => {

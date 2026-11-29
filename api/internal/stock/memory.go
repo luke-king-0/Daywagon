@@ -63,7 +63,7 @@ func (m *Memory) Hold(_ context.Context, req HoldReq) (string, error) {
 		}
 	}
 	m.seq++
-	id := fmt.Sprintf("mem%06d", m.seq)
+	id := fmt.Sprintf("%032x", m.seq)
 	need := Need{}
 	for t, q := range req.Need {
 		if q > 0 {

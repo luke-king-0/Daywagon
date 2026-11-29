@@ -143,8 +143,8 @@ export interface Quote {
   pricingVersion: string;
 }
 
-// QuoteError carries the API's snake_case error code (e.g. route_unavailable). The code is '' when the body had none.
-export class QuoteError extends ApiError {
+// RequestError carries the API's snake_case error code (e.g. route_unavailable). The code is '' when the body had none.
+export class RequestError extends ApiError {
   constructor(
     status: number,
     public code: string,
@@ -153,15 +153,15 @@ export class QuoteError extends ApiError {
   }
 }
 
-// Reads the API's {"error": code} body into a QuoteError.
-async function failure(res: Response): Promise<QuoteError> {
+// Reads the API's {"error": code} body into a RequestError.
+async function failure(res: Response): Promise<RequestError> {
   let code = '';
   try {
     code = ((await res.json()) as { error?: string }).error ?? '';
   } catch {
     // a non-JSON error body (e.g. a gateway 502) leaves the code empty
   }
-  return new QuoteError(res.status, code);
+  return new RequestError(res.status, code);
 }
 
 async function postJSON<T>(
@@ -233,7 +233,18 @@ export interface Hold {
   expiresAt: string;
 }
 
-// A 409 (sold_out) or 503 (hold_busy, hold_unavailable) rejects with a QuoteError carrying that status and code.
+// Gives a hold's stock back. The server answers 204 for a released, expired or unknown hold too. keepalive lets the
+// request finish while the page unloads.
+export async function releaseHold(id: string): Promise<void> {
+  const res = await fetch(`/api/holds/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    keepalive: true,
+    signal: withTimeout(),
+  });
+  if (!res.ok) throw await failure(res);
+}
+
+// A 409 (sold_out) or 503 (hold_busy, hold_unavailable) rejects with a RequestError carrying that status and code.
 export function createHold(
   req: HoldRequest,
   signal?: AbortSignal,

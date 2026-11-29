@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import {
   createHold,
   getAvailability,
-  QuoteError,
+  releaseHold,
+  RequestError,
   type AvailabilityDay,
   type QuoteRequest,
 } from './api';
@@ -16,8 +17,9 @@ import {
   weekStart,
 } from './dates';
 
-// How far ahead to ask for availability. The API clamps to its own horizon, which is the same 60 days.
-const HORIZON_DAYS = 60;
+// The span of days to ask availability for, from today. It is the widest the API accepts (its range limit is 62 days
+// inclusive), and the API clamps it to its own lead time and horizon, so the two never need to agree.
+const SPAN_DAYS = 61;
 const TICK_MS = 1000;
 
 const TAKEN = 'Those dates just got taken. Pick another day.';
@@ -161,7 +163,7 @@ export function DatePicker({ plan, planDays, selfReturn, addOns }: Props) {
     const from = todayInNewYork();
     getAvailability(
       from,
-      addDays(from, HORIZON_DAYS),
+      addDays(from, SPAN_DAYS),
       { bigTotes, smallTotes, dollies },
       ctrl.signal,
     ).then(
@@ -176,6 +178,16 @@ export function DatePicker({ plan, planDays, selfReturn, addOns }: Props) {
     );
     return () => ctrl.abort();
   }, [bigTotes, smallTotes, dollies, reload]);
+
+  // Give the stock back when the hold is dropped (Change dates, expiry), or the picker goes away or its plan or packs
+  // change. Fire and forget: a failed release only leaves the hold to expire on the server.
+  const holdId = hold?.id;
+  useEffect(() => {
+    if (holdId === undefined) return;
+    return () => {
+      releaseHold(holdId).catch(() => {});
+    };
+  }, [holdId, plan, bigTotes, smallTotes, dollies]);
 
   const holdExpiresAt = hold?.expiresAt;
   useEffect(() => {
@@ -194,12 +206,21 @@ export function DatePicker({ plan, planDays, selfReturn, addOns }: Props) {
     return () => clearInterval(timer);
   }, [holdExpiresAt]);
 
+  // A drop-off day needs the server's go-ahead and a feasible pickup within the plan: a Sunday drop's first pickup
+  // window is the next Saturday, which may not fit or may be past the plan.
   const dropOptions = useMemo<DayOption[]>(
     () =>
       (days ?? [])
         .filter((d) => d.windows.length > 0)
-        .map((day) => ({ day, enabled: day.available })),
-    [days],
+        .map((day) => ({
+          day,
+          enabled:
+            day.available &&
+            pickupOptions(days ?? [], day.date, planDays).some(
+              (o) => o.enabled,
+            ),
+        })),
+    [days, planDays],
   );
   const pickOptions = useMemo(
     () => (drop && days ? pickupOptions(days, drop.date, planDays) : []),
@@ -231,7 +252,7 @@ export function DatePicker({ plan, planDays, selfReturn, addOns }: Props) {
       setNow(Date.now());
       setHold({ id: h.holdId, expiresAt });
     } catch (err) {
-      if (err instanceof QuoteError && err.status === 409) {
+      if (err instanceof RequestError && err.status === 409) {
         setNotice(TAKEN);
         setDrop(null);
         setPick(null);

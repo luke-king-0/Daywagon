@@ -37,6 +37,7 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		r.Post("/quote", quote(cfg, routeProvider, demandLog))
 		r.Get("/availability", availability(holdStore))
 		r.Post("/holds", holds(holdStore))
+		r.Delete("/holds/{id}", releaseHold(holdStore))
 	})
 
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {

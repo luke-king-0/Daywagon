@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -286,29 +287,11 @@ func TestHoldBadRequests(t *testing.T) {
 }
 
 func TestHoldTooSoon(t *testing.T) {
-	// A Saturday inside the lead time, if one exists in the next two days, else a Sunday window.
-	td := today()
-	var d calendar.Date
-	for i := 0; i < 2; i++ {
-		if c := td.AddDays(i); c.Weekday() == time.Saturday || c.Weekday() == time.Sunday {
-			d = c
-		}
-	}
-	if d == "" {
-		t.Skip("no Saturday or Sunday inside the lead time today")
-	}
-	win := "sat-am"
-	if d.Weekday() == time.Sunday {
-		win = "sun-pm"
-	}
-	body := `{"dropoffDate":"` + d.String() + `","dropoffWindow":"` + win + `","pickupDate":"` + d.AddDays(7).String() +
-		`","pickupWindow":"sat-am","plan":"1w","addOns":{}}`
-	if d.Weekday() == time.Sunday {
-		body = strings.Replace(body, `"sat-am"`, `"sun-pm"`, 1)
-	}
-	w := serve(newMem(), http.MethodPost, "/api/holds", body)
+	// The handler reads time.Now directly, so a too-soon booking depends on the weekday. Assert the mapping instead.
+	w := httptest.NewRecorder()
+	writeHoldError(w, calendar.ErrTooSoon)
 	if w.Code != http.StatusBadRequest || errCode(t, w) != "too_soon" {
-		t.Errorf("status %d body %s, want too_soon", w.Code, w.Body)
+		t.Errorf("status %d body %s, want 400 too_soon", w.Code, w.Body)
 	}
 }
 
@@ -380,5 +363,156 @@ func TestHoldBusyOnConflict(t *testing.T) {
 	w := serve(conflictStore{newMem()}, http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), ""))
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "hold_busy" {
 		t.Errorf("status %d body %s", w.Code, w.Body)
+	}
+}
+
+type failStore struct {
+	stock.Store
+	holdErr, usedErr, sweepErr, releaseErr error
+}
+
+func (f failStore) Hold(ctx context.Context, req stock.HoldReq) (string, error) {
+	if f.holdErr != nil {
+		return "", f.holdErr
+	}
+	return f.Store.Hold(ctx, req)
+}
+
+func (f failStore) Used(ctx context.Context, from, to calendar.Date) (map[calendar.Date]map[string]int, error) {
+	if f.usedErr != nil {
+		return nil, f.usedErr
+	}
+	return f.Store.Used(ctx, from, to)
+}
+
+func (f failStore) Sweep(ctx context.Context, now time.Time, limit int) (int, error) {
+	if f.sweepErr != nil {
+		return 0, f.sweepErr
+	}
+	return f.Store.Sweep(ctx, now, limit)
+}
+
+func (f failStore) Release(ctx context.Context, id string) error {
+	if f.releaseErr != nil {
+		return f.releaseErr
+	}
+	return f.Store.Release(ctx, id)
+}
+
+var errBoom = errors.New("boom")
+
+func TestHoldGenericStoreError(t *testing.T) {
+	sat := nextSaturday(3)
+	w := serve(failStore{Store: newMem(), holdErr: errBoom}, http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), ""))
+	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "hold_unavailable" {
+		t.Errorf("status %d body %s", w.Code, w.Body)
+	}
+}
+
+func TestAvailabilityUsedError(t *testing.T) {
+	d := nextSaturday(4)
+	w := serve(failStore{Store: newMem(), usedErr: errBoom}, http.MethodGet, "/api/availability?from="+d.String()+"&to="+d.String(), "")
+	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "availability_unavailable" {
+		t.Errorf("status %d body %s", w.Code, w.Body)
+	}
+}
+
+func TestSweepErrorIsNotFatal(t *testing.T) {
+	sat := nextSaturday(3)
+	store := failStore{Store: newMem(), sweepErr: errBoom}
+	if w := serve(store, http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), "")); w.Code != http.StatusCreated {
+		t.Errorf("hold status %d body %s, want 201", w.Code, w.Body)
+	}
+	if out := getAvail(t, store, "from="+sat.String()+"&to="+sat.String()); len(out.Days) != 1 {
+		t.Errorf("days = %d, want 1", len(out.Days))
+	}
+}
+
+func TestHoldTwoWeekPlan(t *testing.T) {
+	sat := nextSaturday(3)
+	pick := sat.AddDays(14)
+	body := strings.Replace(holdBody(sat, pick, ""), `"plan":"1w"`, `"plan":"2w"`, 1)
+	body = strings.Replace(body, `"sun-pm"`, `"sat-pm"`, 1)
+	mem := newMem()
+	if w := serve(mem, http.MethodPost, "/api/holds", body); w.Code != http.StatusCreated {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body)
+	}
+	used, _ := mem.Used(context.Background(), sat, pick.AddDays(2))
+	for _, day := range calendar.HeldDays(sat, pick, 1) {
+		if used[day][stock.BigTotes] != 20 {
+			t.Errorf("used on %s = %v, want the kit", day, used[day])
+		}
+	}
+	if len(used) != 16 || len(used[pick.AddDays(2)]) != 0 {
+		t.Errorf("counted days = %d, want 16 (drop through pickup + buffer)", len(used))
+	}
+}
+
+func TestHoldPlanOmitted(t *testing.T) {
+	sat := nextSaturday(3)
+	body := strings.Replace(holdBody(sat, sat.AddDays(1), ""), `"plan":"1w",`, "", 1)
+	if w := serve(newMem(), http.MethodPost, "/api/holds", body); w.Code != http.StatusCreated {
+		t.Errorf("status = %d, body %s, want 201", w.Code, w.Body)
+	}
+}
+
+func TestAvailabilityLooksPastTo(t *testing.T) {
+	d := nextSaturday(4)
+	mem := newMem()
+	// Big totes are full on the day after d, which is outside the queried range.
+	if _, err := mem.Hold(context.Background(), stock.HoldReq{
+		Days: []calendar.Date{d.AddDays(1)}, Need: stock.Need{stock.BigTotes: 30}, ExpiresAt: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	day := getAvail(t, mem, "from="+d.String()+"&to="+d.String()).Days[0]
+	if !day.Fits || day.Available || day.PickupFits {
+		t.Errorf("day = %+v, want fits only", day)
+	}
+}
+
+const unknownID = "0123456789abcdef0123456789abcdef"
+
+func TestReleaseHold(t *testing.T) {
+	sat := nextSaturday(3)
+	mem := newMem()
+	w := serve(mem, http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), ""))
+	var out struct {
+		HoldID string `json:"holdId"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.HoldID == "" {
+		t.Fatalf("hold: %d %s", w.Code, w.Body)
+	}
+	// Releasing twice gives 204 both times, and the stock is back after the first.
+	for i := 0; i < 2; i++ {
+		if w := serve(mem, http.MethodDelete, "/api/holds/"+out.HoldID, ""); w.Code != http.StatusNoContent || w.Body.Len() != 0 {
+			t.Fatalf("release %d: status %d body %s", i, w.Code, w.Body)
+		}
+	}
+	used, _ := mem.Used(context.Background(), sat, sat.AddDays(2))
+	for day, c := range used {
+		if c[stock.BigTotes] != 0 {
+			t.Errorf("used on %s = %v, want 0 after release", day, c)
+		}
+	}
+	if w := serve(mem, http.MethodDelete, "/api/holds/"+unknownID, ""); w.Code != http.StatusNoContent {
+		t.Errorf("unknown id: status %d body %s, want 204", w.Code, w.Body)
+	}
+}
+
+func TestReleaseHoldErrors(t *testing.T) {
+	for _, id := range []string{"nope", "ABCDEF0123456789ABCDEF0123456789", unknownID + "0"} {
+		w := serve(newMem(), http.MethodDelete, "/api/holds/"+id, "")
+		if w.Code != http.StatusBadRequest || errCode(t, w) != "invalid_hold" {
+			t.Errorf("%s: status %d body %s, want 400 invalid_hold", id, w.Code, w.Body)
+		}
+	}
+	w := serve(failStore{Store: newMem(), releaseErr: errBoom}, http.MethodDelete, "/api/holds/"+unknownID, "")
+	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "hold_unavailable" {
+		t.Errorf("store error: status %d body %s", w.Code, w.Body)
+	}
+	w = serve(nil, http.MethodDelete, "/api/holds/"+unknownID, "")
+	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "hold_unavailable" {
+		t.Errorf("nil store: status %d body %s", w.Code, w.Body)
 	}
 }

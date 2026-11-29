@@ -21,9 +21,14 @@ type fakeDDB struct {
 	getItems     []map[string]types.AttributeValue // consumed first when set
 	queries      []*dynamodb.QueryInput
 	queryOut     []*dynamodb.QueryOutput
+	getErr       error
+	queryErr     error
 }
 
 func (f *fakeDDB) GetItem(_ context.Context, _ *dynamodb.GetItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
 	if len(f.getItems) > 0 {
 		it := f.getItems[0]
 		f.getItems = f.getItems[1:]
@@ -34,6 +39,9 @@ func (f *fakeDDB) GetItem(_ context.Context, _ *dynamodb.GetItemInput, _ ...func
 
 func (f *fakeDDB) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
 	f.queries = append(f.queries, in)
+	if f.queryErr != nil {
+		return nil, f.queryErr
+	}
 	if len(f.queryOut) == 0 {
 		return &dynamodb.QueryOutput{}, nil
 	}
@@ -453,5 +461,84 @@ func TestAWSSweepDropsOrphanIndex(t *testing.T) {
 		if del == nil || sv(t, del.Key, "pk") != "PENDING" || sv(t, del.Key, "sk") != "2026-12-01T10:00:00Z#"+testID {
 			t.Errorf("%s: transaction = %v, want a delete of the index item", name, f.transacts[0].TransactItems[0])
 		}
+	}
+}
+
+func TestAWSUsedErrors(t *testing.T) {
+	boom := errors.New("boom")
+	if _, err := newTestAWS(&fakeDDB{queryErr: boom}).Used(ctx, "2026-12-05", "2026-12-07"); !errors.Is(err, boom) {
+		t.Errorf("query error = %v", err)
+	}
+	for name, it := range map[string]map[string]types.AttributeValue{
+		"no sk prefix": {"pk": str("x"), "sk": str("2026-12-05"), "held": numInt(1)},
+		"no sk":        {"pk": str("x"), "held": numInt(1)},
+		"no held":      {"pk": str("x"), "sk": str("DAY#2026-12-05")},
+	} {
+		f := &fakeDDB{queryOut: []*dynamodb.QueryOutput{{Items: []map[string]types.AttributeValue{it}}}}
+		if got, err := newTestAWS(f).Used(ctx, "2026-12-05", "2026-12-07"); err == nil {
+			t.Errorf("%s: used = %v, want an error", name, got)
+		}
+	}
+}
+
+func TestAWSSweepErrors(t *testing.T) {
+	boom := errors.New("boom")
+	now := time.Date(2026, 12, 1, 10, 5, 0, 0, time.UTC)
+	idx := func(sk string) map[string]types.AttributeValue {
+		return map[string]types.AttributeValue{"pk": str("PENDING"), "sk": str(sk)}
+	}
+	if n, err := newTestAWS(&fakeDDB{queryErr: boom}).Sweep(ctx, now, 25); n != 0 || !errors.Is(err, boom) {
+		t.Errorf("query error: n = %d err = %v", n, err)
+	}
+	// A malformed key is reported, and the sweep goes on to the next item.
+	f := &fakeDDB{
+		getItem:  holdItem("pending"),
+		queryOut: []*dynamodb.QueryOutput{{Items: []map[string]types.AttributeValue{idx("garbage"), idx("2026-12-01T10:00:00Z#" + testID)}}},
+	}
+	n, err := newTestAWS(f).Sweep(ctx, now, 25)
+	if n != 1 || err == nil || len(f.transacts) != 1 {
+		t.Errorf("malformed key: n = %d err = %v transacts = %d, want 1 released and an error", n, err, len(f.transacts))
+	}
+	// A failed GetItem is reported and nothing is written for that item.
+	f = &fakeDDB{
+		getErr:   boom,
+		queryOut: []*dynamodb.QueryOutput{{Items: []map[string]types.AttributeValue{idx("2026-12-01T10:00:00Z#" + testID)}}},
+	}
+	n, err = newTestAWS(f).Sweep(ctx, now, 25)
+	if n != 0 || !errors.Is(err, boom) || len(f.transacts) != 0 {
+		t.Errorf("get error: n = %d err = %v transacts = %d", n, err, len(f.transacts))
+	}
+}
+
+func TestAWSSweepLimit(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 5, 0, 0, time.UTC)
+	for limit, want := range map[int]int32{1: 1, maxSweep: maxSweep, maxSweep + 400: maxSweep} {
+		f := &fakeDDB{}
+		if _, err := newTestAWS(f).Sweep(ctx, now, limit); err != nil {
+			t.Fatal(err)
+		}
+		if f.queries[0].Limit == nil || *f.queries[0].Limit != want {
+			t.Errorf("limit %d: query limit = %v, want %d", limit, f.queries[0].Limit, want)
+		}
+	}
+	// A limit of zero or less sets no query limit, so one query reads up to a page of due holds.
+	for _, limit := range []int{0, -1} {
+		f := &fakeDDB{}
+		if _, err := newTestAWS(f).Sweep(ctx, now, limit); err != nil {
+			t.Fatal(err)
+		}
+		if f.queries[0].Limit != nil {
+			t.Errorf("limit %d: query limit = %d, want unset", limit, *f.queries[0].Limit)
+		}
+	}
+}
+
+func TestAWSConfirmRetriesConflict(t *testing.T) {
+	f := &fakeDDB{getItem: holdItem("pending"), transactErrs: []error{canceled("TransactionConflict", "None")}}
+	if err := newTestAWS(f).Confirm(ctx, testID); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.transacts) != 2 {
+		t.Errorf("attempts = %d, want 2", len(f.transacts))
 	}
 }

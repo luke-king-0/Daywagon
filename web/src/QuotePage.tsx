@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   getPricing,
   quote,
-  QuoteError,
+  RequestError,
   type Pricing,
   type Quote,
   type QuoteRequest,
@@ -182,8 +182,8 @@ export function QuotePage() {
           if (ctrl.signal.aborted) return;
           setResult(null);
           setSpots(null);
-          setErrorCode(err instanceof QuoteError ? err.code : null);
-          setErrorStatus(err instanceof QuoteError ? err.status : 0);
+          setErrorCode(err instanceof RequestError ? err.code : null);
+          setErrorStatus(err instanceof RequestError ? err.status : 0);
           setStatus('error');
         },
       );

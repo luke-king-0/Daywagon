@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
@@ -41,10 +43,12 @@ type windowJSON struct {
 //
 //   - Fits: the need fits on this day alone.
 //   - PickupFits: the need fits on this day and each cleaning-buffer day after it, so a pickup here is feasible.
-//   - Available: a booking may start (drop off) here, so the day has at least one window. A booking dropping off on D can hold its need for at least
-//     the shortest range [D, D+1+buffer] (pickup the next day plus the buffer), that is Fits(D) and PickupFits(D+1).
+//   - Available: a necessary condition for a booking to start (drop off) here. The day has at least one window, and
+//     the shortest range [D, D+MinDays+buffer] fits, that is Fits(D) and PickupFits(D+MinDays). It does not prove a
+//     pickup exists: the first pickup window may fall later (a Sunday drop's is the next Saturday) or past the plan.
 //
-// A longer booking from D to pickup P is feasible when Fits holds on every day D..P-1 and PickupFits(P) holds.
+// A booking from D to pickup P is feasible when Fits holds on every day D..P-1 and PickupFits(P) holds, and P has a
+// pickup window within the plan. Clients check that before offering the day.
 type availabilityDay struct {
 	Date       string       `json:"date"`
 	Windows    []windowJSON `json:"windows"`
@@ -247,4 +251,28 @@ func writeHoldError(w http.ResponseWriter, err error) {
 	}
 	logErrorKind("hold validation failed", err)
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "hold_failed"})
+}
+
+// releaseHold gives a pending hold's stock back. It is idempotent: a released, confirmed or unknown id answers 204
+// too, and the id is never logged. A nil store answers 503.
+func releaseHold(store stock.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := chi.URLParam(r, "id")
+		if !stock.ValidID(id) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_hold"})
+			return
+		}
+		if store == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_unavailable"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
+		defer cancel()
+		if err := store.Release(ctx, id); err != nil {
+			logErrorKind("hold release failed", err)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_unavailable"})
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
