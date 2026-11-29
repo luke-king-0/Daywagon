@@ -1,7 +1,20 @@
 // Package config reads process configuration from the environment.
 package config
 
-import "os"
+import (
+	"log/slog"
+	"math"
+	"os"
+	"strconv"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
+)
+
+// Default hub is Amelia, OH, a placeholder until the real hub is chosen.
+const (
+	defaultHubLat = 39.028
+	defaultHubLng = -84.218
+)
 
 // Config is read once at startup and passed down explicitly.
 type Config struct {
@@ -12,6 +25,8 @@ type Config struct {
 	MapKeyName string
 	// Region is the Lambda's AWS_REGION, used for the map style URL.
 	Region string
+	// Hub is where deliveries start: the Places search bias, the map centre and the quote distance origin.
+	Hub pricing.Point
 }
 
 // Load reads the environment, applying defaults for local development.
@@ -23,6 +38,10 @@ func Load() Config {
 
 		MapKeyName: getenv("MAP_KEY_NAME", ""),
 		Region:     getenv("AWS_REGION", ""),
+		Hub: pricing.Point{
+			Lat: getenvCoord("HUB_LAT", defaultHubLat, 90),
+			Lng: getenvCoord("HUB_LNG", defaultHubLng, 180),
+		},
 	}
 }
 
@@ -31,4 +50,19 @@ func getenv(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// getenvCoord falls back to def when the value is unparseable or outside [-limit, limit]. The warning names
+// the variable only, since a hub value is a location.
+func getenvCoord(key string, def, limit float64) float64 {
+	raw := getenv(key, "")
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(v) || math.Abs(v) > limit {
+		slog.Warn("invalid hub coordinate, using default", "var", key)
+		return def
+	}
+	return v
 }

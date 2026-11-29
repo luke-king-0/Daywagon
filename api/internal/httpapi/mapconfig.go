@@ -32,15 +32,16 @@ func mapConfig(cfg config.Config, src mapkey.Source) http.HandlerFunc {
 			defer cancel()
 			v, err := src.Value(ctx, cfg.MapKeyName)
 			if err != nil {
-				logLookupError("map key lookup failed", err)
+				logErrorKind("map key lookup failed", err)
 				mapUnavailable(w)
 				return
 			}
 			cached = v
 		}
-		writeJSON(w, http.StatusOK, map[string]string{
+		writeJSON(w, http.StatusOK, map[string]any{
 			"styleUrl": "https://maps.geo." + cfg.Region + ".amazonaws.com/v2/styles/Standard/descriptor?key=" + cached,
 			"stage":    cfg.Stage,
+			"hub":      map[string]float64{"lat": cfg.Hub.Lat, "lng": cfg.Hub.Lng},
 		})
 	}
 }

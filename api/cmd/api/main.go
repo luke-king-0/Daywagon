@@ -10,22 +10,26 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/aws/aws-lambda-go/lambda"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/geoplaces"
 	"github.com/aws/aws-sdk-go-v2/service/location"
 	"github.com/awslabs/aws-lambda-go-api-proxy/httpadapter"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/demand"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/httpapi"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/mapkey"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
 )
 
 func main() {
-	provider, keys := newAWSClients()
-	handler := httpapi.NewRouter(config.Load(), provider, keys)
+	cfg := config.Load()
+	provider, keys, demandLog := newAWSClients(cfg)
+	handler := httpapi.NewRouter(cfg, provider, keys, demandLog)
 
 	if os.Getenv("AWS_LAMBDA_RUNTIME_API") != "" {
 		lambda.Start(httpadapter.NewV2(handler).ProxyWithContext)
@@ -38,16 +42,22 @@ func main() {
 }
 
 // newAWSClients returns nils when AWS config fails, so the places and map-config endpoints answer 503
-// and /api/health still works.
-func newAWSClients() (places.Provider, mapkey.Source) {
+// and /api/health still works. The demand recorder is nil without a table, so quotes still work locally.
+func newAWSClients(cfg config.Config) (places.Provider, mapkey.Source, demand.Recorder) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx)
 	if err != nil {
 		slog.Error("aws config failed, places and map disabled", "err", err)
-		return nil, nil
+		return nil, nil, nil
 	}
-	return places.NewAWS(geoplaces.NewFromConfig(awsCfg)), mapkey.NewAWS(location.NewFromConfig(awsCfg))
+	var rec demand.Recorder
+	if cfg.TableName != "" {
+		rec = demand.NewAWS(dynamodb.NewFromConfig(awsCfg), cfg.TableName)
+	} else if cfg.Stage != "local" {
+		slog.Warn("TABLE_NAME unset, demand logging disabled")
+	}
+	return places.NewAWS(geoplaces.NewFromConfig(awsCfg), cfg.Hub.Lat, cfg.Hub.Lng), mapkey.NewAWS(location.NewFromConfig(awsCfg)), rec
 }
 
 func serve(handler http.Handler) error {

@@ -12,14 +12,15 @@ export interface MapHandle {
   destroy(): void;
 }
 
-// Amelia, OH.
-const START: [number, number] = [-84.218, 39.028];
-
-export function createMap(container: HTMLElement, styleUrl: string): MapHandle {
+export function createMap(
+  container: HTMLElement,
+  styleUrl: string,
+  center: { lat: number; lng: number },
+): MapHandle {
   const map = new maplibregl.Map({
     container,
     style: styleUrl,
-    center: START,
+    center: [center.lng, center.lat],
     zoom: 11,
   });
   map.addControl(new maplibregl.NavigationControl({ showCompass: false }));

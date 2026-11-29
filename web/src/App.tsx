@@ -31,7 +31,7 @@ function MapGate() {
     getMapConfig().then(setCfg, () => setCfg(null));
   }, []);
 
-  if (cfg && cfg.stage !== 'prod') return <DevMap styleUrl={cfg.styleUrl} />;
+  if (cfg && cfg.stage !== 'prod') return <DevMap config={cfg} />;
   return <Home />;
 }
 

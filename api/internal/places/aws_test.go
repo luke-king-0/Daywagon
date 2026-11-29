@@ -37,7 +37,7 @@ func TestSuggestRequestAndMapping(t *testing.T) {
 		{PlaceId: sp("p2"), Title: sp("Fallback title")},
 		{Title: sp("no id")},
 	}}}
-	got, err := (&AWS{c: f}).Suggest(context.Background(), "1 main")
+	got, err := (&AWS{c: f, bias: []float64{-84.218, 39.028}}).Suggest(context.Background(), "1 main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,6 +65,12 @@ func TestSuggestRequestAndMapping(t *testing.T) {
 	want := []Suggestion{{"p1", "1 Main St, Amelia, OH"}, {"p2", "Fallback title"}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestNewAWSBiasIsLonLat(t *testing.T) {
+	if got := newAWS(&fakeClient{}, 39.028, -84.218).bias; !slices.Equal(got, []float64{-84.218, 39.028}) {
+		t.Fatalf("bias = %v", got)
 	}
 }
 
@@ -96,7 +102,7 @@ func TestResolveRequestAndMapping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *f.gpIn.PlaceId != "p1" || f.gpIn.IntendedUse != types.GetPlaceIntendedUseStorage {
+	if *f.gpIn.PlaceId != "p1" || f.gpIn.IntendedUse != "" {
 		t.Fatalf("input = %+v", f.gpIn)
 	}
 	if want := (Place{PlaceID: "p1", Label: "1 Main St", Lat: 39.0, Lng: -84.2}); got != want {

@@ -20,6 +20,7 @@ const json = (body: unknown, status = 200) =>
 const config = {
   styleUrl: 'https://maps.example/descriptor?key=k',
   stage: 'dev',
+  hub: { lat: 39.028, lng: -84.218 },
 };
 const place = {
   placeId: 'p1',
@@ -79,7 +80,7 @@ describe('map view', () => {
     expect(screen.queryByLabelText('Address')).toBeNull();
   });
 
-  it('creates the map with the configured style', async () => {
+  it('creates the map with the configured style and hub', async () => {
     stubFetch(() => json({ suggestions: [] }));
     render(<App />);
     await screen.findByLabelText('Address');
@@ -87,6 +88,7 @@ describe('map view', () => {
     expect(createMap.mock.calls[0]).toEqual([
       expect.anything(),
       config.styleUrl,
+      config.hub,
     ]);
   });
 
