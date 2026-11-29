@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	maxBody       = 16 << 10 // JSON request bodies, shared by quote, holds and bookings
+	maxBody       = 16 << 10 // JSON request bodies, shared by quote, holds, bookings and waitlist
 	demandTimeout = 500 * time.Millisecond
 	defaultPlan   = "1w"
 )

@@ -59,14 +59,14 @@ func main() {
 	}
 }
 
-// newAWSClients returns nils when AWS config fails, so the places, quote, map-config and payments endpoints answer 503
+// newAWSClients returns nils when AWS config fails, so the places, quote, map-config, payments, events and waitlist endpoints answer 503
 // and /api/health still works. The demand recorder and hold store are nil without a table, so quotes still work locally.
 func newAWSClients(cfg config.Config) (places.Provider, routes.Provider, mapkey.Source, demand.Recorder, stock.Store, payments.Checkout, bookings.Store, funnel.Counter, waitlist.Store) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx)
 	if err != nil {
-		slog.Error("aws config failed, places, routes, map and payments disabled", "err", err)
+		slog.Error("aws config failed, places, routes, map, payments, funnel counts and waitlist disabled", "err", err)
 		return nil, nil, nil, nil, nil, nil, nil, nil, nil
 	}
 	var rec demand.Recorder
