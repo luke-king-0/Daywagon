@@ -7,6 +7,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.33.23
 	github.com/aws/aws-sdk-go-v2/service/dynamodb v1.74.3
 	github.com/aws/aws-sdk-go-v2/service/geoplaces v1.19.8
+	github.com/aws/aws-sdk-go-v2/service/georoutes v1.21.8
 	github.com/aws/aws-sdk-go-v2/service/location v1.60.7
 	github.com/aws/smithy-go v1.28.11
 	github.com/awslabs/aws-lambda-go-api-proxy v0.16.2

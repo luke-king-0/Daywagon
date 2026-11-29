@@ -112,6 +112,33 @@ func TestPlacesPolicy(t *testing.T) {
 	}
 }
 
+func TestRoutesPolicy(t *testing.T) {
+	tpl := synth(t, "dev")
+	policies := tpl.FindResources(jsii.String("AWS::IAM::Policy"), m(map[string]any{}))
+	var found int
+	for _, res := range *policies {
+		doc := (*res)["Properties"].(map[string]any)["PolicyDocument"].(map[string]any)
+		for _, st := range doc["Statement"].([]any) {
+			stmt := st.(map[string]any)
+			if !strings.Contains(fmt.Sprint(stmt["Action"]), "geo-routes:") {
+				continue
+			}
+			found++
+			want := map[string]any{
+				"Effect":   "Allow",
+				"Action":   "geo-routes:CalculateRoutes",
+				"Resource": map[string]any{"Fn::Join": []any{"", []any{"arn:aws:geo-routes:", map[string]any{"Ref": "AWS::Region"}, "::provider/default"}}},
+			}
+			if !reflect.DeepEqual(stmt, want) {
+				t.Fatalf("routes statement = %v, want %v", stmt, want)
+			}
+		}
+	}
+	if found != 1 {
+		t.Fatalf("found %d geo-routes statements, want 1", found)
+	}
+}
+
 func TestLogGroup(t *testing.T) {
 	tpl := synth(t, "dev")
 	tpl.HasResourceProperties(jsii.String("AWS::Logs::LogGroup"), m(map[string]any{

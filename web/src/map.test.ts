@@ -1,0 +1,171 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createMap, type TripDraw, type TripsDraw } from './map';
+
+// A stand-in for maplibre-gl (which needs WebGL): it records handlers, markers and calls.
+const gl = vi.hoisted(() => {
+  const state = {
+    handlers: {} as Record<string, ((e?: unknown) => void)[]>,
+    markers: [] as { element: HTMLElement }[],
+    setData: vi.fn(),
+    easeTo: vi.fn(),
+    fitBounds: vi.fn(),
+    addSource: vi.fn(),
+    addLayer: vi.fn(),
+  };
+  class Map {
+    on(name: string, cb: (e?: unknown) => void) {
+      (state.handlers[name] ??= []).push(cb);
+    }
+    addControl() {}
+    addSource = state.addSource;
+    addLayer = state.addLayer;
+    getSource() {
+      return { setData: state.setData };
+    }
+    project() {
+      return { x: 0, y: 0 };
+    }
+    getCenter() {
+      return { lng: 0, lat: 0 };
+    }
+    easeTo = state.easeTo;
+    fitBounds = state.fitBounds;
+    remove() {}
+  }
+  class Marker {
+    constructor(public opts: { element: HTMLElement }) {
+      state.markers.push({ element: opts.element });
+    }
+    setLngLat() {
+      return this;
+    }
+    addTo() {
+      return this;
+    }
+    remove() {}
+    getElement() {
+      return this.opts.element;
+    }
+    setOffset() {}
+  }
+  class LngLatBounds {
+    extend() {
+      return this;
+    }
+  }
+  class NavigationControl {}
+  return { state, Map, Marker, LngLatBounds, NavigationControl };
+});
+
+vi.mock('maplibre-gl', () => ({
+  Map: gl.Map,
+  Marker: gl.Marker,
+  LngLatBounds: gl.LngLatBounds,
+  NavigationControl: gl.NavigationControl,
+  setWorkerUrl: () => {},
+}));
+vi.mock('maplibre-gl/dist/maplibre-gl.css', () => ({}));
+vi.mock('maplibre-gl/dist/maplibre-gl-worker.mjs?url', () => ({
+  default: 'worker.mjs',
+}));
+
+const HUB = { lat: 39.03, lng: -84.22 };
+
+function trip(over: Partial<TripDraw> = {}): TripDraw {
+  return {
+    pin: { lat: 39.1, lng: -84.1 },
+    freePath: [
+      [-84.2, 39.0],
+      [-84.1, 39.1],
+    ],
+    paidPath: [],
+    pill: 'Drop-off · Free',
+    pinTone: 'drop',
+    pillMuted: false,
+    ...over,
+  };
+}
+
+const draw = (over: Partial<TripsDraw> = {}): TripsDraw => ({
+  drop: trip(),
+  pickup: null,
+  hub: HUB,
+  freeMiles: 15,
+  needsReview: false,
+  ...over,
+});
+
+const fire = (name: string, e?: unknown) =>
+  gl.state.handlers[name]?.forEach((cb) => cb(e));
+const hasSplit = () =>
+  gl.state.markers.some((m) => m.element.classList.contains('map-split'));
+
+beforeEach(() => {
+  gl.state.handlers = {};
+  gl.state.markers.length = 0;
+});
+
+afterEach(() => vi.clearAllMocks());
+
+describe('createMap', () => {
+  it('queues setTrips before load and applies it on load', () => {
+    const map = createMap(document.createElement('div'), 'style', HUB, vi.fn());
+    map.setTrips(draw());
+    expect(gl.state.setData).not.toHaveBeenCalled();
+    expect(gl.state.markers).toHaveLength(0);
+    fire('load');
+    expect(gl.state.addSource).toHaveBeenCalled();
+    expect(gl.state.setData).toHaveBeenCalledTimes(1);
+    expect(gl.state.setData.mock.calls[0][0].features).toHaveLength(1);
+    expect(gl.state.markers.length).toBeGreaterThan(0);
+    expect(gl.state.fitBounds).toHaveBeenCalled();
+  });
+
+  it('draws the split marker with the free miles only when there is a paid part', () => {
+    const map = createMap(document.createElement('div'), 'style', HUB, vi.fn());
+    fire('load');
+    map.setTrips(draw());
+    expect(hasSplit()).toBe(false);
+
+    gl.state.markers.length = 0;
+    map.setTrips(
+      draw({
+        drop: trip({
+          paidPath: [
+            [-84.1, 39.1],
+            [-84.0, 39.2],
+          ],
+        }),
+      }),
+    );
+    expect(hasSplit()).toBe(true);
+    const split = gl.state.markers.find((m) =>
+      m.element.classList.contains('map-split'),
+    )!;
+    expect(split.element.textContent).toBe('15 mi free');
+  });
+
+  it('eases to the hub when there are no trips', () => {
+    const map = createMap(document.createElement('div'), 'style', HUB, vi.fn());
+    fire('load');
+    map.setTrips(draw({ drop: null }));
+    map.fitToContent();
+    expect(gl.state.easeTo).toHaveBeenCalledWith({
+      center: [HUB.lng, HUB.lat],
+      zoom: 11,
+    });
+    expect(gl.state.fitBounds).not.toHaveBeenCalled();
+  });
+
+  it('calls onFail for an error before load, but not for a tile error or after load', () => {
+    const onFail = vi.fn();
+    createMap(document.createElement('div'), 'style', HUB, onFail);
+    fire('error', { tile: {} });
+    expect(onFail).not.toHaveBeenCalled();
+    fire('error', { error: new Error('style 403') });
+    expect(onFail).toHaveBeenCalledTimes(1);
+    fire('load');
+    fire('error', { error: new Error('late') });
+    expect(onFail).toHaveBeenCalledTimes(1);
+  });
+});
