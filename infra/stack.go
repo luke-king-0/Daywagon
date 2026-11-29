@@ -105,6 +105,11 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 		Actions:   &[]*string{jsii.String("geo-places:Autocomplete"), jsii.String("geo-places:GetPlace")},
 		Resources: &[]*string{jsii.String("arn:aws:geo-places:" + *stack.Region() + "::provider/default")},
 	}))
+	// Routes V2 also has one default provider; quotes need only this operation.
+	fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+		Actions:   &[]*string{jsii.String("geo-routes:CalculateRoutes")},
+		Resources: &[]*string{jsii.String("arn:aws:geo-routes:" + *stack.Region() + "::provider/default")},
+	}))
 	// Built from the name, not CfnAPIKey.AttrKeyArn: the key refers to the distribution, and the Lambda depends on
 	// this policy, so a reference would make a dependency cycle.
 	fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{

@@ -30,7 +30,7 @@ func devCfg() config.Config {
 }
 
 func getMapConfig(cfg config.Config, k *fakeKeys) *httptest.ResponseRecorder {
-	return getWith(NewRouter(cfg, nil, k, nil))
+	return getWith(NewRouter(cfg, nil, nil, k, nil))
 }
 
 func getWith(h http.Handler) *httptest.ResponseRecorder {
@@ -41,7 +41,7 @@ func getWith(h http.Handler) *httptest.ResponseRecorder {
 
 func TestMapConfigSuccessIsCached(t *testing.T) {
 	k := &fakeKeys{value: "v1.public.abc"}
-	h := NewRouter(devCfg(), nil, k, nil)
+	h := NewRouter(devCfg(), nil, nil, k, nil)
 	want := `{"hub":{"lat":39.028,"lng":-84.218},"stage":"dev","styleUrl":"https://maps.geo.us-east-1.amazonaws.com/v2/styles/Standard/descriptor?key=v1.public.abc"}`
 	for range 2 {
 		rec := getWith(h)
@@ -59,7 +59,7 @@ func TestMapConfigSuccessIsCached(t *testing.T) {
 
 func TestMapConfigFailureIsNotCached(t *testing.T) {
 	k := &fakeKeys{err: errors.New("denied")}
-	h := NewRouter(devCfg(), nil, k, nil)
+	h := NewRouter(devCfg(), nil, nil, k, nil)
 	rec := getWith(h)
 	if rec.Code != http.StatusServiceUnavailable || errCode(t, rec) != "map_unavailable" {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body)
@@ -81,7 +81,7 @@ func TestMapConfigMissingKeyName(t *testing.T) {
 }
 
 func TestMapConfigNilSource(t *testing.T) {
-	rec := getWith(NewRouter(devCfg(), nil, nil, nil))
+	rec := getWith(NewRouter(devCfg(), nil, nil, nil, nil))
 	if rec.Code != http.StatusServiceUnavailable || errCode(t, rec) != "map_unavailable" {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body)
 	}

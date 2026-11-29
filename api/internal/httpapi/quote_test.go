@@ -9,11 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/demand"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/routes"
 )
 
 type fakeRecorder struct {
@@ -26,11 +28,42 @@ func (f *fakeRecorder) Record(_ context.Context, e demand.Entry) error {
 	return f.err
 }
 
-func postQuote(rec demand.Recorder, body string) *httptest.ResponseRecorder {
+var testHub = pricing.Point{Lat: 39.028, Lng: -84.218}
+
+// fakeRoutes answers by destination latitude: miles maps it to a road distance, and a missing key fails.
+type fakeRoutes struct {
+	mu    sync.Mutex
+	miles map[float64]float64
+	calls []pricing.Point
+	from  []pricing.Point
+}
+
+func newFakeRoutes() *fakeRoutes {
+	return &fakeRoutes{miles: map[float64]float64{39: 3, 39.036: 5, 39.077: 20.4, 40: 31}}
+}
+
+func (f *fakeRoutes) Route(_ context.Context, from, to pricing.Point) (routes.Route, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.from = append(f.from, from)
+	f.calls = append(f.calls, to)
+	m, ok := f.miles[to.Lat]
+	if !ok {
+		return routes.Route{}, routes.ErrNoRoute
+	}
+	mid := pricing.Point{Lat: (from.Lat + to.Lat) / 2, Lng: (from.Lng+to.Lng)/2 + 0.01}
+	return routes.Route{Meters: m * 1609.344, Path: []pricing.Point{from, mid, to}}, nil
+}
+
+func postQuoteWith(rp routes.Provider, rec demand.Recorder, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(body))
-	NewRouter(config.Config{Hub: pricing.Point{Lat: 39.028, Lng: -84.218}}, nil, nil, rec).ServeHTTP(w, r)
+	NewRouter(config.Config{Hub: testHub}, nil, rp, nil, rec).ServeHTTP(w, r)
 	return w
+}
+
+func postQuote(rec demand.Recorder, body string) *httptest.ResponseRecorder {
+	return postQuoteWith(newFakeRoutes(), rec, body)
 }
 
 const selfReturnBody = `{"dropoff":{"lat":39.036,"lng":-84.23},"selfReturn":true,"plan":"1w"}`
@@ -52,7 +85,7 @@ func TestQuoteSelfReturn(t *testing.T) {
 		t.Fatalf("recorded %d entries, want 1", len(rec.got))
 	}
 	e := rec.got[0]
-	if !e.SelfReturn || e.PickupMiles != nil || e.Plan != "1w" || e.TripMiles != res.Trips[0].Miles || e.Time.IsZero() {
+	if !e.SelfReturn || e.PickupMiles != nil || e.Plan != "1w" || e.TripMiles != res.Trips[0].RoadMiles || e.Time.IsZero() {
 		t.Fatalf("entry = %+v", e)
 	}
 }
@@ -72,14 +105,104 @@ func TestQuoteWithPickup(t *testing.T) {
 		t.Fatalf("entries = %+v", rec.got)
 	}
 	e := rec.got[0]
-	if e.PickupMiles == nil || math.Abs(e.DropoffMiles-res.Trips[0].Miles) > 0.01 || math.Abs(*e.PickupMiles-res.Trips[1].Miles) > 0.01 {
+	if e.PickupMiles == nil || math.Abs(e.DropoffMiles-5) > 0.01 || math.Abs(*e.PickupMiles-20.4) > 0.01 {
 		t.Fatalf("miles = %+v", e)
 	}
-	if math.Abs(e.TripMiles-(res.Trips[0].Miles+res.Trips[1].Miles)) > 0.01 {
+	if math.Abs(e.TripMiles-(res.Trips[0].RoadMiles+res.Trips[1].RoadMiles)) > 0.01 {
 		t.Fatalf("TripMiles = %v", e.TripMiles)
 	}
 	if e.BigTotePacks != 1 || e.SmallTotePacks != 3 || e.DollyPacks != 2 || e.Plan != "2w" || e.SelfReturn {
 		t.Fatalf("entry = %+v", e)
+	}
+}
+
+func TestQuoteResponseHasPaths(t *testing.T) {
+	fr := newFakeRoutes()
+	w := postQuoteWith(fr, nil, `{"dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":39.077,"lng":-84.177}}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body)
+	}
+	var res struct {
+		Trips []struct {
+			Kind          string       `json:"kind"`
+			RoadMiles     float64      `json:"roadMiles"`
+			BilledMiles   int          `json:"billedMiles"`
+			BillableMiles int          `json:"billableMiles"`
+			FeeCents      int64        `json:"feeCents"`
+			FreePath      [][2]float64 `json:"freePath"`
+			PaidPath      [][2]float64 `json:"paidPath"`
+		} `json:"trips"`
+		Lines []pricing.Line `json:"lines"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Trips) != 2 {
+		t.Fatalf("trips = %+v", res.Trips)
+	}
+	d, p := res.Trips[0], res.Trips[1]
+	// 5 road mi is all free; 20.4 road mi bills 21, 9 past the free 12.
+	if d.RoadMiles != 5 || d.BilledMiles != 5 || d.BillableMiles != 0 || len(d.FreePath) != 3 || len(d.PaidPath) != 0 {
+		t.Fatalf("dropoff = %+v", d)
+	}
+	if p.RoadMiles != 20.4 || p.BilledMiles != 21 || p.BillableMiles != 9 || p.FeeCents != 1800 || len(p.FreePath) < 2 || len(p.PaidPath) < 2 {
+		t.Fatalf("pickup = %+v", p)
+	}
+	if p.FreePath[len(p.FreePath)-1] != p.PaidPath[0] || p.FreePath[0] != [2]float64{testHub.Lng, testHub.Lat} {
+		t.Fatalf("pickup paths do not join at the split: %v / %v", p.FreePath, p.PaidPath)
+	}
+	if !strings.Contains(w.Body.String(), `"paidPath":[]`) {
+		t.Fatalf("empty paidPath must be [], body %s", w.Body)
+	}
+	if len(fr.calls) != 2 || fr.from[0] != testHub || fr.from[1] != testHub {
+		t.Fatalf("route calls = %v from %v", fr.calls, fr.from)
+	}
+	found := false
+	for _, l := range res.Lines {
+		found = found || l.Why == "Pickup: 21 road mi, 9 mi past free delivery"
+	}
+	if !found {
+		t.Fatalf("lines = %+v", res.Lines)
+	}
+}
+
+func TestQuoteSelfReturnOneRouteCall(t *testing.T) {
+	fr := newFakeRoutes()
+	w := postQuoteWith(fr, nil, `{"dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":39.077,"lng":-84.177},"selfReturn":true}`)
+	if w.Code != http.StatusOK || len(fr.calls) != 1 || fr.calls[0].Lat != 39.036 {
+		t.Fatalf("status = %d, calls = %v", w.Code, fr.calls)
+	}
+}
+
+func TestQuoteRouteErrorIs502(t *testing.T) {
+	// 39.5 is unknown to the fake, so its route fails with ErrNoRoute.
+	for name, body := range map[string]string{
+		"dropoff fails": `{"dropoff":{"lat":39.5,"lng":-84.2},"selfReturn":true}`,
+		"pickup fails":  `{"dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":39.5,"lng":-84.2}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := &fakeRecorder{}
+			w := postQuote(rec, body)
+			if w.Code != http.StatusBadGateway || errCode(t, w) != "route_unavailable" || len(rec.got) != 0 {
+				t.Fatalf("status = %d, body %s, recorded %d", w.Code, w.Body, len(rec.got))
+			}
+		})
+	}
+}
+
+func TestQuoteNilRoutesIs503(t *testing.T) {
+	rec := &fakeRecorder{}
+	w := postQuoteWith(nil, rec, selfReturnBody)
+	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "route_unavailable" || len(rec.got) != 0 {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body)
+	}
+}
+
+func TestQuoteInvalidInputSkipsRoutes(t *testing.T) {
+	fr := newFakeRoutes()
+	w := postQuoteWith(fr, nil, `{"dropoff":{"lat":39,"lng":-84},"selfReturn":true,"plan":"3w"}`)
+	if w.Code != http.StatusBadRequest || len(fr.calls) != 0 {
+		t.Fatalf("status = %d, calls = %v", w.Code, fr.calls)
 	}
 }
 
@@ -168,7 +291,7 @@ func TestQuoteNilRecorder(t *testing.T) {
 
 func TestQuoteGetIs405(t *testing.T) {
 	w := httptest.NewRecorder()
-	NewRouter(config.Config{}, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/quote", nil))
+	NewRouter(config.Config{}, nil, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/quote", nil))
 	if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != http.MethodPost || errCode(t, w) != "method_not_allowed" {
 		t.Fatalf("status = %d, allow = %q", w.Code, w.Header().Get("Allow"))
 	}

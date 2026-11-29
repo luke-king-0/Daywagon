@@ -15,12 +15,13 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/demand"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/mapkey"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/routes"
 )
 
 // NewRouter builds the single router used both locally and behind API Gateway.
-// provider and keys may be nil, in which case the places and map-config endpoints answer 503.
+// provider, routeProvider and keys may be nil, in which case the places, quote and map-config endpoints answer 503.
 // demandLog may be nil, in which case quotes are not logged.
-func NewRouter(cfg config.Config, provider places.Provider, keys mapkey.Source, demandLog demand.Recorder) http.Handler {
+func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes.Provider, keys mapkey.Source, demandLog demand.Recorder) http.Handler {
 	r := chi.NewRouter()
 	// no RealIP: chi marks it deprecated (spoofable X-Forwarded-For), and nothing reads the client IP yet.
 	r.Use(middleware.RequestID, middleware.Recoverer)
@@ -30,7 +31,7 @@ func NewRouter(cfg config.Config, provider places.Provider, keys mapkey.Source, 
 		r.Get("/map-config", mapConfig(cfg, keys))
 		r.Get("/places/suggest", suggest(provider))
 		r.Get("/places/{placeId}", resolve(provider))
-		r.Post("/quote", quote(cfg, demandLog))
+		r.Post("/quote", quote(cfg, routeProvider, demandLog))
 	})
 
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {

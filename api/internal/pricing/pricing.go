@@ -9,10 +9,9 @@ import (
 
 // Validation errors; callers map them to API error codes.
 var (
-	ErrInvalidPlan     = errors.New("invalid plan")
-	ErrInvalidAddOns   = errors.New("invalid add-ons")
-	ErrPickupRequired  = errors.New("pickup required unless self-return")
-	ErrInvalidLocation = errors.New("invalid location")
+	ErrInvalidPlan    = errors.New("invalid plan")
+	ErrInvalidAddOns  = errors.New("invalid add-ons")
+	ErrPickupRequired = errors.New("pickup required unless self-return")
 	// ErrTotalBelowDeposit guards a misconfigured price list; the due-later amount would go negative.
 	ErrTotalBelowDeposit = errors.New("total is below deposit")
 )
@@ -30,10 +29,11 @@ type Config struct {
 	BaseCents               int64
 	SelfReturnDiscountCents int64
 	DepositCents            int64
-	FreeMilesPerTrip        int
-	PerMileCents            int64
-	// ReviewMiles: a trip farther than this sets NeedsReview.
-	ReviewMiles float64
+	// FreeRoadMilesPerTrip is PROPOSED (roadmap D5, run decision), not founder-confirmed.
+	FreeRoadMilesPerTrip int
+	PerMileCents         int64
+	// ReviewRoadMiles is PROPOSED too: a trip longer than this sets NeedsReview.
+	ReviewRoadMiles float64
 	// TaxRateBasisPoints applies to the whole subtotal; the deposit is part of the total, not extra.
 	// todo: the Clermont County combined rate is unconfirmed; confirm before slice 08 go-live.
 	TaxRateBasisPoints int64
@@ -58,9 +58,9 @@ func DefaultConfig() Config {
 		BaseCents:               13900,
 		SelfReturnDiscountCents: 2000,
 		DepositCents:            2500,
-		FreeMilesPerTrip:        10,
+		FreeRoadMilesPerTrip:    12,
 		PerMileCents:            200,
-		ReviewMiles:             25,
+		ReviewRoadMiles:         30,
 		TaxRateBasisPoints:      675,
 		BigTotes:                AddOnPack{Qty: 5, PriceCents: 2000, Max: 10},
 		SmallTotes:              AddOnPack{Qty: 5, PriceCents: 1500, Max: 10},
@@ -84,10 +84,10 @@ type AddOns struct {
 	BigTotePacks, SmallTotePacks, DollyPacks int
 }
 
-// Input is one quote request. Pickup is nil when SelfReturn.
+// Input is one quote request. Miles are driving distances from the hub; PickupMiles is nil when SelfReturn.
 type Input struct {
-	Hub, Dropoff Point
-	Pickup       *Point
+	DropoffMiles float64
+	PickupMiles  *float64
 	SelfReturn   bool
 	Plan         string
 	AddOns       AddOns
@@ -101,10 +101,12 @@ type Line struct {
 	Why         string `json:"why"`
 }
 
-// Trip is one delivered leg from the hub.
+// Trip is one delivered leg from the hub. BilledMiles is the road distance rounded up, which is what the
+// customer sees and what the fee uses.
 type Trip struct {
 	Kind          string  `json:"kind"`
-	Miles         float64 `json:"miles"`
+	RoadMiles     float64 `json:"roadMiles"`
+	BilledMiles   int     `json:"billedMiles"`
 	BillableMiles int     `json:"billableMiles"`
 	FeeCents      int64   `json:"feeCents"`
 }
@@ -124,21 +126,13 @@ type Result struct {
 
 // Quote prices in. It returns the same Result for the same cfg and in.
 func Quote(cfg Config, in Input) (Result, error) {
-	plan, ok := cfg.Plans[in.Plan]
-	if !ok {
-		return Result{}, ErrInvalidPlan
+	if err := Validate(cfg, in.Plan, in.AddOns); err != nil {
+		return Result{}, err
 	}
-	if !packOK(in.AddOns.BigTotePacks, cfg.BigTotes) ||
-		!packOK(in.AddOns.SmallTotePacks, cfg.SmallTotes) ||
-		!packOK(in.AddOns.DollyPacks, cfg.Dollies) {
-		return Result{}, ErrInvalidAddOns
-	}
-	if !in.SelfReturn && in.Pickup == nil {
+	if !in.SelfReturn && in.PickupMiles == nil {
 		return Result{}, ErrPickupRequired
 	}
-	if !validPoint(in.Hub) || !validPoint(in.Dropoff) || (!in.SelfReturn && !validPoint(*in.Pickup)) {
-		return Result{}, ErrInvalidLocation
-	}
+	plan := cfg.Plans[in.Plan]
 
 	res := Result{
 		Lines:          []Line{{Code: "base", Label: "Starter kit (20 big + 5 small totes, dolly)", AmountCents: cfg.BaseCents, Why: "Includes delivery within the free miles"}},
@@ -155,25 +149,24 @@ func Quote(cfg Config, in Input) (Result, error) {
 
 	legs := []struct {
 		kind, label string
-		to          Point
-	}{{KindDropoff, "Drop-off", in.Dropoff}}
+		miles       float64
+	}{{KindDropoff, "Drop-off", in.DropoffMiles}}
 	if !in.SelfReturn {
 		legs = append(legs, struct {
 			kind, label string
-			to          Point
-		}{KindPickup, "Pickup", *in.Pickup})
+			miles       float64
+		}{KindPickup, "Pickup", *in.PickupMiles})
 	}
 	for _, l := range legs {
-		raw := Miles(in.Hub, l.to)
-		t := newTrip(cfg, l.kind, raw)
+		t := newTrip(cfg, l.kind, l.miles)
 		res.Trips = append(res.Trips, t)
-		res.NeedsReview = res.NeedsReview || raw > cfg.ReviewMiles
+		res.NeedsReview = res.NeedsReview || l.miles > cfg.ReviewRoadMiles
 		if t.FeeCents > 0 {
 			res.Lines = append(res.Lines, Line{
 				Code:        l.kind + "_distance",
 				Label:       l.label + " distance fee",
 				AmountCents: t.FeeCents,
-				Why:         fmt.Sprintf("%s: %.1f mi, %d mi past free delivery", l.label, t.Miles, t.BillableMiles),
+				Why:         fmt.Sprintf("%s: %d road mi, %d mi past free delivery", l.label, t.BilledMiles, t.BillableMiles),
 			})
 		}
 	}
@@ -191,6 +184,17 @@ func Quote(cfg Config, in Input) (Result, error) {
 	}
 	res.DueLaterCents = res.TotalCents - cfg.DepositCents
 	return res, nil
+}
+
+// Validate checks the plan and add-ons, so callers can reject a request before paying for a route lookup.
+func Validate(cfg Config, planCode string, a AddOns) error {
+	if _, ok := cfg.Plans[planCode]; !ok {
+		return ErrInvalidPlan
+	}
+	if !packOK(a.BigTotePacks, cfg.BigTotes) || !packOK(a.SmallTotePacks, cfg.SmallTotes) || !packOK(a.DollyPacks, cfg.Dollies) {
+		return ErrInvalidAddOns
+	}
+	return nil
 }
 
 func packOK(n int, p AddOnPack) bool { return n >= 0 && n <= p.Max }
@@ -220,17 +224,14 @@ func appendPack(lines []Line, code, singular, plural string, n int, p AddOnPack)
 	})
 }
 
-func validPoint(p Point) bool {
-	// Comparisons with NaN are false, so NaN fails the range checks; Inf fails them too.
-	return p.Lat >= -90 && p.Lat <= 90 && p.Lng >= -180 && p.Lng <= 180
-}
-
-// newTrip bills whole miles from the raw distance, so 10.01 mi bills 1 and 10.0 bills 0.
-func newTrip(cfg Config, kind string, raw float64) Trip {
-	billable := max(0, int(math.Ceil(raw))-cfg.FreeMilesPerTrip)
+// newTrip bills whole road miles, so 12.01 mi bills 1 and 12.0 bills 0.
+func newTrip(cfg Config, kind string, roadMiles float64) Trip {
+	billed := int(math.Ceil(roadMiles))
+	billable := max(0, billed-cfg.FreeRoadMilesPerTrip)
 	return Trip{
 		Kind:          kind,
-		Miles:         math.Round(raw*10) / 10,
+		RoadMiles:     math.Round(roadMiles*10) / 10,
+		BilledMiles:   billed,
 		BillableMiles: billable,
 		FeeCents:      int64(billable) * cfg.PerMileCents,
 	}

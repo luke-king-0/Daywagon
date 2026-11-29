@@ -2,21 +2,16 @@ package pricing
 
 import (
 	"errors"
-	"math"
 	"reflect"
 	"testing"
 )
 
-var hub = Point{39.028, -84.218}
-
-// at returns a point miles due north of the hub.
-func at(miles float64) *Point {
-	return &Point{hub.Lat + miles/(earthRadiusMiles*math.Pi/180), hub.Lng}
+// base is a round trip with the given per-trip road miles.
+func base(drop float64, pickup *float64) Input {
+	return Input{DropoffMiles: drop, PickupMiles: pickup, Plan: "1w"}
 }
 
-func base(pickup *Point) Input {
-	return Input{Hub: hub, Dropoff: *at(0), Pickup: pickup, Plan: "1w"}
-}
+func mi(v float64) *float64 { return &v }
 
 func lineByCode(r Result, code string) (Line, bool) {
 	for _, l := range r.Lines {
@@ -28,7 +23,7 @@ func lineByCode(r Result, code string) (Line, bool) {
 }
 
 func TestQuoteBaseNoDistance(t *testing.T) {
-	r, err := Quote(DefaultConfig(), base(at(0)))
+	r, err := Quote(DefaultConfig(), base(0, mi(0)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,47 +42,46 @@ func TestQuoteBaseNoDistance(t *testing.T) {
 func TestBillableMiles(t *testing.T) {
 	cfg := DefaultConfig()
 	tests := []struct {
-		name     string
-		raw      float64
-		billable int
-		fee      int64
-		display  float64
+		name      string
+		raw       float64
+		billed    int
+		billable  int
+		fee       int64
+		roadMiles float64
 	}{
-		{"zero", 0, 0, 0, 0},
-		{"inside free", 9.2, 0, 0, 9.2},
-		{"exactly 10.0", 10.0, 0, 0, 10},
-		{"10.01", 10.01, 1, 200, 10},
-		{"14.0", 14.0, 4, 800, 14},
-		{"13.2 rounds up", 13.2, 4, 800, 13.2},
-		{"far", 40.5, 31, 6200, 40.5},
+		{"zero", 0, 0, 0, 0, 0},
+		{"inside free", 9.2, 10, 0, 0, 9.2},
+		{"exactly 12.0", 12.0, 12, 0, 0, 12},
+		{"12.01 bills 1", 12.01, 13, 1, 200, 12},
+		{"14.0", 14.0, 14, 2, 400, 14},
+		{"20.2 rounds up", 20.2, 21, 9, 1800, 20.2},
+		{"far", 40.5, 41, 29, 5800, 40.5},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := newTrip(cfg, "pickup", tt.raw)
-			if got.BillableMiles != tt.billable || got.FeeCents != tt.fee || got.Miles != tt.display {
+			if got.BilledMiles != tt.billed || got.BillableMiles != tt.billable || got.FeeCents != tt.fee || got.RoadMiles != tt.roadMiles {
 				t.Fatalf("got %+v", got)
 			}
 		})
 	}
 }
 
-func TestQuoteDistanceThroughPoints(t *testing.T) {
+func TestQuoteDistanceLines(t *testing.T) {
 	tests := []struct {
 		name     string
 		miles    float64
 		billable int
 		fee      int64
 	}{
-		{"10.01 mi", 10.01, 1, 200},
-		{"14 mi", 14, 4, 800},
+		{"12.0 mi", 12, 0, 0},
+		{"12.01 mi", 12.01, 1, 200},
+		{"14 mi", 14, 2, 400},
 		{"9 mi", 9, 0, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if raw := Miles(hub, *at(tt.miles)); math.Abs(raw-tt.miles) > 1e-6 {
-				t.Fatalf("helper built %v mi, want %v", raw, tt.miles)
-			}
-			r, err := Quote(DefaultConfig(), base(at(tt.miles)))
+			r, err := Quote(DefaultConfig(), base(0, mi(tt.miles)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -104,12 +98,12 @@ func TestQuoteDistanceThroughPoints(t *testing.T) {
 }
 
 func TestPickupWhyAndSubtotal(t *testing.T) {
-	r, err := Quote(DefaultConfig(), base(at(14)))
+	r, err := Quote(DefaultConfig(), base(0, mi(20.4)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	l, _ := lineByCode(r, "pickup_distance")
-	if l.Why != "Pickup: 14.0 mi, 4 mi past free delivery" || r.SubtotalCents != 13900+800 {
+	if l.Why != "Pickup: 21 road mi, 9 mi past free delivery" || r.SubtotalCents != 13900+1800 {
 		t.Fatalf("line %+v subtotal %d", l, r.SubtotalCents)
 	}
 	if _, ok := lineByCode(r, "dropoff_distance"); ok {
@@ -120,41 +114,23 @@ func TestPickupWhyAndSubtotal(t *testing.T) {
 func TestNeedsReview(t *testing.T) {
 	cfg := DefaultConfig()
 	for _, tt := range []struct {
-		raw  float64
-		want bool
-	}{{24.99, false}, {25.0, false}, {25.01, true}} {
-		pt := at(tt.raw)
-		// at() round-trips through haversine and can land an ulp over; nudge it back so 25.0 is exact.
-		for tt.raw == cfg.ReviewMiles && Miles(hub, *pt) > tt.raw {
-			pt.Lat -= 1e-12
-		}
-		r, err := Quote(cfg, base(pt))
-		if err != nil || r.NeedsReview != tt.want {
-			t.Errorf("raw %v: err %v review %v, want %v", tt.raw, err, r.NeedsReview, tt.want)
-		}
-	}
-	for _, tt := range []struct {
-		name  string
 		miles float64
 		want  bool
-	}{{"25.5 mi", 25.5, true}, {"24 mi", 24, false}, {"500 mi still prices", 500, true}} {
-		t.Run(tt.name, func(t *testing.T) {
-			r, err := Quote(cfg, base(at(tt.miles)))
-			if err != nil || r.NeedsReview != tt.want {
-				t.Fatalf("err %v review %v", err, r.NeedsReview)
-			}
-		})
+	}{{24, false}, {29.99, false}, {30.0, false}, {30.01, true}, {500, true}} {
+		r, err := Quote(cfg, base(0, mi(tt.miles)))
+		if err != nil || r.NeedsReview != tt.want {
+			t.Errorf("pickup %v: err %v review %v, want %v", tt.miles, err, r.NeedsReview, tt.want)
+		}
 	}
-	// Review on the drop-off trip alone also counts.
-	in := base(at(0))
-	in.Dropoff = *at(30)
-	if r, err := Quote(cfg, in); err != nil || !r.NeedsReview {
-		t.Fatalf("dropoff review: %v %v", r.NeedsReview, err)
+	// Review on the drop-off trip alone also counts, and still prices.
+	r, err := Quote(cfg, base(30.01, mi(0)))
+	if err != nil || !r.NeedsReview || r.Trips[0].BilledMiles != 31 || r.Trips[0].FeeCents != 3800 {
+		t.Fatalf("dropoff review: %+v %v", r, err)
 	}
 }
 
 func TestSelfReturn(t *testing.T) {
-	in := base(nil)
+	in := base(0, nil)
 	in.SelfReturn = true
 	r, err := Quote(DefaultConfig(), in)
 	if err != nil {
@@ -170,7 +146,7 @@ func TestSelfReturn(t *testing.T) {
 }
 
 func TestPlanAndAddOns(t *testing.T) {
-	in := base(at(0))
+	in := base(0, mi(0))
 	in.Plan = "2w"
 	in.AddOns = AddOns{BigTotePacks: 2, SmallTotePacks: 1, DollyPacks: 3}
 	r, err := Quote(DefaultConfig(), in)
@@ -205,7 +181,7 @@ func TestPlanAndAddOns(t *testing.T) {
 }
 
 func TestSingleDolly(t *testing.T) {
-	in := base(at(0))
+	in := base(0, mi(0))
 	in.AddOns.DollyPacks = 1
 	r, _ := Quote(DefaultConfig(), in)
 	l, _ := lineByCode(r, "dollies")
@@ -215,7 +191,6 @@ func TestSingleDolly(t *testing.T) {
 }
 
 func TestValidation(t *testing.T) {
-	nan, inf := math.NaN(), math.Inf(1)
 	tests := []struct {
 		name string
 		mut  func(*Input)
@@ -227,18 +202,11 @@ func TestValidation(t *testing.T) {
 		{"too many big", func(i *Input) { i.AddOns.BigTotePacks = 11 }, ErrInvalidAddOns},
 		{"too many small", func(i *Input) { i.AddOns.SmallTotePacks = 11 }, ErrInvalidAddOns},
 		{"too many dollies", func(i *Input) { i.AddOns.DollyPacks = 11 }, ErrInvalidAddOns},
-		{"missing pickup", func(i *Input) { i.Pickup = nil }, ErrPickupRequired},
-		{"dropoff NaN", func(i *Input) { i.Dropoff.Lat = nan }, ErrInvalidLocation},
-		{"dropoff Inf", func(i *Input) { i.Dropoff.Lng = inf }, ErrInvalidLocation},
-		{"dropoff lat 91", func(i *Input) { i.Dropoff.Lat = 91 }, ErrInvalidLocation},
-		{"dropoff lng -181", func(i *Input) { i.Dropoff.Lng = -181 }, ErrInvalidLocation},
-		{"pickup lat out", func(i *Input) { i.Pickup = &Point{-90.5, 0} }, ErrInvalidLocation},
-		{"pickup NaN", func(i *Input) { i.Pickup = &Point{0, nan} }, ErrInvalidLocation},
-		{"hub NaN", func(i *Input) { i.Hub.Lat = nan }, ErrInvalidLocation},
+		{"missing pickup", func(i *Input) { i.PickupMiles = nil }, ErrPickupRequired},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			in := base(at(1))
+			in := base(1, mi(1))
 			tt.mut(&in)
 			if _, err := Quote(DefaultConfig(), in); !errors.Is(err, tt.want) {
 				t.Fatalf("err = %v, want %v", err, tt.want)
@@ -247,18 +215,10 @@ func TestValidation(t *testing.T) {
 	}
 }
 
-func TestValidBoundaries(t *testing.T) {
-	in := base(&Point{-90, 180})
-	in.Dropoff = Point{90, -180}
-	if _, err := Quote(DefaultConfig(), in); err != nil {
-		t.Fatalf("edge coordinates must be valid: %v", err)
-	}
-}
-
 func TestSelfReturnIgnoresPickup(t *testing.T) {
-	in := base(&Point{999, 999})
+	in := base(0, mi(99))
 	in.SelfReturn = true
-	if r, err := Quote(DefaultConfig(), in); err != nil || len(r.Trips) != 1 {
+	if r, err := Quote(DefaultConfig(), in); err != nil || len(r.Trips) != 1 || r.NeedsReview {
 		t.Fatalf("err %v trips %+v", err, r.Trips)
 	}
 }
@@ -285,7 +245,7 @@ func TestTaxHalfUp(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.BaseCents = 200
 	cfg.DepositCents = 0
-	r, err := Quote(cfg, base(at(0)))
+	r, err := Quote(cfg, base(0, mi(0)))
 	if err != nil || r.TaxCents != 14 || r.TotalCents != 214 || r.DueLaterCents != 214 {
 		t.Fatalf("via Quote: %+v %v", r, err)
 	}
@@ -294,13 +254,13 @@ func TestTaxHalfUp(t *testing.T) {
 func TestTotalBelowDeposit(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.BaseCents = 1000
-	if _, err := Quote(cfg, base(at(0))); !errors.Is(err, ErrTotalBelowDeposit) {
+	if _, err := Quote(cfg, base(0, mi(0))); !errors.Is(err, ErrTotalBelowDeposit) {
 		t.Fatalf("err = %v", err)
 	}
 }
 
 func TestDeterministic(t *testing.T) {
-	in := base(at(14))
+	in := base(14.5, mi(21.2))
 	in.AddOns = AddOns{1, 2, 3}
 	a, err1 := Quote(DefaultConfig(), in)
 	b, err2 := Quote(DefaultConfig(), in)
