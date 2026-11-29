@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/luke-king-0/ReadyBorrow/api/internal/attribution"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/demand"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
@@ -62,7 +63,7 @@ func (f *fakeRoutes) Route(_ context.Context, from, to pricing.Point) (routes.Ro
 func postQuoteWith(rp routes.Provider, rec demand.Recorder, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(body))
-	NewRouter(config.Config{Hub: testHub}, nil, rp, nil, rec, nil, nil, nil, nil).ServeHTTP(w, r)
+	NewRouter(config.Config{Hub: testHub}, nil, rp, nil, rec, nil, nil, nil, nil, nil).ServeHTTP(w, r)
 	return w
 }
 
@@ -340,8 +341,26 @@ func TestQuoteNilRecorder(t *testing.T) {
 
 func TestQuoteGetIs405(t *testing.T) {
 	w := httptest.NewRecorder()
-	NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/quote", nil))
+	NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/quote", nil))
 	if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != http.MethodPost || errCode(t, w) != "method_not_allowed" {
 		t.Fatalf("status = %d, allow = %q", w.Code, w.Header().Get("Allow"))
+	}
+}
+
+func TestQuoteRecordsSanitizedSource(t *testing.T) {
+	rec := &fakeRecorder{}
+	body := `{"dropoff":{"lat":39.036,"lng":-84.23},"selfReturn":true,"source":{"utmSource":"flyer","utmMedium":"a b","utmCampaign":"` +
+		strings.Repeat("z", 120) + `","referrer":"example.org"}}`
+	if w := postQuote(rec, body); w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	want := attribution.Source{UTMSource: "flyer", UTMCampaign: strings.Repeat("z", 100), Referrer: "example.org"}
+	if len(rec.got) != 1 || rec.got[0].Source != want {
+		t.Fatalf("recorded = %+v", rec.got)
+	}
+	rec = &fakeRecorder{}
+	postQuote(rec, `{"dropoff":{"lat":39.036,"lng":-84.23},"selfReturn":true}`)
+	if len(rec.got) != 1 || !rec.got[0].Source.IsZero() {
+		t.Errorf("no source sent: %+v", rec.got)
 	}
 }

@@ -26,6 +26,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/demand"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/funnel"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/httpapi"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/mapkey"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
@@ -44,8 +45,8 @@ const (
 
 func main() {
 	cfg := config.Load()
-	provider, routeProvider, keys, demandLog, holdStore, pay, bookingStore := newAWSClients(cfg)
-	handler := httpapi.NewRouter(cfg, provider, routeProvider, keys, demandLog, holdStore, pay, bookingStore, notify.Noop{})
+	provider, routeProvider, keys, demandLog, holdStore, pay, bookingStore, counter := newAWSClients(cfg)
+	handler := httpapi.NewRouter(cfg, provider, routeProvider, keys, demandLog, holdStore, pay, bookingStore, notify.Noop{}, counter)
 
 	if os.Getenv("AWS_LAMBDA_RUNTIME_API") != "" {
 		lambda.Start(httpadapter.NewV2(handler).ProxyWithContext)
@@ -59,26 +60,28 @@ func main() {
 
 // newAWSClients returns nils when AWS config fails, so the places, quote, map-config and payments endpoints answer 503
 // and /api/health still works. The demand recorder and hold store are nil without a table, so quotes still work locally.
-func newAWSClients(cfg config.Config) (places.Provider, routes.Provider, mapkey.Source, demand.Recorder, stock.Store, payments.Checkout, bookings.Store) {
+func newAWSClients(cfg config.Config) (places.Provider, routes.Provider, mapkey.Source, demand.Recorder, stock.Store, payments.Checkout, bookings.Store, funnel.Counter) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx)
 	if err != nil {
 		slog.Error("aws config failed, places, routes, map and payments disabled", "err", err)
-		return nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil
 	}
 	var rec demand.Recorder
 	var holdStore stock.Store
 	var bookingStore bookings.Store
+	var counter funnel.Counter
 	if cfg.TableName != "" {
 		ddb := dynamodb.NewFromConfig(awsCfg)
 		rec = demand.NewAWS(ddb, cfg.TableName)
 		holdStore = stock.NewAWS(ddb, cfg.TableName, stock.DefaultConfig().Limits)
 		bookingStore = bookings.NewAWS(ddb, cfg.TableName)
+		counter = funnel.NewAWS(ddb, cfg.TableName)
 	} else if cfg.Stage != "local" {
-		slog.Warn("TABLE_NAME unset, demand logging, holds and bookings disabled")
+		slog.Warn("TABLE_NAME unset, demand logging, holds, bookings and funnel counts disabled")
 	}
-	return places.NewAWS(geoplaces.NewFromConfig(awsCfg), cfg.Hub.Lat, cfg.Hub.Lng), routes.NewCached(routes.NewAWS(georoutes.NewFromConfig(awsCfg)), routeCacheTTL, routeCacheMax), mapkey.NewAWS(location.NewFromConfig(awsCfg)), rec, holdStore, newPayments(ctx, cfg, secrets.NewSSM(ssm.NewFromConfig(awsCfg))), bookingStore
+	return places.NewAWS(geoplaces.NewFromConfig(awsCfg), cfg.Hub.Lat, cfg.Hub.Lng), routes.NewCached(routes.NewAWS(georoutes.NewFromConfig(awsCfg)), routeCacheTTL, routeCacheMax), mapkey.NewAWS(location.NewFromConfig(awsCfg)), rec, holdStore, newPayments(ctx, cfg, secrets.NewSSM(ssm.NewFromConfig(awsCfg))), bookingStore, counter
 }
 
 // newPayments reads the Stripe secrets once at cold start. It returns nil when either parameter name is unset

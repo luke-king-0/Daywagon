@@ -50,7 +50,7 @@ func (e *webhookEnv) hook(body string, hdr ...string) *httptest.ResponseRecorder
 	for i := 0; i+1 < len(hdr); i += 2 {
 		r.Header.Set(hdr[i], hdr[i+1])
 	}
-	NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, e.notify).ServeHTTP(w, r)
+	NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, e.notify, nil).ServeHTTP(w, r)
 	return w
 }
 
@@ -112,7 +112,7 @@ func TestWebhookPassesRawBodyAndSignature(t *testing.T) {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/api/stripe/webhook", strings.NewReader(" {\"a\": 1}\n"))
 	r.Header.Set("Stripe-Signature", "t=1,v1=sig")
-	NewRouter(e.cfg, nil, nil, nil, nil, e.stock, spy, e.bookings, nil).ServeHTTP(w, r)
+	NewRouter(e.cfg, nil, nil, nil, nil, e.stock, spy, e.bookings, nil, nil).ServeHTTP(w, r)
 	if w.Code != http.StatusOK || spy.body != " {\"a\": 1}\n" || spy.sig != "t=1,v1=sig" {
 		t.Errorf("status %d body %q sig %q", w.Code, spy.body, spy.sig)
 	}
@@ -408,9 +408,9 @@ func TestWebhookRejections(t *testing.T) {
 func TestWebhookUnavailable(t *testing.T) {
 	e := newWebhookEnv()
 	for name, h := range map[string]http.Handler{
-		"nil payments": NewRouter(e.cfg, nil, nil, nil, nil, e.stock, nil, e.bookings, nil),
-		"nil bookings": NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, nil, nil),
-		"nil holds":    NewRouter(e.cfg, nil, nil, nil, nil, nil, e.pay, e.bookings, nil),
+		"nil payments": NewRouter(e.cfg, nil, nil, nil, nil, e.stock, nil, e.bookings, nil, nil),
+		"nil bookings": NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, nil, nil, nil),
+		"nil holds":    NewRouter(e.cfg, nil, nil, nil, nil, nil, e.pay, e.bookings, nil, nil),
 	} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/stripe/webhook", strings.NewReader("{}")))
@@ -435,15 +435,15 @@ func TestWebhookDoesNotLogPersonalData(t *testing.T) {
 	}
 	_ = e.stock.Release(context.Background(), holdID)
 	e.event("evt_1", payments.EventCompleted, id)
-	h(NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, e.bookings, nil))
+	h(NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, e.bookings, nil, nil))
 	e.event("evt_2", payments.EventCompleted, "ffffffffffffffffffffffffffffffff")
-	h(NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, e.bookings, nil))
+	h(NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, e.bookings, nil, nil))
 	e.event("evt_3", payments.EventCompleted, id)
-	h(NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, &failBookings{Store: e.bookings, getErr: errors.New("pat@example.com 1 Near St")}, nil))
+	h(NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, &failBookings{Store: e.bookings, getErr: errors.New("pat@example.com 1 Near St")}, nil, nil))
 	// A confirmed booking through the default notifier.
 	id2, _ := e.book(t, "near")
 	e.event("evt_4", payments.EventCompleted, id2)
-	h(NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, e.bookings, nil))
+	h(NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, e.bookings, nil, nil))
 
 	log := buf.String()
 	for _, secret := range []string{"pat@example.com", "Pat Doe", "5135550100", "1 Near St", holdID, id, id2, "evt_", "cs_live_1"} {

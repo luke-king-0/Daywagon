@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
+	"github.com/luke-king-0/ReadyBorrow/api/internal/attribution"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 )
 
@@ -30,7 +31,9 @@ type Entry struct {
 	// Pack counts, not items.
 	BigTotePacks, SmallTotePacks, DollyPacks int
 	SelfReturn                               bool
-	Time                                     time.Time
+	// Source is the sanitized UTM and referrer host. It holds no personal data.
+	Source attribution.Source
+	Time   time.Time
 }
 
 // Recorder stores an Entry. Faked in tests.
@@ -82,6 +85,15 @@ func (a *AWS) Record(ctx context.Context, e Entry) error {
 	}
 	if e.PickupMiles != nil {
 		item["pickupMiles"] = miles(*e.PickupMiles)
+	}
+	if !e.Source.IsZero() {
+		src := map[string]types.AttributeValue{}
+		for k, v := range map[string]string{"utmSource": e.Source.UTMSource, "utmMedium": e.Source.UTMMedium, "utmCampaign": e.Source.UTMCampaign, "referrer": e.Source.Referrer} {
+			if v != "" {
+				src[k] = str(v)
+			}
+		}
+		item["source"] = &types.AttributeValueMemberM{Value: src}
 	}
 	_, err := a.c.PutItem(ctx, &dynamodb.PutItemInput{TableName: &a.table, Item: item})
 	return err

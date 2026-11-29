@@ -9,6 +9,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/luke-king-0/ReadyBorrow/api/internal/attribution"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
@@ -68,6 +69,11 @@ type Booking struct {
 	Dropoff    Address
 	Pickup     *Address
 	Quote      pricing.Result
+	// TermsVersion is the draft of the rental terms the customer agreed to, and AgreedAt (RFC 3339, UTC) is when.
+	TermsVersion string
+	AgreedAt     string
+	// Source is the sanitized UTM and referrer host of the visit that led here. It may be empty.
+	Source attribution.Source
 	// SessionID is the Checkout session, set by SetSession.
 	SessionID string
 	// CheckoutURL is the hosted Checkout page for the session, so a repeated request can return it.

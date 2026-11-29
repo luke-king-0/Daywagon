@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/luke-king-0/ReadyBorrow/api/internal/attribution"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
@@ -78,7 +79,7 @@ func newBookingEnv() *bookingEnv {
 }
 
 func (e *bookingEnv) router() http.Handler {
-	return NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil)
+	return NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil)
 }
 
 func (e *bookingEnv) do(method, target, body string, hdr ...string) *httptest.ResponseRecorder {
@@ -112,7 +113,8 @@ const goodContact = `{"name":"Pat Doe","phone":"(513) 555-0100","email":"pat@exa
 
 func bookBody(holdID, dropID, pickID, contact, extra string) string {
 	b := `{"holdId":"` + holdID + `","plan":"1w","selfReturn":false,"addOns":{"bigTotes":0,"smallTotes":0,"dollies":0},` +
-		`"dropoff":{"placeId":"` + dropID + `"},"pickup":{"placeId":"` + pickID + `"},"contact":` + contact
+		`"dropoff":{"placeId":"` + dropID + `"},"pickup":{"placeId":"` + pickID + `"},"contact":` + contact +
+		`,"agreedTerms":true,"termsVersion":"` + pricing.DefaultConfig().TermsVersion + `"`
 	return b + extra + `}`
 }
 
@@ -547,9 +549,9 @@ func TestBookingNilDependencies(t *testing.T) {
 		return w
 	}
 	cases := map[string]http.Handler{
-		"nil payments": NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, nil, e.bookings, nil),
-		"nil bookings": NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, nil, nil),
-		"nil holds":    NewRouter(e.cfg, e.places, e.routes, nil, nil, nil, e.pay, e.bookings, nil),
+		"nil payments": NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, nil, e.bookings, nil, nil),
+		"nil bookings": NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, nil, nil, nil),
+		"nil holds":    NewRouter(e.cfg, e.places, e.routes, nil, nil, nil, e.pay, e.bookings, nil, nil),
 	}
 	for name, h := range cases {
 		if w := post(h); w.Code != http.StatusServiceUnavailable || errCode(t, w) != "payments_unavailable" {
@@ -561,7 +563,7 @@ func TestBookingNilDependencies(t *testing.T) {
 		t.Error("session created")
 	}
 	w := httptest.NewRecorder()
-	NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/bookings/"+strings.Repeat("a", 32), nil))
+	NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, nil, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/bookings/"+strings.Repeat("a", 32), nil))
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "payments_unavailable" {
 		t.Errorf("get with nil store: %d %s", w.Code, w.Body)
 	}
@@ -628,13 +630,13 @@ func TestBookingRouteAndPlaceFailures(t *testing.T) {
 	if len(e.pay.Inputs()) != 0 {
 		t.Error("a failed pricing created a session")
 	}
-	nr := NewRouter(e.cfg, e.places, nil, nil, nil, e.stock, e.pay, e.bookings, nil)
+	nr := NewRouter(e.cfg, e.places, nil, nil, nil, e.stock, e.pay, e.bookings, nil, nil)
 	w := httptest.NewRecorder()
 	nr.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/bookings", strings.NewReader(bookBody(holdID, "near", "near", goodContact, ""))))
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "route_unavailable" {
 		t.Errorf("nil routes: %d %s", w.Code, w.Body)
 	}
-	nr = NewRouter(e.cfg, nil, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil)
+	nr = NewRouter(e.cfg, nil, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil)
 	w = httptest.NewRecorder()
 	nr.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/bookings", strings.NewReader(bookBody(holdID, "near", "near", goodContact, ""))))
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "lookup_unavailable" {
@@ -845,5 +847,77 @@ func TestBookingStoreErrors(t *testing.T) {
 	w = e.do(http.MethodGet, "/api/bookings/"+strings.Repeat("a", 32), "")
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "booking_unavailable" {
 		t.Errorf("get error: %d %s", w.Code, w.Body)
+	}
+}
+
+// bookWith builds a booking body whose terms fields are given, so a test can omit or change them.
+func bookWith(holdID, terms string) string {
+	return `{"holdId":"` + holdID + `","plan":"1w","selfReturn":false,"addOns":{"bigTotes":0,"smallTotes":0,"dollies":0},` +
+		`"dropoff":{"placeId":"near"},"pickup":{"placeId":"near"},"contact":` + goodContact + terms + `}`
+}
+
+func TestBookingTermsRequired(t *testing.T) {
+	cur := pricing.DefaultConfig().TermsVersion
+	for name, tc := range map[string]struct {
+		terms string
+		code  int
+		err   string
+	}{
+		"omitted":       {``, http.StatusBadRequest, "terms_not_accepted"},
+		"not agreed":    {`,"agreedTerms":false,"termsVersion":"` + cur + `"`, http.StatusBadRequest, "terms_not_accepted"},
+		"stale version": {`,"agreedTerms":true,"termsVersion":"2020-01-01.old"`, http.StatusConflict, "terms_changed"},
+		"no version":    {`,"agreedTerms":true`, http.StatusConflict, "terms_changed"},
+	} {
+		e := newBookingEnv()
+		holdID, _ := e.hold(t)
+		w := e.do(http.MethodPost, "/api/bookings", bookWith(holdID, tc.terms))
+		if w.Code != tc.code || errCode(t, w) != tc.err {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+		if len(e.pay.Inputs()) != 0 {
+			t.Errorf("%s: reached payments", name)
+		}
+		if _, err := e.bookings.HoldOwner(context.Background(), holdID); !errors.Is(err, bookings.ErrNotFound) {
+			t.Errorf("%s: booking saved", name)
+		}
+	}
+}
+
+func TestBookingStoresTermsAndSource(t *testing.T) {
+	e := newBookingEnv()
+	holdID, _ := e.hold(t)
+	before := time.Now().Add(-time.Second)
+	extra := `,"source":{"utmSource":" flyer ","utmMedium":"bad value","utmCampaign":"` + strings.Repeat("c", 130) + `","referrer":"https://x.test/path"}`
+	w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, extra))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	var out bookingResp
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	b, err := e.bookings.Get(context.Background(), out.BookingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.TermsVersion != pricing.DefaultConfig().TermsVersion {
+		t.Errorf("termsVersion = %q", b.TermsVersion)
+	}
+	at, err := time.Parse(time.RFC3339, b.AgreedAt)
+	if err != nil || at.Before(before) || at.After(time.Now().Add(time.Second)) {
+		t.Errorf("agreedAt = %q (%v)", b.AgreedAt, err)
+	}
+	if want := (attribution.Source{UTMSource: "flyer", UTMCampaign: strings.Repeat("c", 100)}); b.Source != want {
+		t.Errorf("source = %+v, want %+v", b.Source, want)
+	}
+}
+
+func TestBookingWithoutSource(t *testing.T) {
+	e := newBookingEnv()
+	holdID, _ := e.hold(t)
+	w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, ""))
+	var out bookingResp
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	b, _ := e.bookings.Get(context.Background(), out.BookingID)
+	if w.Code != http.StatusCreated || !b.Source.IsZero() {
+		t.Errorf("%d source=%+v", w.Code, b.Source)
 	}
 }

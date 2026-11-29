@@ -9,6 +9,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/attribution"
 )
 
 type fakeClient struct {
@@ -119,6 +121,25 @@ func TestRecordTTL(t *testing.T) {
 	}
 	if got := time.Unix(ttl, 0).Sub(at); got < 399*24*time.Hour || got > 401*24*time.Hour {
 		t.Fatalf("ttl is %v ahead, want about 400 days", got)
+	}
+}
+
+func TestRecordSource(t *testing.T) {
+	fc := &fakeClient{}
+	src := attribution.Source{UTMSource: "flyer", Referrer: "example.org"}
+	if err := newTestAWS(fc).Record(context.Background(), Entry{Source: src, Time: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	m, ok := fc.in.Item["source"].(*types.AttributeValueMemberM)
+	if !ok || len(m.Value) != 2 || s(t, m.Value, "utmSource") != "flyer" || s(t, m.Value, "referrer") != "example.org" {
+		t.Fatalf("source = %v", fc.in.Item["source"])
+	}
+	fc = &fakeClient{}
+	if err := newTestAWS(fc).Record(context.Background(), Entry{Time: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fc.in.Item["source"]; ok {
+		t.Error("empty source stored")
 	}
 }
 
