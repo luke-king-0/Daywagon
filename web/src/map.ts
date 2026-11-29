@@ -41,7 +41,7 @@ export interface MapHandle {
 }
 
 // Colours come from the CSS tokens in styles.css; the fallbacks are the same hex values.
-const COLOR_FALLBACKS = {
+export const COLOR_FALLBACKS = {
   '--surface': '#ffffff',
   '--green': '#1f6f4a',
   '--pickup': '#d9480f',
