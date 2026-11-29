@@ -391,3 +391,82 @@ describe('address field states', () => {
     expect(input.getAttribute('role')).toBe('combobox');
   });
 });
+
+describe('landing and home-size helper', () => {
+  it('renders the landing sections and six FAQ questions', () => {
+    stubFetch();
+    render(<App />);
+    for (const name of [
+      'How it works',
+      "What's included",
+      'FAQ',
+      'Local and owner-run in Amelia',
+    ]) {
+      expect(screen.getByRole('heading', { name })).toBeTruthy();
+    }
+    expect(document.querySelectorAll('.faq summary')).toHaveLength(6);
+    expect(
+      screen.getByText('Photo: kit at a front door (coming soon)'),
+    ).toBeTruthy();
+  });
+
+  it('header links point to existing section ids', () => {
+    stubFetch();
+    render(<App />);
+    const nav = screen.getByRole('navigation', { name: 'Page sections' });
+    const links = within(nav).getAllByRole('link');
+    expect(links.map((a) => a.textContent)).toEqual([
+      'How it works',
+      'FAQ',
+      'Get a quote',
+    ]);
+    for (const a of links) {
+      const id = a.getAttribute('href')!.slice(1);
+      expect(document.getElementById(id)).not.toBeNull();
+    }
+  });
+
+  it('opens, closes with Escape and returns focus', () => {
+    stubFetch();
+    render(<App />);
+    const trigger = screen.getByRole('button', {
+      name: 'Not sure how many totes? Tell us your home size',
+    });
+    fireEvent.click(trigger);
+    const dlg = screen.getByRole('dialog');
+    expect(dlg.getAttribute('aria-modal')).toBe('true');
+    expect(dlg.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(dlg, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('choosing 3 bedrooms sets the steppers and re-quotes', async () => {
+    const f = stubFetch();
+    render(<App />);
+    await fillBoth();
+    await waitFor(() => expect(quoteBodies(f)).toHaveLength(1));
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Not sure how many totes? Tell us your home size',
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: '3 bedrooms' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(quoteBodies(f)).toHaveLength(2));
+    expect(quoteBodies(f)[1].addOns).toEqual({
+      bigTotes: 2,
+      smallTotes: 1,
+      dollies: 0,
+    });
+    expect(
+      screen.getByText(
+        "We've added 10 big and 5 small totes for a 3-bedroom home. Adjust anytime.",
+      ),
+    ).toBeTruthy();
+  });
+});

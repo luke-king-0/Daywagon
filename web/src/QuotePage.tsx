@@ -3,6 +3,8 @@ import { quote, QuoteError, type Quote, type QuoteRequest } from './api';
 import { AddressField, type PickedAddress } from './AddressField';
 import { Cta, PriceCard, type QuoteStatus } from './PriceCard';
 import { formatMoney } from './money';
+import { HomeSizeHelper } from './HomeSizeHelper';
+import { Landing } from './Landing';
 import { RouteMap, type QuotedSpots } from './RouteMap';
 
 const QUOTE_DEBOUNCE_MS = 300;
@@ -155,6 +157,17 @@ export function QuotePage() {
       <header class="site-header">
         <div class="header-inner">
           <Logo />
+          <nav class="header-nav" aria-label="Page sections">
+            <a class="nav-extra" href="#how-it-works">
+              How it works
+            </a>
+            <a class="nav-extra" href="#faq">
+              FAQ
+            </a>
+            <a class="nav-quote" href="#quote">
+              Get a quote
+            </a>
+          </nav>
         </div>
       </header>
       <main class={result ? 'page has-bar' : 'page'}>
@@ -166,7 +179,7 @@ export function QuotePage() {
           </p>
         </section>
 
-        <div class="layout">
+        <div class="layout" id="quote">
           <section class="addresses card-plain" aria-label="Addresses">
             <AddressField
               id="dropoff"
@@ -189,6 +202,7 @@ export function QuotePage() {
 
           <div class="side">
             <RouteMap quote={result} spots={spots} />
+            <HomeSizeHelper onChoose={setAddOns} />
             <PriceCard quote={result} status={status} errorCode={errorCode} />
           </div>
 
@@ -264,6 +278,7 @@ export function QuotePage() {
           </section>
         </div>
       </main>
+      <Landing />
       {result && (
         <div class="sticky-bar">
           <div class="bar-total">
