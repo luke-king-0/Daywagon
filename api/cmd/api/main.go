@@ -12,14 +12,20 @@ import (
 	"time"
 
 	"github.com/aws/aws-lambda-go/lambda"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/geoplaces"
+	"github.com/aws/aws-sdk-go-v2/service/location"
 	"github.com/awslabs/aws-lambda-go-api-proxy/httpadapter"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/httpapi"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/mapkey"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
 )
 
 func main() {
-	handler := httpapi.NewRouter(config.Load())
+	provider, keys := newAWSClients()
+	handler := httpapi.NewRouter(config.Load(), provider, keys)
 
 	if os.Getenv("AWS_LAMBDA_RUNTIME_API") != "" {
 		lambda.Start(httpadapter.NewV2(handler).ProxyWithContext)
@@ -29,6 +35,19 @@ func main() {
 		slog.Error("server failed", "err", err)
 		os.Exit(1)
 	}
+}
+
+// newAWSClients returns nils when AWS config fails, so the places and map-config endpoints answer 503
+// and /api/health still works.
+func newAWSClients() (places.Provider, mapkey.Source) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	awsCfg, err := awsconfig.LoadDefaultConfig(ctx)
+	if err != nil {
+		slog.Error("aws config failed, places and map disabled", "err", err)
+		return nil, nil
+	}
+	return places.NewAWS(geoplaces.NewFromConfig(awsCfg)), mapkey.NewAWS(location.NewFromConfig(awsCfg))
 }
 
 func serve(handler http.Handler) error {

@@ -38,3 +38,36 @@ p {
   margin: 0 0 1rem;
   color: var(--muted);
 }
+
+label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 0.25rem;
+}
+
+input[type='search'] {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.5rem;
+  font: inherit;
+  margin-bottom: 0.5rem;
+}
+
+.suggestions {
+  list-style: none;
+  margin: 0 0 1rem;
+  padding: 0;
+}
+
+.suggestions button {
+  width: 100%;
+  text-align: left;
+  padding: 0.5rem;
+  font: inherit;
+  min-height: 2.75rem;
+}
+
+.map {
+  width: 100%;
+  height: 60vh;
+}
