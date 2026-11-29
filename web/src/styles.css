@@ -344,7 +344,9 @@ label,
   border: 1px solid #d5ddd3;
 }
 
-.map-canvas {
+/* .map-box scoping beats MapLibre's own `.maplibregl-map { position: relative }`, which loads later with the map
+   chunk and would otherwise collapse the container to 0px tall. */
+.map-box .map-canvas {
   position: absolute;
   inset: 0;
 }
