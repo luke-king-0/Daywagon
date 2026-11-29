@@ -30,6 +30,7 @@ type pricingResponse struct {
 	ReviewRoadMiles         float64     `json:"reviewRoadMiles"`
 	BaseCents               int64       `json:"baseCents"`
 	SelfReturnDiscountCents int64       `json:"selfReturnDiscountCents"`
+	SelfPickupDiscountCents int64       `json:"selfPickupDiscountCents"`
 	DepositCents            int64       `json:"depositCents"`
 	Plans                   []planJSON  `json:"plans"`
 	AddOns                  []addOnJSON `json:"addOns"`
@@ -56,6 +57,7 @@ func pricingConfig() http.HandlerFunc {
 			ReviewRoadMiles:         c.ReviewRoadMiles,
 			BaseCents:               c.BaseCents,
 			SelfReturnDiscountCents: c.SelfReturnDiscountCents,
+			SelfPickupDiscountCents: c.SelfPickupDiscountCents,
 			DepositCents:            c.DepositCents,
 			Plans:                   plans,
 			AddOns:                  []addOnJSON{pack("bigTotes", c.BigTotes), pack("smallTotes", c.SmallTotes), pack("dollies", c.Dollies)},

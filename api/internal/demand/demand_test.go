@@ -153,6 +153,19 @@ func TestRecordOmitsPickupWhenNil(t *testing.T) {
 	}
 }
 
+func TestRecordOmitsDropoffForSelfPickup(t *testing.T) {
+	fc := &fakeClient{}
+	if err := newTestAWS(fc).Record(context.Background(), Entry{SelfPickup: true, Time: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fc.in.Item["dropoffMiles"]; ok {
+		t.Fatal("dropoffMiles set for a self-pickup quote")
+	}
+	if !bl(t, fc.in.Item, "selfPickup") {
+		t.Fatal("selfPickup not recorded")
+	}
+}
+
 func TestRecordClientErrorPropagates(t *testing.T) {
 	want := errors.New("boom")
 	if err := newTestAWS(&fakeClient{err: want}).Record(context.Background(), Entry{Time: time.Now()}); !errors.Is(err, want) {

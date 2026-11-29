@@ -290,7 +290,8 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_location"})
 			return
 		}
-		pr, err := priceTrip(r.Context(), cfg.Hub, rp, dropoff, pickup, req.SelfReturn, req.Plan, addOns)
+		// selfPickup is always false here until booking supports it (07r commit 2).
+		pr, err := priceTrip(r.Context(), cfg.Hub, rp, &dropoff, pickup, false, req.SelfReturn, req.Plan, addOns)
 		if err != nil {
 			writePriceError(w, err)
 			return

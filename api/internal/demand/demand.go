@@ -21,6 +21,7 @@ const ttlDays = 400
 
 // Entry is one quote's demand signal. Miles are ROAD miles from the hub; the recorder rounds them to 1 decimal.
 type Entry struct {
+	// DropoffMiles is not stored when SelfPickup is set.
 	DropoffMiles float64
 	// PickupMiles is nil when there is no pickup trip.
 	PickupMiles *float64
@@ -30,7 +31,7 @@ type Entry struct {
 	Plan        string
 	// Pack counts, not items.
 	BigTotePacks, SmallTotePacks, DollyPacks int
-	SelfReturn                               bool
+	SelfReturn, SelfPickup                   bool
 	// Source is the sanitized campaign attribution and referrer host.
 	Source attribution.Source
 	Time   time.Time
@@ -69,19 +70,23 @@ func (a *AWS) Record(ctx context.Context, e Entry) error {
 	}
 	t := e.Time.UTC()
 	item := map[string]types.AttributeValue{
-		"pk":           str("DEMAND#" + t.In(a.loc).Format("2006-01")),
-		"sk":           str(t.Format(time.RFC3339Nano) + "#" + hex.EncodeToString(suffix)),
-		"type":         str("demand"),
-		"ttl":          num(strconv.FormatInt(t.AddDate(0, 0, ttlDays).Unix(), 10)),
-		"dropoffMiles": miles(e.DropoffMiles),
-		"tripMiles":    miles(e.TripMiles),
-		"needsReview":  &types.AttributeValueMemberBOOL{Value: e.NeedsReview},
-		"plan":         str(e.Plan),
-		"bigTotes":     num(strconv.Itoa(e.BigTotePacks)),
-		"smallTotes":   num(strconv.Itoa(e.SmallTotePacks)),
-		"dollies":      num(strconv.Itoa(e.DollyPacks)),
-		"selfReturn":   &types.AttributeValueMemberBOOL{Value: e.SelfReturn},
-		"createdAt":    str(t.Format(time.RFC3339Nano)),
+		"pk":          str("DEMAND#" + t.In(a.loc).Format("2006-01")),
+		"sk":          str(t.Format(time.RFC3339Nano) + "#" + hex.EncodeToString(suffix)),
+		"type":        str("demand"),
+		"ttl":         num(strconv.FormatInt(t.AddDate(0, 0, ttlDays).Unix(), 10)),
+		"tripMiles":   miles(e.TripMiles),
+		"needsReview": &types.AttributeValueMemberBOOL{Value: e.NeedsReview},
+		"plan":        str(e.Plan),
+		"bigTotes":    num(strconv.Itoa(e.BigTotePacks)),
+		"smallTotes":  num(strconv.Itoa(e.SmallTotePacks)),
+		"dollies":     num(strconv.Itoa(e.DollyPacks)),
+		"selfReturn":  &types.AttributeValueMemberBOOL{Value: e.SelfReturn},
+		"selfPickup":  &types.AttributeValueMemberBOOL{Value: e.SelfPickup},
+		"createdAt":   str(t.Format(time.RFC3339Nano)),
+	}
+	// A self-pickup quote has no drop-off trip: leave dropoffMiles out rather than record a misleading 0.
+	if !e.SelfPickup {
+		item["dropoffMiles"] = miles(e.DropoffMiles)
 	}
 	if e.PickupMiles != nil {
 		item["pickupMiles"] = miles(*e.PickupMiles)

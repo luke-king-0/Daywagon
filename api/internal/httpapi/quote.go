@@ -52,8 +52,11 @@ type quoteResponse struct {
 }
 
 type quoteRequest struct {
-	Dropoff    *pointJSON         `json:"dropoff"`
-	Pickup     *pointJSON         `json:"pickup"`
+	Dropoff *pointJSON `json:"dropoff"`
+	Pickup  *pointJSON `json:"pickup"`
+	// SelfPickup means the customer collects the kit, so no dropoff is needed (one sent is ignored).
+	SelfPickup bool `json:"selfPickup"`
+	// SelfReturn means the customer returns the kit, so no pickup is needed (one sent is ignored).
 	SelfReturn bool               `json:"selfReturn"`
 	Plan       string             `json:"plan"`
 	AddOns     addOnsJSON         `json:"addOns"`
@@ -74,14 +77,19 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.Hand
 		if !decodeJSON(w, r, maxBody, &req) {
 			return
 		}
-		var dropoff pricing.Point
-		ok := req.Dropoff != nil
-		if ok {
-			dropoff, ok = req.Dropoff.point()
-		}
-		if !ok {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_location"})
-			return
+		// A drop-off sent with selfPickup is ignored, so it is never routed or logged.
+		var dropoff *pricing.Point
+		if !req.SelfPickup {
+			ok := req.Dropoff != nil
+			var d pricing.Point
+			if ok {
+				d, ok = req.Dropoff.point()
+			}
+			if !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_location"})
+				return
+			}
+			dropoff = &d
 		}
 		if req.Plan == "" {
 			req.Plan = defaultPlan
@@ -112,16 +120,17 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.Hand
 			}
 			pickup = &p
 		}
-		if !validPoint(dropoff) || (pickup != nil && !validPoint(*pickup)) {
+		if (dropoff != nil && !validPoint(*dropoff)) || (pickup != nil && !validPoint(*pickup)) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_location"})
 			return
 		}
-		if rp == nil {
+		// Two self-handled stops need no route, so only a quote with a doorstep trip needs the provider.
+		if rp == nil && (dropoff != nil || pickup != nil) {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "route_unavailable"})
 			return
 		}
 
-		pr, err := priceTrip(r.Context(), cfg.Hub, rp, dropoff, pickup, req.SelfReturn, req.Plan, addOns)
+		pr, err := priceTrip(r.Context(), cfg.Hub, rp, dropoff, pickup, req.SelfPickup, req.SelfReturn, req.Plan, addOns)
 		if err != nil {
 			writePriceError(w, err)
 			return
@@ -135,7 +144,7 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.Hand
 		for i, t := range res.Trips {
 			rt, miles := dropRoute, in.DropoffMiles
 			if t.Kind == pricing.KindPickup {
-				rt, miles = *pickRoute, *in.PickupMiles
+				rt, miles = pickRoute, *in.PickupMiles
 			}
 			out.Trips[i] = quoteTrip{Trip: t}
 			out.Trips[i].FreePath, out.Trips[i].PaidPath = splitPath(rt.Path, miles, float64(pcfg.FreeRoadMilesPerTrip))
@@ -148,7 +157,7 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.Hand
 type priced struct {
 	in        pricing.Input
 	res       pricing.Result
-	dropRoute routes.Route
+	dropRoute *routes.Route
 	pickRoute *routes.Route
 }
 
@@ -158,12 +167,13 @@ type routeError struct{ err error }
 func (e routeError) Error() string { return e.err.Error() }
 func (e routeError) Unwrap() error { return e.err }
 
-// priceTrip routes the hub to the drop-off and pickup (nil when selfReturn) and prices the trip. The quote and
-// booking handlers share it, so a booking is priced exactly as it was quoted. A point farther from the hub than
-// the service radius fails with pricing.ErrOutOfArea before any route lookup is paid for.
-func priceTrip(ctx context.Context, hub pricing.Point, rp routes.Provider, dropoff pricing.Point, pickup *pricing.Point, selfReturn bool, plan string, addOns pricing.AddOns) (priced, error) {
+// priceTrip routes the hub to the drop-off (nil when selfPickup) and pickup (nil when selfReturn) and prices the
+// trip. A skipped stop has no route lookup, distance fee or review check. The quote and booking handlers share
+// it, so a booking is priced exactly as it was quoted. A point farther from the hub than the service radius
+// fails with pricing.ErrOutOfArea before any route lookup is paid for.
+func priceTrip(ctx context.Context, hub pricing.Point, rp routes.Provider, dropoff, pickup *pricing.Point, selfPickup, selfReturn bool, plan string, addOns pricing.AddOns) (priced, error) {
 	maxMiles := pricing.DefaultConfig().MaxServiceMiles
-	if pricing.Miles(hub, dropoff) > maxMiles || (pickup != nil && pricing.Miles(hub, *pickup) > maxMiles) {
+	if (dropoff != nil && pricing.Miles(hub, *dropoff) > maxMiles) || (pickup != nil && pricing.Miles(hub, *pickup) > maxMiles) {
 		return priced{}, pricing.ErrOutOfArea
 	}
 	dropRoute, pickRoute, err := fetchRoutes(ctx, rp, hub, dropoff, pickup)
@@ -171,10 +181,13 @@ func priceTrip(ctx context.Context, hub pricing.Point, rp routes.Provider, dropo
 		return priced{}, routeError{err}
 	}
 	in := pricing.Input{
-		DropoffMiles: dropRoute.Miles(),
-		SelfReturn:   selfReturn,
-		Plan:         plan,
-		AddOns:       addOns,
+		SelfPickup: selfPickup,
+		SelfReturn: selfReturn,
+		Plan:       plan,
+		AddOns:     addOns,
+	}
+	if dropRoute != nil {
+		in.DropoffMiles = dropRoute.Miles()
 	}
 	if pickRoute != nil {
 		m := pickRoute.Miles()
@@ -203,8 +216,8 @@ func writePriceError(w http.ResponseWriter, err error) {
 	writeQuoteError(w, err)
 }
 
-// fetchRoutes looks up hub to drop-off and, when pickup is set, hub to pickup, concurrently.
-func fetchRoutes(ctx context.Context, rp routes.Provider, hub, dropoff pricing.Point, pickup *pricing.Point) (drop routes.Route, pick *routes.Route, err error) {
+// fetchRoutes looks up hub to each stop that is set, concurrently. A nil stop is not looked up.
+func fetchRoutes(ctx context.Context, rp routes.Provider, hub pricing.Point, dropoff, pickup *pricing.Point) (drop, pick *routes.Route, err error) {
 	var wg sync.WaitGroup
 	var dropErr, pickErr error
 	one := func(to pricing.Point) (routes.Route, error) {
@@ -212,7 +225,13 @@ func fetchRoutes(ctx context.Context, rp routes.Provider, hub, dropoff pricing.P
 		defer cancel()
 		return rp.Route(ctx, hub, to)
 	}
-	wg.Go(func() { drop, dropErr = one(dropoff) })
+	if dropoff != nil {
+		var dr routes.Route
+		wg.Go(func() {
+			dr, dropErr = one(*dropoff)
+			drop = &dr
+		})
+	}
 	if pickup != nil {
 		var pr routes.Route
 		wg.Go(func() {
@@ -278,6 +297,7 @@ func recordDemand(ctx context.Context, rec demand.Recorder, in pricing.Input, re
 		SmallTotePacks: in.AddOns.SmallTotePacks,
 		DollyPacks:     in.AddOns.DollyPacks,
 		SelfReturn:     in.SelfReturn,
+		SelfPickup:     in.SelfPickup,
 		Source:         src,
 		Time:           time.Now(),
 	}

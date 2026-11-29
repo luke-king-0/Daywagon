@@ -291,3 +291,59 @@ func TestDeterministic(t *testing.T) {
 		t.Fatalf("results differ:\n%+v\n%+v", a, b)
 	}
 }
+
+func TestFourDeliveryCombinations(t *testing.T) {
+	tests := []struct {
+		name                string
+		pickupSelf, retSelf bool
+		subtotal            int64
+		codes               []string
+		trips               []string
+	}{
+		{"both doorstep", false, false, 13900, []string{"base"}, []string{"dropoff", "pickup"}},
+		{"self-pickup, doorstep collection", true, false, 12900, []string{"base", "self_pickup"}, []string{"pickup"}},
+		{"doorstep delivery, self-return", false, true, 11900, []string{"base", "self_return"}, []string{"dropoff"}},
+		{"both self-service", true, true, 10900, []string{"base", "self_pickup", "self_return"}, []string{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := Input{SelfPickup: tt.pickupSelf, SelfReturn: tt.retSelf, Plan: "1w"}
+			if !tt.retSelf {
+				in.PickupMiles = mi(0)
+			}
+			r, err := Quote(DefaultConfig(), in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.SubtotalCents != tt.subtotal {
+				t.Fatalf("subtotal = %d, want %d", r.SubtotalCents, tt.subtotal)
+			}
+			var codes, trips []string
+			for _, l := range r.Lines {
+				codes = append(codes, l.Code)
+			}
+			trips = []string{}
+			for _, tr := range r.Trips {
+				trips = append(trips, tr.Kind)
+			}
+			if !reflect.DeepEqual(codes, tt.codes) || !reflect.DeepEqual(trips, tt.trips) {
+				t.Fatalf("codes %v trips %v", codes, trips)
+			}
+		})
+	}
+	if c := DefaultConfig(); c.BaseCents-c.SelfPickupDiscountCents-c.SelfReturnDiscountCents != 10900 || c.SelfPickupDiscountCents != 1000 {
+		t.Fatalf("credits: %+v", c)
+	}
+}
+
+func TestSelfPickupSkipsDropoffMilesAndReview(t *testing.T) {
+	in := Input{DropoffMiles: 99, PickupMiles: mi(20.4), SelfPickup: true, Plan: "1w"}
+	r, err := Quote(DefaultConfig(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the pickup leg's 9 billable miles are charged: 13900 - 1000 + 1800.
+	if r.NeedsReview || len(r.Trips) != 1 || r.Trips[0].Kind != "pickup" || r.SubtotalCents != 13900-1000+1800 {
+		t.Fatalf("result: %+v", r)
+	}
+}

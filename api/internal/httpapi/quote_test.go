@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -408,5 +409,137 @@ func TestQuoteRequiresJSONContentType(t *testing.T) {
 	NewRouter(config.Config{Hub: testHub}, nil, newFakeRoutes(), nil, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(w, r)
 	if w.Code != http.StatusOK {
 		t.Fatalf("json with charset: status = %d, body %s", w.Code, w.Body)
+	}
+}
+
+func quoteRes(t *testing.T, w *httptest.ResponseRecorder) quoteResponse {
+	t.Helper()
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body)
+	}
+	var res quoteResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func lineCodes(res quoteResponse) []string {
+	codes := []string{}
+	for _, l := range res.Lines {
+		codes = append(codes, l.Code)
+	}
+	return codes
+}
+
+func TestQuoteIndependentChoices(t *testing.T) {
+	const drop = `"dropoff":{"lat":39.036,"lng":-84.23}` // 5 road mi, within free miles
+	const pick = `"pickup":{"lat":39.077,"lng":-84.177}` // 20.4 road mi, 9 billable
+	tests := []struct {
+		name, body string
+		subtotal   int64
+		codes      []string
+		trips      []string
+		calls      int
+	}{
+		{"both doorstep", `{` + drop + `,` + pick + `}`, 13900 + 1800, []string{"base", "pickup_distance"}, []string{"dropoff", "pickup"}, 2},
+		{"self-pickup", `{"selfPickup":true,` + pick + `}`, 12900 + 1800, []string{"base", "pickup_distance", "self_pickup"}, []string{"pickup"}, 1},
+		{"self-return", `{` + drop + `,"selfReturn":true}`, 11900, []string{"base", "self_return"}, []string{"dropoff"}, 1},
+		{"both self-service", `{"selfPickup":true,"selfReturn":true}`, 10900, []string{"base", "self_pickup", "self_return"}, []string{}, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fr := newFakeRoutes()
+			rec := &fakeRecorder{}
+			res := quoteRes(t, postQuoteWith(fr, rec, tt.body))
+			if res.SubtotalCents != tt.subtotal || !slices.Equal(lineCodes(res), tt.codes) || len(fr.calls) != tt.calls || res.NeedsReview {
+				t.Fatalf("subtotal %d lines %v calls %d review %v", res.SubtotalCents, lineCodes(res), len(fr.calls), res.NeedsReview)
+			}
+			kinds := []string{}
+			for _, tr := range res.Trips {
+				kinds = append(kinds, tr.Kind)
+			}
+			if !slices.Equal(kinds, tt.trips) {
+				t.Fatalf("trips = %v, want %v", kinds, tt.trips)
+			}
+			if len(rec.got) != 1 || rec.got[0].SelfPickup != strings.Contains(tt.body, "selfPickup") {
+				t.Fatalf("entries = %+v", rec.got)
+			}
+		})
+	}
+}
+
+func TestQuoteBothSelfServiceNeedsNoAddressesOrProvider(t *testing.T) {
+	w := postQuoteWith(nil, nil, `{"selfPickup":true,"selfReturn":true,"plan":"2w"}`)
+	res := quoteRes(t, w)
+	// 13900 + 4000 - 1000 - 2000
+	if res.SubtotalCents != 14900 || len(res.Trips) != 0 {
+		t.Fatalf("res = %+v", res)
+	}
+}
+
+func TestQuoteSkippedLegsNeverRouteOrReview(t *testing.T) {
+	// Skipped legs carry an out-of-area point, a no-route point and a far point; none may be looked at.
+	for name, body := range map[string]string{
+		"self-pickup out of area":    `{"selfPickup":true,"dropoff":{"lat":41,"lng":-80},"pickup":{"lat":39.077,"lng":-84.177}}`,
+		"self-pickup no route":       `{"selfPickup":true,"dropoff":{"lat":39.6,"lng":-84.2},"pickup":{"lat":39.077,"lng":-84.177}}`,
+		"self-return out of area":    `{"selfReturn":true,"dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":41,"lng":-80}}`,
+		"self-return far (review)":   `{"selfReturn":true,"dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":40,"lng":-84.2}}`,
+		"both, invalid coords given": `{"selfPickup":true,"selfReturn":true,"dropoff":{"lat":999,"lng":0},"pickup":{"lat":999,"lng":0}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fr := newFakeRoutes()
+			res := quoteRes(t, postQuoteWith(fr, nil, body))
+			if res.NeedsReview {
+				t.Fatalf("needsReview set by a skipped leg")
+			}
+			for _, c := range fr.calls {
+				if c.Lat == 41 || c.Lat == 40 || c.Lat == 39.6 || c.Lat == 999 {
+					t.Fatalf("skipped leg was routed: %v", fr.calls)
+				}
+			}
+		})
+	}
+}
+
+func TestQuoteRetainedLegKeepsReviewAndOutOfArea(t *testing.T) {
+	w := postQuote(nil, `{"selfPickup":true,"pickup":{"lat":40,"lng":-84.2}}`)
+	if res := quoteRes(t, w); !res.NeedsReview {
+		t.Fatalf("far retained pickup should need review")
+	}
+	fr := newFakeRoutes()
+	w = postQuoteWith(fr, nil, `{"selfReturn":true,"dropoff":{"lat":41,"lng":-80}}`)
+	if w.Code != http.StatusBadRequest || errCode(t, w) != "out_of_area" || len(fr.calls) != 0 {
+		t.Fatalf("status = %d body %s calls %v", w.Code, w.Body, fr.calls)
+	}
+}
+
+func TestQuoteOldShapePricesAsBefore(t *testing.T) {
+	// Pinned: pre-selfPickup requests. 13900 + 1800 distance, tax 6.75%.
+	res := quoteRes(t, postQuote(nil, `{"dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":39.077,"lng":-84.177},"plan":"1w"}`))
+	if res.SubtotalCents != 15700 || res.TaxCents != 1060 || res.TotalCents != 16760 || res.DueLaterCents != 14260 {
+		t.Fatalf("res = %+v", res.Result)
+	}
+	res = quoteRes(t, postQuote(nil, selfReturnBody))
+	if res.SubtotalCents != 11900 || res.TaxCents != 803 || res.TotalCents != 12703 {
+		t.Fatalf("self-return res = %+v", res.Result)
+	}
+}
+
+func TestQuoteInvalidCombinations(t *testing.T) {
+	for name, tc := range map[string]struct{ body, code string }{
+		"self-pickup, no pickup": {`{"selfPickup":true}`, "pickup_required"},
+		"doorstep, no dropoff":   {`{"selfReturn":true}`, "invalid_location"},
+		"self-pickup bad pickup": {`{"selfPickup":true,"pickup":{"lat":39}}`, "invalid_location"},
+		"selfPickup not a bool":  {`{"selfPickup":"yes","selfReturn":true}`, "invalid_json"},
+		"self-service, bad plan": {`{"selfPickup":true,"selfReturn":true,"plan":"3w"}`, "invalid_plan"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fr := newFakeRoutes()
+			w := postQuoteWith(fr, &fakeRecorder{}, tc.body)
+			if w.Code != http.StatusBadRequest || errCode(t, w) != tc.code || len(fr.calls) != 0 {
+				t.Fatalf("status = %d body %s calls %v", w.Code, w.Body, fr.calls)
+			}
+		})
 	}
 }
