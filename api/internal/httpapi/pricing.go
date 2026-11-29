@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 )
 
@@ -12,6 +13,8 @@ type planJSON struct {
 	Code       string `json:"code"`
 	Name       string `json:"name"`
 	ExtraCents int64  `json:"extraCents"`
+	// Days is the most days between drop-off and pickup on this plan.
+	Days int `json:"days"`
 }
 
 type addOnJSON struct {
@@ -37,13 +40,14 @@ type pricingResponse struct {
 func pricingConfig() http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		c := pricing.DefaultConfig()
+		planDays := calendar.DefaultConfig().PlanMaxDays
 		pack := func(key string, p pricing.AddOnPack) addOnJSON {
 			return addOnJSON{Key: key, Qty: p.Qty, PriceCents: p.PriceCents, Max: p.Max}
 		}
 		plans := make([]planJSON, 0, len(c.Plans))
 		for _, code := range slices.Sorted(maps.Keys(c.Plans)) {
 			p := c.Plans[code]
-			plans = append(plans, planJSON{Code: code, Name: p.Name, ExtraCents: p.ExtraCents})
+			plans = append(plans, planJSON{Code: code, Name: p.Name, ExtraCents: p.ExtraCents, Days: planDays[code]})
 		}
 		writeJSON(w, http.StatusOK, pricingResponse{
 			FreeRoadMiles:           c.FreeRoadMilesPerTrip,

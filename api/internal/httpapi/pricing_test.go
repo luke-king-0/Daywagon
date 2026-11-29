@@ -25,7 +25,7 @@ func TestPricingEndpoint(t *testing.T) {
 		got.BaseCents != c.BaseCents || got.SelfReturnDiscountCents != c.SelfReturnDiscountCents || got.DepositCents != c.DepositCents || got.Version != c.Version {
 		t.Fatalf("scalars = %+v", got)
 	}
-	if len(got.Plans) != 2 || got.Plans[0] != (planJSON{"1w", "1-week rental", 0}) || got.Plans[1] != (planJSON{"2w", "2-week rental", 4000}) {
+	if len(got.Plans) != 2 || got.Plans[0] != (planJSON{"1w", "1-week rental", 0, 7}) || got.Plans[1] != (planJSON{"2w", "2-week rental", 4000, 14}) {
 		t.Fatalf("plans = %+v", got.Plans)
 	}
 	want := []addOnJSON{{"bigTotes", 5, 2000, 10}, {"smallTotes", 5, 1500, 10}, {"dollies", 1, 1000, 10}}

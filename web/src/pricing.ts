@@ -10,8 +10,8 @@ export const FALLBACK_PRICING: Pricing = {
   selfReturnDiscountCents: 2000,
   depositCents: 2500,
   plans: [
-    { code: '1w', name: '1-week rental', extraCents: 0 },
-    { code: '2w', name: '2-week rental', extraCents: 4000 },
+    { code: '1w', name: '1-week rental', extraCents: 0, days: 7 },
+    { code: '2w', name: '2-week rental', extraCents: 4000, days: 14 },
   ],
   addOns: [
     { key: 'bigTotes', qty: 5, priceCents: 2000, max: 10 },

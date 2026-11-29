@@ -41,7 +41,7 @@ type windowJSON struct {
 //
 //   - Fits: the need fits on this day alone.
 //   - PickupFits: the need fits on this day and each cleaning-buffer day after it, so a pickup here is feasible.
-//   - Available: a booking may start (drop off) here. A booking dropping off on D can hold its need for at least
+//   - Available: a booking may start (drop off) here, so the day has at least one window. A booking dropping off on D can hold its need for at least
 //     the shortest range [D, D+1+buffer] (pickup the next day plus the buffer), that is Fits(D) and PickupFits(D+1).
 //
 // A longer booking from D to pickup P is feasible when Fits holds on every day D..P-1 and PickupFits(P) holds.
@@ -122,7 +122,7 @@ func availability(store stock.Store) http.HandlerFunc {
 			days = append(days, availabilityDay{
 				Date:       d.String(),
 				Windows:    ws,
-				Available:  fits[d] && pickupFits(d.AddDays(cal.MinDays)),
+				Available:  len(ws) > 0 && fits[d] && pickupFits(d.AddDays(cal.MinDays)),
 				Fits:       fits[d],
 				PickupFits: pickupFits(d),
 			})

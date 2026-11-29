@@ -72,6 +72,8 @@ export interface PricingPlan {
   code: string;
   name: string;
   extraCents: number;
+  // The most days between drop-off and pickup on this plan.
+  days: number;
 }
 
 export interface PricingAddOn {
@@ -151,24 +153,90 @@ export class QuoteError extends ApiError {
   }
 }
 
-export async function quote(
-  req: QuoteRequest,
+// Reads the API's {"error": code} body into a QuoteError.
+async function failure(res: Response): Promise<QuoteError> {
+  let code = '';
+  try {
+    code = ((await res.json()) as { error?: string }).error ?? '';
+  } catch {
+    // a non-JSON error body (e.g. a gateway 502) leaves the code empty
+  }
+  return new QuoteError(res.status, code);
+}
+
+async function postJSON<T>(
+  url: string,
+  body: unknown,
   signal?: AbortSignal,
-): Promise<Quote> {
-  const res = await fetch('/api/quote', {
+): Promise<T> {
+  const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(req),
+    body: JSON.stringify(body),
     signal: withTimeout(signal),
   });
-  if (!res.ok) {
-    let code = '';
-    try {
-      code = ((await res.json()) as { error?: string }).error ?? '';
-    } catch {
-      // a non-JSON error body (e.g. a gateway 502) leaves the code empty
-    }
-    throw new QuoteError(res.status, code);
-  }
-  return (await res.json()) as Quote;
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as T;
+}
+
+export function quote(req: QuoteRequest, signal?: AbortSignal): Promise<Quote> {
+  return postJSON<Quote>('/api/quote', req, signal);
+}
+
+export interface AvailabilityWindow {
+  id: string;
+  label: string;
+}
+
+// One calendar day. date is a plain YYYY-MM-DD. A booking D to P is feasible when fits holds on D..P-1 and
+// pickupFits holds on P.
+export interface AvailabilityDay {
+  date: string;
+  windows: AvailabilityWindow[];
+  available: boolean;
+  fits: boolean;
+  pickupFits: boolean;
+}
+
+export async function getAvailability(
+  from: string,
+  to: string,
+  addOns: QuoteRequest['addOns'],
+  signal?: AbortSignal,
+): Promise<AvailabilityDay[]> {
+  const qs = new URLSearchParams({
+    from,
+    to,
+    bigTotes: String(addOns.bigTotes),
+    smallTotes: String(addOns.smallTotes),
+    dollies: String(addOns.dollies),
+  });
+  const body = await getJSON<{ days: AvailabilityDay[] }>(
+    `/api/availability?${qs}`,
+    signal,
+  );
+  return body.days;
+}
+
+export interface HoldRequest {
+  dropoffDate: string;
+  dropoffWindow: string;
+  pickupDate: string;
+  pickupWindow: string;
+  plan: QuoteRequest['plan'];
+  selfReturn: boolean;
+  addOns: QuoteRequest['addOns'];
+}
+
+export interface Hold {
+  holdId: string;
+  expiresAt: string;
+}
+
+// A 409 (sold_out) or 503 (hold_busy, hold_unavailable) rejects with a QuoteError carrying that status and code.
+export function createHold(
+  req: HoldRequest,
+  signal?: AbortSignal,
+): Promise<Hold> {
+  return postJSON<Hold>('/api/holds', req, signal);
 }

@@ -94,6 +94,18 @@ func TestAvailabilityShape(t *testing.T) {
 	}
 }
 
+func TestAvailabilityRequiresWindows(t *testing.T) {
+	sat := nextSaturday(2)
+	out := getAvail(t, newMem(), "from="+sat.String()+"&to="+sat.AddDays(2).String())
+	mon := out.Days[2]
+	if len(mon.Windows) != 0 || !mon.Fits || !mon.PickupFits || mon.Available {
+		t.Errorf("monday = %+v, want stock fits but not available without a window", mon)
+	}
+	if !out.Days[0].Available {
+		t.Errorf("saturday should be available")
+	}
+}
+
 func TestAvailabilityClamps(t *testing.T) {
 	td := today()
 	out := getAvail(t, newMem(), "from="+td.AddDays(-5).String()+"&to="+td.AddDays(10).String())

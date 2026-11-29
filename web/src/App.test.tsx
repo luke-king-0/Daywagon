@@ -102,8 +102,8 @@ const PRICING = {
   selfReturnDiscountCents: 1500,
   depositCents: 2500,
   plans: [
-    { code: '1w', name: '1-week rental', extraCents: 0 },
-    { code: '2w', name: '2-week rental', extraCents: 5000 },
+    { code: '1w', name: '1-week rental', extraCents: 0, days: 7 },
+    { code: '2w', name: '2-week rental', extraCents: 5000, days: 14 },
   ],
   addOns: [
     { key: 'bigTotes', qty: 10, priceCents: 3000, max: 4 },
@@ -226,12 +226,12 @@ describe('quote page', () => {
     expect(c.textContent).toContain(
       '$25.00 today · $142.60 charged on drop-off day',
     );
-    expect(c.textContent).toContain('Booking opens soon');
+    expect(c.textContent).not.toContain('Booking opens soon');
     expect(
       within(c)
         .getByRole('button', { name: 'Pick delivery dates' })
         .hasAttribute('disabled'),
-    ).toBe(true);
+    ).toBe(false);
     // the phone bar appears once a quote exists
     expect(
       screen.getAllByRole('button', { name: 'Pick delivery dates' }),
