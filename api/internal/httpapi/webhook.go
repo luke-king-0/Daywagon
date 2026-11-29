@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
@@ -44,7 +45,9 @@ func stripeWebhook(pay payments.Checkout, store bookings.Store, holds stock.Stor
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_payload"})
 			return
 		}
-		ev, err := pay.Parse(body, r.Header.Get("Stripe-Signature"))
+		// Rejoin the header: the API Gateway v2 Lambda adapter splits header values on commas, so "t=…,v1=…" arrives
+		// as several values and Header.Get would return only "t=…".
+		ev, err := pay.Parse(body, strings.Join(r.Header.Values("Stripe-Signature"), ","))
 		switch {
 		case errors.Is(err, payments.ErrIgnored):
 			w.WriteHeader(http.StatusOK)
