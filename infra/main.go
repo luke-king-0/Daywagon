@@ -20,6 +20,7 @@ func main() {
 	}
 	version, _ := app.Node().TryGetContext(jsii.String("version")).(string)
 	webACLArn, _ := app.Node().TryGetContext(jsii.String("webAclArn")).(string)
+	siteOrigin, _ := app.Node().TryGetContext(jsii.String("siteOrigin")).(string)
 
 	if err := ValidateStage(stage); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -30,6 +31,7 @@ func main() {
 		Stage:        stage,
 		Version:      version,
 		WebACLArn:    webACLArn,
+		SiteOrigin:   siteOrigin,
 		APIAssetPath: "../api/dist",
 		WebAssetPath: "../web/dist",
 	})

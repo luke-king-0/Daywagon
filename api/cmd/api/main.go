@@ -25,6 +25,7 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/awslabs/aws-lambda-go-api-proxy/httpadapter"
 
+	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/demand"
@@ -76,6 +77,7 @@ func newAPIHandler(cfg config.Config) http.Handler {
 	var bookingStore bookings.Store
 	var counter funnel.Counter
 	var waitlistStore waitlist.Store
+	var adminSvc *admin.Service
 	if cfg.TableName != "" {
 		ddb := dynamodb.NewFromConfig(awsCfg)
 		rec = demand.NewAWS(ddb, cfg.TableName)
@@ -83,6 +85,7 @@ func newAPIHandler(cfg config.Config) http.Handler {
 		bookingStore = bookings.NewAWS(ddb, cfg.TableName)
 		counter = funnel.NewAWS(ddb, cfg.TableName)
 		waitlistStore = waitlist.NewAWS(ddb, cfg.TableName)
+		adminSvc = newAdmin(cfg, admin.NewAWS(ddb, cfg.TableName))
 	} else if cfg.Stage != "local" {
 		slog.Warn("TABLE_NAME unset, demand logging, holds, bookings, funnel counts and waitlist disabled")
 	}
@@ -92,8 +95,23 @@ func newAPIHandler(cfg config.Config) http.Handler {
 	routeProvider := routes.NewCached(routes.NewAWS(georoutes.NewFromConfig(awsCfg)), routeCacheTTL, routeCacheMax)
 	keys := mapkey.NewAWS(location.NewFromConfig(awsCfg))
 	pay := newPayments(ctx, cfg, loader)
-	handler := httpapi.NewRouter(cfg, provider, routeProvider, keys, rec, holdStore, pay, bookingStore, notify.Noop{}, counter, waitlistStore)
+	handler := httpapi.NewRouter(cfg, provider, routeProvider, keys, rec, holdStore, pay, bookingStore, notify.Noop{}, counter, waitlistStore, httpapi.WithAdmin(adminSvc))
 	return verifyOrigin(handler)
+}
+
+// newAdmin builds the passkey admin service, or returns nil (every /api/admin route then answers 503) when
+// ADMIN_ORIGIN is unset or unusable. The origin is a URL, not a secret, but only the problem kind is logged.
+func newAdmin(cfg config.Config, store admin.Store) *admin.Service {
+	if cfg.AdminOrigin == "" {
+		slog.Warn("ADMIN_ORIGIN unset, admin disabled")
+		return nil
+	}
+	svc, err := admin.NewService(store, cfg.AdminOrigin, time.Now)
+	if err != nil {
+		slog.Error("admin disabled, ADMIN_ORIGIN unusable", "kind", errorKind(err))
+		return nil
+	}
+	return svc
 }
 
 // originParam is the origin-verify parameter to enforce: only the Lambda sits behind CloudFront, so the local

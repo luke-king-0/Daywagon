@@ -1,0 +1,359 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/netip"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
+)
+
+const (
+	adminCookie = "rb_admin"
+	// viewerIPHeader is set by a viewer-request CloudFront Function on /api/* from event.viewer.ip (a bare IPv4 or
+	// IPv6 address), always replacing a client-sent value. The origin guard means only CloudFront can reach the
+	// Lambda, so the header can be trusted. Locally it is absent and per-IP limits are off.
+	viewerIPHeader = "X-Rb-Viewer-Ip"
+	adminTimeout   = 5 * time.Second
+)
+
+type challengeResponse struct {
+	ChallengeID string `json:"challenge_id"`
+	Options     any    `json:"options"`
+}
+
+type tokenRequest struct {
+	Token string `json:"token"`
+}
+
+type enrolFinishRequest struct {
+	Token       string          `json:"token"`
+	ChallengeID string          `json:"challenge_id"`
+	Credential  json.RawMessage `json:"credential"`
+}
+
+type loginFinishRequest struct {
+	ChallengeID string          `json:"challenge_id"`
+	Credential  json.RawMessage `json:"credential"`
+}
+
+type recoveryRequest struct {
+	Code string `json:"code"`
+}
+
+// adminRoutes mounts the admin API. With no service every route answers 503 admin_unavailable. Nothing here logs
+// a token, code, credential id, session id or key: failures log their kind only.
+func adminRoutes(svc *admin.Service) func(chi.Router) {
+	return func(r chi.Router) {
+		r.Use(adminCommon(svc))
+		r.Post("/enrol/begin", enrolBegin(svc))
+		r.Post("/enrol/finish", enrolFinish(svc))
+		r.Post("/login/begin", loginBegin(svc))
+		r.Post("/login/finish", loginFinish(svc))
+		r.Post("/login/recovery", loginRecovery(svc))
+		r.Post("/logout", logout(svc))
+		r.Group(func(r chi.Router) {
+			r.Use(requireSession(svc))
+			r.Get("/me", me(svc))
+			r.Post("/devices/invite", invite(svc))
+			r.Post("/recovery-codes/regenerate", regenerateCodes(svc))
+			r.Get("/devices", listDevices(svc))
+			r.Delete("/devices/{id}", removeDevice(svc))
+		})
+	}
+}
+
+// adminCommon sets no-store, answers 503 without a service, and refuses a state-changing request whose Origin is
+// not the site (a second layer behind SameSite=Strict and the JSON content type).
+func adminCommon(svc *admin.Service) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			if svc == nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "admin_unavailable"})
+				return
+			}
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				if o := r.Header.Get("Origin"); o != "" && o != svc.Origin() {
+					writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func requireSession(svc *admin.Service) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx, cancel := context.WithTimeout(r.Context(), adminTimeout)
+			defer cancel()
+			if _, err := svc.Session(ctx, sessionID(r)); err != nil {
+				adminError(w, "admin session lookup failed", err)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func sessionID(r *http.Request) string {
+	c, err := r.Cookie(adminCookie)
+	if err != nil {
+		return ""
+	}
+	return c.Value
+}
+
+func setSession(w http.ResponseWriter, id string) {
+	http.SetCookie(w, &http.Cookie{
+		Name: adminCookie, Value: id, Path: "/api/admin", MaxAge: int(admin.SessionTTL / time.Second),
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode,
+	})
+}
+
+func clearSession(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name: adminCookie, Value: "", Path: "/api/admin", MaxAge: -1,
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode,
+	})
+}
+
+// clientIP is the visitor's address from x-rb-viewer-ip, or "" when it is absent or malformed. IPv6 addresses are cut
+// to their /64 so rotating the low bits doesn't dodge the limit.
+func clientIP(r *http.Request) string {
+	addr, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get(viewerIPHeader)))
+	if err != nil {
+		return ""
+	}
+	addr = addr.Unmap().WithZone("")
+	if addr.Is6() {
+		p, err := addr.Prefix(64)
+		if err != nil {
+			return ""
+		}
+		return p.String()
+	}
+	return addr.String()
+}
+
+// adminError answers an error from the admin service. Sign-in failures all look the same on the wire.
+func adminError(w http.ResponseWriter, msg string, err error) {
+	switch {
+	case errors.Is(err, admin.ErrInvalid):
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_credentials"})
+	case errors.Is(err, admin.ErrTooManyAttempts):
+		w.Header().Set("Retry-After", "900")
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too_many_attempts"})
+	case errors.Is(err, admin.ErrUnauthorized):
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+	case errors.Is(err, admin.ErrLastCredential):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "last_device"})
+	case errors.Is(err, admin.ErrNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+	default:
+		logErrorKind(msg, err)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "admin_unavailable"})
+	}
+}
+
+func enrolBegin(svc *admin.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req tokenRequest
+		if !decodeJSON(w, r, maxBody, &req) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), adminTimeout)
+		defer cancel()
+		opts, id, err := svc.EnrolBegin(ctx, req.Token, clientIP(r))
+		if err != nil {
+			adminError(w, "admin enrol begin failed", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, challengeResponse{ChallengeID: id, Options: opts})
+	}
+}
+
+func enrolFinish(svc *admin.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req enrolFinishRequest
+		if !decodeJSON(w, r, maxBody, &req) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), adminTimeout)
+		defer cancel()
+		res, err := svc.EnrolFinish(ctx, req.Token, req.ChallengeID, req.Credential, clientIP(r))
+		if err != nil {
+			adminError(w, "admin enrol finish failed", err)
+			return
+		}
+		setSession(w, res.SessionID)
+		body := map[string]any{"status": "enrolled"}
+		if len(res.RecoveryCodes) > 0 {
+			body["recovery_codes"] = res.RecoveryCodes
+		}
+		writeJSON(w, http.StatusOK, body)
+	}
+}
+
+func loginBegin(svc *admin.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), adminTimeout)
+		defer cancel()
+		opts, id, err := svc.LoginBegin(ctx, clientIP(r))
+		if err != nil {
+			adminError(w, "admin login begin failed", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, challengeResponse{ChallengeID: id, Options: opts})
+	}
+}
+
+func loginFinish(svc *admin.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req loginFinishRequest
+		if !decodeJSON(w, r, maxBody, &req) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), adminTimeout)
+		defer cancel()
+		id, err := svc.LoginFinish(ctx, req.ChallengeID, req.Credential, clientIP(r))
+		if err != nil {
+			adminError(w, "admin login finish failed", err)
+			return
+		}
+		setSession(w, id)
+		writeJSON(w, http.StatusOK, map[string]string{"status": "signed_in"})
+	}
+}
+
+func loginRecovery(svc *admin.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req recoveryRequest
+		if !decodeJSON(w, r, maxBody, &req) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), adminTimeout)
+		defer cancel()
+		id, remaining, err := svc.RecoverySignIn(ctx, req.Code, clientIP(r))
+		if err != nil {
+			adminError(w, "admin recovery sign-in failed", err)
+			return
+		}
+		setSession(w, id)
+		writeJSON(w, http.StatusOK, map[string]any{"status": "signed_in", "method": "recovery", "recovery_codes_remaining": remaining})
+	}
+}
+
+// logout deletes the session item and clears the cookie, whether or not the session was still live.
+func logout(svc *admin.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), adminTimeout)
+		defer cancel()
+		if err := svc.Logout(ctx, sessionID(r)); err != nil {
+			adminError(w, "admin logout failed", err)
+			return
+		}
+		clearSession(w)
+		writeJSON(w, http.StatusOK, map[string]string{"status": "signed_out"})
+	}
+}
+
+func me(svc *admin.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), adminTimeout)
+		defer cancel()
+		sess, err := svc.Session(ctx, sessionID(r))
+		if err != nil {
+			adminError(w, "admin me failed", err)
+			return
+		}
+		devices, err := svc.Devices(ctx)
+		if err != nil {
+			adminError(w, "admin me failed", err)
+			return
+		}
+		codes, err := svc.RecoveryCodesRemaining(ctx)
+		if err != nil {
+			adminError(w, "admin me failed", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"method": sess.Method, "expires_at": sess.Expires.UTC().Format(time.RFC3339),
+			"devices": len(devices), "recovery_codes_remaining": codes,
+		})
+	}
+}
+
+func invite(svc *admin.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), adminTimeout)
+		defer cancel()
+		inv, err := svc.Invite(ctx)
+		if err != nil {
+			adminError(w, "admin invite failed", err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]string{"link": inv.Link, "expires_at": inv.Expires.UTC().Format(time.RFC3339)})
+	}
+}
+
+// regenerateCodes replaces all recovery codes and shows the new ones once.
+func regenerateCodes(svc *admin.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), adminTimeout)
+		defer cancel()
+		codes, err := svc.RegenerateRecoveryCodes(ctx)
+		if err != nil {
+			adminError(w, "admin recovery code regeneration failed", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"recovery_codes": codes})
+	}
+}
+
+type deviceJSON struct {
+	ID         string  `json:"id"`
+	CreatedAt  string  `json:"created_at"`
+	LastUsedAt *string `json:"last_used_at"`
+}
+
+func listDevices(svc *admin.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), adminTimeout)
+		defer cancel()
+		devices, err := svc.Devices(ctx)
+		if err != nil {
+			adminError(w, "admin devices failed", err)
+			return
+		}
+		out := make([]deviceJSON, len(devices))
+		for i, d := range devices {
+			out[i] = deviceJSON{ID: d.ID, CreatedAt: d.CreatedAt.UTC().Format(time.RFC3339)}
+			if !d.LastUsedAt.IsZero() {
+				used := d.LastUsedAt.UTC().Format(time.RFC3339)
+				out[i].LastUsedAt = &used
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"devices": out})
+	}
+}
+
+func removeDevice(svc *admin.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), adminTimeout)
+		defer cancel()
+		if err := svc.RemoveDevice(ctx, chi.URLParam(r, "id")); err != nil {
+			adminError(w, "admin device removal failed", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "removed"})
+	}
+}

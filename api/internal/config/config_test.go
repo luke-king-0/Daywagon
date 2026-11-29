@@ -136,3 +136,14 @@ func TestLoadSelfPickupEnabled(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadAdminOrigin(t *testing.T) {
+	t.Setenv("ADMIN_ORIGIN", "")
+	if got := Load().AdminOrigin; got != "" {
+		t.Errorf("unset = %q", got)
+	}
+	t.Setenv("ADMIN_ORIGIN", "https://d123.cloudfront.net/")
+	if got := Load().AdminOrigin; got != "https://d123.cloudfront.net" {
+		t.Errorf("AdminOrigin = %q", got)
+	}
+}

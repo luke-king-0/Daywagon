@@ -236,17 +236,20 @@ func TestSecurityHeaders(t *testing.T) {
 			tpl := synth(t, stage)
 			// The CloudFront Free plan rejects custom response headers policies, so there must be none.
 			tpl.ResourceCountIs(jsii.String("AWS::CloudFront::ResponseHeadersPolicy"), jsii.Number(0))
-			tpl.ResourceCountIs(jsii.String("AWS::CloudFront::Function"), jsii.Number(1))
-			tpl.HasResourceProperties(jsii.String("AWS::CloudFront::Function"), m(map[string]any{
-				"FunctionConfig": assertions.Match_ObjectLike(m(map[string]any{"Runtime": "cloudfront-js-2.0"})),
-			}))
-			fnArn := map[string]any{"Fn::GetAtt": []any{*tpl.GetResourceId(jsii.String("AWS::CloudFront::Function"), m(map[string]any{})), "FunctionARN"}}
+			// The response-headers function, plus the viewer-IP request function (TestViewerIPFunction).
+			tpl.ResourceCountIs(jsii.String("AWS::CloudFront::Function"), jsii.Number(2))
+			headersFn := m(map[string]any{
+				"FunctionConfig": assertions.Match_ObjectLike(m(map[string]any{"Runtime": "cloudfront-js-2.0", "Comment": "Security response headers"})),
+			})
+			tpl.HasResourceProperties(jsii.String("AWS::CloudFront::Function"), headersFn)
+			fnArn := map[string]any{"Fn::GetAtt": []any{*tpl.GetResourceId(jsii.String("AWS::CloudFront::Function"), m(map[string]any{"Properties": headersFn})), "FunctionARN"}}
 			assoc := []any{map[string]any{"EventType": "viewer-response", "FunctionARN": fnArn}}
+			assocWith := func(a []any) any { return assertions.Match_ArrayWith(&a) }
 			tpl.HasResourceProperties(jsii.String("AWS::CloudFront::Distribution"), m(map[string]any{
 				"DistributionConfig": map[string]any{
 					"DefaultCacheBehavior": assertions.Match_ObjectLike(m(map[string]any{"FunctionAssociations": assoc})),
 					"CacheBehaviors": []any{assertions.Match_ObjectLike(m(map[string]any{
-						"PathPattern": "/api/*", "FunctionAssociations": assoc,
+						"PathPattern": "/api/*", "FunctionAssociations": assocWith(assoc),
 					}))},
 				},
 			}))
@@ -399,8 +402,12 @@ func functionCode(t *testing.T, tpl assertions.Template) string {
 	}
 	for _, r := range doc["Resources"].(map[string]any) {
 		res := r.(map[string]any)
-		if res["Type"] == "AWS::CloudFront::Function" {
-			walk(res["Properties"].(map[string]any)["FunctionCode"])
+		if res["Type"] != "AWS::CloudFront::Function" {
+			continue
+		}
+		props := res["Properties"].(map[string]any)
+		if props["FunctionConfig"].(map[string]any)["Comment"] == "Security response headers" {
+			walk(props["FunctionCode"])
 			return out
 		}
 	}
@@ -524,4 +531,78 @@ func TestSelfPickupEnvOnlyOnDev(t *testing.T) {
 			t.Error("prod Lambda sets SELF_PICKUP_ENABLED")
 		}
 	}
+}
+
+// The passkey origin can't come from the distribution (a dependency cycle), so deploys pass it back in.
+func TestAdminOriginEnv(t *testing.T) {
+	const origin = "https://d111111abcdef8.cloudfront.net"
+	synthProps(t, StackProps{Stage: "dev", SiteOrigin: origin}).HasResourceProperties(jsii.String("AWS::Lambda::Function"), m(map[string]any{
+		"Environment": map[string]any{"Variables": map[string]any{"ADMIN_ORIGIN": origin}},
+	}))
+	fns := synth(t, "dev").FindResources(jsii.String("AWS::Lambda::Function"), m(map[string]any{}))
+	for _, res := range *fns {
+		props := (*res)["Properties"].(map[string]any)
+		env, _ := props["Environment"].(map[string]any)
+		vars, _ := env["Variables"].(map[string]any)
+		if _, ok := vars["ADMIN_ORIGIN"]; ok {
+			t.Error("Lambda sets ADMIN_ORIGIN without a site origin")
+		}
+	}
+}
+
+// The per-visitor limits read x-rb-viewer-ip, which only a viewer-request function on /api/* may set.
+func TestViewerIPFunction(t *testing.T) {
+	if !strings.Contains(viewerIPFunctionCode, "request.headers['x-rb-viewer-ip'] = { value: event.viewer.ip };") {
+		t.Fatalf("function code does not overwrite the header: %s", viewerIPFunctionCode)
+	}
+	tpl := synth(t, "dev")
+	fns := tpl.FindResources(jsii.String("AWS::CloudFront::Function"), m(map[string]any{
+		"Properties": map[string]any{"FunctionCode": viewerIPFunctionCode},
+	}))
+	if len(*fns) != 1 {
+		t.Fatalf("viewer ip functions = %d", len(*fns))
+	}
+	var fnID string
+	for id := range *fns {
+		fnID = id
+	}
+	dists := tpl.FindResources(jsii.String("AWS::CloudFront::Distribution"), m(map[string]any{}))
+	for _, d := range *dists {
+		cfg := (*d)["Properties"].(map[string]any)["DistributionConfig"].(map[string]any)
+		api := cfg["CacheBehaviors"].([]any)[0].(map[string]any)
+		if got := viewerRequestFns(api); len(got) != 1 || !strings.Contains(got[0], fnID) {
+			t.Errorf("/api/* viewer-request functions = %v, want %s", got, fnID)
+		}
+		if got := viewerRequestFns(cfg["DefaultCacheBehavior"].(map[string]any)); len(got) != 0 {
+			t.Errorf("default behaviour has viewer-request functions: %v", got)
+		}
+		// The existing response-headers function stays on both behaviours.
+		for _, b := range []map[string]any{api, cfg["DefaultCacheBehavior"].(map[string]any)} {
+			found := false
+			for _, a := range b["FunctionAssociations"].([]any) {
+				if a.(map[string]any)["EventType"] == "viewer-response" {
+					found = true
+				}
+			}
+			if !found {
+				t.Error("behaviour lost its viewer-response function")
+			}
+		}
+		if api["OriginRequestPolicyId"] == nil {
+			t.Error("api behaviour has no origin request policy")
+		}
+	}
+}
+
+func viewerRequestFns(behaviour map[string]any) []string {
+	var out []string
+	assocs, _ := behaviour["FunctionAssociations"].([]any)
+	for _, a := range assocs {
+		am := a.(map[string]any)
+		if am["EventType"] == "viewer-request" {
+			b, _ := json.Marshal(am["FunctionARN"])
+			out = append(out, string(b))
+		}
+	}
+	return out
 }

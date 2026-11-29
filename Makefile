@@ -1,4 +1,4 @@
-.PHONY: test lint build dev test-api lint-api build-api dev-api test-web lint-web build-web dev-web test-infra lint-infra synth origin-secret deploy-dev destroy-dev deploy-account
+.PHONY: test lint build dev test-api lint-api build-api dev-api test-web lint-web build-web dev-web test-infra lint-infra synth origin-secret admin-invite deploy-dev destroy-dev deploy-account
 
 test: test-api test-web test-infra
 lint: lint-api lint-web lint-infra
@@ -67,10 +67,15 @@ origin-secret:
 			&& echo "origin-secret: created /readyborrow/$(STAGE)/origin-verify"; \
 	fi
 
+# Founder-run only. Writes a one-time admin enrol token (hash only, 1 hour) and prints the enrol link once. See README.
+admin-invite:
+	@sh infra/admin-invite.sh $(STAGE)
+
 # The founder has approved agents to run dev deployments. The secret must exist first so the dynamic reference resolves.
 deploy-dev: build infra/node_modules
 	$(MAKE) origin-secret STAGE=dev
-	cd infra && npx cdk deploy ReadyBorrow-dev -c stage=dev -c webAclArn="$$(sh web-acl.sh ReadyBorrow-dev)"
+	cd infra && acl="$$(sh web-acl.sh ReadyBorrow-dev)" && origin="$$(sh site-origin.sh ReadyBorrow-dev)" \
+		&& npx cdk deploy ReadyBorrow-dev -c stage=dev -c webAclArn="$$acl" -c siteOrigin="$$origin"
 
 # Dev teardown requires explicit founder approval.
 destroy-dev: build infra/node_modules
