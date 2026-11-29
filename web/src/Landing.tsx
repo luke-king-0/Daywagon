@@ -53,7 +53,7 @@ function steps(
     },
     {
       title: 'We pick them up',
-      text: `Stack the empty totes with their lids and we'll collect them, or return them yourself and save ${dollars(p.selfReturnDiscountCents)}.`,
+      text: `Stack the empty totes with their lids and we'll collect them, or return them yourself to save ${dollars(p.selfReturnDiscountCents)} and skip any pickup mileage fees.`,
       icon: (
         <>
           <path d="M3 7h11v9H3zM14 10h4l3 3v3h-7" />

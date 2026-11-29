@@ -343,6 +343,7 @@ export function BookingForm(props: Props) {
           </p>
         )}
       </div>
+      <p class="bf-checkout-note">Stripe handles checkout.</p>
       {message && (
         <p class="error-box" role="alert">
           {message}

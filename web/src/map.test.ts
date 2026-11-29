@@ -9,6 +9,8 @@ const gl = vi.hoisted(() => {
     setData: vi.fn(),
     easeTo: vi.fn(),
     fitBounds: vi.fn(),
+    setOffset: vi.fn(),
+    project: vi.fn(() => ({ x: 0, y: 0 })),
     addSource: vi.fn(),
     addLayer: vi.fn(),
   };
@@ -22,9 +24,7 @@ const gl = vi.hoisted(() => {
     getSource() {
       return { setData: state.setData };
     }
-    project() {
-      return { x: 0, y: 0 };
-    }
+    project = state.project;
     getCenter() {
       return { lng: 0, lat: 0 };
     }
@@ -46,7 +46,7 @@ const gl = vi.hoisted(() => {
     getElement() {
       return this.opts.element;
     }
-    setOffset() {}
+    setOffset = state.setOffset;
   }
   class LngLatBounds {
     extend() {
@@ -105,7 +105,11 @@ beforeEach(() => {
   gl.state.markers.length = 0;
 });
 
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe('createMap', () => {
   it('queues setTrips before load and applies it on load', () => {
@@ -153,8 +157,34 @@ describe('createMap', () => {
     expect(gl.state.easeTo).toHaveBeenCalledWith({
       center: [HUB.lng, HUB.lat],
       zoom: 11,
+      duration: 180,
     });
     expect(gl.state.fitBounds).not.toHaveBeenCalled();
+  });
+
+  it('refits on resize and resets the label offset when zoom separates pins', () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(160);
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(24);
+    vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: true }));
+    const map = createMap(document.createElement('div'), 'style', HUB, vi.fn());
+    fire('load');
+    map.setTrips(draw({ pickup: trip({ pinTone: 'pickup' }) }));
+    expect(gl.state.setOffset).toHaveBeenLastCalledWith([0, -64]);
+
+    fire('resize');
+    expect(gl.state.fitBounds).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        padding: { top: 100, bottom: 40, left: 92, right: 124 },
+        duration: 0,
+      }),
+    );
+
+    gl.state.project
+      .mockReturnValueOnce({ x: 0, y: 0 })
+      .mockReturnValueOnce({ x: 180, y: 0 });
+    fire('zoom');
+    expect(gl.state.setOffset).toHaveBeenLastCalledWith([0, -36]);
   });
 
   it('calls onFail for an error before load, but not for a tile error or after load', () => {

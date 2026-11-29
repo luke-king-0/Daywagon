@@ -405,24 +405,65 @@ describe('self-return savings', () => {
     expect(switchBtn().textContent).not.toContain('mileage');
   });
 
-  it('adds the pickup fee and keeps it after self-return is on, with no extra quotes', async () => {
-    const f = stubFetch((b) =>
-      json(b.selfReturn ? selfReturnQuote() : withFee(1400, 7)),
-    );
+  it('explains that self-return skips mileage fees before a pickup is priced', () => {
+    stubFetch();
     render(<App />);
-    await fillBoth();
-    await within(await findCard()).findByText('$167.60');
-    const text =
-      'Save $34. No pickup trip, and no mileage for the 7 mi past our free miles.';
-    expect(switchBtn().textContent).toContain(text);
-    expect(quoteBodies(f)).toHaveLength(1);
-    fireEvent.click(switchBtn());
-    await within(await findCard()).findByText('$120.00');
-    expect(switchBtn().textContent).toContain(text);
-    expect(quoteBodies(f)).toHaveLength(2);
+    expect(switchBtn().textContent).toContain(
+      'Save $20 and skip any pickup mileage fees.',
+    );
   });
 
-  it('drops back to the flat text when the pickup changes until a new quote arrives', async () => {
+  it('keeps the pickup savings after toggling self-return and changing rental length', async () => {
+    const pickupQuote = withFee(2800, 14);
+    pickupQuote.trips[1] = {
+      ...pickupQuote.trips[1],
+      roadMiles: 25.8,
+      billedMiles: 26,
+    };
+    Object.assign(pickupQuote, {
+      subtotalCents: 16700,
+      taxCents: 1127,
+      totalCents: 17827,
+      dueLaterCents: 15327,
+    });
+    pickupQuote.lines[1] = {
+      ...pickupQuote.lines[1],
+      amountCents: 2800,
+      why: 'Pickup: 26 road mi, 14 mi past free delivery',
+    };
+    const f = stubFetch((b) => {
+      if (!b.selfReturn) return json(pickupQuote);
+      const [subtotalCents, taxCents] =
+        b.plan === '2w' ? [15900, 1073] : [11900, 803];
+      return json({
+        ...selfReturnQuote(),
+        subtotalCents,
+        taxCents,
+        totalCents: subtotalCents + taxCents,
+        dueLaterCents: subtotalCents + taxCents - 2500,
+      });
+    });
+    render(<App />);
+    await fillBoth();
+    await within(await findCard()).findByText('$178.27');
+    expect(switchBtn().textContent).toMatch(/Save \$48\b/);
+    expect(quoteBodies(f)).toHaveLength(1);
+    fireEvent.click(switchBtn());
+    await within(await findCard()).findByText('$127.03');
+    expect(switchBtn().textContent).toMatch(/Save \$48\b/);
+    expect(quoteBodies(f)).toHaveLength(2);
+    fireEvent.click(screen.getByRole('radio', { name: '2 weeks (+$40)' }));
+    await within(await findCard()).findByText('$169.73');
+    expect(switchBtn().textContent).toMatch(/Save \$48\b/);
+    expect(quoteBodies(f)).toHaveLength(3);
+    expect(
+      quoteBodies(f)
+        .slice(1)
+        .every((b) => b.selfReturn && !b.pickup),
+    ).toBe(true);
+  });
+
+  it('drops the old pickup savings when the pickup changes until a new quote arrives', async () => {
     let release: (() => void) | undefined;
     const f = stubFetch(async (b) => {
       if (b.selfReturn) return quoteFor(b);
@@ -433,7 +474,7 @@ describe('self-return savings', () => {
     render(<App />);
     await fillBoth();
     await within(await findCard()).findByText('$167.60');
-    expect(switchBtn().textContent).toContain('Save $34.');
+    expect(switchBtn().textContent).toContain('Save $34 before tax.');
     // re-picking resolves a pickup whose coordinates differ
     places.p1 = { ...places.p1, lat: 39.5 };
     try {
@@ -441,11 +482,13 @@ describe('self-return savings', () => {
         screen.getByRole('button', { name: 'Edit pickup address' }),
       );
       await pickAddress(PICK_LABEL, 'pick again');
-      expect(switchBtn().textContent).toContain('Save $20. No pickup trip.');
+      expect(switchBtn().textContent).toContain(
+        'Save $20 and skip any pickup mileage fees.',
+      );
       await waitFor(() => expect(release).toBeDefined());
       release!();
       await waitFor(() =>
-        expect(switchBtn().textContent).toContain('Save $34.'),
+        expect(switchBtn().textContent).toContain('Save $34 before tax.'),
       );
       expect(quoteBodies(f).every((b) => !b.selfReturn)).toBe(true);
     } finally {
@@ -725,8 +768,11 @@ describe('pricing from the API', () => {
     // the quote's pickup fee ($18) joins the $15 discount in the savings text
     expect(
       screen.getByText(
-        'Save $33. No pickup trip, and no mileage for the 9 mi past our free miles.',
+        'Save $33 before tax. $15 off plus $18 in pickup mileage (9 mi past our free miles).',
       ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/save \$15 and skip any pickup mileage fees/),
     ).toBeTruthy();
     expect(
       screen.getByText(

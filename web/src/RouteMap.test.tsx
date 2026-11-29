@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/preact';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/preact';
 import { RouteMap, type QuotedSpots } from './RouteMap';
 import type { Quote, QuoteTrip } from './api';
 
@@ -129,6 +135,28 @@ describe('RouteMap', () => {
     });
     expect(arg.needsReview).toBe(false);
     expect(handle.fitToContent).toHaveBeenCalled();
+  });
+
+  it('expands and collapses the same map without reloading the selection', async () => {
+    stubConfig();
+    createMap.mockReturnValue(handle);
+    render(<RouteMap freeMiles={12} quote={quote()} spots={spots} />);
+    const toggle = await screen.findByRole('button', { name: 'Expand map' });
+    const map = document.getElementById(toggle.getAttribute('aria-controls')!);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(map?.classList.contains('map-box--expanded')).toBe(false);
+
+    fireEvent.click(toggle);
+    expect(screen.getByRole('button', { name: 'Collapse map' })).toBe(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(map?.classList.contains('map-box--expanded')).toBe(true);
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(map?.classList.contains('map-box--expanded')).toBe(false);
+    expect(handle.setTrips).toHaveBeenCalledTimes(1);
+    expect(createMap).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it('labels only the flagged trip "We\'ll confirm"', async () => {
