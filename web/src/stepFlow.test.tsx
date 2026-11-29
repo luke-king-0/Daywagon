@@ -240,7 +240,9 @@ describe('step flow', () => {
     await pick(PICK, 'pick rd');
     await screen.findByRole('button', { name: 'Pick delivery dates' });
     expect(primary()).toHaveLength(1);
-    expect(document.querySelector('.site-header .nav-quote')).toBeTruthy();
+    // once a quote is showing, the header's Get a quote button is gone; the section links stay
+    expect(document.querySelector('.site-header .nav-quote')).toBeNull();
+    expect(document.querySelector('.site-header .nav-extra')).toBeTruthy();
     expect(document.getElementById('how-it-works')).toBeTruthy();
     expect(screen.queryByText(/Step \d of 3/)).toBeNull();
   });
@@ -424,16 +426,13 @@ describe('step flow', () => {
     await goBackInBrowser(null);
     await screen.findByRole('button', { name: 'Pick delivery dates' });
     expect(document.getElementById('how-it-works')).toBeTruthy();
-    expect((screen.getByLabelText(DROP) as HTMLInputElement).value).toBe(
-      PLACES.d1.label,
-    );
-    expect((screen.getByLabelText(PICK) as HTMLInputElement).value).toBe(
-      PLACES.p1.label,
-    );
+    // the addresses come back collapsed, as summary rows
+    expect(
+      [...document.querySelectorAll('.addr-value')].map((e) => e.textContent),
+    ).toEqual([PLACES.d1.label, PLACES.p1.label]);
+    // the quote step's heading is now "Your price"
     await waitFor(() =>
-      expect(document.activeElement).toBe(
-        screen.getByRole('heading', { level: 1 }),
-      ),
+      expect(document.activeElement).toBe(heading('Your price')),
     );
     await waitFor(() => expect(releases(calls)).toHaveLength(1));
     // forward to the dates shows a fresh selection, not the old hold
@@ -575,7 +574,7 @@ describe('step flow', () => {
     await screen.findByRole('button', { name: 'Pick delivery dates' });
     window.history.pushState(null, '', '/#faq');
     window.dispatchEvent(new PopStateEvent('popstate'));
-    expect((screen.getByLabelText(DROP) as HTMLInputElement).value).toBe(
+    expect(document.querySelector('.addr-value')?.textContent).toBe(
       PLACES.d1.label,
     );
     expect(

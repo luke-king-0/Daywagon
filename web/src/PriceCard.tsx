@@ -87,73 +87,88 @@ export function Cta(props: { needsReview: boolean; onClick: () => void }) {
   );
 }
 
-interface Props {
-  quote: Quote | null;
-  status: QuoteStatus;
-  errorCode: string | null;
-  errorStatus: number;
-  pricing: Pricing;
+// The headline of the revealed state: the big total and what is charged when.
+export function PriceHeadline({
+  quote,
+  reviewMiles,
+}: {
+  quote: Quote;
+  reviewMiles: number;
+}) {
+  return (
+    <div class="price-hero">
+      <p class="price-label">Your total, all in</p>
+      <p class="price-total" aria-live="polite">
+        {formatMoney(quote.totalCents)}
+      </p>
+      {quote.needsReview ? (
+        <>
+          <p class="review">
+            Over {reviewMiles} road miles: we&apos;ll confirm within a day. Your
+            card is saved, not charged, until we do.
+          </p>
+          <p class="due">Nothing is charged until we confirm.</p>
+        </>
+      ) : (
+        <p class="due">
+          {dollars(quote.depositCents)} deposit today ·{' '}
+          {dollars(quote.dueLaterCents)} charged on drop-off day
+        </p>
+      )}
+    </div>
+  );
 }
 
-export function PriceCard({
+// The itemised lines under the headline. The total and the due-later line are above, so they are not repeated.
+export function PriceLines({
   quote,
-  status,
-  errorCode,
-  errorStatus,
   pricing,
-}: Props) {
+}: {
+  quote: Quote;
+  pricing: Pricing;
+}) {
   return (
-    <section class="price-card" id="price" aria-label="Your price">
-      {status === 'error' && (
-        <p class="error-box" role="alert">
-          {quoteErrorMessage(errorCode, errorStatus)}
-        </p>
-      )}
-      {!quote && status === 'idle' && (
-        <p class="empty">Enter your addresses to see your total</p>
-      )}
-      {!quote && status === 'loading' && (
-        <p class="empty" role="status">
-          Pricing your route…
-        </p>
-      )}
-      {quote && (
-        <div class={status === 'loading' ? 'quote busy' : 'quote'}>
-          <TripStrip quote={quote} pricing={pricing} />
-          <div class="rule" />
-          {quote.lines.map((l) => (
-            <div class="line" key={l.code}>
-              <span class="line-text">
-                <span class="line-label">{l.label}</span>
-                <span class="line-why">{l.why}</span>
-              </span>
-              <span class="line-amount">{formatMoney(l.amountCents)}</span>
-            </div>
-          ))}
-          <div class="tax">
-            <span>Tax</span>
-            <span>{formatMoney(quote.taxCents)}</span>
-          </div>
-          <div class="rule" />
-          <div class="total">
-            <span>Total</span>
-            <span class="total-amount" aria-live="polite">
-              {formatMoney(quote.totalCents)}
-            </span>
-          </div>
-          {quote.needsReview && (
-            <p class="review">
-              Over {pricing.reviewRoadMiles} road miles: we&apos;ll confirm
-              within a day. Your card is saved, not charged, until we do.
-            </p>
-          )}
-          <p class="due">
-            {quote.needsReview
-              ? 'Nothing is charged until we confirm.'
-              : `${formatMoney(quote.depositCents)} today · ${formatMoney(quote.dueLaterCents)} charged on drop-off day`}
-          </p>
+    <div class="price-card">
+      <TripStrip quote={quote} pricing={pricing} />
+      <div class="rule" />
+      {quote.lines.map((l) => (
+        <div class="line" key={l.code}>
+          <span class="line-text">
+            <span class="line-label">{l.label}</span>
+            <span class="line-why">{l.why}</span>
+          </span>
+          <span class="line-amount">{formatMoney(l.amountCents)}</span>
         </div>
-      )}
+      ))}
+      <div class="tax">
+        <span>Tax</span>
+        <span>{formatMoney(quote.taxCents)}</span>
+      </div>
+    </div>
+  );
+}
+
+// Shown while the first quote loads, in place of the price.
+export function PricingSkeleton() {
+  return (
+    <section class="price-skeleton" aria-busy="true">
+      <p class="price-label" role="status">
+        Pricing your route…
+      </p>
+      <span class="skel skel-total" aria-hidden="true" />
+      <span class="skel skel-line" aria-hidden="true" />
+      <span class="skel skel-map" aria-hidden="true" />
     </section>
+  );
+}
+
+export function PriceError(props: {
+  errorCode: string | null;
+  errorStatus: number;
+}) {
+  return (
+    <p class="error-box" role="alert">
+      {quoteErrorMessage(props.errorCode, props.errorStatus)}
+    </p>
   );
 }
