@@ -1,0 +1,137 @@
+// Package stock reserves tote and dolly counts per calendar day. A hold adds a booking's need to every day it is
+// out, all or nothing, and can never push a day past its stock.
+package stock
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
+)
+
+// Stock types. They match the demand package's attribute names.
+const (
+	BigTotes   = "bigTotes"
+	SmallTotes = "smallTotes"
+	Dollies    = "dollies"
+)
+
+// Types lists every stock type in a fixed order.
+var Types = []string{BigTotes, SmallTotes, Dollies}
+
+// Errors; callers map them to API error codes.
+var (
+	ErrSoldOut    = errors.New("sold out")
+	ErrNotPending = errors.New("hold is not pending")
+	ErrInvalid    = errors.New("invalid hold request")
+)
+
+// Hold statuses.
+const (
+	StatusPending   = "pending"
+	StatusConfirmed = "confirmed"
+	StatusReleased  = "released"
+)
+
+// Need is units per stock type.
+type Need map[string]int
+
+// Config holds what we own and what the starter kit contains.
+type Config struct {
+	// Limits is units owned per type.
+	Limits map[string]int
+	// Kit is units in one starter kit per type.
+	Kit Need
+}
+
+// DefaultConfig returns the launch stock. PROPOSED, not founder-confirmed (roadmap D7 and D16): the stock counts
+// and the kit contents (20 big + 5 small totes + 1 dolly).
+func DefaultConfig() Config {
+	return Config{
+		Limits: map[string]int{BigTotes: 30, SmallTotes: 10, Dollies: 2},
+		Kit:    Need{BigTotes: 20, SmallTotes: 5, Dollies: 1},
+	}
+}
+
+// NeedFor is the kit plus each add-on pack count times the pack quantity.
+func NeedFor(cfg Config, pc pricing.Config, a pricing.AddOns) Need {
+	return Need{
+		BigTotes:   cfg.Kit[BigTotes] + a.BigTotePacks*pc.BigTotes.Qty,
+		SmallTotes: cfg.Kit[SmallTotes] + a.SmallTotePacks*pc.SmallTotes.Qty,
+		Dollies:    cfg.Kit[Dollies] + a.DollyPacks*pc.Dollies.Qty,
+	}
+}
+
+// HoldReq is one reservation: Need on every one of Days.
+type HoldReq struct {
+	Days      []calendar.Date
+	Need      Need
+	ExpiresAt time.Time
+}
+
+// Store reserves stock. Hold is all or nothing. Release and Confirm are idempotent.
+type Store interface {
+	// Hold returns ErrSoldOut if any day and type would pass its limit.
+	Hold(ctx context.Context, req HoldReq) (id string, err error)
+	// Release gives a pending hold's units back. Releasing a hold that is not pending, or unknown, is a no-op.
+	Release(ctx context.Context, id string) error
+	// Confirm keeps a pending hold for good. Confirming a released or unknown hold returns ErrNotPending.
+	Confirm(ctx context.Context, id string) error
+	// Used reads the day counters from..to inclusive. Days never held are absent.
+	Used(ctx context.Context, from, to calendar.Date) (map[calendar.Date]map[string]int, error)
+	// Sweep releases up to limit pending holds whose expiresAt is at or before now.
+	Sweep(ctx context.Context, now time.Time, limit int) (released int, err error)
+}
+
+// Availability reports, per day, whether need fits on top of used.
+func Availability(used map[calendar.Date]map[string]int, limits map[string]int, need Need, days []calendar.Date) map[calendar.Date]bool {
+	out := make(map[calendar.Date]bool, len(days))
+	for _, d := range days {
+		ok := true
+		for _, t := range Types {
+			if q := need[t]; q > 0 && used[d][t]+q > limits[t] {
+				ok = false
+				break
+			}
+		}
+		out[d] = ok
+	}
+	return out
+}
+
+// validate rejects requests that cannot be held, so the stores agree on edge cases.
+func validate(limits map[string]int, req HoldReq) error {
+	if len(req.Days) == 0 {
+		return ErrInvalid
+	}
+	seen := make(map[calendar.Date]bool, len(req.Days))
+	for _, d := range req.Days {
+		if !d.Valid() || seen[d] {
+			return ErrInvalid
+		}
+		seen[d] = true
+	}
+	total := 0
+	for t, q := range req.Need {
+		if _, ok := limits[t]; !ok || q < 0 {
+			return ErrInvalid
+		}
+		total += q
+	}
+	if total == 0 {
+		return ErrInvalid
+	}
+	return nil
+}
+
+// overLimit reports a need that can never fit, however empty the days are.
+func overLimit(limits map[string]int, need Need) bool {
+	for t, q := range need {
+		if q > limits[t] {
+			return true
+		}
+	}
+	return false
+}

@@ -1,0 +1,193 @@
+// Package calendar holds the booking calendar rules: windows, lead time, horizon, plan length and the day set a
+// booking holds. The rules are pure and the caller passes the clock; the only I/O is loading the America/New_York
+// zone once.
+package calendar
+
+import (
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+)
+
+// Validation errors; callers map them to API error codes.
+var (
+	ErrInvalidDate   = errors.New("invalid date")
+	ErrInvalidWindow = errors.New("window not offered on that day")
+	ErrTooSoon       = errors.New("date is before the lead time")
+	ErrTooFar        = errors.New("date is beyond the booking horizon")
+	ErrBadRange      = errors.New("pickup must be after drop-off and within the plan length")
+	ErrInvalidPlan   = errors.New("invalid plan")
+)
+
+const dateLayout = "2006-01-02"
+
+// Date is a civil calendar date, "yyyy-mm-dd". Strings of this form sort in date order.
+type Date string
+
+// ParseDate accepts only a real yyyy-mm-dd date.
+func ParseDate(s string) (Date, error) {
+	t, err := time.Parse(dateLayout, s)
+	if err != nil {
+		return "", ErrInvalidDate
+	}
+	return Date(t.Format(dateLayout)), nil
+}
+
+func (d Date) time() (time.Time, error) {
+	t, err := time.Parse(dateLayout, string(d))
+	if err != nil || t.Format(dateLayout) != string(d) {
+		return time.Time{}, ErrInvalidDate
+	}
+	return t, nil
+}
+
+// String returns yyyy-mm-dd.
+func (d Date) String() string { return string(d) }
+
+// Valid reports whether d is a real yyyy-mm-dd date.
+func (d Date) Valid() bool {
+	_, err := d.time()
+	return err == nil
+}
+
+// AddDays moves by n calendar days. It works on dates, not instants, so DST never shifts the result.
+// An invalid date is returned unchanged.
+func (d Date) AddDays(n int) Date {
+	t, err := d.time()
+	if err != nil {
+		return d
+	}
+	return Date(t.AddDate(0, 0, n).Format(dateLayout))
+}
+
+// Weekday returns the day of the week of a valid date.
+func (d Date) Weekday() time.Weekday {
+	t, _ := d.time()
+	return t.Weekday()
+}
+
+// DaysUntil returns to minus d in whole days.
+func (d Date) DaysUntil(to Date) int {
+	a, _ := d.time()
+	b, _ := to.time()
+	return int(b.Sub(a) / (24 * time.Hour))
+}
+
+// Window is a fixed delivery or pickup slot on one weekday.
+type Window struct {
+	Weekday time.Weekday
+	ID      string
+	Label   string
+}
+
+// Config holds every calendar rule.
+type Config struct {
+	Windows     []Window
+	LeadDays    int
+	HorizonDays int
+	BufferDays  int
+	// PlanMaxDays maps plan code to the most days between drop-off and pickup.
+	PlanMaxDays map[string]int
+	MinDays     int
+	Location    *time.Location
+}
+
+// DefaultConfig returns the launch rules. PROPOSED, not founder-confirmed (roadmap D7 and D16): windows, lead
+// time, horizon and the 1-day cleaning buffer.
+func DefaultConfig() Config {
+	return Config{
+		Windows: []Window{
+			{Weekday: time.Saturday, ID: "sat-am", Label: "Sat 8–11 AM"},
+			{Weekday: time.Saturday, ID: "sat-pm", Label: "Sat 1–4 PM"},
+			{Weekday: time.Sunday, ID: "sun-pm", Label: "Sun 1–4 PM"},
+		},
+		LeadDays:    2,
+		HorizonDays: 60,
+		BufferDays:  1,
+		PlanMaxDays: map[string]int{"1w": 7, "2w": 14},
+		MinDays:     1,
+		Location:    NewYork(),
+	}
+}
+
+// NewYork returns America/New_York, loaded once. If the load fails it warns once and returns UTC rather than fail
+// every request.
+var NewYork = sync.OnceValue(func() *time.Location {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		slog.Warn("America/New_York not loaded, using UTC for calendar dates")
+		return time.UTC
+	}
+	return loc
+})
+
+// Today returns now's calendar date in the configured zone.
+func (c Config) Today(now time.Time) Date {
+	loc := c.Location
+	if loc == nil {
+		loc = time.UTC
+	}
+	return Date(now.In(loc).Format(dateLayout))
+}
+
+// WindowsOn lists the windows offered on d, in config order. An invalid date has none.
+func (c Config) WindowsOn(d Date) []Window {
+	if !d.Valid() {
+		return nil
+	}
+	wd := d.Weekday()
+	var out []Window
+	for _, w := range c.Windows {
+		if w.Weekday == wd {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func (c Config) hasWindow(d Date, id string) bool {
+	for _, w := range c.WindowsOn(d) {
+		if w.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateBooking checks both dates and windows against the rules and the plan length. Checks run in order:
+// dates, windows, plan, lead time, horizon, range.
+func ValidateBooking(cfg Config, now time.Time, dropDate Date, dropWin string, pickDate Date, pickWin string, plan string) error {
+	if !dropDate.Valid() || !pickDate.Valid() {
+		return ErrInvalidDate
+	}
+	if !cfg.hasWindow(dropDate, dropWin) || !cfg.hasWindow(pickDate, pickWin) {
+		return ErrInvalidWindow
+	}
+	maxDays, ok := cfg.PlanMaxDays[plan]
+	if !ok {
+		return ErrInvalidPlan
+	}
+	today := cfg.Today(now)
+	if today.DaysUntil(dropDate) < cfg.LeadDays {
+		return ErrTooSoon
+	}
+	if today.DaysUntil(dropDate) > cfg.HorizonDays || today.DaysUntil(pickDate) > cfg.HorizonDays {
+		return ErrTooFar
+	}
+	span := dropDate.DaysUntil(pickDate)
+	if span < cfg.MinDays || span > maxDays {
+		return ErrBadRange
+	}
+	return nil
+}
+
+// HeldDays returns every date from drop through pick+buffer, inclusive.
+func HeldDays(drop, pick Date, buffer int) []Date {
+	end := pick.AddDays(buffer)
+	var out []Date
+	for d := drop; d <= end && len(out) < 400; d = d.AddDays(1) {
+		out = append(out, d)
+	}
+	return out
+}

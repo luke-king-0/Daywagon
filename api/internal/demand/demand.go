@@ -6,13 +6,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"log/slog"
 	"math"
 	"strconv"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 )
 
 const ttlDays = 400
@@ -51,15 +52,10 @@ type AWS struct {
 	randRead func([]byte) (int, error)
 }
 
-// NewAWS wraps a DynamoDB client. If America/New_York can't be loaded, the month bucket falls back to UTC
-// rather than failing every quote.
+// NewAWS wraps a DynamoDB client. The month bucket uses calendar.NewYork, which falls back to UTC if the zone
+// can't be loaded.
 func NewAWS(c *dynamodb.Client, table string) *AWS {
-	loc, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		slog.Warn("America/New_York not loaded, using UTC for demand month buckets")
-		loc = time.UTC
-	}
-	return &AWS{c: c, table: table, loc: loc, randRead: rand.Read}
+	return &AWS{c: c, table: table, loc: calendar.NewYork(), randRead: rand.Read}
 }
 
 // Record writes the entry with a 400-day TTL.

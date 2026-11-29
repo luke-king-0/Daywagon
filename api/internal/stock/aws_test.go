@@ -1,0 +1,366 @@
+package stock
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+)
+
+type fakeDDB struct {
+	transacts []*dynamodb.TransactWriteItemsInput
+	// transactErrs is consumed one per TransactWriteItems call; nil or exhausted means success.
+	transactErrs []error
+	getItem      map[string]types.AttributeValue
+	getItems     []map[string]types.AttributeValue // consumed first when set
+	queries      []*dynamodb.QueryInput
+	queryOut     []*dynamodb.QueryOutput
+}
+
+func (f *fakeDDB) GetItem(_ context.Context, _ *dynamodb.GetItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
+	if len(f.getItems) > 0 {
+		it := f.getItems[0]
+		f.getItems = f.getItems[1:]
+		return &dynamodb.GetItemOutput{Item: it}, nil
+	}
+	return &dynamodb.GetItemOutput{Item: f.getItem}, nil
+}
+
+func (f *fakeDDB) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
+	f.queries = append(f.queries, in)
+	if len(f.queryOut) == 0 {
+		return &dynamodb.QueryOutput{}, nil
+	}
+	o := f.queryOut[0]
+	f.queryOut = f.queryOut[1:]
+	return o, nil
+}
+
+func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
+	f.transacts = append(f.transacts, in)
+	if len(f.transactErrs) > 0 {
+		err := f.transactErrs[0]
+		f.transactErrs = f.transactErrs[1:]
+		return nil, err
+	}
+	return &dynamodb.TransactWriteItemsOutput{}, nil
+}
+
+func newTestAWS(f *fakeDDB) *AWS {
+	a := newAWS(f, "tbl", DefaultConfig().Limits)
+	a.now = func() time.Time { return time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC) }
+	a.randRead = func(b []byte) (int, error) {
+		for i := range b {
+			b[i] = 0xab
+		}
+		return len(b), nil
+	}
+	return a
+}
+
+const testID = "abababababababababababababababab"
+
+func sv(t *testing.T, m map[string]types.AttributeValue, k string) string {
+	t.Helper()
+	switch v := m[k].(type) {
+	case *types.AttributeValueMemberS:
+		return v.Value
+	case *types.AttributeValueMemberN:
+		return v.Value
+	}
+	t.Fatalf("attribute %q missing: %v", k, m[k])
+	return ""
+}
+
+func canceled(codes ...string) error {
+	var rs []types.CancellationReason
+	for _, c := range codes {
+		rs = append(rs, types.CancellationReason{Code: ptr(c)})
+	}
+	return &types.TransactionCanceledException{CancellationReasons: rs}
+}
+
+func holdItem(status string) map[string]types.AttributeValue {
+	return map[string]types.AttributeValue{
+		"pk":        str("HOLD#" + testID),
+		"sk":        str("HOLD"),
+		"status":    str(status),
+		"expiresAt": str("2026-12-01T10:00:00Z"),
+		"items":     encodeItems([]calendar.Date{"2026-12-05", "2026-12-06"}, Need{BigTotes: 20, Dollies: 1}),
+	}
+}
+
+func TestAWSHoldShape(t *testing.T) {
+	f := &fakeDDB{}
+	exp := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	id, err := newTestAWS(f).Hold(ctx, HoldReq{
+		Days:      []calendar.Date{"2026-12-05", "2026-12-06"},
+		Need:      Need{BigTotes: 20, SmallTotes: 0, Dollies: 1},
+		ExpiresAt: exp,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != testID {
+		t.Fatalf("id = %q", id)
+	}
+	items := f.transacts[0].TransactItems
+	// 2 days x 2 types with need > 0, plus hold and pending index.
+	if len(items) != 6 {
+		t.Fatalf("items = %d, want 6", len(items))
+	}
+	u := items[0].Update
+	if sv(t, u.Key, "pk") != "STOCK#bigTotes" || sv(t, u.Key, "sk") != "DAY#2026-12-05" {
+		t.Errorf("key = %v", u.Key)
+	}
+	if *u.UpdateExpression != "ADD #h :q" || *u.ConditionExpression != "attribute_not_exists(#h) OR #h <= :lim" {
+		t.Errorf("expr = %q / %q", *u.UpdateExpression, *u.ConditionExpression)
+	}
+	if u.ExpressionAttributeNames["#h"] != "held" || sv(t, u.ExpressionAttributeValues, ":q") != "20" || sv(t, u.ExpressionAttributeValues, ":lim") != "10" {
+		t.Errorf("values = %v %v", u.ExpressionAttributeNames, u.ExpressionAttributeValues)
+	}
+	d := items[1].Update
+	if sv(t, d.Key, "pk") != "STOCK#dollies" || sv(t, d.ExpressionAttributeValues, ":lim") != "1" {
+		t.Errorf("dolly update = %v", d)
+	}
+	if sv(t, items[2].Update.Key, "sk") != "DAY#2026-12-06" {
+		t.Errorf("third key = %v", items[2].Update.Key)
+	}
+	h := items[4].Put
+	if *h.ConditionExpression != "attribute_not_exists(pk)" {
+		t.Errorf("hold condition = %q", *h.ConditionExpression)
+	}
+	want := map[string]string{
+		"pk": "HOLD#" + testID, "sk": "HOLD", "status": "pending", "expiresAt": "2026-12-01T10:00:00Z",
+		"createdAt": "2026-12-01T09:30:00Z", "ttl": strconv.FormatInt(exp.AddDate(0, 0, 30).Unix(), 10),
+	}
+	for k, w := range want {
+		if got := sv(t, h.Item, k); got != w {
+			t.Errorf("%s = %q, want %q", k, got, w)
+		}
+	}
+	days, need, err := decodeItems(h.Item["items"])
+	if err != nil || len(days) != 2 || need[BigTotes] != 20 || need[Dollies] != 1 || len(need) != 2 {
+		t.Errorf("items = %v %v %v", days, need, err)
+	}
+	p := items[5].Put
+	if sv(t, p.Item, "pk") != "PENDING" || sv(t, p.Item, "sk") != "2026-12-01T10:00:00Z#"+testID {
+		t.Errorf("pending = %v", p.Item)
+	}
+	if p.ConditionExpression != nil {
+		t.Errorf("pending index should be unconditional")
+	}
+}
+
+func TestAWSHoldMaxItems(t *testing.T) {
+	f := &fakeDDB{}
+	ds := calendar.HeldDays("2026-12-05", "2026-12-19", 1)
+	if _, err := newTestAWS(f).Hold(ctx, HoldReq{Days: ds, Need: DefaultConfig().Kit, ExpiresAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.transacts[0].TransactItems); n != 16*3+2 {
+		t.Errorf("items = %d", n)
+	}
+}
+
+func TestAWSHoldSoldOutMapping(t *testing.T) {
+	r := HoldReq{Days: []calendar.Date{"2026-12-05"}, Need: Need{BigTotes: 20, Dollies: 1}, ExpiresAt: time.Now()}
+	f := &fakeDDB{transactErrs: []error{canceled("None", "ConditionalCheckFailed", "None", "None")}}
+	if _, err := newTestAWS(f).Hold(ctx, r); !errors.Is(err, ErrSoldOut) {
+		t.Errorf("conditional failure = %v", err)
+	}
+	// A conflict is not sold out.
+	f = &fakeDDB{transactErrs: []error{canceled("TransactionConflict", "None", "None", "None")}}
+	if _, err := newTestAWS(f).Hold(ctx, r); err == nil || errors.Is(err, ErrSoldOut) {
+		t.Errorf("conflict = %v", err)
+	}
+	// An id collision on the hold item is not sold out either.
+	f = &fakeDDB{transactErrs: []error{canceled("None", "None", "ConditionalCheckFailed", "None")}}
+	if _, err := newTestAWS(f).Hold(ctx, r); err == nil || errors.Is(err, ErrSoldOut) {
+		t.Errorf("collision = %v", err)
+	}
+	boom := errors.New("boom")
+	f = &fakeDDB{transactErrs: []error{boom}}
+	if _, err := newTestAWS(f).Hold(ctx, r); !errors.Is(err, boom) {
+		t.Errorf("other = %v", err)
+	}
+	// A need above the limit never reaches DynamoDB.
+	f = &fakeDDB{}
+	if _, err := newTestAWS(f).Hold(ctx, HoldReq{Days: r.Days, Need: Need{Dollies: 3}, ExpiresAt: time.Now()}); !errors.Is(err, ErrSoldOut) || len(f.transacts) != 0 {
+		t.Errorf("over limit = %v, calls = %d", err, len(f.transacts))
+	}
+	if _, err := newTestAWS(f).Hold(ctx, HoldReq{}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("invalid = %v", err)
+	}
+}
+
+func TestAWSReleaseShape(t *testing.T) {
+	f := &fakeDDB{getItem: holdItem("pending")}
+	if err := newTestAWS(f).Release(ctx, testID); err != nil {
+		t.Fatal(err)
+	}
+	items := f.transacts[0].TransactItems
+	// hold update, 2 days x 2 types, index delete.
+	if len(items) != 6 {
+		t.Fatalf("items = %d", len(items))
+	}
+	h := items[0].Update
+	if *h.UpdateExpression != "SET #s = :released" || *h.ConditionExpression != "#s = :pending" {
+		t.Errorf("hold update = %q / %q", *h.UpdateExpression, *h.ConditionExpression)
+	}
+	if sv(t, h.Key, "pk") != "HOLD#"+testID || sv(t, h.Key, "sk") != "HOLD" || h.ExpressionAttributeNames["#s"] != "status" {
+		t.Errorf("hold key/names = %v %v", h.Key, h.ExpressionAttributeNames)
+	}
+	big := items[1].Update
+	if sv(t, big.Key, "pk") != "STOCK#bigTotes" || sv(t, big.Key, "sk") != "DAY#2026-12-05" || sv(t, big.ExpressionAttributeValues, ":q") != "-20" {
+		t.Errorf("big = %v", big)
+	}
+	if big.ConditionExpression != nil {
+		t.Errorf("counter decrement should be unconditional")
+	}
+	if sv(t, items[2].Update.ExpressionAttributeValues, ":q") != "-1" || sv(t, items[2].Update.Key, "pk") != "STOCK#dollies" {
+		t.Errorf("dolly = %v", items[2].Update)
+	}
+	del := items[5].Delete
+	if del == nil || sv(t, del.Key, "pk") != "PENDING" || sv(t, del.Key, "sk") != "2026-12-01T10:00:00Z#"+testID {
+		t.Errorf("delete = %v", items[5])
+	}
+}
+
+func TestAWSReleaseIdempotent(t *testing.T) {
+	for _, status := range []string{"released", "confirmed"} {
+		f := &fakeDDB{getItem: holdItem(status)}
+		if err := newTestAWS(f).Release(ctx, testID); err != nil || len(f.transacts) != 0 {
+			t.Errorf("%s: err = %v, calls = %d", status, err, len(f.transacts))
+		}
+	}
+	f := &fakeDDB{}
+	if err := newTestAWS(f).Release(ctx, "nope"); err != nil || len(f.transacts) != 0 {
+		t.Errorf("unknown: %v", err)
+	}
+	// Lost the race: the condition fails inside the transaction.
+	f = &fakeDDB{getItem: holdItem("pending"), transactErrs: []error{canceled("ConditionalCheckFailed", "None", "None", "None", "None", "None")}}
+	if err := newTestAWS(f).Release(ctx, testID); err != nil {
+		t.Errorf("raced release = %v", err)
+	}
+	boom := errors.New("boom")
+	f = &fakeDDB{getItem: holdItem("pending"), transactErrs: []error{boom}}
+	if err := newTestAWS(f).Release(ctx, testID); !errors.Is(err, boom) {
+		t.Errorf("other error = %v", err)
+	}
+}
+
+func TestAWSConfirm(t *testing.T) {
+	f := &fakeDDB{getItem: holdItem("pending")}
+	if err := newTestAWS(f).Confirm(ctx, testID); err != nil {
+		t.Fatal(err)
+	}
+	items := f.transacts[0].TransactItems
+	if len(items) != 2 {
+		t.Fatalf("items = %d", len(items))
+	}
+	u := items[0].Update
+	if *u.UpdateExpression != "SET #s = :confirmed REMOVE #ttl" || *u.ConditionExpression != "#s = :pending" || u.ExpressionAttributeNames["#ttl"] != "ttl" {
+		t.Errorf("update = %q / %q / %v", *u.UpdateExpression, *u.ConditionExpression, u.ExpressionAttributeNames)
+	}
+	if sv(t, items[1].Delete.Key, "sk") != "2026-12-01T10:00:00Z#"+testID {
+		t.Errorf("delete = %v", items[1].Delete.Key)
+	}
+
+	f = &fakeDDB{getItem: holdItem("confirmed")}
+	if err := newTestAWS(f).Confirm(ctx, testID); err != nil || len(f.transacts) != 0 {
+		t.Errorf("confirmed again = %v", err)
+	}
+	f = &fakeDDB{getItem: holdItem("released")}
+	if err := newTestAWS(f).Confirm(ctx, testID); !errors.Is(err, ErrNotPending) {
+		t.Errorf("released = %v", err)
+	}
+	if err := newTestAWS(&fakeDDB{}).Confirm(ctx, "nope"); !errors.Is(err, ErrNotPending) {
+		t.Errorf("unknown = %v", err)
+	}
+	// Lost a race to Release, then to Confirm.
+	f = &fakeDDB{getItems: []map[string]types.AttributeValue{holdItem("pending"), holdItem("released")}, transactErrs: []error{canceled("ConditionalCheckFailed", "None")}}
+	if err := newTestAWS(f).Confirm(ctx, testID); !errors.Is(err, ErrNotPending) {
+		t.Errorf("raced release = %v", err)
+	}
+	f = &fakeDDB{getItems: []map[string]types.AttributeValue{holdItem("pending"), holdItem("confirmed")}, transactErrs: []error{canceled("ConditionalCheckFailed", "None")}}
+	if err := newTestAWS(f).Confirm(ctx, testID); err != nil {
+		t.Errorf("raced confirm = %v", err)
+	}
+}
+
+func TestAWSUsed(t *testing.T) {
+	day := func(d string, n int) map[string]types.AttributeValue {
+		return map[string]types.AttributeValue{"pk": str("x"), "sk": str("DAY#" + d), "held": numInt(n)}
+	}
+	f := &fakeDDB{queryOut: []*dynamodb.QueryOutput{
+		{Items: []map[string]types.AttributeValue{day("2026-12-05", 20)}, LastEvaluatedKey: map[string]types.AttributeValue{"pk": str("k")}},
+		{Items: []map[string]types.AttributeValue{day("2026-12-06", 25)}},
+		{Items: []map[string]types.AttributeValue{day("2026-12-05", 5)}},
+		{Items: []map[string]types.AttributeValue{day("2026-12-05", 1)}},
+	}}
+	got, err := newTestAWS(f).Used(ctx, "2026-12-05", "2026-12-07")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["2026-12-05"][BigTotes] != 20 || got["2026-12-06"][BigTotes] != 25 || got["2026-12-05"][SmallTotes] != 5 || got["2026-12-05"][Dollies] != 1 {
+		t.Errorf("used = %v", got)
+	}
+	if len(f.queries) != 4 {
+		t.Fatalf("queries = %d", len(f.queries))
+	}
+	q := f.queries[0]
+	if *q.KeyConditionExpression != "pk = :pk AND sk BETWEEN :from AND :to" ||
+		sv(t, q.ExpressionAttributeValues, ":pk") != "STOCK#bigTotes" ||
+		sv(t, q.ExpressionAttributeValues, ":from") != "DAY#2026-12-05" ||
+		sv(t, q.ExpressionAttributeValues, ":to") != "DAY#2026-12-07" {
+		t.Errorf("query = %v", q)
+	}
+	if f.queries[1].ExclusiveStartKey == nil {
+		t.Errorf("second page should carry the start key")
+	}
+	if sv(t, f.queries[3].ExpressionAttributeValues, ":pk") != "STOCK#dollies" {
+		t.Errorf("last type = %v", f.queries[3].ExpressionAttributeValues)
+	}
+}
+
+func TestAWSSweep(t *testing.T) {
+	idx := func(sk string) map[string]types.AttributeValue {
+		return map[string]types.AttributeValue{"pk": str("PENDING"), "sk": str(sk)}
+	}
+	f := &fakeDDB{
+		getItem:  holdItem("pending"),
+		queryOut: []*dynamodb.QueryOutput{{Items: []map[string]types.AttributeValue{idx("2026-12-01T10:00:00Z#" + testID), idx("2026-12-01T10:01:00Z#" + testID)}}},
+	}
+	now := time.Date(2026, 12, 1, 10, 5, 0, 0, time.UTC)
+	n, err := newTestAWS(f).Sweep(ctx, now, 25)
+	if err != nil || n != 2 {
+		t.Fatalf("n = %d, err = %v", n, err)
+	}
+	q := f.queries[0]
+	if *q.KeyConditionExpression != "pk = :pk AND sk <= :max" || *q.Limit != 25 ||
+		sv(t, q.ExpressionAttributeValues, ":pk") != "PENDING" ||
+		sv(t, q.ExpressionAttributeValues, ":max") != "2026-12-01T10:05:00Z#~" {
+		t.Errorf("query = %v", q)
+	}
+	if len(f.transacts) != 2 {
+		t.Errorf("releases = %d", len(f.transacts))
+	}
+
+	boom := errors.New("boom")
+	f = &fakeDDB{
+		getItem:      holdItem("pending"),
+		transactErrs: []error{boom},
+		queryOut:     []*dynamodb.QueryOutput{{Items: []map[string]types.AttributeValue{idx("2026-12-01T10:00:00Z#" + testID), idx("2026-12-01T10:01:00Z#" + testID)}}},
+	}
+	n, err = newTestAWS(f).Sweep(ctx, now, 25)
+	if n != 1 || !errors.Is(err, boom) {
+		t.Errorf("failed sweep n = %d err = %v", n, err)
+	}
+}
