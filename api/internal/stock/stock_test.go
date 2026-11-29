@@ -220,3 +220,56 @@ func TestMemoryConcurrentLastUnit(t *testing.T) {
 		}
 	}
 }
+
+func TestMemoryGetRecordsTrip(t *testing.T) {
+	m := NewMemory(DefaultConfig().Limits)
+	exp := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	trip := Trip{DropoffDate: "2026-12-05", DropoffWindow: "sat-am", PickupDate: "2026-12-12", PickupWindow: "sat-pm", Plan: "1w"}
+	r := req(Need{BigTotes: 20, Dollies: 1}, exp)
+	r.Trip = trip
+	id, err := m.Hold(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != StatusPending || !got.ExpiresAt.Equal(exp) || got.Trip != trip || got.Need[BigTotes] != 20 || len(got.Days) != 3 {
+		t.Errorf("info = %+v", got)
+	}
+	if _, err := m.Get(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown = %v", err)
+	}
+}
+
+func TestMemoryExtend(t *testing.T) {
+	m := NewMemory(map[string]int{Dollies: 10})
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	id, _ := m.Hold(ctx, HoldReq{Days: days3, Need: Need{Dollies: 1}, ExpiresAt: t0})
+	if err := m.Extend(ctx, id, t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := m.Get(ctx, id)
+	if !got.ExpiresAt.Equal(t0.Add(time.Hour)) {
+		t.Fatalf("expiresAt = %v", got.ExpiresAt)
+	}
+	// The sweep uses the new expiry.
+	if n, _ := m.Sweep(ctx, t0.Add(time.Minute), 25); n != 0 {
+		t.Fatalf("swept an extended hold: %d", n)
+	}
+	if n, _ := m.Sweep(ctx, t0.Add(time.Hour), 25); n != 1 {
+		t.Fatalf("swept %d after new expiry, want 1", n)
+	}
+	if err := m.Extend(ctx, id, t0.Add(2*time.Hour)); !errors.Is(err, ErrNotPending) {
+		t.Errorf("extend released = %v", err)
+	}
+	if err := m.Extend(ctx, "missing", t0); !errors.Is(err, ErrNotPending) {
+		t.Errorf("extend unknown = %v", err)
+	}
+	id2, _ := m.Hold(ctx, HoldReq{Days: days3, Need: Need{Dollies: 1}, ExpiresAt: t0})
+	_ = m.Confirm(ctx, id2)
+	if err := m.Extend(ctx, id2, t0.Add(time.Hour)); !errors.Is(err, ErrNotPending) {
+		t.Errorf("extend confirmed = %v", err)
+	}
+}

@@ -12,7 +12,7 @@ import (
 
 func TestPricingEndpoint(t *testing.T) {
 	w := httptest.NewRecorder()
-	NewRouter(config.Config{}, nil, nil, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/pricing", nil))
+	NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/pricing", nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d", w.Code)
 	}

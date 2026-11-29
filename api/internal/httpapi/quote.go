@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	maxBody       = 16 << 10 // JSON request bodies, shared by quote and holds
+	maxBody       = 16 << 10 // JSON request bodies, shared by quote, holds and bookings
 	demandTimeout = 500 * time.Millisecond
 	defaultPlan   = "1w"
 )
@@ -129,32 +129,12 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.Hand
 			return
 		}
 
-		dropRoute, pickRoute, err := fetchRoutes(r.Context(), rp, cfg.Hub, dropoff, pickup)
+		pr, err := priceTrip(r.Context(), cfg.Hub, rp, dropoff, pickup, req.SelfReturn, req.Plan, addOns)
 		if err != nil {
-			logErrorKind("route lookup failed", err)
-			if onlyNoRoute(err) {
-				writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "no_route"})
-				return
-			}
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "route_unavailable"})
+			writePriceError(w, err)
 			return
 		}
-
-		in := pricing.Input{
-			DropoffMiles: dropRoute.Miles(),
-			SelfReturn:   req.SelfReturn,
-			Plan:         req.Plan,
-			AddOns:       addOns,
-		}
-		if pickRoute != nil {
-			m := pickRoute.Miles()
-			in.PickupMiles = &m
-		}
-		res, err := pricing.Quote(pcfg, in)
-		if err != nil {
-			writeQuoteError(w, err)
-			return
-		}
+		in, res, dropRoute, pickRoute := pr.in, pr.res, pr.dropRoute, pr.pickRoute
 		if rec != nil {
 			recordDemand(r.Context(), rec, in, res)
 		}
@@ -170,6 +150,59 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.Hand
 		}
 		writeJSON(w, http.StatusOK, out)
 	}
+}
+
+// priced is a quote with the inputs and routes it came from.
+type priced struct {
+	in        pricing.Input
+	res       pricing.Result
+	dropRoute routes.Route
+	pickRoute *routes.Route
+}
+
+// routeError marks a failed route lookup, so writePriceError can tell it from a pricing error.
+type routeError struct{ err error }
+
+func (e routeError) Error() string { return e.err.Error() }
+func (e routeError) Unwrap() error { return e.err }
+
+// priceTrip routes the hub to the drop-off and pickup (nil when selfReturn) and prices the trip. The quote and
+// booking handlers share it, so a booking is priced exactly as it was quoted.
+func priceTrip(ctx context.Context, hub pricing.Point, rp routes.Provider, dropoff pricing.Point, pickup *pricing.Point, selfReturn bool, plan string, addOns pricing.AddOns) (priced, error) {
+	dropRoute, pickRoute, err := fetchRoutes(ctx, rp, hub, dropoff, pickup)
+	if err != nil {
+		return priced{}, routeError{err}
+	}
+	in := pricing.Input{
+		DropoffMiles: dropRoute.Miles(),
+		SelfReturn:   selfReturn,
+		Plan:         plan,
+		AddOns:       addOns,
+	}
+	if pickRoute != nil {
+		m := pickRoute.Miles()
+		in.PickupMiles = &m
+	}
+	res, err := pricing.Quote(pricing.DefaultConfig(), in)
+	if err != nil {
+		return priced{}, err
+	}
+	return priced{in: in, res: res, dropRoute: dropRoute, pickRoute: pickRoute}, nil
+}
+
+// writePriceError answers a priceTrip failure: route lookups map to 422 or 502, anything else as a quote error.
+func writePriceError(w http.ResponseWriter, err error) {
+	var re routeError
+	if errors.As(err, &re) {
+		logErrorKind("route lookup failed", re.err)
+		if onlyNoRoute(re.err) {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "no_route"})
+			return
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "route_unavailable"})
+		return
+	}
+	writeQuoteError(w, err)
 }
 
 // fetchRoutes looks up hub to drop-off and, when pickup is set, hub to pickup, concurrently.

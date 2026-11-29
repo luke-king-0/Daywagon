@@ -149,3 +149,26 @@ func TestResolveFallbacks(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestResolveForStorageIntendedUse(t *testing.T) {
+	f := &fakeClient{gpOut: &geoplaces.GetPlaceOutput{
+		PlaceId:  sp("p1"),
+		Address:  &types.Address{Label: sp("1 Main St")},
+		Position: []float64{-84.2, 39.0},
+	}}
+	got, err := (&AWS{c: f}).ResolveForStorage(context.Background(), "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *f.gpIn.PlaceId != "p1" || f.gpIn.IntendedUse != types.GetPlaceIntendedUseStorage {
+		t.Fatalf("input = %+v", f.gpIn)
+	}
+	if want := (Place{PlaceID: "p1", Label: "1 Main St", Lat: 39.0, Lng: -84.2}); got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	// Failures map the same way as Resolve.
+	f = &fakeClient{err: &types.ValidationException{}}
+	if _, err := (&AWS{c: f}).ResolveForStorage(context.Background(), "x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v", err)
+	}
+}

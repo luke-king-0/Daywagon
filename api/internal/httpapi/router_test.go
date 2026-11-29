@@ -10,7 +10,7 @@ import (
 )
 
 func TestUnknownRouteIsJSON404(t *testing.T) {
-	h := NewRouter(config.Config{}, nil, nil, nil, nil, nil)
+	h := NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/nope", nil))
 
@@ -30,7 +30,7 @@ func TestUnknownRouteIsJSON404(t *testing.T) {
 }
 
 func TestUnsupportedHealthMethodIsJSON405(t *testing.T) {
-	h := NewRouter(config.Config{}, nil, nil, nil, nil, nil)
+	h := NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/health", nil))
 

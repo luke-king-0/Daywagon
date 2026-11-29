@@ -542,3 +542,122 @@ func TestAWSConfirmRetriesConflict(t *testing.T) {
 		t.Errorf("attempts = %d, want 2", len(f.transacts))
 	}
 }
+
+func TestAWSHoldStoresTrip(t *testing.T) {
+	f := &fakeDDB{}
+	trip := Trip{DropoffDate: "2026-12-05", DropoffWindow: "sat-am", PickupDate: "2026-12-06", PickupWindow: "sun-pm", Plan: "1w"}
+	_, err := newTestAWS(f).Hold(ctx, HoldReq{Days: []calendar.Date{"2026-12-05"}, Need: Need{Dollies: 1}, ExpiresAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC), Trip: trip})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := f.transacts[0].TransactItems
+	item := items[len(items)-2].Put.Item
+	if got := decodeTrip(item["trip"]); got != trip {
+		t.Errorf("stored trip = %+v", got)
+	}
+	// A hold without a trip stores no attribute.
+	f = &fakeDDB{}
+	_, _ = newTestAWS(f).Hold(ctx, HoldReq{Days: []calendar.Date{"2026-12-05"}, Need: Need{Dollies: 1}, ExpiresAt: time.Now()})
+	items = f.transacts[0].TransactItems
+	if _, ok := items[len(items)-2].Put.Item["trip"]; ok {
+		t.Error("zero trip was stored")
+	}
+}
+
+func TestAWSGet(t *testing.T) {
+	trip := Trip{DropoffDate: "2026-12-05", DropoffWindow: "sat-am", PickupDate: "2026-12-06", PickupWindow: "sun-pm", Plan: "1w"}
+	it := holdItem("pending")
+	it["trip"] = encodeTrip(trip)
+	got, err := newTestAWS(&fakeDDB{getItem: it}).Get(ctx, testID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "pending" || !got.ExpiresAt.Equal(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)) || got.Trip != trip || got.Need[BigTotes] != 20 || len(got.Days) != 2 {
+		t.Errorf("info = %+v", got)
+	}
+	// An older hold has no trip.
+	got, err = newTestAWS(&fakeDDB{getItem: holdItem("pending")}).Get(ctx, testID)
+	if err != nil || got.Trip != (Trip{}) {
+		t.Errorf("old hold = %+v, %v", got, err)
+	}
+	if _, err := newTestAWS(&fakeDDB{}).Get(ctx, testID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown = %v", err)
+	}
+	boom := errors.New("boom")
+	if _, err := newTestAWS(&fakeDDB{getErr: boom}).Get(ctx, testID); !errors.Is(err, boom) {
+		t.Errorf("get error = %v", err)
+	}
+}
+
+func TestAWSExtendShape(t *testing.T) {
+	f := &fakeDDB{getItem: holdItem("pending")}
+	until := time.Date(2026, 12, 1, 10, 41, 0, 0, time.UTC)
+	if err := newTestAWS(f).Extend(ctx, testID, until); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.transacts) != 1 {
+		t.Fatalf("transactions = %d", len(f.transacts))
+	}
+	items := f.transacts[0].TransactItems
+	if len(items) != 3 {
+		t.Fatalf("items = %d, want 3", len(items))
+	}
+	u := items[0].Update
+	if *u.UpdateExpression != "SET expiresAt = :new, #ttl = :ttl" || *u.ConditionExpression != "#s = :pending AND expiresAt = :old" {
+		t.Errorf("update = %q / %q", *u.UpdateExpression, *u.ConditionExpression)
+	}
+	v := u.ExpressionAttributeValues
+	if sv(t, v, ":new") != "2026-12-01T10:41:00Z" || sv(t, v, ":old") != "2026-12-01T10:00:00Z" || sv(t, v, ":pending") != "pending" {
+		t.Errorf("values = %v", v)
+	}
+	if want := strconv.Itoa(int(until.AddDate(0, 0, 30).Unix())); sv(t, v, ":ttl") != want {
+		t.Errorf("ttl = %s, want %s", sv(t, v, ":ttl"), want)
+	}
+	if sv(t, items[1].Delete.Key, "pk") != "PENDING" || sv(t, items[1].Delete.Key, "sk") != "2026-12-01T10:00:00Z#"+testID {
+		t.Errorf("delete = %v", items[1].Delete.Key)
+	}
+	p := items[2].Put.Item
+	if sv(t, p, "pk") != "PENDING" || sv(t, p, "sk") != "2026-12-01T10:41:00Z#"+testID || sv(t, p, "holdId") != testID {
+		t.Errorf("put = %v", p)
+	}
+}
+
+func TestAWSExtendNotPending(t *testing.T) {
+	for _, status := range []string{"confirmed", "released"} {
+		f := &fakeDDB{getItem: holdItem(status)}
+		if err := newTestAWS(f).Extend(ctx, testID, time.Now()); !errors.Is(err, ErrNotPending) || len(f.transacts) != 0 {
+			t.Errorf("%s = %v, transacts %d", status, err, len(f.transacts))
+		}
+	}
+	if err := newTestAWS(&fakeDDB{}).Extend(ctx, testID, time.Now()); !errors.Is(err, ErrNotPending) {
+		t.Errorf("unknown = %v", err)
+	}
+	// Lost a race to Release.
+	f := &fakeDDB{getItems: []map[string]types.AttributeValue{holdItem("pending"), holdItem("released")}, transactErrs: []error{canceled("ConditionalCheckFailed", "None", "None")}}
+	if err := newTestAWS(f).Extend(ctx, testID, time.Now()); !errors.Is(err, ErrNotPending) {
+		t.Errorf("raced release = %v", err)
+	}
+}
+
+func TestAWSExtendRetries(t *testing.T) {
+	// A conflict is retried by transact.
+	f := &fakeDDB{getItem: holdItem("pending"), transactErrs: []error{canceled("TransactionConflict", "None", "None")}}
+	if err := newTestAWS(f).Extend(ctx, testID, time.Now()); err != nil || len(f.transacts) != 2 {
+		t.Errorf("conflict: err %v, attempts %d", err, len(f.transacts))
+	}
+	// A changed expiresAt re-reads and retries; persistent change gives ErrConflict.
+	f = &fakeDDB{getItem: holdItem("pending"), transactErrs: []error{canceled("ConditionalCheckFailed", "None", "None")}}
+	if err := newTestAWS(f).Extend(ctx, testID, time.Now()); err != nil || len(f.transacts) != 2 {
+		t.Errorf("stale expiry: err %v, attempts %d", err, len(f.transacts))
+	}
+	cc := canceled("ConditionalCheckFailed", "None", "None")
+	f = &fakeDDB{getItem: holdItem("pending"), transactErrs: []error{cc, cc, cc}}
+	if err := newTestAWS(f).Extend(ctx, testID, time.Now()); !errors.Is(err, ErrConflict) {
+		t.Errorf("persistent = %v", err)
+	}
+	boom := errors.New("boom")
+	f = &fakeDDB{getItem: holdItem("pending"), transactErrs: []error{boom}}
+	if err := newTestAWS(f).Extend(ctx, testID, time.Now()); !errors.Is(err, boom) {
+		t.Errorf("other error = %v", err)
+	}
+}
