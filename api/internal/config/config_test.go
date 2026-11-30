@@ -99,7 +99,7 @@ func TestLoadInvalidHubFallsBackAndWarns(t *testing.T) {
 				t.Fatalf("Hub = %+v, want default", got)
 			}
 			logs := buf.String()
-			for _, key := range []string{"HUB_LAT", "HUB_LNG"} {
+			for _, key := range []string{"startup.invalid_hub_coord", "HUB_LAT", "HUB_LNG"} {
 				if !strings.Contains(logs, key) {
 					t.Errorf("log missing %s: %s", key, logs)
 				}

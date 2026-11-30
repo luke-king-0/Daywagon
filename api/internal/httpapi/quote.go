@@ -107,14 +107,14 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.Hand
 		}
 		// Reject bad plans and add-ons before paying for a route lookup.
 		if err := pricing.Validate(pcfg, req.Plan, addOns); err != nil {
-			writeQuoteError(w, err)
+			writeQuoteError(r.Context(), w, err)
 			return
 		}
 		// A pickup sent with selfReturn is ignored, so it is never routed or logged.
 		var pickup *pricing.Point
 		if !req.SelfReturn {
 			if req.Pickup == nil {
-				writeQuoteError(w, pricing.ErrPickupRequired)
+				writeQuoteError(r.Context(), w, pricing.ErrPickupRequired)
 				return
 			}
 			p, ok := req.Pickup.point()
@@ -136,7 +136,7 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.Hand
 
 		pr, err := priceTrip(r.Context(), cfg.Hub, rp, dropoff, pickup, req.SelfPickup, req.SelfReturn, req.Plan, addOns)
 		if err != nil {
-			writePriceError(w, err)
+			writePriceError(r.Context(), w, err)
 			return
 		}
 		in, res, dropRoute, pickRoute := pr.in, pr.res, pr.dropRoute, pr.pickRoute
@@ -206,10 +206,10 @@ func priceTrip(ctx context.Context, hub pricing.Point, rp routes.Provider, dropo
 
 // writePriceError answers a priceTrip failure: route lookups map to 422 or 502, anything else as a quote error
 // (400 out_of_area for a point beyond the service radius).
-func writePriceError(w http.ResponseWriter, err error) {
+func writePriceError(ctx context.Context, w http.ResponseWriter, err error) {
 	var re routeError
 	if errors.As(err, &re) {
-		logErrorKind("route lookup failed", re.err)
+		logErrorKind(ctx, "route lookup failed", re.err)
 		if onlyNoRoute(re.err) {
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "no_route"})
 			return
@@ -217,7 +217,7 @@ func writePriceError(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "route_unavailable"})
 		return
 	}
-	writeQuoteError(w, err)
+	writeQuoteError(ctx, w, err)
 }
 
 // fetchRoutes looks up hub to each stop that is set, concurrently. A nil stop is not looked up.
@@ -260,7 +260,7 @@ func onlyNoRoute(err error) bool {
 	return errors.Is(err, routes.ErrNoRoute)
 }
 
-func writeQuoteError(w http.ResponseWriter, err error) {
+func writeQuoteError(ctx context.Context, w http.ResponseWriter, err error) {
 	codes := []struct {
 		err  error
 		code string
@@ -276,7 +276,7 @@ func writeQuoteError(w http.ResponseWriter, err error) {
 			return
 		}
 	}
-	logErrorKind("quote failed", err)
+	logErrorKind(ctx, "quote failed", err)
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "quote_failed"})
 }
 
@@ -313,6 +313,6 @@ func recordDemand(ctx context.Context, rec demand.Recorder, in pricing.Input, re
 	defer cancel()
 	err := rec.Record(ctx, e)
 	if err != nil {
-		logErrorKind("demand record failed", err)
+		logErrorKind(ctx, "demand record failed", err)
 	}
 }

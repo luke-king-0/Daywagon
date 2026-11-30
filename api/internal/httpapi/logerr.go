@@ -16,14 +16,23 @@ import (
 
 // logErrorKind logs the error kind only: SDK and pricing errors can echo addresses, place IDs or coordinates. A
 // Stripe error also logs its code, type and HTTP status, never its message, which can echo request values.
-func logErrorKind(msg string, err error) {
+func logErrorKind(ctx context.Context, msg string, err error) {
+	RequestLogger(ctx).LogAttrs(ctx, slog.LevelError, msg, append(errorAttrs(err), slog.String("event", "dependency.error"))...)
+}
+
+func logOperationError(ctx context.Context, event, operation, msg string, err error) {
+	attrs := append(errorAttrs(err), slog.String("event", event), slog.String("operation", operation), slog.String("outcome", "failed"))
+	RequestLogger(ctx).LogAttrs(ctx, slog.LevelError, msg, attrs...)
+}
+
+func errorAttrs(err error) []slog.Attr {
 	kind := fmt.Sprintf("%T", err)
 	var ae smithy.APIError
 	var se *stripe.Error
 	switch {
 	case errors.As(err, &se):
-		slog.Error(msg, "kind", "stripe_error", "code", string(se.Code), "type", string(se.Type), "status", se.HTTPStatusCode)
-		return
+		return []slog.Attr{slog.String("kind", "stripe_error"), slog.String("code", string(se.Code)),
+			slog.String("type", string(se.Type)), slog.Int("status", se.HTTPStatusCode)}
 	case errors.As(err, &ae):
 		kind = ae.ErrorCode()
 	case errors.Is(err, context.DeadlineExceeded):
@@ -47,5 +56,5 @@ func logErrorKind(msg string, err error) {
 	case errors.Is(err, pricing.ErrPickupRequired):
 		kind = "pickup_required"
 	}
-	slog.Error(msg, "kind", kind)
+	return []slog.Attr{slog.String("kind", kind)}
 }

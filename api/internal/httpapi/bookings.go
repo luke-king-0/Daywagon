@@ -213,7 +213,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			DollyPacks:     req.AddOns.Dollies,
 		}
 		if err := pricing.Validate(pcfg, req.Plan, addOns); err != nil {
-			writeQuoteError(w, err)
+			writeQuoteError(r.Context(), w, err)
 			return
 		}
 		// A drop-off sent with selfPickup is ignored, so it is never looked up or stored.
@@ -224,7 +224,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		// A pickup sent with selfReturn is ignored, so it is never looked up or stored.
 		if !req.SelfReturn {
 			if req.Pickup == nil {
-				writeQuoteError(w, pricing.ErrPickupRequired)
+				writeQuoteError(r.Context(), w, pricing.ErrPickupRequired)
 				return
 			}
 			if req.Pickup.PlaceID == "" || len(req.Pickup.PlaceID) > maxPlaceIDLen {
@@ -262,7 +262,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			return
 		}
 		if err != nil {
-			logErrorKind("hold read failed", err)
+			logErrorKind(r.Context(), "hold read failed", err)
 			storeUnavailable(w, "hold_unavailable")
 			return
 		}
@@ -289,7 +289,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		blocked, err := blockedDays(bctx, blk, hold.Trip.DropoffDate, hold.Trip.PickupDate)
 		bcancel()
 		if err != nil {
-			logErrorKind("booking blocks read failed", err)
+			logErrorKind(r.Context(), "booking blocks read failed", err)
 			storeUnavailable(w, "hold_unavailable")
 			return
 		}
@@ -324,7 +324,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		}
 		pr, err := priceTrip(r.Context(), cfg.Hub, rp, dropoff, pickup, req.SelfPickup, req.SelfReturn, req.Plan, addOns)
 		if err != nil {
-			writePriceError(w, err)
+			writePriceError(r.Context(), w, err)
 			return
 		}
 
@@ -364,17 +364,20 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			return
 		}
 		if err != nil {
-			logErrorKind("booking create failed", err)
+			logOperationError(r.Context(), "booking.transition", "create", "booking create failed", err)
 			storeUnavailable(w, "booking_unavailable")
 			return
 		}
+		logOperation(r.Context(), "booking.transition", "create", "stored")
 		// failed marks the booking dead when a later step fails. The hold is left to expire.
 		failed := func() {
 			fctx, fcancel := context.WithTimeout(context.WithoutCancel(r.Context()), lookupTimeout)
 			defer fcancel()
 			if err := store.SetStatus(fctx, id, b.Status, bookings.StatusFailed); err != nil {
-				logErrorKind("booking fail mark failed", err)
+				logOperationError(fctx, "booking.transition", "mark_failed", "booking fail mark failed", err)
+				return
 			}
+			logOperation(fctx, "booking.transition", "mark_failed", "stored")
 		}
 
 		sessionExpires := now.Add(sessionTTL).UTC()
@@ -384,13 +387,15 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		if err != nil {
 			failed()
 			if errors.Is(err, stock.ErrNotPending) {
+				logOperation(r.Context(), "stock.hold", "extend", "hold_expired")
 				writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_expired"})
 				return
 			}
-			logErrorKind("hold extend failed", err)
+			logOperationError(r.Context(), "stock.hold", "extend", "hold extend failed", err)
 			storeUnavailable(w, "hold_unavailable")
 			return
 		}
+		logOperation(r.Context(), "stock.hold", "extend", "extended")
 
 		sctx, scancel := context.WithTimeout(r.Context(), sessionTimeout)
 		sess, err := pay.CreateSession(sctx, payments.SessionInput{
@@ -404,7 +409,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		})
 		scancel()
 		if err != nil {
-			logErrorKind("checkout session failed", err)
+			logErrorKind(r.Context(), "checkout session failed", err)
 			failed()
 			unavailable(w, http.StatusBadGateway)
 			return
@@ -420,7 +425,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		err = store.SetSession(ctx, id, sess.ID, sess.URL)
 		cancel()
 		if err != nil {
-			logErrorKind("booking session save failed", err)
+			logErrorKind(r.Context(), "booking session save failed", err)
 		}
 		checkoutResponse(w, http.StatusCreated, id, sess.URL)
 	}
@@ -454,14 +459,14 @@ func confirmDevFake(ctx context.Context, w http.ResponseWriter, pay payments.Che
 	wctx, wcancel := context.WithTimeout(context.WithoutCancel(ctx), webhookTimeout)
 	defer wcancel()
 	if err := processEvent(wctx, ev, pay, store, holdStore, notifier); err != nil {
-		logErrorKind("dev fake booking confirm failed", err)
+		logErrorKind(wctx, "dev fake booking confirm failed", err)
 		failed()
 		_ = holdStore.ReleaseConfirmed(wctx, holdID)
 		storeUnavailable(w, "booking_unavailable")
 		return false
 	}
 	if _, err := store.MarkEvent(wctx, ev.ID); err != nil {
-		logErrorKind("dev fake event mark failed", err)
+		logErrorKind(wctx, "dev fake event mark failed", err)
 	}
 	return true
 }
@@ -486,7 +491,7 @@ func existingBooking(parent context.Context, w http.ResponseWriter, store bookin
 		return "", true
 	}
 	if err != nil {
-		logErrorKind("hold booking read failed", err)
+		logErrorKind(ctx, "hold booking read failed", err)
 		storeUnavailable(w, "booking_unavailable")
 		return "", true
 	}
@@ -511,7 +516,7 @@ func resolveForStorage(parent context.Context, w http.ResponseWriter, p places.P
 		return places.Place{}, false
 	}
 	if err != nil {
-		logErrorKind("place resolve failed", err)
+		logErrorKind(ctx, "place resolve failed", err)
 		lookupUnavailable(w, http.StatusBadGateway)
 		return places.Place{}, false
 	}
@@ -579,7 +584,7 @@ func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			return
 		}
 		if err != nil {
-			logErrorKind("booking read failed", err)
+			logErrorKind(ctx, "booking read failed", err)
 			storeUnavailable(w, "booking_unavailable")
 			return
 		}

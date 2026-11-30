@@ -30,9 +30,12 @@ const (
 	maxAttempts    = 6
 	backoffBase    = 20 * time.Millisecond
 	backoffCap     = 300 * time.Millisecond
-	extendAttempts = 3
+	holdAttempts   = 3
 	sweepKeySuffix = "#~" // sorts after every hex id, so a hold expiring exactly at now is included
+	pendingExpiry  = "#s = :pending AND expiresAt = :old"
 )
+
+var errExpiryDuringRetry = errors.New("stock: hold expiry crossed during conflict retry")
 
 // client is the slice of the DynamoDB client we use.
 type client interface {
@@ -87,26 +90,20 @@ func (a *AWS) Hold(ctx context.Context, req HoldReq) (string, error) {
 			if q <= 0 {
 				continue
 			}
-			items = append(items, types.TransactWriteItem{Update: &types.Update{
-				TableName:                 &a.table,
-				Key:                       dayKey(t, d),
-				UpdateExpression:          ptr("ADD #h :q"),
-				ConditionExpression:       ptr("attribute_not_exists(#h) OR #h <= :lim"),
-				ExpressionAttributeNames:  map[string]string{"#h": "held"},
-				ExpressionAttributeValues: map[string]types.AttributeValue{":q": numInt(q), ":lim": numInt(a.limits[t] - q)},
-			}})
+			items = append(items, a.dayCounterUpdate(t, d, q))
 		}
 	}
 	days := len(items)
 
 	hold := map[string]types.AttributeValue{
-		"pk":        str("HOLD#" + id),
-		"sk":        str(holdSK),
-		"status":    str(StatusPending),
-		"expiresAt": str(expStr),
-		"items":     encodeItems(req.Days, req.Need),
-		"createdAt": str(a.now().UTC().Format(time.RFC3339)),
-		"ttl":       numInt(int(exp.AddDate(0, 0, holdTTLDays).Unix())),
+		"pk":         str("HOLD#" + id),
+		"sk":         str(holdSK),
+		"recordType": str("checkoutHold"),
+		"holdId":     str(id),
+		"status":     str(StatusPending),
+		"expiresAt":  str(expStr),
+		"items":      encodeItems(req.Days, req.Need),
+		"createdAt":  str(a.now().UTC().Format(time.RFC3339)),
 	}
 	if t := req.Trip; t != (Trip{}) {
 		hold["trip"] = encodeTrip(t)
@@ -119,7 +116,7 @@ func (a *AWS) Hold(ctx context.Context, req HoldReq) (string, error) {
 		}},
 		types.TransactWriteItem{Put: &types.Put{
 			TableName: &a.table,
-			Item:      map[string]types.AttributeValue{"pk": str(pendingPK), "sk": str(pendingSK(expStr, id)), "holdId": str(id)},
+			Item:      pendingAttrs(expStr, id),
 		}},
 	)
 
@@ -139,17 +136,30 @@ func (a *AWS) Hold(ctx context.Context, req HoldReq) (string, error) {
 
 // Release reverses a pending hold in one transaction. A hold that is not pending, or unknown, is a no-op.
 func (a *AWS) Release(ctx context.Context, id string) error {
-	h, err := a.get(ctx, id)
-	if err != nil || h == nil || h.status != StatusPending {
-		return err
+	for range holdAttempts {
+		h, err := a.get(ctx, id)
+		if err != nil || h == nil || h.status != StatusPending {
+			return err
+		}
+		if err := a.releasePending(ctx, id, h); !conditionFailed(err) {
+			return err
+		}
 	}
+	return ErrConflict
+}
+
+// releasePending releases only the exact expiry that was read. An extension moves the expiry index atomically.
+func (a *AWS) releasePending(ctx context.Context, id string, h *holdRecord) error {
 	items := []types.TransactWriteItem{{Update: &types.Update{
-		TableName:                 &a.table,
-		Key:                       holdKey(id),
-		UpdateExpression:          ptr("SET #s = :released"),
-		ConditionExpression:       ptr("#s = :pending"),
-		ExpressionAttributeNames:  map[string]string{"#s": "status"},
-		ExpressionAttributeValues: map[string]types.AttributeValue{":released": str(StatusReleased), ":pending": str(StatusPending)},
+		TableName:                &a.table,
+		Key:                      holdKey(id),
+		UpdateExpression:         ptr("SET #s = :released, #ttl = :ttl"),
+		ConditionExpression:      ptr(pendingExpiry),
+		ExpressionAttributeNames: map[string]string{"#s": "status", "#ttl": "ttl"},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":released": str(StatusReleased), ":pending": str(StatusPending), ":old": str(h.expiresAt),
+			":ttl": numInt(int(a.now().UTC().AddDate(0, 0, holdTTLDays).Unix())),
+		},
 	}}}
 	for _, d := range h.days {
 		for _, t := range sortedKeys(h.need) {
@@ -157,66 +167,37 @@ func (a *AWS) Release(ctx context.Context, id string) error {
 			if q <= 0 {
 				continue
 			}
-			items = append(items, types.TransactWriteItem{Update: &types.Update{
-				TableName:                 &a.table,
-				Key:                       dayKey(t, d),
-				UpdateExpression:          ptr("ADD #h :q"),
-				ExpressionAttributeNames:  map[string]string{"#h": "held"},
-				ExpressionAttributeValues: map[string]types.AttributeValue{":q": numInt(-q)},
-			}})
+			items = append(items, a.dayCounterUpdate(t, d, -q))
 		}
 	}
 	items = append(items, a.deleteIndex(h.expiresAt, id))
-	if err := a.transact(ctx, items); err != nil {
-		if conditionFailed(err) {
-			return nil
-		}
-		return err
-	}
-	return nil
+	return a.transact(ctx, items)
 }
 
-// Confirm marks a pending hold confirmed and drops its ttl so it persists.
+// Confirm marks a pending, unexpired hold confirmed and removes any legacy TTL.
 func (a *AWS) Confirm(ctx context.Context, id string) error {
-	h, err := a.get(ctx, id)
-	if err != nil {
-		return err
-	}
-	if h == nil {
-		return ErrNotPending
-	}
-	switch h.status {
-	case StatusConfirmed:
-		return nil
-	case StatusReleased:
-		return ErrNotPending
-	}
-	items := []types.TransactWriteItem{
-		{Update: &types.Update{
-			TableName:                 &a.table,
-			Key:                       holdKey(id),
-			UpdateExpression:          ptr("SET #s = :confirmed REMOVE #ttl"),
-			ConditionExpression:       ptr("#s = :pending"),
-			ExpressionAttributeNames:  map[string]string{"#s": "status", "#ttl": "ttl"},
-			ExpressionAttributeValues: map[string]types.AttributeValue{":confirmed": str(StatusConfirmed), ":pending": str(StatusPending)},
-		}},
-		a.deleteIndex(h.expiresAt, id),
-	}
-	if err := a.transact(ctx, items); err != nil {
-		if !conditionFailed(err) {
+	for range holdAttempts {
+		h, err := a.get(ctx, id)
+		if err != nil {
 			return err
 		}
-		// Lost a race with Release or another Confirm: re-read to decide.
-		cur, gerr := a.get(ctx, id)
-		if gerr != nil {
-			return gerr
+		if h == nil {
+			return ErrNotPending
 		}
-		if cur != nil && cur.status == StatusConfirmed {
+		if h.status == StatusConfirmed {
 			return nil
 		}
-		return ErrNotPending
+		if h.status != StatusPending {
+			return ErrNotPending
+		}
+		update := a.unexpiredUpdate(id, h.expiresAt, "SET #s = :confirmed REMOVE #ttl")
+		update.ExpressionAttributeValues[":confirmed"] = str(StatusConfirmed)
+		err = a.transactBeforeExpiry(ctx, h.expiresAt, update, a.deleteIndex(h.expiresAt, id))
+		if !conditionFailed(err) && !errors.Is(err, errExpiryDuringRetry) {
+			return err
+		}
 	}
-	return nil
+	return ErrConflict
 }
 
 // Used queries each type's day items between from and to inclusive.
@@ -263,12 +244,13 @@ func (a *AWS) Used(ctx context.Context, from, to calendar.Date) (map[calendar.Da
 // and returns the failures joined. An index item whose hold is missing, confirmed or released is an orphan: Sweep
 // deletes it rather than releasing, and does not count it.
 func (a *AWS) Sweep(ctx context.Context, now time.Time, limit int) (int, error) {
+	cutoff := now.UTC().Format(time.RFC3339)
 	in := &dynamodb.QueryInput{
 		TableName:              &a.table,
 		KeyConditionExpression: ptr("pk = :pk AND sk <= :max"),
 		ExpressionAttributeValues: map[string]types.AttributeValue{
 			":pk":  str(pendingPK),
-			":max": str(now.UTC().Format(time.RFC3339) + sweepKeySuffix),
+			":max": str(cutoff + sweepKeySuffix),
 		},
 		ConsistentRead: ptr(true),
 	}
@@ -284,12 +266,13 @@ func (a *AWS) Sweep(ctx context.Context, now time.Time, limit int) (int, error) 
 	for _, it := range res.Items {
 		sk, _ := stringAttr(it, "sk")
 		exp, id, ok := strings.Cut(sk, "#")
-		if !ok {
+		if !ok || exp == "" || id == "" {
 			errs = append(errs, fmt.Errorf("stock: malformed pending key %q", sk))
 			continue
 		}
-		// An index item whose hold is gone or no longer pending is an orphan. Release would no-op on it and the
-		// sweep would meet it on every request, so drop it. Deleting an absent item is not an error.
+		if exp > cutoff {
+			continue
+		}
 		h, err := a.get(ctx, id)
 		if err != nil {
 			errs = append(errs, err)
@@ -301,7 +284,13 @@ func (a *AWS) Sweep(ctx context.Context, now time.Time, limit int) (int, error) 
 			}
 			continue
 		}
-		if err := a.Release(ctx, id); err != nil {
+		// An extension moves the lookup. A stale query result must never release the current allocation.
+		if h.expiresAt != exp {
+			continue
+		}
+		if err := a.releasePending(ctx, id, h); conditionFailed(err) {
+			continue
+		} else if err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -361,14 +350,10 @@ func (a *AWS) Get(ctx context.Context, id string) (Info, error) {
 	return Info{Status: h.status, ExpiresAt: exp, Days: h.days, Need: h.need, Trip: h.trip, Freed: h.freed}, nil
 }
 
-// Extend moves a pending hold's expiry in one transaction: it updates expiresAt and the ttl, deletes the old
-// pending index item and puts the new one. The update is conditioned on the hold still being pending with the
-// expiresAt that was read. If another writer changed expiresAt in between, Extend re-reads and tries again, a few
-// times. A hold that is not pending, or unknown, returns ErrNotPending.
+// Extend moves an unexpired pending hold's expiry and expiry index in one transaction, removing any legacy TTL.
 func (a *AWS) Extend(ctx context.Context, id string, until time.Time) error {
-	until = until.UTC()
-	newExp := until.Format(time.RFC3339)
-	for range extendAttempts {
+	newExp := until.UTC().Format(time.RFC3339)
+	for range holdAttempts {
 		h, err := a.get(ctx, id)
 		if err != nil {
 			return err
@@ -376,30 +361,54 @@ func (a *AWS) Extend(ctx context.Context, id string, until time.Time) error {
 		if h == nil || h.status != StatusPending {
 			return ErrNotPending
 		}
-		items := []types.TransactWriteItem{
-			{Update: &types.Update{
-				TableName:                 &a.table,
-				Key:                       holdKey(id),
-				UpdateExpression:          ptr("SET expiresAt = :new, #ttl = :ttl"),
-				ConditionExpression:       ptr("#s = :pending AND expiresAt = :old"),
-				ExpressionAttributeNames:  map[string]string{"#s": "status", "#ttl": "ttl"},
-				ExpressionAttributeValues: map[string]types.AttributeValue{":new": str(newExp), ":ttl": numInt(int(until.AddDate(0, 0, holdTTLDays).Unix())), ":pending": str(StatusPending), ":old": str(h.expiresAt)},
-			}},
-			a.deleteIndex(h.expiresAt, id),
-			{Put: &types.Put{
+		update := a.unexpiredUpdate(id, h.expiresAt, "SET expiresAt = :new REMOVE #ttl")
+		update.ExpressionAttributeValues[":new"] = str(newExp)
+		var indexWrites []types.TransactWriteItem
+		if h.expiresAt != newExp {
+			indexWrites = append(indexWrites, a.deleteIndex(h.expiresAt, id), types.TransactWriteItem{Put: &types.Put{
 				TableName: &a.table,
-				Item:      map[string]types.AttributeValue{"pk": str(pendingPK), "sk": str(pendingSK(newExp, id)), "holdId": str(id)},
-			}},
+				Item:      pendingAttrs(newExp, id),
+			}})
 		}
-		err = a.transact(ctx, items)
-		if err == nil {
-			return nil
-		}
-		if !conditionFailed(err) {
+		err = a.transactBeforeExpiry(ctx, h.expiresAt, update, indexWrites...)
+		if !conditionFailed(err) && !errors.Is(err, errExpiryDuringRetry) {
 			return err
 		}
 	}
 	return ErrConflict
+}
+
+func (a *AWS) unexpiredUpdate(id, expiry, expression string) *types.Update {
+	return &types.Update{
+		TableName:                &a.table,
+		Key:                      holdKey(id),
+		UpdateExpression:         ptr(expression),
+		ConditionExpression:      ptr(pendingExpiry + " AND expiresAt > :now"),
+		ExpressionAttributeNames: map[string]string{"#s": "status", "#ttl": "ttl"},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":pending": str(StatusPending), ":old": str(expiry),
+		},
+	}
+}
+
+func (a *AWS) transactBeforeExpiry(ctx context.Context, expiry string, update *types.Update, indexWrites ...types.TransactWriteItem) error {
+	attempted := false
+	return a.transactRetry(ctx, func() ([]types.TransactWriteItem, error) {
+		// The time must be fresh on every attempt, including retries after a transaction conflict.
+		now := a.now().UTC().Format(time.RFC3339)
+		if expiry <= now {
+			if attempted {
+				return nil, errExpiryDuringRetry
+			}
+			return nil, ErrNotPending
+		}
+		attempted = true
+		attempt := *update
+		attempt.ExpressionAttributeValues = maps.Clone(update.ExpressionAttributeValues)
+		attempt.ExpressionAttributeValues[":now"] = str(now)
+		items := append([]types.TransactWriteItem{{Update: &attempt}}, indexWrites...)
+		return items, nil
+	})
 }
 
 // FreeDays subtracts the hold's per-day need on each requested day that belongs to the hold and is not freed yet. Days
@@ -535,13 +544,7 @@ func (a *AWS) freeTx(ctx context.Context, id string, need Need, release bool, ch
 			if q <= 0 {
 				continue
 			}
-			items = append(items, types.TransactWriteItem{Update: &types.Update{
-				TableName:                 &a.table,
-				Key:                       dayKey(t, d),
-				UpdateExpression:          ptr("ADD #h :q"),
-				ExpressionAttributeNames:  map[string]string{"#h": "held"},
-				ExpressionAttributeValues: map[string]types.AttributeValue{":q": numInt(-q)},
-			}})
+			items = append(items, a.dayCounterUpdate(t, d, -q))
 		}
 	}
 	return a.transact(ctx, items)
@@ -590,14 +593,7 @@ func (a *AWS) Reschedule(ctx context.Context, id string, newDays []calendar.Date
 				if q <= 0 {
 					continue
 				}
-				items = append(items, types.TransactWriteItem{Update: &types.Update{
-					TableName:                 &a.table,
-					Key:                       dayKey(t, d),
-					UpdateExpression:          ptr("ADD #h :q"),
-					ConditionExpression:       ptr("attribute_not_exists(#h) OR #h <= :lim"),
-					ExpressionAttributeNames:  map[string]string{"#h": "held"},
-					ExpressionAttributeValues: map[string]types.AttributeValue{":q": numInt(q), ":lim": numInt(a.limits[t] - q)},
-				}})
+				items = append(items, a.dayCounterUpdate(t, d, q))
 			}
 		}
 		counters := len(items)
@@ -683,9 +679,17 @@ func sortedKeys[V any](m map[string]V) []string {
 // same items (TransactionConflict). Each attempt is whole, so a retry never leaves a partial write. Backoff is
 // jittered and exponential. After maxAttempts it returns ErrConflict. Any other error returns at once.
 func (a *AWS) transact(ctx context.Context, items []types.TransactWriteItem) error {
+	return a.transactRetry(ctx, func() ([]types.TransactWriteItem, error) { return items, nil })
+}
+
+func (a *AWS) transactRetry(ctx context.Context, build func() ([]types.TransactWriteItem, error)) error {
 	delay := backoffBase
 	for attempt := 1; ; attempt++ {
-		_, err := a.c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: items})
+		items, err := build()
+		if err != nil {
+			return err
+		}
+		_, err = a.c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: items})
 		if err == nil || !onlyConflicts(err) {
 			return err
 		}
@@ -744,6 +748,25 @@ func conditionFailed(err error) bool {
 	return false
 }
 
+func (a *AWS) dayCounterUpdate(t string, d calendar.Date, quantityDelta int) types.TransactWriteItem {
+	u := &types.Update{
+		TableName:        &a.table,
+		Key:              dayKey(t, d),
+		UpdateExpression: ptr("SET #type = :type, #sku = :sku, #date = :date ADD #h :q"),
+		ExpressionAttributeNames: map[string]string{
+			"#type": "recordType", "#sku": "equipmentSku", "#date": "inventoryDate", "#h": "held",
+		},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":type": str("inventoryDay"), ":sku": str(t), ":date": str(string(d)), ":q": numInt(quantityDelta),
+		},
+	}
+	if quantityDelta > 0 {
+		u.ConditionExpression = ptr("attribute_not_exists(#h) OR #h <= :lim")
+		u.ExpressionAttributeValues[":lim"] = numInt(a.limits[t] - quantityDelta)
+	}
+	return types.TransactWriteItem{Update: u}
+}
+
 func dayKey(t string, d calendar.Date) map[string]types.AttributeValue {
 	return map[string]types.AttributeValue{"pk": str("STOCK#" + t), "sk": str(dayPrefix + string(d))}
 }
@@ -753,6 +776,13 @@ func holdKey(id string) map[string]types.AttributeValue {
 }
 
 func pendingSK(expiresAt, id string) string { return expiresAt + "#" + id }
+
+func pendingAttrs(expiresAt, id string) map[string]types.AttributeValue {
+	return map[string]types.AttributeValue{
+		"pk": str(pendingPK), "sk": str(pendingSK(expiresAt, id)),
+		"recordType": str("holdExpiry"), "expiresAt": str(expiresAt), "holdId": str(id),
+	}
+}
 
 // encodeItems stores the exact days and per-type quantities so Release can reverse them.
 func encodeItems(days []calendar.Date, need Need) types.AttributeValue {

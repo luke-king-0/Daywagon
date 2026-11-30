@@ -25,6 +25,7 @@ func VerifyOrigin(next http.Handler, secret string) http.Handler {
 				return
 			}
 		}
+		logRoute(r.Context(), "origin_guard")
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
 	})

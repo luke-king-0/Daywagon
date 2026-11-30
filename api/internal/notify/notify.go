@@ -4,9 +4,9 @@ package notify
 
 import (
 	"context"
-	"log/slog"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
 )
 
 // Notifier sends booking notifications. Implementations must not fail the caller: a lost notification never
@@ -22,5 +22,5 @@ var _ Notifier = Noop{}
 
 // BookingConfirmed implements Notifier.
 func (Noop) BookingConfirmed(ctx context.Context, _ bookings.Booking) {
-	slog.InfoContext(ctx, "notification skipped", "kind", "booking_confirmed")
+	reqlog.Logger(ctx).InfoContext(ctx, "notification skipped", "event", "notification.skipped", "kind", "booking_confirmed")
 }

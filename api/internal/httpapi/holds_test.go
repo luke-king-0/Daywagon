@@ -292,7 +292,7 @@ func TestHoldBadRequests(t *testing.T) {
 func TestHoldTooSoon(t *testing.T) {
 	// The handler reads time.Now directly, so a too-soon booking depends on the weekday. Assert the mapping instead.
 	w := httptest.NewRecorder()
-	writeHoldError(w, calendar.ErrTooSoon)
+	writeHoldError(context.Background(), w, calendar.ErrTooSoon)
 	if w.Code != http.StatusBadRequest || errCode(t, w) != "too_soon" {
 		t.Errorf("status %d body %s, want 400 too_soon", w.Code, w.Body)
 	}

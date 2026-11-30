@@ -53,6 +53,7 @@ func req(need Need, exp time.Time) HoldReq { return HoldReq{Days: days3, Need: n
 func TestMemoryHoldReleaseConfirm(t *testing.T) {
 	m := NewMemory(DefaultConfig().Limits)
 	exp := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return exp.Add(-time.Minute) }
 	kit := Need{BigTotes: 20, SmallTotes: 5, Dollies: 1}
 
 	id, err := m.Hold(ctx, req(kit, exp))
@@ -141,6 +142,7 @@ func TestMemoryOverLimitAndInvalid(t *testing.T) {
 func TestMemorySweep(t *testing.T) {
 	m := NewMemory(map[string]int{Dollies: 10})
 	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return t0.Add(-time.Minute) }
 	var ids []string
 	for i := range 3 {
 		id, err := m.Hold(ctx, HoldReq{Days: days3, Need: Need{Dollies: 1}, ExpiresAt: t0.Add(time.Duration(i) * time.Minute)})
@@ -170,7 +172,9 @@ func TestMemorySweep(t *testing.T) {
 	}
 	// Confirmed holds are never swept.
 	id, _ := m.Hold(ctx, HoldReq{Days: days3, Need: Need{Dollies: 1}, ExpiresAt: t0})
-	_ = m.Confirm(ctx, id)
+	if err := m.Confirm(ctx, id); err != nil {
+		t.Fatal(err)
+	}
 	if n, _ := m.Sweep(ctx, t0.Add(time.Hour), 25); n != 0 {
 		t.Errorf("swept confirmed hold")
 	}
@@ -246,6 +250,7 @@ func TestMemoryGetRecordsTrip(t *testing.T) {
 func TestMemoryExtend(t *testing.T) {
 	m := NewMemory(map[string]int{Dollies: 10})
 	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return t0.Add(-time.Minute) }
 	id, _ := m.Hold(ctx, HoldReq{Days: days3, Need: Need{Dollies: 1}, ExpiresAt: t0})
 	if err := m.Extend(ctx, id, t0.Add(time.Hour)); err != nil {
 		t.Fatal(err)
@@ -268,9 +273,34 @@ func TestMemoryExtend(t *testing.T) {
 		t.Errorf("extend unknown = %v", err)
 	}
 	id2, _ := m.Hold(ctx, HoldReq{Days: days3, Need: Need{Dollies: 1}, ExpiresAt: t0})
-	_ = m.Confirm(ctx, id2)
+	if err := m.Confirm(ctx, id2); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.Extend(ctx, id2, t0.Add(time.Hour)); !errors.Is(err, ErrNotPending) {
 		t.Errorf("extend confirmed = %v", err)
+	}
+}
+
+func TestMemoryPendingHoldCannotConfirmOrExtendAtDeadline(t *testing.T) {
+	m := NewMemory(map[string]int{Dollies: 1})
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return now }
+	id, err := m.Hold(ctx, req(Need{Dollies: 1}, now.Add(time.Minute)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	if err := m.Confirm(ctx, id); !errors.Is(err, ErrNotPending) {
+		t.Fatalf("confirm at deadline = %v", err)
+	}
+	if err := m.Extend(ctx, id, now.Add(time.Hour)); !errors.Is(err, ErrNotPending) {
+		t.Fatalf("extend at deadline = %v", err)
+	}
+	if n, err := m.Sweep(ctx, now, 25); n != 1 || err != nil {
+		t.Fatalf("release at deadline = %d, %v", n, err)
+	}
+	if n, err := m.Sweep(ctx, now, 25); n != 0 || err != nil {
+		t.Fatalf("repeat release = %d, %v", n, err)
 	}
 }
 

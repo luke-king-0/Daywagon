@@ -96,6 +96,53 @@ since the Lambda role has no Scan. It is safe to repeat.
 
 `make destroy-dev` deletes the dev stack and its data. The account budget is managed by its own stack.
 
+### Inspect data in DynamoDB
+
+In the AWS console, open **CloudFormation → ReadyBorrow-dev → Resources** in the deployment region. Follow the
+physical ID of the DynamoDB table to **Explore table items**, then select **Query**. Enter the partition key
+(`pk`) and sort key (`sk`) conditions from the table below. Use an authorized account and keep booking and hold IDs
+private, since they can grant access to customer flows.
+
+| To find | Partition key equals | Sort key condition | What to look at |
+| --- | --- | --- | --- |
+| Large totes reserved per day, Dec 5–12 | `STOCK#bigTotes` | Between `DAY#2026-12-05` and `DAY#2026-12-12` | `equipmentSku`, `inventoryDate`, and `held` |
+| A booking | `BOOKING#<bookingId>` | Equals `BOOKING` | `bookingId`, `status`, drop-off and pickup dates and windows, `depositCents`, and any payment or history fields |
+| Owner's stops on Dec 5 | `SCHEDULE#2026-12` | Begins with `2026-12-05#` | `serviceDate`, `kind`, `windowId`, `status`, and `bookingId` |
+
+Dates in these keys are local to America/New_York. For a stock query, `held` is the total quantity reserved by
+checkout holds and bookings, including occupied turnaround dates. A missing day row means zero reserved. Use
+`STOCK#smallTotes` or `STOCK#dollies` for those items. The usable quantities currently come from the API's stock
+configuration. For the calendar, query each month separately and use the stop's `bookingId` to look up its booking.
+
+Older rows can lack `recordType` and newer readable attributes. The same key queries still work. Read the equipment
+SKU and inventory date from the stock keys, the booking ID from the booking partition key, and the service date
+from the existing `date` field on a stop.
+
+### Trace a request in CloudWatch
+
+In **CloudFormation → ReadyBorrow-dev → Resources**, find the API log group (`AWS::Logs::LogGroup`). Select that
+group in **CloudWatch → Logs Insights**. Copy `X-Request-Id` from the API response headers and enter it in the
+query below to see the completion event and any related API diagnostics.
+
+```text
+fields @timestamp, event, route, status, duration_ms, operation, outcome, kind
+| filter request_id = "paste-response-request-id"
+| sort @timestamp asc
+```
+
+To see recent checkout, booking, and payment activity, use the event names as filters.
+
+```text
+fields @timestamp, event, operation, outcome, kind, request_id
+| filter event in ["stock.hold", "booking.transition", "payment.webhook"]
+| sort @timestamp desc
+| limit 50
+```
+
+API events include `service`, `stage`, `version`, and `level`. Request logs use route templates like
+`/api/manage/{token}` and omit customer details and token values. Use the booking record's history for the
+details of an individual booking.
+
 ### Account budget and deployment lock
 
 `ReadyBorrow-account` sends email alerts at 50%, 80% and 100% of the $5 monthly budget in actual spending, and at

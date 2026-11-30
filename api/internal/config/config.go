@@ -47,13 +47,21 @@ type Config struct {
 	FakePaymentsEnabled bool
 }
 
+// Deployment returns the deployment metadata fields (Stage and Version) from the environment.
+func Deployment() Config {
+	return Config{
+		Stage:   getenv("STAGE", "local"),
+		Version: getenv("VERSION", "dev"),
+	}
+}
+
 // Load reads the environment, applying defaults for local development.
 func Load() Config {
-	stage := getenv("STAGE", "local")
+	d := Deployment()
 	return Config{
-		Stage:     stage,
+		Stage:     d.Stage,
 		TableName: getenv("TABLE_NAME", ""),
-		Version:   getenv("VERSION", "dev"),
+		Version:   d.Version,
 
 		MapKeyName: getenv("MAP_KEY_NAME", ""),
 		Region:     getenv("AWS_REGION", ""),
@@ -68,7 +76,7 @@ func Load() Config {
 		PublicBaseURL:       strings.TrimRight(getenv("PUBLIC_BASE_URL", ""), "/"),
 		AdminOrigin:         strings.TrimRight(getenv("ADMIN_ORIGIN", ""), "/"),
 		SelfPickupEnabled:   getenv("SELF_PICKUP_ENABLED", "") == "true",
-		FakePaymentsEnabled: getenv("FAKE_PAYMENTS_ENABLED", "") == "true" && (stage == "dev" || stage == "local"),
+		FakePaymentsEnabled: getenv("FAKE_PAYMENTS_ENABLED", "") == "true" && (d.Stage == "dev" || d.Stage == "local"),
 	}
 }
 
@@ -88,7 +96,7 @@ func getenvCoord(key string, def, limit float64) float64 {
 	}
 	v, err := strconv.ParseFloat(raw, 64)
 	if err != nil || math.IsNaN(v) || math.Abs(v) > limit {
-		slog.Warn("invalid hub coordinate, using default", "var", key)
+		slog.Warn("invalid hub coordinate, using default", "event", "startup.invalid_hub_coord", "var", key)
 		return def
 	}
 	return v

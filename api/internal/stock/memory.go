@@ -26,6 +26,7 @@ type Memory struct {
 	counters map[calendar.Date]map[string]int
 	holds    map[string]*memHold
 	seq      int
+	now      func() time.Time
 }
 
 // NewMemory returns an empty store with the given per-type limits.
@@ -34,6 +35,7 @@ func NewMemory(limits map[string]int) *Memory {
 		limits:   limits,
 		counters: map[calendar.Date]map[string]int{},
 		holds:    map[string]*memHold{},
+		now:      time.Now,
 	}
 }
 
@@ -108,6 +110,9 @@ func (m *Memory) Confirm(_ context.Context, id string) error {
 	}
 	switch h.status {
 	case StatusPending:
+		if !h.expiresAt.After(m.now()) {
+			return ErrNotPending
+		}
 		h.status = StatusConfirmed
 		return nil
 	case StatusConfirmed:
@@ -136,7 +141,7 @@ func (m *Memory) Extend(_ context.Context, id string, until time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	h := m.holds[id]
-	if h == nil || h.status != StatusPending {
+	if h == nil || h.status != StatusPending || !h.expiresAt.After(m.now()) {
 		return ErrNotPending
 	}
 	h.expiresAt = until

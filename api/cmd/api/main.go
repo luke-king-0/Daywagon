@@ -49,7 +49,7 @@ const (
 )
 
 func main() {
-	cfg := config.Load()
+	cfg := initLoggingAndConfig(os.Stderr)
 	isLambda := os.Getenv("AWS_LAMBDA_RUNTIME_API") != ""
 	cfg.OriginVerifyParam = originParam(cfg, isLambda)
 	handler := newAPIHandler(cfg)
@@ -58,7 +58,7 @@ func main() {
 		return
 	}
 	if err := serve(handler); err != nil {
-		slog.Error("server failed", "err", err)
+		slog.Error("server failed", "event", "startup.server_failed", "kind", errorKind(err))
 		os.Exit(1)
 	}
 }
@@ -69,9 +69,9 @@ func newAPIHandler(cfg config.Config) http.Handler {
 	defer cancel()
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx)
 	if err != nil {
-		slog.Error("aws config failed, places, routes, map, payments, funnel counts and waitlist disabled", "err", err)
-		handler := httpapi.NewRouter(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-		return originGuard(ctx, cfg.OriginVerifyParam, nil)(handler)
+		slog.Error("aws config failed, places, routes, map, payments, funnel counts and waitlist disabled", "event", "startup.aws_config_failed", "kind", errorKind(err))
+		return httpapi.NewRouter(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+			httpapi.WithOriginGuard(originGuard(ctx, cfg.OriginVerifyParam, nil)))
 	}
 	var rec demand.Recorder
 	var holdStore stock.Store
@@ -93,7 +93,7 @@ func newAPIHandler(cfg config.Config) http.Handler {
 		adminSvc = newAdmin(cfg, adminStore)
 		manageLimiter = adminStore
 	} else if cfg.Stage != "local" {
-		slog.Warn("TABLE_NAME unset, demand logging, holds, bookings, funnel counts, waitlist, blocks and admin disabled")
+		slog.Warn("TABLE_NAME unset, demand logging, holds, bookings, funnel counts, waitlist, blocks and admin disabled", "event", "startup.table_unset")
 	}
 	loader := secrets.NewSSM(ssm.NewFromConfig(awsCfg))
 	verifyOrigin := originGuard(ctx, cfg.OriginVerifyParam, loader)
@@ -101,20 +101,20 @@ func newAPIHandler(cfg config.Config) http.Handler {
 	routeProvider := routes.NewCached(routes.NewAWS(georoutes.NewFromConfig(awsCfg)), routeCacheTTL, routeCacheMax)
 	keys := mapkey.NewAWS(location.NewFromConfig(awsCfg))
 	pay := newPayments(ctx, cfg, loader)
-	handler := httpapi.NewRouter(cfg, provider, routeProvider, keys, rec, holdStore, pay, bookingStore, notify.Noop{}, counter, waitlistStore, httpapi.WithAdmin(adminSvc), httpapi.WithBlocks(blockStore), httpapi.WithManageLimiter(manageLimiter))
-	return verifyOrigin(handler)
+	return httpapi.NewRouter(cfg, provider, routeProvider, keys, rec, holdStore, pay, bookingStore, notify.Noop{}, counter, waitlistStore,
+		httpapi.WithAdmin(adminSvc), httpapi.WithBlocks(blockStore), httpapi.WithManageLimiter(manageLimiter), httpapi.WithOriginGuard(verifyOrigin))
 }
 
 // newAdmin builds the passkey admin service, or returns nil (every /api/admin route then answers 503) when
 // ADMIN_ORIGIN is unset or unusable. The origin is a URL, not a secret, but only the problem kind is logged.
 func newAdmin(cfg config.Config, store admin.Store) *admin.Service {
 	if cfg.AdminOrigin == "" {
-		slog.Warn("ADMIN_ORIGIN unset, admin disabled")
+		slog.Warn("ADMIN_ORIGIN unset, admin disabled", "event", "startup.admin_disabled")
 		return nil
 	}
 	svc, err := admin.NewService(store, cfg.AdminOrigin, time.Now)
 	if err != nil {
-		slog.Error("admin disabled, ADMIN_ORIGIN unusable", "kind", errorKind(err))
+		slog.Error("admin disabled, ADMIN_ORIGIN unusable", "event", "startup.admin_disabled", "kind", errorKind(err))
 		return nil
 	}
 	return svc
@@ -170,14 +170,14 @@ func originGuardAt(ctx context.Context, param string, loader secrets.Loader, int
 		defer cancel()
 		value, err := loader.Get(ctx, param)
 		if err != nil {
-			slog.Error("origin verification secret unavailable", "param", param, "kind", errorKind(err))
+			httpapi.RequestLogger(ctx).ErrorContext(ctx, "origin verification secret unavailable", "event", "origin.secret_unavailable", "param", param, "kind", errorKind(err))
 			return nil
 		}
 		value = strings.TrimSpace(value)
 		// An empty value is as good as none. API Gateway joins duplicate headers with commas, so a secret with a
 		// comma can never match.
 		if value == "" || strings.Contains(value, ",") {
-			slog.Error("origin verification secret unusable", "param", param, "kind", "invalid_secret")
+			httpapi.RequestLogger(ctx).ErrorContext(ctx, "origin verification secret unusable", "event", "origin.secret_unavailable", "param", param, "kind", "invalid_secret")
 			return nil
 		}
 		verify = httpapi.VerifyOrigin(next, value)
@@ -205,7 +205,7 @@ func originGuardAt(ctx context.Context, param string, loader secrets.Loader, int
 func newPayments(ctx context.Context, cfg config.Config, loader secrets.Loader) payments.Checkout {
 	if cfg.StripeSecretParam == "" && cfg.StripeWebhookParam == "" {
 		if cfg.FakePaymentsEnabled && (cfg.Stage == "dev" || cfg.Stage == "local") {
-			slog.Warn("FAKE_PAYMENTS_ENABLED active, using dev fake payments", "stage", cfg.Stage)
+			slog.Warn("FAKE_PAYMENTS_ENABLED active, using dev fake payments", "event", "startup.fake_payments")
 			return payments.NewDevFake()
 		}
 		return nil
@@ -215,12 +215,12 @@ func newPayments(ctx context.Context, cfg config.Config, loader secrets.Loader) 
 	}
 	secretKey, err := loader.Get(ctx, cfg.StripeSecretParam)
 	if err != nil {
-		slog.Error("stripe secret key unavailable, payments disabled", "param", cfg.StripeSecretParam, "kind", errorKind(err))
+		slog.Error("stripe secret key unavailable, payments disabled", "event", "startup.payments_disabled", "param", cfg.StripeSecretParam, "kind", errorKind(err))
 		return nil
 	}
 	webhookSecret, err := loader.Get(ctx, cfg.StripeWebhookParam)
 	if err != nil {
-		slog.Error("stripe webhook secret unavailable, payments disabled", "param", cfg.StripeWebhookParam, "kind", errorKind(err))
+		slog.Error("stripe webhook secret unavailable, payments disabled", "event", "startup.payments_disabled", "param", cfg.StripeWebhookParam, "kind", errorKind(err))
 		return nil
 	}
 	return payments.NewStripe(secretKey, webhookSecret)
@@ -254,7 +254,7 @@ func serve(handler http.Handler) error {
 
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
-	slog.Info("listening", "addr", addr)
+	slog.Info("listening", "event", "startup.listening")
 
 	select {
 	case err := <-errc:

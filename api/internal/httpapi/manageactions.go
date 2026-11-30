@@ -64,6 +64,9 @@ func settleHold(ctx context.Context, holdStore stock.Store, holdID string, keep 
 	if errors.Is(err, stock.ErrNotConfirmed) || errors.Is(err, stock.ErrNotFound) {
 		return nil
 	}
+	if err == nil {
+		logOperation(ctx, "stock.hold", "reschedule_release", "released")
+	}
 	return err
 }
 
@@ -109,7 +112,7 @@ func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.S
 				if holdStore != nil {
 					keep := calendar.HeldDays(to.DropoffDate, to.PickupDate, cal.BufferDays)
 					if err := settleHold(ctx, holdStore, b.HoldID, keep); err != nil {
-						logErrorKind("reschedule release failed", err)
+						logOperationError(ctx, "stock.hold", "reschedule_release", "reschedule release failed", err)
 					}
 				}
 				writeJSON(w, http.StatusOK, buildManageView(cfg, b, now))
@@ -131,7 +134,7 @@ func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.S
 			return
 		}
 		if err := calendar.ValidateTrip(cal, now, b.SelfPickup, to.DropoffDate, to.DropoffWindow, to.PickupDate, to.PickupWindow, b.Trip.Plan); err != nil {
-			writeHoldError(w, err)
+			writeHoldError(ctx, w, err)
 			return
 		}
 		if holdStore == nil {
@@ -140,7 +143,7 @@ func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.S
 		}
 		blocked, err := blockedDays(ctx, blk, to.DropoffDate, to.PickupDate)
 		if err != nil {
-			logErrorKind("reschedule blocks read failed", err)
+			logErrorKind(ctx, "reschedule blocks read failed", err)
 			storeUnavailable(w, "hold_unavailable")
 			return
 		}
@@ -155,24 +158,26 @@ func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.S
 		trip.DropoffDate, trip.DropoffWindow, trip.PickupDate, trip.PickupWindow = to.DropoffDate, to.DropoffWindow, to.PickupDate, to.PickupWindow
 		switch err := holdStore.Reschedule(ctx, b.HoldID, newDays, trip); {
 		case errors.Is(err, stock.ErrSoldOut):
+			logOperation(ctx, "stock.hold", "reschedule", "sold_out")
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "sold_out"})
 			return
 		case errors.Is(err, stock.ErrNotConfirmed):
 			wrongStatus(w) // the hold is pending or released: the booking is not in a state to move
 			return
 		case errors.Is(err, stock.ErrNotFound):
-			logErrorKind("reschedule hold missing", err)
+			logOperationError(ctx, "stock.hold", "reschedule", "reschedule hold missing", err)
 			storeUnavailable(w, "hold_unavailable")
 			return
 		case errors.Is(err, stock.ErrConflict):
-			logErrorKind("reschedule stock busy", err)
+			logOperationError(ctx, "stock.hold", "reschedule", "reschedule stock busy", err)
 			storeUnavailable(w, "hold_busy")
 			return
 		case err != nil:
-			logErrorKind("reschedule stock move failed", err)
+			logOperationError(ctx, "stock.hold", "reschedule", "reschedule stock move failed", err)
 			storeUnavailable(w, "hold_unavailable")
 			return
 		}
+		logOperation(ctx, "stock.hold", "reschedule", "moved")
 
 		entry := nowEntry(actionRescheduledByCustomer, bookings.HistoryDetails{From: &from, To: &to})
 		switch err := store.Reschedule(ctx, b.ID, bookings.Reschedule{From: from, To: to, Entry: entry}); {
@@ -186,12 +191,13 @@ func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.S
 			return
 		case err != nil:
 			// The extra days stay held: a retry of this request finds them held, and a cancel frees them.
-			logErrorKind("reschedule booking write failed", err)
+			logOperationError(ctx, "booking.transition", actionRescheduledByCustomer, "reschedule booking write failed", err)
 			storeUnavailable(w, "booking_unavailable")
 			return
 		}
+		logOperation(ctx, "booking.transition", actionRescheduledByCustomer, "stored")
 		if err := settleHold(ctx, holdStore, b.HoldID, newDays); err != nil {
-			logErrorKind("reschedule release failed", err)
+			logOperationError(ctx, "stock.hold", "reschedule_release", "reschedule release failed", err)
 		}
 		b.Trip = trip
 		b.History = append(append([]bookings.HistoryEntry(nil), b.History...), entry)
@@ -207,7 +213,7 @@ func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.S
 func realignHold(ctx context.Context, store bookings.Store, holdStore stock.Store, cal calendar.Config, was bookings.Booking) {
 	cur, err := store.Get(ctx, was.ID)
 	if err != nil {
-		logErrorKind("reschedule realign read failed", err)
+		logErrorKind(ctx, "reschedule realign read failed", err)
 		return
 	}
 	keep := calendar.HeldDays(cur.Trip.DropoffDate, cur.Trip.PickupDate, cal.BufferDays)
@@ -216,11 +222,11 @@ func realignHold(ctx context.Context, store bookings.Store, holdStore stock.Stor
 		return // cancelled or released: the cancel frees what is held
 	}
 	if err != nil {
-		logErrorKind("reschedule realign failed", err)
+		logOperationError(ctx, "stock.hold", "reschedule", "reschedule realign failed", err)
 		return
 	}
 	if err := settleHold(ctx, holdStore, cur.HoldID, keep); err != nil {
-		logErrorKind("reschedule realign release failed", err)
+		logOperationError(ctx, "stock.hold", "reschedule_release", "reschedule realign release failed", err)
 	}
 }
 

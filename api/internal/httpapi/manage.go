@@ -51,7 +51,7 @@ func bookingManagePath(ctx context.Context, store bookings.Store, id string, pub
 		return ""
 	}
 	if err != nil {
-		logErrorKind("manage token read failed", err)
+		logErrorKind(ctx, "manage token read failed", err)
 		return ""
 	}
 	if publicOnly && time.Since(issued) > bookings.ManagePublicWindow {
@@ -153,7 +153,7 @@ func manageBooking(w http.ResponseWriter, r *http.Request, store bookings.Store,
 	if limiter != nil {
 		n, err := limiter.Attempts(ctx, scope, now)
 		if err != nil {
-			logErrorKind("manage limiter read failed", err) // fail open: 256-bit tokens cannot be guessed anyway
+			logErrorKind(ctx, "manage limiter read failed", err) // fail open: 256-bit tokens cannot be guessed anyway
 		} else if n >= manageMissLimit {
 			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too_many_attempts"})
 			return bookings.Booking{}, false
@@ -162,7 +162,7 @@ func manageBooking(w http.ResponseWriter, r *http.Request, store bookings.Store,
 	miss := func() (bookings.Booking, bool) {
 		if limiter != nil {
 			if _, err := limiter.RecordFailure(ctx, scope, now, manageMissWindow); err != nil {
-				logErrorKind("manage limiter write failed", err)
+				logErrorKind(ctx, "manage limiter write failed", err)
 			}
 		}
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
@@ -178,7 +178,7 @@ func manageBooking(w http.ResponseWriter, r *http.Request, store bookings.Store,
 		return miss()
 	}
 	if err != nil {
-		logErrorKind("manage lookup failed", err)
+		logErrorKind(ctx, "manage lookup failed", err)
 		storeUnavailable(w, "booking_unavailable")
 		return bookings.Booking{}, false
 	}
@@ -187,7 +187,7 @@ func manageBooking(w http.ResponseWriter, r *http.Request, store bookings.Store,
 		return miss()
 	}
 	if err != nil {
-		logErrorKind("manage booking read failed", err)
+		logErrorKind(ctx, "manage booking read failed", err)
 		storeUnavailable(w, "booking_unavailable")
 		return bookings.Booking{}, false
 	}

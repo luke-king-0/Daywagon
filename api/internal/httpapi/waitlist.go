@@ -69,7 +69,7 @@ func joinWaitlist(store waitlist.Store) http.HandlerFunc {
 		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
 		defer cancel()
 		if err := store.Add(ctx, e); err != nil {
-			logErrorKind("waitlist add failed", err)
+			logErrorKind(ctx, "waitlist add failed", err)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "waitlist_unavailable"})
 			return
 		}

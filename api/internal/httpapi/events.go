@@ -30,7 +30,7 @@ func recordEvent(counter funnel.Counter) http.HandlerFunc {
 		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
 		defer cancel()
 		if err := counter.Add(ctx, req.Name, time.Now()); err != nil {
-			logErrorKind("funnel count failed", err)
+			logErrorKind(ctx, "funnel count failed", err)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "events_unavailable"})
 			return
 		}

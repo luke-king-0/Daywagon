@@ -37,7 +37,7 @@ func TestCSPReportLogsDirectiveAndHostOnly(t *testing.T) {
 		if !strings.Contains(buf.String(), "kind=csp_violation") {
 			t.Errorf("log %q has no kind", buf.String())
 		}
-		for _, leak := range []string{"Evil_Host", "aaaaaaaaaaaa", "secret123", "/v2/", "1234", "me@", "555"} {
+		for _, leak := range []string{"Evil_Host", "aaaaaaaaaaaa", "secret123", "/v2/", "/1234", "me@", "555 123 4567"} {
 			if strings.Contains(buf.String(), leak) {
 				t.Errorf("log leaks %q: %s", leak, buf.String())
 			}

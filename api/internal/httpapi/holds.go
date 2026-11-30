@@ -29,8 +29,12 @@ const (
 func sweepExpired(ctx context.Context, s stock.Store, now time.Time) {
 	ctx, cancel := context.WithTimeout(ctx, sweepTimeout)
 	defer cancel()
-	if _, err := s.Sweep(ctx, now, sweepBatch); err != nil {
-		logErrorKind("hold sweep failed", err)
+	n, err := s.Sweep(ctx, now, sweepBatch)
+	if err != nil {
+		logOperationError(ctx, "stock.hold", "sweep_expired", "hold sweep failed", err)
+	}
+	if n > 0 {
+		RequestLogger(ctx).InfoContext(ctx, "expired holds released", "event", "stock.hold", "operation", "sweep_expired", "outcome", "released", "count", n)
 	}
 }
 
@@ -54,6 +58,7 @@ func calendarFor(cfg config.Config) calendar.Config {
 func WarnSelfPickupPlaceholders(cfg config.Config) {
 	if cfg.SelfPickupEnabled && !calendarFor(cfg).Handoff.Enabled {
 		slog.Warn("SELF_PICKUP_ENABLED is true but the handoff config still has placeholders, self-pickup stays off",
+			"event", "startup.self_pickup_disabled",
 			"kind", "self_pickup_placeholders")
 	}
 }
@@ -169,13 +174,13 @@ func availability(cfg config.Config, store stock.Store, blk blocks.Store) http.H
 		defer cancel()
 		used, err := store.Used(ctx, from, last)
 		if err != nil {
-			logErrorKind("availability read failed", err)
+			logErrorKind(ctx, "availability read failed", err)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "availability_unavailable"})
 			return
 		}
 		blocked, err := blockedDays(ctx, blk, from, to.AddDays(maxSpan))
 		if err != nil {
-			logErrorKind("availability blocks read failed", err)
+			logErrorKind(ctx, "availability blocks read failed", err)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "availability_unavailable"})
 			return
 		}
@@ -270,7 +275,7 @@ func holds(cfg config.Config, store stock.Store, blk blocks.Store) http.HandlerF
 		now := time.Now()
 		drop, pick := calendar.Date(req.DropoffDate), calendar.Date(req.PickupDate)
 		if err := calendar.ValidateTrip(cal, now, req.SelfPickup, drop, req.DropoffWindow, pick, req.PickupWindow, req.Plan); err != nil {
-			writeHoldError(w, err)
+			writeHoldError(r.Context(), w, err)
 			return
 		}
 		pcfg := pricing.DefaultConfig()
@@ -280,7 +285,7 @@ func holds(cfg config.Config, store stock.Store, blk blocks.Store) http.HandlerF
 			DollyPacks:     req.AddOns.Dollies,
 		}
 		if err := pricing.Validate(pcfg, req.Plan, addOns); err != nil {
-			writeHoldError(w, err)
+			writeHoldError(r.Context(), w, err)
 			return
 		}
 		if store == nil {
@@ -293,7 +298,7 @@ func holds(cfg config.Config, store stock.Store, blk blocks.Store) http.HandlerF
 		blocked, err := blockedDays(bctx, blk, drop, pick)
 		bcancel()
 		if err != nil {
-			logErrorKind("hold blocks read failed", err)
+			logErrorKind(r.Context(), "hold blocks read failed", err)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_unavailable"})
 			return
 		}
@@ -318,24 +323,26 @@ func holds(cfg config.Config, store stock.Store, blk blocks.Store) http.HandlerF
 			},
 		})
 		if errors.Is(err, stock.ErrSoldOut) {
+			logOperation(ctx, "stock.hold", "acquire", "sold_out")
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "sold_out"})
 			return
 		}
 		if errors.Is(err, stock.ErrConflict) {
-			logErrorKind("hold failed", err)
+			logOperationError(ctx, "stock.hold", "acquire", "hold failed", err)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_busy"})
 			return
 		}
 		if err != nil {
-			logErrorKind("hold failed", err)
+			logOperationError(ctx, "stock.hold", "acquire", "hold failed", err)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_unavailable"})
 			return
 		}
+		logOperation(ctx, "stock.hold", "acquire", "held")
 		writeJSON(w, http.StatusCreated, map[string]string{"holdId": id, "expiresAt": expires.Format(time.RFC3339)})
 	}
 }
 
-func writeHoldError(w http.ResponseWriter, err error) {
+func writeHoldError(ctx context.Context, w http.ResponseWriter, err error) {
 	codes := []struct {
 		err  error
 		code string
@@ -355,7 +362,7 @@ func writeHoldError(w http.ResponseWriter, err error) {
 			return
 		}
 	}
-	logErrorKind("hold validation failed", err)
+	logErrorKind(ctx, "hold validation failed", err)
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "hold_failed"})
 }
 
@@ -375,10 +382,11 @@ func releaseHold(store stock.Store) http.HandlerFunc {
 		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
 		defer cancel()
 		if err := store.Release(ctx, id); err != nil {
-			logErrorKind("hold release failed", err)
+			logOperationError(ctx, "stock.hold", "release", "hold release failed", err)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_unavailable"})
 			return
 		}
+		logOperation(ctx, "stock.hold", "release", "accepted")
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
