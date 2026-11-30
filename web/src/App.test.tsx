@@ -566,6 +566,9 @@ describe('landing and home-size helper', () => {
     ).toBeNull();
     expect(screen.queryByText('What if a tote is damaged or lost?')).toBeNull();
     expect(
+      screen.queryByRole('heading', { name: 'Local and owner-run in Amelia' }),
+    ).toBeNull();
+    expect(
       screen.getByText('Need longer? Message us before your collection day.'),
     ).toBeTruthy();
   });

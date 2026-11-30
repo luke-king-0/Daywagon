@@ -91,6 +91,7 @@ function Flow(props: {
   quote: Quote;
   selfReturn: boolean;
   termsVersion: string;
+  isCurrentStep?: () => boolean;
 }) {
   const sel = useDateSelection({
     plan: '1w',
@@ -131,6 +132,7 @@ function Flow(props: {
             termsVersion={props.termsVersion}
             onRedirect={sel.keepForCheckout}
             onHoldLost={sel.holdLost}
+            isCurrentStep={props.isCurrentStep}
           />
           <BookingSubmit
             formId="booking-form"
@@ -155,13 +157,19 @@ function Flow(props: {
 }
 
 async function openForm(
-  over: { quote?: Quote; selfReturn?: boolean; termsVersion?: string } = {},
+  over: {
+    quote?: Quote;
+    selfReturn?: boolean;
+    termsVersion?: string;
+    isCurrentStep?: () => boolean;
+  } = {},
 ) {
   const view = render(
     <Flow
       quote={over.quote ?? QUOTE}
       selfReturn={over.selfReturn ?? false}
       termsVersion={over.termsVersion ?? TERMS_VERSION}
+      isCurrentStep={over.isCurrentStep}
     />,
   );
   fireEvent.click(
@@ -490,6 +498,42 @@ describe('booking form', () => {
         .getByRole('button', { name: 'Starting checkout…' })
         .hasAttribute('disabled'),
     ).toBe(true);
+  });
+
+  it('sends nothing when submitted after the step has been left', async () => {
+    stubLocation();
+    const f = stub();
+    await openForm({ isCurrentStep: () => false });
+    fill();
+    pay();
+    await act(async () => {});
+    expect(bookingBodies(f)).toHaveLength(0);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it('shows no failure and stays on "Starting checkout…" when the step is left during a failing request', async () => {
+    stubLocation();
+    let current = true;
+    let fail!: () => void;
+    stub(
+      () =>
+        new Promise<Response>((resolve) => {
+          fail = () => resolve(json({ error: 'payments_unavailable' }, 503));
+        }),
+    );
+    await openForm({ isCurrentStep: () => current });
+    fill();
+    pay();
+    await screen.findByRole('button', { name: 'Starting checkout…' });
+    current = false;
+    await act(async () => fail());
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(
+      screen
+        .getByRole('button', { name: 'Starting checkout…' })
+        .hasAttribute('disabled'),
+    ).toBe(true);
+    expect(assign).not.toHaveBeenCalled();
   });
 
   const pageshow = (persisted: boolean) =>

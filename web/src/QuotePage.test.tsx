@@ -385,7 +385,7 @@ describe('quote screen, pricing and revealed', () => {
 describe('quote screen, re-pricing', () => {
   const region = () => screen.getByRole('region', { name: 'Your price' });
 
-  it('keeps the price, map and options on screen, dimmed, while a re-price loads', async () => {
+  it('keeps the price, map and options on screen while a re-price loads', async () => {
     let hold: ((r: Response) => void) | undefined;
     let n = 0;
     stub(() => {
@@ -415,7 +415,7 @@ describe('quote screen, re-pricing', () => {
     expect(document.querySelector('.map-box')).toBe(map);
   });
 
-  it('keeps the old price dimmed while an address is edited and re-prices on the new one', async () => {
+  it('keeps the old price while an address is edited and re-prices on the new one', async () => {
     stub();
     render(<App />);
     await pick(DROP, 'drop st');

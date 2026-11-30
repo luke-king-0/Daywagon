@@ -173,16 +173,28 @@ function nativeSteps() {
   const calls: {
     update: ViewTransitionUpdateCallback;
     finish: () => void;
+    abort: () => void;
     skip: () => void;
   }[] = [];
   const start = vi.fn((update: ViewTransitionUpdateCallback) => {
-    const finished = gate();
+    let resolve!: () => void;
+    let reject!: (reason: unknown) => void;
+    const finished = new Promise<void>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
     const skip = vi.fn();
-    calls.push({ update, finish: finished.open, skip });
+    calls.push({
+      update,
+      finish: resolve,
+      abort: () =>
+        reject(new DOMException('Transition was skipped', 'AbortError')),
+      skip,
+    });
     return {
       ready: Promise.resolve(),
       updateCallbackDone: Promise.resolve(),
-      finished: finished.wait,
+      finished,
       skipTransition: skip,
     };
   });
@@ -300,6 +312,51 @@ describe('step flow', () => {
       animation.calls[1].finish();
     });
     expect(step()).toBeNull();
+  });
+
+  it('clears the direction and still animates the next Back when a snapshot is aborted', async () => {
+    const animation = nativeSteps();
+    stub();
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Pick delivery dates' }),
+    );
+    expect(document.documentElement.dataset.bookingDirection).toBe('forward');
+    act(() => {
+      void animation.calls[0].update();
+      animation.calls[0].abort();
+    });
+    await waitFor(() =>
+      expect(document.documentElement.dataset.bookingDirection).toBeUndefined(),
+    );
+    expect(heading('Pick your dates')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Back/ }));
+    await waitFor(() => expect(animation.start).toHaveBeenCalledTimes(2));
+    expect(document.documentElement.dataset.bookingDirection).toBe('back');
+    act(() => {
+      void animation.calls[1].update();
+      animation.calls[1].finish();
+    });
+    expect(heading('Your price')).toBeTruthy();
+  });
+
+  it('skips a pending snapshot and clears the direction when the page unmounts', async () => {
+    const animation = nativeSteps();
+    stub();
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Pick delivery dates' }),
+    );
+    expect(animation.start).toHaveBeenCalledOnce();
+    expect(document.documentElement.dataset.bookingDirection).toBe('forward');
+    cleanup();
+    expect(animation.calls[0].skip).toHaveBeenCalledOnce();
+    expect(document.documentElement.dataset.bookingDirection).toBeUndefined();
   });
 
   it('keeps browser Forward on dates when an earlier Back snapshot is still pending', async () => {
