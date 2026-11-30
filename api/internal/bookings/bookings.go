@@ -23,7 +23,19 @@ const (
 	StatusExpired        = "expired"
 	StatusFailed         = "failed"
 	StatusNeedsAttention = "needs_attention"
+	// StatusDelivered: the doorstep drop-off is done, or the self-pickup kit was handed over.
+	StatusDelivered = "delivered"
+	// StatusCollected: the pickup is done, or the self-return kit was received.
+	StatusCollected = "collected"
+	// StatusDeclined: the owner declined a booking in review.
+	StatusDeclined = "declined"
 )
+
+// Settled is true for statuses the owner moves a booking to after it was confirmed or reviewed. A late payment
+// event never changes a booking in one of them.
+func Settled(status string) bool {
+	return status == StatusDelivered || status == StatusCollected || status == StatusDeclined
+}
 
 // Checkout modes, as recorded on the booking.
 const (
@@ -94,6 +106,50 @@ type Booking struct {
 	// CardSaved is true once a setup-mode Checkout has saved the card.
 	CardSaved bool
 	CreatedAt string
+	// CountsOut is what went out (the kit plus add-ons), set when the kit is collected. CountsReturned is what came
+	// back, and MissingItems is true when any returned count is below its CountsOut.
+	CountsOut      *Counts
+	CountsReturned *Counts
+	MissingItems   bool
+	// History is the admin actions on the booking, oldest first.
+	History []HistoryEntry
+}
+
+// Counts is tote and dolly units.
+type Counts struct {
+	BigTotes   int `json:"bigTotes"`
+	SmallTotes int `json:"smallTotes"`
+	Dollies    int `json:"dollies"`
+}
+
+// Short reports whether any count in c is below the same count in out.
+func (c Counts) Short(out Counts) bool {
+	return c.BigTotes < out.BigTotes || c.SmallTotes < out.SmallTotes || c.Dollies < out.Dollies
+}
+
+// HistoryEntry is one admin action: what, when (RFC 3339, UTC) and its few details.
+type HistoryEntry struct {
+	Action  string         `json:"action"`
+	At      string         `json:"at"`
+	Details HistoryDetails `json:"details"`
+}
+
+// HistoryDetails holds only counts, the refund choice and the owner's reason text. No other personal data.
+type HistoryDetails struct {
+	Counts *Counts `json:"counts,omitempty"`
+	Refund *bool   `json:"refund,omitempty"`
+	Reason string  `json:"reason,omitempty"`
+}
+
+// Transition is a status change made by an admin action. The status, the history entry, the counts and the
+// schedule items are written together.
+type Transition struct {
+	From, To string
+	Entry    HistoryEntry
+	// CountsOut and CountsReturned are stored when set. MissingItems is stored with them.
+	CountsOut      *Counts
+	CountsReturned *Counts
+	MissingItems   bool
 }
 
 // Store persists bookings.
@@ -112,6 +168,9 @@ type Store interface {
 	// into an indexed status writes the booking's schedule items, a move to the same kind of status rewrites their
 	// status, and a move out deletes them.
 	SetStatus(ctx context.Context, id, from, to string) error
+	// Apply moves the booking from t.From to t.To like SetStatus (ErrWrongStatus when it is not in From, or missing)
+	// and in the same transaction appends t.Entry to its history and stores any counts.
+	Apply(ctx context.Context, id string, t Transition) error
 	// SetSession records the Checkout session id, and the Checkout URL unless it is empty. An unknown id returns
 	// ErrNotFound.
 	SetSession(ctx context.Context, id, sessionID, checkoutURL string) error

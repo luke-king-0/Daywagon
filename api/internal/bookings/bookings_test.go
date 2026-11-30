@@ -302,6 +302,22 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 			f.items[f.k(it.Put.Item)] = it.Put.Item
 		case it.Update != nil:
 			cur := f.items[f.k(it.Update.Key)]
+			vals := it.Update.ExpressionAttributeValues
+			if strings.HasPrefix(*it.Update.UpdateExpression, "SET #s = :to, #h = list_append") {
+				cur["status"] = vals[":to"]
+				hist, _ := cur["history"].(*types.AttributeValueMemberL)
+				var l []types.AttributeValue
+				if hist != nil {
+					l = hist.Value
+				}
+				cur["history"] = &types.AttributeValueMemberL{Value: append(append([]types.AttributeValue(nil), l...), vals[":entry"].(*types.AttributeValueMemberL).Value...)}
+				for attr, name := range map[string]string{"countsOut": ":co", "countsReturned": ":cr", "missingItems": ":mi"} {
+					if v, ok := vals[name]; ok {
+						cur[attr] = v
+					}
+				}
+				continue
+			}
 			switch *it.Update.UpdateExpression {
 			case "SET #s = :to":
 				cur["status"] = it.Update.ExpressionAttributeValues[":to"]
@@ -785,6 +801,8 @@ func TestAWSScheduleShapeAndGrantedActions(t *testing.T) {
 	_ = a.MarkCardSaved(ctx, rv)
 	_ = a.SetStatus(ctx, rv, StatusPendingReview, StatusNeedsAttention)
 	_ = a.SetSession(ctx, rv, "cs", "")
+	_ = a.Apply(ctx, rv, Transition{From: StatusNeedsAttention, To: StatusDeclined, Entry: HistoryEntry{Action: "declined"}})
+	_ = a.Apply(ctx, id, Transition{From: StatusExpired, To: StatusDelivered})
 	_, _ = a.HasEvent(ctx, "e")
 	_, _ = a.MarkEvent(ctx, "e")
 	_, _ = a.Schedule(ctx, "2026-12-01", "2027-02-28")
@@ -1060,5 +1078,120 @@ func TestScheduleSkipsMalformedItems(t *testing.T) {
 	items, err := a.Schedule(ctx, "2026-12-01", "2026-12-31")
 	if err != nil || len(items) != 2 {
 		t.Fatalf("items = %+v %v", items, err)
+	}
+}
+
+func TestApplyBothStores(t *testing.T) {
+	for name, mk := range map[string]func() Store{"memory": func() Store { return NewMemory() }, "aws": func() Store { return newAWS(&fakeDDB{}, "tbl") }} {
+		t.Run(name, func(t *testing.T) {
+			s := mk()
+			id := newBooking(t, s, "a0000000000000000000000000000001", nil)
+			_ = s.SetStatus(ctx, id, StatusPendingPayment, StatusConfirmed)
+
+			// A wrong status or unknown booking changes nothing.
+			e1 := HistoryEntry{Action: "delivered", At: "2026-12-05T10:00:00Z"}
+			if err := s.Apply(ctx, id, Transition{From: StatusPendingReview, To: StatusDelivered, Entry: e1}); !errors.Is(err, ErrWrongStatus) {
+				t.Fatalf("wrong from = %v", err)
+			}
+			if err := s.Apply(ctx, "ffffffffffffffffffffffffffffffff", Transition{From: StatusConfirmed, To: StatusDelivered, Entry: e1}); !errors.Is(err, ErrWrongStatus) {
+				t.Fatalf("unknown = %v", err)
+			}
+			if b, _ := s.Get(ctx, id); b.Status != StatusConfirmed || len(b.History) != 0 {
+				t.Fatalf("refused apply changed the booking: %+v", b)
+			}
+
+			if err := s.Apply(ctx, id, Transition{From: StatusConfirmed, To: StatusDelivered, Entry: e1}); err != nil {
+				t.Fatal(err)
+			}
+			if got := scheduleOf(t, s); len(got) != 2 || got[0].Status != StatusDelivered || got[1].Status != StatusDelivered {
+				t.Fatalf("schedule after delivered = %+v", got)
+			}
+			out, back := Counts{BigTotes: 21, SmallTotes: 5, Dollies: 1}, Counts{BigTotes: 20, SmallTotes: 5, Dollies: 1}
+			e2 := HistoryEntry{Action: "collected", At: "2026-12-12T10:00:00Z", Details: HistoryDetails{Counts: &back}}
+			if err := s.Apply(ctx, id, Transition{From: StatusDelivered, To: StatusCollected, Entry: e2, CountsOut: &out, CountsReturned: &back, MissingItems: true}); err != nil {
+				t.Fatal(err)
+			}
+			b, _ := s.Get(ctx, id)
+			if b.Status != StatusCollected || !b.MissingItems || !reflect.DeepEqual(b.CountsOut, &out) || !reflect.DeepEqual(b.CountsReturned, &back) ||
+				!reflect.DeepEqual(b.History, []HistoryEntry{e1, e2}) {
+				t.Fatalf("booking = %+v", b)
+			}
+			if got := scheduleOf(t, s); len(got) != 2 || got[0].Status != StatusCollected {
+				t.Fatalf("schedule after collected = %+v", got)
+			}
+
+			// Declining a review booking deletes its stops and records the reason.
+			rv := newBooking(t, s, "a0000000000000000000000000000002", func(b *Booking) { b.Status, b.Mode = StatusPendingReview, ModeSetup })
+			_ = s.MarkCardSaved(ctx, rv)
+			yes := true
+			e3 := HistoryEntry{Action: "declined", At: "2026-12-06T10:00:00Z", Details: HistoryDetails{Reason: "Out of area", Refund: &yes}}
+			if err := s.Apply(ctx, rv, Transition{From: StatusPendingReview, To: StatusDeclined, Entry: e3}); err != nil {
+				t.Fatal(err)
+			}
+			if got := scheduleOf(t, s); len(got) != 2 {
+				t.Fatalf("schedule after decline = %+v", got)
+			}
+			if b, _ := s.Get(ctx, rv); b.Status != StatusDeclined || !reflect.DeepEqual(b.History, []HistoryEntry{e3}) || b.CountsOut != nil {
+				t.Fatalf("declined = %+v", b)
+			}
+		})
+	}
+}
+
+func TestIndexedIncludesFulfilmentStatuses(t *testing.T) {
+	for status, want := range map[string]bool{
+		StatusDelivered: true, StatusCollected: true, StatusConfirmed: true, StatusDeclined: false,
+		StatusExpired: false, StatusPendingPayment: false,
+	} {
+		if got := Indexed(status, false); got != want {
+			t.Errorf("Indexed(%s) = %v, want %v", status, got, want)
+		}
+	}
+	if !Indexed(StatusPendingReview, true) || Indexed(StatusPendingReview, false) {
+		t.Error("review indexing rule changed")
+	}
+	if !Settled(StatusDelivered) || !Settled(StatusCollected) || !Settled(StatusDeclined) || Settled(StatusConfirmed) {
+		t.Error("Settled")
+	}
+}
+
+// Apply is one transaction: the booking update comes first, then only Put and Delete of schedule items.
+func TestApplyTransactionShape(t *testing.T) {
+	f := &fakeDDB{}
+	a := newTestAWS(f)
+	a.randRead = defaultRand
+	id := newBooking(t, a, "a0000000000000000000000000000001", nil)
+	_ = a.SetStatus(ctx, id, StatusPendingPayment, StatusConfirmed)
+	before := len(f.txs)
+	if err := a.Apply(ctx, id, Transition{From: StatusConfirmed, To: StatusDelivered, Entry: HistoryEntry{Action: "delivered"}}); err != nil {
+		t.Fatal(err)
+	}
+	items := f.txs[before].TransactItems
+	if len(items) != 3 || items[0].Update == nil || items[1].Put == nil || items[2].Put == nil {
+		t.Fatalf("items = %+v", items)
+	}
+	u := items[0].Update
+	if *u.ConditionExpression != "#s = :from" || !strings.Contains(*u.UpdateExpression, "list_append(if_not_exists(#h, :empty), :entry)") {
+		t.Errorf("update = %q / %q", *u.UpdateExpression, *u.ConditionExpression)
+	}
+}
+
+func TestMalformedBookingErrorsNameTheItem(t *testing.T) {
+	f := &fakeDDB{}
+	a := newTestAWS(f)
+	a.randRead = defaultRand
+	id := newBooking(t, a, "a0000000000000000000000000000001", nil)
+	item := f.items["BOOKING#"+id+"|BOOKING"]
+	item["history"] = &types.AttributeValueMemberL{Value: []types.AttributeValue{
+		&types.AttributeValueMemberM{Value: map[string]types.AttributeValue{"action": str("delivered"), "at": str("x"), "details": str("{}")}},
+		&types.AttributeValueMemberM{Value: map[string]types.AttributeValue{"action": str("collected"), "at": str("x"), "details": str("{nope")}},
+	}}
+	_, err := a.Get(ctx, id)
+	if err == nil || !strings.Contains(err.Error(), "malformed booking "+id) || !strings.Contains(err.Error(), "history[1]") {
+		t.Errorf("err = %v", err)
+	}
+	item["history"] = &types.AttributeValueMemberL{Value: []types.AttributeValue{str("x")}}
+	if _, err := a.Get(ctx, id); err == nil || !strings.Contains(err.Error(), "history[0]") {
+		t.Errorf("err = %v", err)
 	}
 }

@@ -316,7 +316,10 @@ export type BookingStatus =
   | 'confirmed'
   | 'expired'
   | 'failed'
-  | 'needs_attention';
+  | 'needs_attention'
+  | 'delivered'
+  | 'collected'
+  | 'declined';
 
 export interface Booking {
   status: BookingStatus;

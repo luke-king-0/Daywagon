@@ -169,7 +169,7 @@ func (a *AWS) Get(ctx context.Context, id string) (Booking, error) {
 	}
 	b, err := decode(res.Item)
 	if err != nil {
-		return Booking{}, fmt.Errorf("bookings: malformed booking: %w", err)
+		return Booking{}, fmt.Errorf("bookings: malformed booking %s: %w", id, err)
 	}
 	b.ID = id
 	return b, nil
@@ -322,6 +322,92 @@ func decodeSchedule(it map[string]types.AttributeValue) (ScheduleItem, bool) {
 	return si, si.Date.Valid() && si.BookingID != "" && si.Kind != ""
 }
 
+// Apply is SetStatus plus the history entry and counts, in one transaction with the schedule writes. The booking
+// update is item 0 and conditional on the status read, so a status that moved in between gives ErrWrongStatus.
+func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
+	b, err := a.Get(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		return ErrWrongStatus
+	}
+	if err != nil {
+		return err
+	}
+	if b.Status != t.From {
+		return ErrWrongStatus
+	}
+	b.Status = t.To
+	entry, err := encodeHistory(t.Entry)
+	if err != nil {
+		return err
+	}
+	u := a.statusUpdate(id, t.From, t.To)
+	expr := "SET #s = :to, #h = list_append(if_not_exists(#h, :empty), :entry)"
+	u.ExpressionAttributeNames["#h"] = "history"
+	u.ExpressionAttributeValues[":empty"] = &types.AttributeValueMemberL{Value: []types.AttributeValue{}}
+	u.ExpressionAttributeValues[":entry"] = &types.AttributeValueMemberL{Value: []types.AttributeValue{entry}}
+	for _, c := range []struct {
+		attr, val string
+		v         *Counts
+	}{{"countsOut", ":co", t.CountsOut}, {"countsReturned", ":cr", t.CountsReturned}} {
+		if c.v == nil {
+			continue
+		}
+		raw, err := json.Marshal(c.v)
+		if err != nil {
+			return err
+		}
+		expr += ", " + c.attr + " = " + c.val
+		u.ExpressionAttributeValues[c.val] = str(string(raw))
+	}
+	if t.CountsReturned != nil {
+		expr += ", missingItems = :mi"
+		u.ExpressionAttributeValues[":mi"] = &types.AttributeValueMemberBOOL{Value: t.MissingItems}
+	}
+	u.UpdateExpression = &expr
+	items := []types.TransactWriteItem{{Update: u}}
+	items = append(items, a.scheduleWrites(b)...)
+	return wrongStatus(a.transact(ctx, items))
+}
+
+func encodeHistory(e HistoryEntry) (types.AttributeValue, error) {
+	raw, err := json.Marshal(e.Details)
+	if err != nil {
+		return nil, err
+	}
+	return &types.AttributeValueMemberM{Value: map[string]types.AttributeValue{
+		"action": str(e.Action), "at": str(e.At), "details": str(string(raw)),
+	}}, nil
+}
+
+func decodeHistory(av types.AttributeValue) ([]HistoryEntry, error) {
+	l, ok := av.(*types.AttributeValueMemberL)
+	if !ok {
+		return nil, nil
+	}
+	var out []HistoryEntry
+	for i, v := range l.Value {
+		m, ok := v.(*types.AttributeValueMemberM)
+		if !ok {
+			return nil, fmt.Errorf("history[%d]: not a map", i)
+		}
+		s := func(k string) string {
+			x, _ := m.Value[k].(*types.AttributeValueMemberS)
+			if x == nil {
+				return ""
+			}
+			return x.Value
+		}
+		e := HistoryEntry{Action: s("action"), At: s("at")}
+		if raw := s("details"); raw != "" {
+			if err := json.Unmarshal([]byte(raw), &e.Details); err != nil {
+				return nil, fmt.Errorf("history[%d]: details: %w", i, err)
+			}
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
 // SetSession stores the Checkout session id, and the Checkout URL when given, on an existing booking.
 func (a *AWS) SetSession(ctx context.Context, id, sessionID, checkoutURL string) error {
 	expr := "SET sessionId = :s"
@@ -427,6 +513,22 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	if v, ok := it["cardSaved"].(*types.AttributeValueMemberBOOL); ok {
 		b.CardSaved = v.Value
 	}
+	for k, dst := range map[string]**Counts{"countsOut": &b.CountsOut, "countsReturned": &b.CountsReturned} {
+		if raw := s(k); raw != "" {
+			*dst = &Counts{}
+			if err := json.Unmarshal([]byte(raw), *dst); err != nil {
+				return Booking{}, fmt.Errorf("%s: %w", k, err)
+			}
+		}
+	}
+	if v, ok := it["missingItems"].(*types.AttributeValueMemberBOOL); ok {
+		b.MissingItems = v.Value
+	}
+	hist, err := decodeHistory(it["history"])
+	if err != nil {
+		return Booking{}, err
+	}
+	b.History = hist
 	if v, ok := it["selfReturn"].(*types.AttributeValueMemberBOOL); ok {
 		b.SelfReturn = v.Value
 	}

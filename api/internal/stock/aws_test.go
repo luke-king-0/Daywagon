@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -675,5 +676,141 @@ func TestAWSTripSelfPickup(t *testing.T) {
 	}
 	if got := decodeTrip(m); got != trip || got.SelfPickup {
 		t.Errorf("legacy trip = %+v", got)
+	}
+}
+
+func TestAWSFreeDaysShape(t *testing.T) {
+	f := &fakeDDB{getItem: holdItem("confirmed")}
+	if err := newTestAWS(f).FreeDays(ctx, testID, []calendar.Date{"2026-12-06", "2026-12-09"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.transacts) != 1 {
+		t.Fatalf("transactions = %d", len(f.transacts))
+	}
+	items := f.transacts[0].TransactItems
+	// The hold update, then one decrement per type for the one day that belongs to the hold (12-09 does not).
+	if len(items) != 3 {
+		t.Fatalf("items = %d", len(items))
+	}
+	h := items[0].Update
+	if *h.UpdateExpression != "SET #f = list_append(if_not_exists(#f, :empty), :days)" ||
+		*h.ConditionExpression != "#s = :confirmed AND (attribute_not_exists(#f) OR NOT contains(#f, :first))" ||
+		sv(t, h.Key, "pk") != "HOLD#"+testID || sv(t, h.ExpressionAttributeValues, ":first") != "2026-12-06" {
+		t.Errorf("hold update = %q / %q / %v", *h.UpdateExpression, *h.ConditionExpression, h.ExpressionAttributeValues)
+	}
+	if l := h.ExpressionAttributeValues[":days"].(*types.AttributeValueMemberL).Value; len(l) != 1 {
+		t.Errorf("days = %v", l)
+	}
+	for _, it := range items[1:] {
+		u := it.Update
+		if sv(t, u.Key, "sk") != "DAY#2026-12-06" || u.ConditionExpression != nil || *u.UpdateExpression != "ADD #h :q" {
+			t.Errorf("counter update = %v", u)
+		}
+	}
+	if sv(t, items[1].Update.ExpressionAttributeValues, ":q") != "-20" || sv(t, items[2].Update.ExpressionAttributeValues, ":q") != "-1" {
+		t.Errorf("quantities = %v %v", items[1].Update.ExpressionAttributeValues, items[2].Update.ExpressionAttributeValues)
+	}
+}
+
+func TestAWSFreeDaysSkipsFreedAndRefusesOtherStatuses(t *testing.T) {
+	it := holdItem("confirmed")
+	it["freed"] = &types.AttributeValueMemberL{Value: []types.AttributeValue{str("2026-12-06")}}
+	f := &fakeDDB{getItem: it}
+	if err := newTestAWS(f).FreeDays(ctx, testID, []calendar.Date{"2026-12-06"}); err != nil || len(f.transacts) != 0 {
+		t.Errorf("already freed: err %v, calls %d", err, len(f.transacts))
+	}
+	for _, status := range []string{"pending", "released"} {
+		f = &fakeDDB{getItem: holdItem(status)}
+		if err := newTestAWS(f).FreeDays(ctx, testID, []calendar.Date{"2026-12-06"}); !errors.Is(err, ErrNotPending) || len(f.transacts) != 0 {
+			t.Errorf("%s: err %v, calls %d", status, err, len(f.transacts))
+		}
+	}
+	if err := newTestAWS(&fakeDDB{}).FreeDays(ctx, testID, nil); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown = %v", err)
+	}
+}
+
+// A long stay is written in several transactions, each under the 100 item limit, each recording its own days.
+func TestAWSFreeDaysChunksUnderTheItemLimit(t *testing.T) {
+	days := calendar.HeldDays("2026-12-01", "2027-02-15", 1) // 78 days
+	it := holdItem("confirmed")
+	it["items"] = encodeItems(days, Need{BigTotes: 20, SmallTotes: 5, Dollies: 1})
+	f := &fakeDDB{getItem: it}
+	if err := newTestAWS(f).ReleaseConfirmed(ctx, testID); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.transacts) != 3 {
+		t.Fatalf("transactions = %d, want 3", len(f.transacts))
+	}
+	total := 0
+	for i, tx := range f.transacts {
+		if n := len(tx.TransactItems); n > 100 {
+			t.Errorf("tx %d has %d items", i, n)
+		}
+		total += len(tx.TransactItems) - 1
+		h := tx.TransactItems[0].Update
+		last := i == len(f.transacts)-1
+		if _, flips := h.ExpressionAttributeValues[":released"]; flips != last {
+			t.Errorf("tx %d flips status = %v, want only the last", i, flips)
+		}
+	}
+	if total != len(days)*3 {
+		t.Errorf("decrements = %d, want %d", total, len(days)*3)
+	}
+	// The full 16-day stay is one transaction: 16 x 3 + 1.
+	it["items"] = encodeItems(calendar.HeldDays("2026-12-05", "2026-12-19", 1), Need{BigTotes: 20, SmallTotes: 5, Dollies: 1})
+	f = &fakeDDB{getItem: it}
+	if err := newTestAWS(f).ReleaseConfirmed(ctx, testID); err != nil || len(f.transacts) != 1 || len(f.transacts[0].TransactItems) != 49 {
+		t.Errorf("one stay: err %v, txs %d", err, len(f.transacts))
+	}
+}
+
+func TestAWSReleaseConfirmedShapeAndIdempotence(t *testing.T) {
+	f := &fakeDDB{getItem: holdItem("confirmed")}
+	if err := newTestAWS(f).ReleaseConfirmed(ctx, testID); err != nil {
+		t.Fatal(err)
+	}
+	items := f.transacts[0].TransactItems
+	h := items[0].Update
+	if len(items) != 5 || !strings.Contains(*h.UpdateExpression, "#s = :released") || sv(t, h.ExpressionAttributeValues, ":released") != "released" {
+		t.Errorf("items = %d, update = %q", len(items), *h.UpdateExpression)
+	}
+	for _, it := range items {
+		if it.ConditionCheck != nil || it.Put != nil {
+			t.Errorf("unexpected item %+v", it)
+		}
+	}
+	// A released hold is a no-op; a pending one is refused; unknown is not found.
+	f = &fakeDDB{getItem: holdItem("released")}
+	if err := newTestAWS(f).ReleaseConfirmed(ctx, testID); err != nil || len(f.transacts) != 0 {
+		t.Errorf("released: err %v, calls %d", err, len(f.transacts))
+	}
+	f = &fakeDDB{getItem: holdItem("pending")}
+	if err := newTestAWS(f).ReleaseConfirmed(ctx, testID); !errors.Is(err, ErrNotPending) || len(f.transacts) != 0 {
+		t.Errorf("pending: err %v", err)
+	}
+	if err := newTestAWS(&fakeDDB{}).ReleaseConfirmed(ctx, testID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown = %v", err)
+	}
+	// Only the days not freed are given back: one day left, then the flip.
+	it := holdItem("confirmed")
+	it["freed"] = &types.AttributeValueMemberL{Value: []types.AttributeValue{str("2026-12-05")}}
+	f = &fakeDDB{getItem: it}
+	if err := newTestAWS(f).ReleaseConfirmed(ctx, testID); err != nil || len(f.transacts[0].TransactItems) != 3 {
+		t.Errorf("partly freed: err %v, items %d", err, len(f.transacts[0].TransactItems))
+	}
+	// A hold with everything freed only flips.
+	it["freed"] = &types.AttributeValueMemberL{Value: []types.AttributeValue{str("2026-12-05"), str("2026-12-06")}}
+	f = &fakeDDB{getItem: it}
+	if err := newTestAWS(f).ReleaseConfirmed(ctx, testID); err != nil || len(f.transacts[0].TransactItems) != 1 {
+		t.Errorf("all freed: err %v", err)
+	}
+	// Only Update items are used: nothing beyond the granted actions.
+	for _, tx := range f.transacts {
+		for _, it := range tx.TransactItems {
+			if it.Update == nil {
+				t.Errorf("item = %+v", it)
+			}
+		}
 	}
 }

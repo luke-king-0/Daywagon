@@ -116,7 +116,7 @@ func completed(ctx context.Context, ev payments.Event, b bookings.Booking, store
 		slog.WarnContext(ctx, "webhook session not paid", "kind", "payment_not_paid", "status", ev.PaymentStatus)
 		return nil
 	}
-	if b.Status == bookings.StatusConfirmed || (b.Mode == bookings.ModeSetup && b.CardSaved) {
+	if b.Status == bookings.StatusConfirmed || bookings.Settled(b.Status) || (b.Mode == bookings.ModeSetup && b.CardSaved) {
 		return nil // already handled by an earlier delivery
 	}
 	if err := holds.Confirm(ctx, b.HoldID); err != nil {
@@ -165,7 +165,7 @@ func completed(ctx context.Context, ev payments.Event, b bookings.Booking, store
 }
 
 func expired(ctx context.Context, b bookings.Booking, store bookings.Store, holds stock.Store) error {
-	if b.Status == bookings.StatusConfirmed || b.CardSaved {
+	if b.Status == bookings.StatusConfirmed || bookings.Settled(b.Status) || b.CardSaved {
 		return nil // never undo a booking that went through
 	}
 	// Release the hold only while this booking still owns it. A failed booking's hold may back a newer one.

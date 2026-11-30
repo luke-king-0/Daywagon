@@ -78,6 +78,30 @@ func (m *Memory) SetStatus(_ context.Context, id, from, to string) error {
 	return nil
 }
 
+// Apply implements Store.
+func (m *Memory) Apply(_ context.Context, id string, t Transition) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.bookings[id]
+	if !ok || b.Status != t.From {
+		return ErrWrongStatus
+	}
+	b.Status = t.To
+	b.History = append(append([]HistoryEntry(nil), b.History...), t.Entry)
+	if t.CountsOut != nil {
+		c := *t.CountsOut
+		b.CountsOut = &c
+	}
+	if t.CountsReturned != nil {
+		c := *t.CountsReturned
+		b.CountsReturned = &c
+		b.MissingItems = t.MissingItems
+	}
+	m.bookings[id] = b
+	m.syncSchedule(b)
+	return nil
+}
+
 // syncSchedule rewrites the booking's schedule items to match its status, as AWS does in its transaction.
 func (m *Memory) syncSchedule(b Booking) {
 	for _, st := range Stops(b) {

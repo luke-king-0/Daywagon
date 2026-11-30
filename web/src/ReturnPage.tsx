@@ -18,6 +18,9 @@ const SETTLED = [
   'needs_attention',
   'expired',
   'failed',
+  'delivered',
+  'collected',
+  'declined',
 ];
 
 // The last stop. A self-return has only a return-by day (its window is a placeholder); a doorstep pickup keeps its
@@ -173,6 +176,26 @@ export function ReturnPage(props: {
       return (
         <Shell title="Booking confirmed">
           <Trip b={b} />
+          <Home />
+        </Shell>
+      );
+    case 'delivered':
+    case 'collected':
+      return (
+        <Shell title="Booking confirmed">
+          <p>
+            {b.status === 'delivered'
+              ? 'Delivered'
+              : 'All done. Thanks for renting with ReadyBorrow.'}
+          </p>
+          <Trip b={b} />
+          <Home />
+        </Shell>
+      );
+    case 'declined':
+      return (
+        <Shell title="Trip not accepted">
+          <p>We couldn't take this trip. You weren't charged.</p>
           <Home />
         </Shell>
       );

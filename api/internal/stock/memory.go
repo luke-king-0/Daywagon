@@ -16,6 +16,7 @@ type memHold struct {
 	days      []calendar.Date
 	need      Need
 	trip      Trip
+	freed     map[calendar.Date]bool
 }
 
 // Memory is an in-memory Store with the same all-or-nothing and conditional semantics as AWS. Used by tests.
@@ -127,7 +128,7 @@ func (m *Memory) Get(_ context.Context, id string) (Info, error) {
 	for t, q := range h.need {
 		need[t] = q
 	}
-	return Info{Status: h.status, ExpiresAt: h.expiresAt, Days: append([]calendar.Date(nil), h.days...), Need: need, Trip: h.trip}, nil
+	return Info{Status: h.status, ExpiresAt: h.expiresAt, Days: append([]calendar.Date(nil), h.days...), Need: need, Trip: h.trip, Freed: freedList(h.days, h.freed)}, nil
 }
 
 // Extend implements Store.
@@ -187,4 +188,68 @@ func (m *Memory) Sweep(_ context.Context, now time.Time, limit int) (int, error)
 		}
 	}
 	return n, nil
+}
+
+func freedList(days []calendar.Date, freed map[calendar.Date]bool) []calendar.Date {
+	var out []calendar.Date
+	for _, d := range days {
+		if freed[d] {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// FreeDays implements Store.
+func (m *Memory) FreeDays(_ context.Context, id string, days []calendar.Date) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h := m.holds[id]
+	if h == nil {
+		return ErrNotFound
+	}
+	if h.status != StatusConfirmed {
+		return ErrNotPending
+	}
+	m.free(h, days)
+	return nil
+}
+
+// free subtracts the hold's need on each of its days that is in days and not yet freed.
+func (m *Memory) free(h *memHold, days []calendar.Date) {
+	if h.freed == nil {
+		h.freed = map[calendar.Date]bool{}
+	}
+	want := map[calendar.Date]bool{}
+	for _, d := range days {
+		want[d] = true
+	}
+	for _, d := range h.days {
+		if !want[d] || h.freed[d] {
+			continue
+		}
+		for t, q := range h.need {
+			m.counters[d][t] -= q
+		}
+		h.freed[d] = true
+	}
+}
+
+// ReleaseConfirmed implements Store.
+func (m *Memory) ReleaseConfirmed(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h := m.holds[id]
+	if h == nil {
+		return ErrNotFound
+	}
+	switch h.status {
+	case StatusReleased:
+		return nil
+	case StatusPending:
+		return ErrNotPending
+	}
+	m.free(h, h.days)
+	h.status = StatusReleased
+	return nil
 }

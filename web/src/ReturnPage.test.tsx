@@ -60,6 +60,24 @@ afterEach(() => {
 });
 
 describe('return page', () => {
+  it('shows delivered, collected and declined bookings', async () => {
+    for (const [status, text] of [
+      ['delivered', 'Delivered'],
+      ['collected', 'All done. Thanks for renting with ReadyBorrow.'],
+      ['declined', "We couldn't take this trip. You weren't charged."],
+    ] as const) {
+      vi.useFakeTimers();
+      visit('?booking=b1&status=success', [() => json(booking({ status }))]);
+      await flush();
+      expect(screen.getByText(text)).toBeTruthy();
+      expect(screen.queryByText('Payment received, confirming…')).toBeNull();
+      expect(screen.queryByText(/Checking your payment/)).toBeNull();
+      cleanup();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('shows a confirmed booking with its dates and windows', async () => {
     vi.useFakeTimers();
     const f = visit('?booking=b1&status=success', [() => json(booking())]);

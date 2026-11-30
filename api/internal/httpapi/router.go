@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/blocks"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/demand"
@@ -57,8 +58,8 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		r.Get("/places/{placeId}", resolve(provider))
 		r.Get("/pricing", pricingConfig(cfg))
 		r.Post("/quote", quote(cfg, routeProvider, demandLog))
-		r.Get("/availability", availability(cfg, holdStore))
-		r.Post("/holds", holds(cfg, holdStore))
+		r.Get("/availability", availability(cfg, holdStore, o.blocks))
+		r.Post("/holds", holds(cfg, holdStore, o.blocks))
 		r.Delete("/holds/{id}", releaseHold(holdStore))
 		r.Post("/bookings", createBooking(cfg, provider, routeProvider, holdStore, pay, bookingStore))
 		r.Get("/bookings/{id}", getBooking(cfg, bookingStore))
@@ -66,7 +67,7 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		r.Post("/waitlist", joinWaitlist(waitlistStore))
 		r.Post("/csp-report", cspReport())
 		r.Post("/stripe/webhook", stripeWebhook(pay, bookingStore, holdStore, notifier))
-		r.Route("/admin", adminRoutes(o.admin, cfg, bookingStore))
+		r.Route("/admin", adminRoutes(o.admin, cfg, bookingStore, holdStore, o.blocks))
 	})
 
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
@@ -99,7 +100,14 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 // RouterOption adds an optional dependency to NewRouter.
 type RouterOption func(*routerOptions)
 
-type routerOptions struct{ admin *admin.Service }
+type routerOptions struct {
+	admin  *admin.Service
+	blocks blocks.Store
+}
+
+// WithBlocks turns on blocked dates: availability and holds respect them and the admin manages them. Without it
+// nothing is blocked and the admin block routes answer 503 blocks_unavailable.
+func WithBlocks(s blocks.Store) RouterOption { return func(o *routerOptions) { o.blocks = s } }
 
 // WithAdmin turns on the passkey admin routes under /api/admin.
 func WithAdmin(svc *admin.Service) RouterOption { return func(o *routerOptions) { o.admin = svc } }
