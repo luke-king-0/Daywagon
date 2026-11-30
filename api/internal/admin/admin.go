@@ -22,8 +22,8 @@ const (
 	AttemptWindow     = 15 * time.Minute
 	MaxAttempts       = 10
 	RecoveryCodeCount = 10
-	// MaxLoginCeremonies caps login/begin calls overall per window.
-	MaxLoginCeremonies = 120
+	// MaxLoginBegins caps login/begin calls per client IP per window.
+	MaxLoginBegins = 20
 )
 
 var (
@@ -37,6 +37,8 @@ var (
 	ErrInvalid = errors.New("invalid credentials")
 	// ErrTooManyAttempts means a failure counter reached MaxAttempts inside the window.
 	ErrTooManyAttempts = errors.New("too many attempts")
+	// ErrCodesChanged means another request replaced the recovery codes first; nothing was changed.
+	ErrCodesChanged = errors.New("recovery codes changed concurrently")
 	// ErrUnauthorized means there is no live session.
 	ErrUnauthorized = errors.New("unauthorized")
 )
@@ -58,6 +60,7 @@ type Credential struct {
 // Session is a signed-in owner. Method is "passkey", "recovery" or "enrol".
 type Session struct {
 	Method  string
+	CredID  string // the passkey it signed in with; empty for a recovery code
 	Expires time.Time
 }
 
@@ -79,6 +82,9 @@ type Store interface {
 	CredentialByID(ctx context.Context, id string) (Credential, error)
 	// TouchCredential records a successful sign-in.
 	TouchCredential(ctx context.Context, id string, signCount uint32, backupState bool, at time.Time) error
+	// EnrolCredential spends the enrol token and stores the credential in one atomic write. ErrNotFound when the
+	// token is missing or expired (nothing is written), ErrExists when the credential id is taken.
+	EnrolCredential(ctx context.Context, tokenHash string, now time.Time, c Credential) error
 	// DeleteCredential returns ErrNotFound or ErrLastCredential.
 	DeleteCredential(ctx context.Context, id string) error
 
@@ -88,7 +94,8 @@ type Store interface {
 	// ConsumeEnrolToken deletes it conditionally, so only one caller wins; ErrNotFound for the others.
 	ConsumeEnrolToken(ctx context.Context, hash string, now time.Time) error
 
-	// ReplaceRecoveryCodes removes any existing codes and stores the hashes.
+	// ReplaceRecoveryCodes replaces every code with the hashes, or returns ErrCodesChanged without changing the live
+	// set when another replacement landed since it was read.
 	ReplaceRecoveryCodes(ctx context.Context, hashes []string) error
 	// ConsumeRecoveryCode deletes it conditionally; ErrNotFound when it is missing or already used.
 	ConsumeRecoveryCode(ctx context.Context, hash string) error

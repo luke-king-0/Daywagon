@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { AdminError, adminApi, type Device } from './adminApi';
 import {
   CopyButton,
@@ -20,6 +20,18 @@ export function AdminDevices(props: { onExpired: () => void }) {
   } | null>(null);
   const [codes, setCodes] = useState<string[] | null>(null);
   const [confirmCodes, setConfirmCodes] = useState(false);
+
+  // An invite link is good for 15 minutes; once it has expired it is dropped so a dead link isn't left on screen.
+  useEffect(() => {
+    if (!invite) return;
+    const left = Date.parse(invite.expires) - Date.now();
+    if (Number.isNaN(left)) return;
+    const t = setTimeout(
+      () => setInvite(null),
+      Math.min(Math.max(left, 0), 2 ** 31 - 1),
+    );
+    return () => clearTimeout(t);
+  }, [invite]);
 
   // Any call here can find the session gone.
   function fail(e: unknown, fallback: string) {
@@ -44,7 +56,7 @@ export function AdminDevices(props: { onExpired: () => void }) {
     setMessage('');
     try {
       const inv = await adminApi.invite();
-      setInvite({ link: inv.link, expires: inv.expires_at });
+      setInvite({ link: inv.link, expires: inv.expiresAt });
     } catch (e) {
       fail(e, "Couldn't make a link. Try again.");
     }
@@ -54,7 +66,7 @@ export function AdminDevices(props: { onExpired: () => void }) {
     setMessage('');
     setConfirmCodes(false);
     try {
-      setCodes((await adminApi.regenerate()).recovery_codes);
+      setCodes((await adminApi.regenerate()).recoveryCodes);
     } catch (e) {
       fail(e, "Couldn't make new codes. Try again.");
     }
@@ -79,8 +91,8 @@ export function AdminDevices(props: { onExpired: () => void }) {
             <li class="admin-stop" key={d.id}>
               <strong>Phone {i + 1}</strong>
               <p class="admin-packs">
-                Added {formatWhen(d.created_at)}. Last used{' '}
-                {formatWhen(d.last_used_at)}.
+                Added {formatWhen(d.createdAt)}. Last used{' '}
+                {formatWhen(d.lastUsedAt)}.
               </p>
               {confirming === d.id ? (
                 <div class="admin-actions">
@@ -126,6 +138,9 @@ export function AdminDevices(props: { onExpired: () => void }) {
             <p class="admin-link-text">{invite.link}</p>
             <div class="admin-actions">
               <CopyButton text={invite.link} label="Copy link" />
+              <button type="button" class="admin-btn" onClick={makeInvite}>
+                Make a new link
+              </button>
             </div>
           </>
         ) : (

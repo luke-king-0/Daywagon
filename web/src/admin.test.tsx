@@ -8,7 +8,11 @@ import {
   within,
 } from '@testing-library/preact';
 import { App } from './App';
-import { resetTracking } from './api';
+import { ApiError, resetTracking } from './api';
+import { AdminError, tokenFromLink } from './adminApi';
+import { parseRoute } from './Admin';
+import { CopyButton, RecoveryCodes } from './AdminParts';
+import { groupStops } from './AdminViews';
 
 const stops = vi.hoisted(() => ({
   setStops: vi.fn(),
@@ -30,6 +34,7 @@ const json =
     new Response(JSON.stringify(body), { status });
 
 interface Call {
+  signal?: AbortSignal | null;
   key: string;
   body: Record<string, unknown>;
   headers: Record<string, string>;
@@ -45,6 +50,7 @@ function stub(routes: Record<string, Handler>) {
       const key = `${init?.method ?? 'GET'} ${url.pathname}`;
       const body = init?.body ? JSON.parse(String(init.body)) : {};
       calls.push({
+        signal: init?.signal,
         key: key + url.search,
         body,
         headers: (init?.headers ?? {}) as Record<string, string>,
@@ -56,7 +62,7 @@ function stub(routes: Record<string, Handler>) {
 }
 
 const CHALLENGE = {
-  challenge_id: 'c1',
+  challengeId: 'c1',
   options: {
     publicKey: {
       challenge: 'AQID',
@@ -98,9 +104,9 @@ function stubCredentials(create = vi.fn(), get = vi.fn()) {
 const DAYS = Array.from({ length: 14 }, (_, i) => ({
   date: `2026-12-${String(5 + i).padStart(2, '0')}`,
   dropoff: 0,
-  handoff_pickup: 0,
+  handoffPickup: 0,
   pickup: 0,
-  self_return: 0,
+  selfReturn: 0,
   total: 0,
   needsAttention: 0,
 }));
@@ -108,9 +114,9 @@ DAYS[0] = { ...DAYS[0], dropoff: 2, pickup: 1, total: 3, needsAttention: 1 };
 
 const ME = {
   method: 'passkey',
-  expires_at: '2026-12-05T00:00:00Z',
+  expiresAt: '2026-12-05T00:00:00Z',
   devices: 1,
-  recovery_codes_remaining: 10,
+  recoveryCodesRemaining: 10,
 };
 
 const signedIn = (extra: Record<string, Handler> = {}) => ({
@@ -187,7 +193,7 @@ describe('enrol', () => {
       'POST /api/admin/enrol/begin': json(CHALLENGE),
       'POST /api/admin/enrol/finish': json({
         status: 'enrolled',
-        recovery_codes: ['aaaa-bbbb', 'cccc-dddd'],
+        recoveryCodes: ['aaaa-bbbb', 'cccc-dddd'],
       }),
     });
     const { create } = stubCredentials();
@@ -216,7 +222,7 @@ describe('enrol', () => {
     const fin = calls.find((c) => c.key === 'POST /api/admin/enrol/finish')!;
     expect(fin.body).toMatchObject({
       token: 'SECRET123',
-      challenge_id: 'c1',
+      challengeId: 'c1',
       credential: { id: 'cred-1', rawId: 'AQID' },
     });
 
@@ -272,7 +278,7 @@ describe('sign-in', () => {
     expect(get).toHaveBeenCalledTimes(1);
     const fin = calls.find((c) => c.key === 'POST /api/admin/login/finish')!;
     expect(fin.body).toMatchObject({
-      challenge_id: 'c1',
+      challengeId: 'c1',
       credential: { response: { signature: 'Aw' } },
     });
     expect(fin.headers['Content-Type']).toBe('application/json');
@@ -321,13 +327,13 @@ describe('sign-in', () => {
       'POST /api/admin/login/recovery': () => {
         session = true;
         return new Response(
-          '{"status":"signed_in","method":"recovery","recovery_codes_remaining":9}',
+          '{"status":"signed_in","method":"recovery","recoveryCodesRemaining":9}',
         );
       },
       'POST /api/admin/devices/invite': json(
         {
           link: 'https://site.test/#/admin/enrol?token=INV1',
-          expires_at: '2026-12-05T00:15:00Z',
+          expiresAt: '2026-12-05T00:15:00Z',
         },
         201,
       ),
@@ -666,8 +672,8 @@ describe('booking detail', () => {
 describe('devices', () => {
   const device = (id: string) => ({
     id,
-    created_at: '2026-11-28T15:00:00Z',
-    last_used_at: id === 'd1' ? '2026-11-29T15:00:00Z' : null,
+    createdAt: '2026-11-28T15:00:00Z',
+    lastUsedAt: id === 'd1' ? '2026-11-29T15:00:00Z' : null,
   });
 
   it('lists devices and removes one after a confirm', async () => {
@@ -717,7 +723,7 @@ describe('devices', () => {
       signedIn({
         'GET /api/admin/devices': json({ devices: [device('d1')] }),
         'POST /api/admin/devices/invite': json(
-          { link, expires_at: '2026-12-05T00:15:00Z' },
+          { link, expiresAt: '2026-12-05T00:15:00Z' },
           201,
         ),
       }),
@@ -736,7 +742,7 @@ describe('devices', () => {
       signedIn({
         'GET /api/admin/devices': json({ devices: [device('d1')] }),
         'POST /api/admin/recovery-codes/regenerate': json({
-          recovery_codes: ['new1-code', 'new2-code'],
+          recoveryCodes: ['new1-code', 'new2-code'],
         }),
       }),
     );
@@ -769,6 +775,512 @@ describe('devices', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Yes, remove it' }));
     expect(
       await screen.findByRole('button', { name: 'Sign in with passkey' }),
+    ).toBeTruthy();
+  });
+});
+
+const res500 = json({ error: 'booking_unavailable' }, 500);
+const signInThenRecover = async () => {
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Use a recovery code' }),
+  );
+  fireEvent.input(screen.getByLabelText('Recovery code'), {
+    target: { value: 'code-1234' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in with code' }));
+};
+
+describe('pure helpers', () => {
+  it('parseRoute reads the routes and survives a malformed escape', () => {
+    expect(parseRoute('#/admin')).toEqual({ name: 'home' });
+    expect(parseRoute('#/admin/devices')).toEqual({ name: 'devices' });
+    expect(parseRoute('#/admin/enrol?token=a%2Bb')).toEqual({
+      name: 'enrol',
+      token: 'a+b',
+    });
+    expect(parseRoute('#/admin/booking/a%20b')).toEqual({
+      name: 'booking',
+      id: 'a b',
+    });
+    expect(parseRoute('#/admin/day/%E0%A4%A')).toEqual({
+      name: 'day',
+      date: '%E0%A4%A',
+    });
+    expect(parseRoute('#/admin/booking/%')).toEqual({
+      name: 'booking',
+      id: '%',
+    });
+  });
+
+  it('tokenFromLink takes the token out of an invite link', () => {
+    expect(tokenFromLink('https://site.test/#/admin/enrol?token=AbC-_1')).toBe(
+      'AbC-_1',
+    );
+    expect(tokenFromLink('https://site.test/#/admin/enrol?token=a%2Bb')).toBe(
+      'a+b',
+    );
+    expect(tokenFromLink('https://site.test/#/admin')).toBe('');
+  });
+
+  it('groupStops groups by window label in order and numbers doorstep stops', () => {
+    const groups = groupStops(STOPS as never);
+    expect(groups.map((g) => g.label)).toEqual(['Sat 8–11 AM', 'Sat 1–4 PM']);
+    expect(groups.flatMap((g) => g.stops.map((s) => s.n))).toEqual([
+      1,
+      null,
+      2,
+      null,
+    ]);
+    expect(groupStops([])).toEqual([]);
+  });
+
+  it('AdminError is an ApiError whose message has the method and path only', () => {
+    const e = new AdminError(500, 'x', 'POST /enrol/finish');
+    expect(e).toBeInstanceOf(ApiError);
+    expect(e.status).toBe(500);
+    expect(e.message).toBe('admin request POST /enrol/finish failed: 500');
+  });
+});
+
+describe('copy and print', () => {
+  const clipboard = (writeText: unknown) =>
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+  it('CopyButton says Copied on success', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    clipboard(writeText);
+    render(<CopyButton text="hello" label="Copy it" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy it' }));
+    expect(await screen.findAllByText('Copied')).not.toHaveLength(0);
+    expect(writeText).toHaveBeenCalledWith('hello');
+  });
+
+  it('CopyButton says what to do on failure', async () => {
+    clipboard(vi.fn().mockRejectedValue(new Error('denied')));
+    render(<CopyButton text="hello" label="Copy it" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy it' }));
+    expect(
+      await screen.findByText('Press and hold to copy instead'),
+    ).toBeTruthy();
+  });
+
+  it('recovery codes have copy, print and continue buttons', () => {
+    const print = vi.fn();
+    vi.stubGlobal('print', print);
+    const onContinue = vi.fn();
+    render(<RecoveryCodes codes={['a-1', 'b-2']} onContinue={onContinue} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Print codes' }));
+    expect(print).toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Copy codes' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(onContinue).toHaveBeenCalled();
+  });
+});
+
+describe('admin session and shell', () => {
+  it('uses a timeout signal on admin calls', async () => {
+    const calls = stub(signedIn());
+    open('#/admin');
+    await screen.findByRole('heading', { name: 'Next 14 days' });
+    expect(calls.length).toBeGreaterThan(0);
+    for (const c of calls) expect(c.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('a hung request that times out ends in the error state with a retry', async () => {
+    let n = 0;
+    stub({
+      ...signedIn(),
+      'GET /api/admin/me': () => {
+        if (n++ === 0) throw new DOMException('timed out', 'TimeoutError');
+        return new Response(JSON.stringify(ME));
+      },
+    });
+    open('#/admin');
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      "Couldn't reach the server. Try again.",
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Next 14 days' }),
+    ).toBeTruthy();
+  });
+
+  it('a 500 on /me shows an error and Try again recovers', async () => {
+    let fail = true;
+    stub({
+      ...signedIn(),
+      'GET /api/admin/me': () =>
+        fail
+          ? new Response('{"error":"x"}', { status: 500 })
+          : new Response(JSON.stringify(ME)),
+    });
+    open('#/admin');
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      "Couldn't reach the server. Try again.",
+    );
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Next 14 days' }),
+    ).toBeTruthy();
+  });
+
+  it('a 503 on /me says not set up but offers Try again', async () => {
+    let fail = true;
+    stub({
+      ...signedIn(),
+      'GET /api/admin/me': () =>
+        fail
+          ? new Response('{"error":"admin_unavailable"}', { status: 503 })
+          : new Response(JSON.stringify(ME)),
+    });
+    open('#/admin');
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      "Admin isn't set up on this site yet.",
+    );
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Next 14 days' }),
+    ).toBeTruthy();
+  });
+
+  it('stays signed in and says so when sign-out fails', async () => {
+    stub(signedIn({ 'POST /api/admin/logout': res500 }));
+    open('#/admin');
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      "Couldn't sign out. Try again.",
+    );
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Next 14 days' })).toBeTruthy();
+  });
+
+  it('signs out when the logout answers 401', async () => {
+    stub(
+      signedIn({
+        'POST /api/admin/logout': json({ error: 'unauthorized' }, 401),
+      }),
+    );
+    open('#/admin');
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
+    expect(
+      await screen.findByRole('button', { name: 'Sign in with passkey' }),
+    ).toBeTruthy();
+  });
+});
+
+describe('more enrol paths', () => {
+  it('a cancelled prompt says try again and keeps the button', async () => {
+    stub({
+      ...signedOut(),
+      'POST /api/admin/enrol/begin': json(CHALLENGE),
+    });
+    const { create } = stubCredentials();
+    create.mockRejectedValue(new DOMException('no', 'NotAllowedError'));
+    open('#/admin/enrol?token=t');
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Add passkey to this phone' }),
+    );
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      "That didn't work. Try again.",
+    );
+    expect(
+      screen.getByRole('button', { name: 'Add passkey to this phone' }),
+    ).toBeTruthy();
+  });
+
+  it('says so when the link has no token', async () => {
+    stub(signedOut());
+    open('#/admin/enrol');
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'no token',
+    );
+    expect(
+      screen.queryByRole('button', { name: 'Add passkey to this phone' }),
+    ).toBeNull();
+  });
+
+  it('a failed finish shows an error when codes are still left', async () => {
+    stub({
+      ...signedOut(),
+      'POST /api/admin/enrol/begin': json(CHALLENGE),
+      'POST /api/admin/enrol/finish': res500,
+      'GET /api/admin/me': json(ME), // 10 codes remain: not a first enrolment
+    });
+    stubCredentials();
+    open('#/admin/enrol?token=t');
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Add passkey to this phone' }),
+    );
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      "Couldn't reach the server. Try again.",
+    );
+  });
+
+  it('points to Devices & recovery when the first enrolment reply was lost', async () => {
+    stub({
+      ...signedIn(),
+      'POST /api/admin/enrol/begin': json(CHALLENGE),
+      'POST /api/admin/enrol/finish': res500,
+      'GET /api/admin/me': json({ ...ME, recoveryCodesRemaining: 0 }),
+      'GET /api/admin/devices': json({ devices: [] }),
+    });
+    stubCredentials();
+    open('#/admin/enrol?token=t');
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Add passkey to this phone' }),
+    );
+    expect(
+      await screen.findByText(/recovery codes didn't come through/),
+    ).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Open Devices & recovery' }),
+    );
+    expect(
+      await screen.findByRole('heading', { name: 'Devices & recovery' }),
+    ).toBeTruthy();
+    expect(location.hash).toBe('#/admin/devices');
+  });
+});
+
+describe('more sign-in paths', () => {
+  it.each([
+    [429, 'Too many attempts. Wait 15 minutes.'],
+    [503, "Admin isn't set up on this site yet."],
+  ])('recovery sign-in shows the %i message', async (status, message) => {
+    stub({
+      ...signedOut(),
+      'POST /api/admin/login/recovery': json({ error: 'x' }, status),
+    });
+    open('#/admin');
+    await signInThenRecover();
+    expect((await screen.findByRole('alert')).textContent).toBe(message);
+  });
+
+  const recoveryRoutes = (extra: Record<string, Handler> = {}) => {
+    let session = false;
+    return {
+      ...signedIn(),
+      'GET /api/admin/me': () =>
+        session
+          ? new Response(JSON.stringify(ME))
+          : new Response('{"error":"unauthorized"}', { status: 401 }),
+      'POST /api/admin/login/recovery': () => {
+        session = true;
+        return new Response(
+          '{"status":"signed_in","method":"recovery","recoveryCodesRemaining":9}',
+        );
+      },
+      'GET /api/admin/devices': json({ devices: [] }),
+      ...extra,
+    };
+  };
+
+  it('shows the passkey prompt on every signed-in route, not only home', async () => {
+    stub(
+      recoveryRoutes({ 'GET /api/admin/day': json({ date: 'x', stops: [] }) }),
+    );
+    open('#/admin/devices');
+    await signInThenRecover();
+    expect(await screen.findByText('Add a passkey to this phone')).toBeTruthy();
+    expect(
+      screen.getByRole('heading', { name: 'Devices & recovery' }),
+    ).toBeTruthy();
+    window.location.hash = '#/admin/day/2026-12-05';
+    expect(
+      await screen.findByRole('heading', { name: 'Saturday, December 5' }),
+    ).toBeTruthy();
+    expect(screen.getByText('Add a passkey to this phone')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    expect(screen.queryByText('Add a passkey to this phone')).toBeNull();
+  });
+
+  it('shows an error and keeps the prompt when adding the passkey fails', async () => {
+    stub(recoveryRoutes({ 'POST /api/admin/devices/invite': res500 }));
+    stubCredentials();
+    open('#/admin');
+    await signInThenRecover();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add passkey' }));
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      "Couldn't reach the server. Try again.",
+    );
+    expect(screen.getByText('Add a passkey to this phone')).toBeTruthy();
+  });
+});
+
+describe('more booking and day paths', () => {
+  it('booking detail 401 returns to sign-in', async () => {
+    stub(
+      signedIn({
+        'GET /api/admin/bookings/abc': json({ error: 'unauthorized' }, 401),
+      }),
+    );
+    open('#/admin/booking/abc');
+    expect(
+      await screen.findByRole('button', { name: 'Sign in with passkey' }),
+    ).toBeTruthy();
+  });
+
+  it('a self-pickup booking with no pickup address shows the handoff only', async () => {
+    const b = {
+      ...BOOKING,
+      selfPickup: true,
+      dropoff: undefined,
+      pickup: undefined,
+      handoff: {
+        label: 'Amelia, OH',
+        address: 'Public handoff point',
+        instructions: 'Text on arrival',
+      },
+    };
+    stub(signedIn({ 'GET /api/admin/bookings/abc': json(b) }));
+    open('#/admin/booking/abc');
+    expect(await screen.findByText('Amelia, OH')).toBeTruthy();
+    expect(screen.getByText('Text on arrival')).toBeTruthy();
+    expect(screen.getByText(/customer picks up/)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Directions' })).toBeNull();
+  });
+
+  it('a 500 on the day shows an error and Try again loads it', async () => {
+    let fail = true;
+    stub(
+      signedIn({
+        'GET /api/admin/day': () =>
+          fail
+            ? new Response('{"error":"x"}', { status: 500 })
+            : new Response(JSON.stringify({ date: '2026-12-05', stops: [] })),
+      }),
+    );
+    open('#/admin/day/2026-12-05');
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      "Couldn't load this. Try again.",
+    );
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('No stops this day.')).toBeTruthy();
+  });
+
+  it.each(['#/admin/day/nope', '#/admin/day/%E0%A4%A'])(
+    'an invalid date (%s) says so without calling the API',
+    async (hash) => {
+      const calls = stub(signedIn());
+      open(hash);
+      expect(await screen.findByText("That date isn't valid.")).toBeTruthy();
+      expect(calls.some((c) => c.key.includes('/day'))).toBe(false);
+    },
+  );
+});
+
+describe('more device paths', () => {
+  const device = (id: string) => ({
+    id,
+    createdAt: '2026-11-28T15:00:00Z',
+    lastUsedAt: null,
+  });
+  const two = json({ devices: [device('d1'), device('d2')] });
+
+  it('cancelling a removal makes no call', async () => {
+    const calls = stub(signedIn({ 'GET /api/admin/devices': two }));
+    open('#/admin/devices');
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Remove phone 2' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByRole('button', { name: 'Remove phone 2' })).toBeTruthy();
+    expect(calls.some((c) => c.key.startsWith('DELETE'))).toBe(false);
+  });
+
+  it('a 500 on remove shows a message', async () => {
+    stub(
+      signedIn({
+        'GET /api/admin/devices': two,
+        'DELETE /api/admin/devices/d2': res500,
+      }),
+    );
+    open('#/admin/devices');
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Remove phone 2' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, remove it' }));
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      "Couldn't remove that device. Try again.",
+    );
+  });
+
+  it('cancelling new recovery codes makes no call, and an error shows a message', async () => {
+    const calls = stub(
+      signedIn({
+        'GET /api/admin/devices': two,
+        'POST /api/admin/recovery-codes/regenerate': res500,
+      }),
+    );
+    open('#/admin/devices');
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Make new recovery codes' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(calls.some((c) => c.key.includes('regenerate'))).toBe(false);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Make new recovery codes' }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Yes, make new codes' }),
+    );
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      "Couldn't make new codes. Try again.",
+    );
+  });
+
+  it('Make a new link replaces the invite', async () => {
+    let n = 0;
+    stub(
+      signedIn({
+        'GET /api/admin/devices': two,
+        'POST /api/admin/devices/invite': () =>
+          new Response(
+            JSON.stringify({
+              link: `https://site.test/#/admin/enrol?token=T${++n}`,
+              expiresAt: new Date(Date.now() + 900_000).toISOString(),
+            }),
+            { status: 201 },
+          ),
+      }),
+    );
+    open('#/admin/devices');
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Add a backup phone' }),
+    );
+    expect(await screen.findByText(/token=T1/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Make a new link' }));
+    expect(await screen.findByText(/token=T2/)).toBeTruthy();
+    expect(screen.queryByText(/token=T1/)).toBeNull();
+  });
+
+  it('drops an invite once it has expired', async () => {
+    stub(
+      signedIn({
+        'GET /api/admin/devices': two,
+        'POST /api/admin/devices/invite': json(
+          {
+            link: 'https://site.test/#/admin/enrol?token=SOON',
+            expiresAt: new Date(Date.now() + 100).toISOString(),
+          },
+          201,
+        ),
+      }),
+    );
+    open('#/admin/devices');
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Add a backup phone' }),
+    );
+    expect(await screen.findByText(/token=SOON/)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText(/token=SOON/)).toBeNull());
+    expect(
+      screen.getByRole('button', { name: 'Add a backup phone' }),
     ).toBeTruthy();
   });
 });

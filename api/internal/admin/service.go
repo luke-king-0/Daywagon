@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/url"
 	"slices"
 	"time"
@@ -223,12 +222,6 @@ func (s *Service) EnrolFinish(ctx context.Context, token, challengeID string, re
 	if err != nil {
 		return Enrolled{}, s.fail(ctx, scopes)
 	}
-	if err := s.store.ConsumeEnrolToken(ctx, th, s.now()); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return Enrolled{}, s.fail(ctx, scopes)
-		}
-		return Enrolled{}, err
-	}
 	cred := Credential{
 		ID:             base64.RawURLEncoding.EncodeToString(wc.ID),
 		PublicKey:      wc.PublicKey,
@@ -242,23 +235,27 @@ func (s *Service) EnrolFinish(ctx context.Context, token, challengeID string, re
 	for _, t := range wc.Transport {
 		cred.Transports = append(cred.Transports, string(t))
 	}
-	if err := s.store.AddCredential(ctx, cred); err != nil {
-		if errors.Is(err, ErrExists) {
+	// Spending the token and storing the credential are one atomic write, so a failure can't burn the token.
+	if err := s.store.EnrolCredential(ctx, th, s.now(), cred); err != nil {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrExists) {
 			return Enrolled{}, s.fail(ctx, scopes)
 		}
 		return Enrolled{}, err
 	}
 	out := Enrolled{}
 	// Codes are made whenever none are live, not only for the first credential, so a failed write on an earlier
-	// enrolment is repaired by the next one.
-	if n, err := s.store.CountRecoveryCodes(ctx); err != nil {
+	// enrolment is repaired by the next one. Losing a race to another writer means codes exist already.
+	n, err := s.store.CountRecoveryCodes(ctx)
+	if err != nil {
 		return Enrolled{}, err
-	} else if n == 0 {
-		if out.RecoveryCodes, err = s.RegenerateRecoveryCodes(ctx); err != nil {
+	}
+	if n == 0 {
+		out.RecoveryCodes, err = s.RegenerateRecoveryCodes(ctx)
+		if err != nil && !errors.Is(err, ErrCodesChanged) {
 			return Enrolled{}, err
 		}
 	}
-	out.SessionID, err = s.newSession(ctx, "enrol")
+	out.SessionID, err = s.newSession(ctx, "enrol", cred.ID)
 	return out, err
 }
 
@@ -288,12 +285,14 @@ func newRecoveryCodes() (codes, hashes []string, err error) {
 	return codes, hashes, nil
 }
 
-func (s *Service) newSession(ctx context.Context, method string) (string, error) {
+// newSession starts a session. credID is the passkey it signed in with, or "" for a recovery code: removing that
+// device ends the session.
+func (s *Service) newSession(ctx context.Context, method, credID string) (string, error) {
 	id, err := randomToken()
 	if err != nil {
 		return "", err
 	}
-	err = s.store.PutSession(ctx, Hash(id), Session{Method: method, Expires: s.now().Add(SessionTTL)})
+	err = s.store.PutSession(ctx, Hash(id), Session{Method: method, CredID: credID, Expires: s.now().Add(SessionTTL)})
 	return id, err
 }
 
@@ -302,14 +301,16 @@ func (s *Service) LoginBegin(ctx context.Context, ip string) (*protocol.Credenti
 	if err := s.guard(ctx, ipScopes(ip)); err != nil {
 		return nil, "", err
 	}
-	// A backstop on ceremonies overall, for when the client IP is unknown or spread out. It counts every begin, and
-	// it never touches recovery sign-in, so the owner always has a way in.
-	n, err := s.store.RecordFailure(ctx, Hash("global:login-begin"), s.now(), AttemptWindow)
-	if err != nil {
-		return nil, "", err
-	}
-	if n > MaxLoginCeremonies {
-		return nil, "", ErrTooManyAttempts
+	// Begins are capped per visitor, so a flood from one address can't use up the owner's sign-in. With no known
+	// address (local) there is no cap.
+	if ip != "" {
+		n, err := s.store.RecordFailure(ctx, Hash("begin:ip:"+ip), s.now(), AttemptWindow)
+		if err != nil {
+			return nil, "", err
+		}
+		if n > MaxLoginBegins {
+			return nil, "", ErrTooManyAttempts
+		}
 	}
 	opts, sd, err := s.wa.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
@@ -357,6 +358,9 @@ func (s *Service) LoginFinish(ctx context.Context, challengeID string, response 
 	}
 	cid := base64.RawURLEncoding.EncodeToString(wc.ID)
 	if err := s.store.TouchCredential(ctx, cid, wc.Authenticator.SignCount, wc.Flags.BackupState, s.now()); err != nil {
+		if errors.Is(err, ErrNotFound) { // removed while the ceremony ran
+			return "", s.fail(ctx, scopes)
+		}
 		return "", err
 	}
 	for _, sc := range scopes {
@@ -364,7 +368,7 @@ func (s *Service) LoginFinish(ctx context.Context, challengeID string, response 
 			return "", err
 		}
 	}
-	return s.newSession(ctx, "passkey")
+	return s.newSession(ctx, "passkey", cid)
 }
 
 func (s *Service) credExists(ctx context.Context, id string) bool {
@@ -391,7 +395,7 @@ func (s *Service) RecoverySignIn(ctx context.Context, code, ip string) (sessionI
 	if remaining, err = s.store.CountRecoveryCodes(ctx); err != nil {
 		return "", 0, err
 	}
-	sessionID, err = s.newSession(ctx, "recovery")
+	sessionID, err = s.newSession(ctx, "recovery", "")
 	return sessionID, remaining, err
 }
 
@@ -404,7 +408,18 @@ func (s *Service) Session(ctx context.Context, id string) (Session, error) {
 	if errors.Is(err, ErrNotFound) {
 		return Session{}, ErrUnauthorized
 	}
-	return sess, err
+	if err != nil {
+		return Session{}, err
+	}
+	// A session signed in with a passkey ends when that device is removed.
+	if sess.CredID != "" {
+		if _, err := s.store.CredentialByID(ctx, sess.CredID); errors.Is(err, ErrNotFound) {
+			return Session{}, ErrUnauthorized
+		} else if err != nil {
+			return Session{}, err
+		}
+	}
+	return sess, nil
 }
 
 // Logout deletes the session item. An unknown id is not an error.
@@ -479,5 +494,3 @@ func (s *Service) RemoveDevice(ctx context.Context, id string) error {
 func (s *Service) RecoveryCodesRemaining(ctx context.Context) (int, error) {
 	return s.store.CountRecoveryCodes(ctx)
 }
-
-var _ = fmt.Sprintf

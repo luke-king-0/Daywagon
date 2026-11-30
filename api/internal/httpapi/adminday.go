@@ -67,10 +67,7 @@ type stopJSON struct {
 // windowsFor is the window list a stop of this kind draws from: handoff appointments for a self-pickup, else the
 // delivery windows.
 func windowsFor(cal calendar.Config, kind string) []calendar.Window {
-	if kind == bookings.KindHandoffPickup {
-		return cal.Handoff.Windows
-	}
-	return cal.Windows
+	return cal.DropoffWindows(kind == bookings.KindHandoffPickup)
 }
 
 func windowStart(ws []calendar.Window, id string) int {
@@ -180,9 +177,9 @@ func adminDay(cfg config.Config, store bookings.Store) http.HandlerFunc {
 
 type countsJSON struct {
 	Dropoff       int `json:"dropoff"`
-	HandoffPickup int `json:"handoff_pickup"`
+	HandoffPickup int `json:"handoffPickup"`
 	Pickup        int `json:"pickup"`
-	SelfReturn    int `json:"self_return"`
+	SelfReturn    int `json:"selfReturn"`
 	Total         int `json:"total"`
 	// NeedsAttention is the stops whose booking is in needs_attention, a subset of Total.
 	NeedsAttention int `json:"needsAttention"`

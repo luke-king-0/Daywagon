@@ -29,7 +29,7 @@ func main() {
 	defer cancel()
 	cfg, err := awsconfig.LoadDefaultConfig(ctx)
 	if err != nil {
-		slog.Error("backfill-schedule: aws config failed")
+		slog.Error("backfill-schedule: aws config failed", "err", err)
 		os.Exit(1)
 	}
 	res, err := bookings.Backfill(ctx, dynamodb.NewFromConfig(cfg), *table, *apply)
@@ -40,7 +40,7 @@ func main() {
 	fmt.Printf("backfill-schedule (%s): bookings scanned=%d, to index=%d, schedule items=%d, unreadable=%d, changed mid-run (skipped)=%d\n",
 		mode, res.Bookings, res.Indexed, res.Items, res.Malformed, res.Changed)
 	if err != nil {
-		slog.Error("backfill-schedule: failed", "kind", fmt.Sprintf("%T", err))
+		slog.Error("backfill-schedule: failed", "err", err)
 		os.Exit(1)
 	}
 	if !*apply {

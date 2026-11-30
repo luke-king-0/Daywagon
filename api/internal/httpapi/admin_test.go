@@ -173,11 +173,12 @@ func (e *adminEnv) advance(d time.Duration) {
 }
 
 type adminReq struct {
-	method, path string
-	body         any
-	cookie       string
-	ip           string
-	origin       string
+	method, path  string
+	body          any
+	cookie        string
+	ip            string
+	origin        string
+	noContentType bool
 }
 
 func (e *adminEnv) do(q adminReq) *httptest.ResponseRecorder {
@@ -193,7 +194,7 @@ func (e *adminEnv) do(q adminReq) *httptest.ResponseRecorder {
 		body = bytes.NewReader(nil)
 	}
 	r := httptest.NewRequest(q.method, "/api/admin"+q.path, body)
-	if q.body != nil {
+	if q.method != http.MethodGet && !q.noContentType {
 		r.Header.Set("Content-Type", "application/json")
 	}
 	if q.cookie != "" {
@@ -272,7 +273,7 @@ func (e *adminEnv) enrol(a *fakeAuthenticator, token string) *httptest.ResponseR
 	}
 	b := decode(e.t, begin)
 	return e.post("/enrol/finish", map[string]any{
-		"token": token, "challenge_id": b["challenge_id"], "credential": a.create(b["options"].(map[string]any)),
+		"token": token, "challengeId": b["challengeId"], "credential": a.create(b["options"].(map[string]any)),
 	})
 }
 
@@ -284,7 +285,7 @@ func (e *adminEnv) login(a *fakeAuthenticator, signWith *ecdsa.PrivateKey, ip st
 	}
 	b := decode(e.t, begin)
 	return e.do(adminReq{method: http.MethodPost, path: "/login/finish", ip: ip, body: map[string]any{
-		"challenge_id": b["challenge_id"], "credential": a.assert(b["options"].(map[string]any), signWith),
+		"challengeId": b["challengeId"], "credential": a.assert(b["options"].(map[string]any), signWith),
 	}})
 }
 
@@ -299,7 +300,7 @@ func (e *adminEnv) enrolOwner() (*fakeAuthenticator, string, []string) {
 	w := e.enrol(a, e.seedToken(time.Hour))
 	wantStatus(e.t, w, http.StatusOK, "")
 	var codes []string
-	for _, c := range decode(e.t, w)["recovery_codes"].([]any) {
+	for _, c := range decode(e.t, w)["recoveryCodes"].([]any) {
 		codes = append(codes, c.(string))
 	}
 	return a, sessionCookie(e.t, w).Value, codes
@@ -310,7 +311,8 @@ func TestAdminUnavailableWithoutOrigin(t *testing.T) {
 	for _, rt := range []struct{ method, path string }{
 		{"POST", "/enrol/begin"}, {"POST", "/enrol/finish"}, {"POST", "/login/begin"}, {"POST", "/login/finish"},
 		{"POST", "/login/recovery"}, {"POST", "/logout"}, {"GET", "/me"}, {"POST", "/devices/invite"},
-		{"GET", "/devices"}, {"DELETE", "/devices/abc"},
+		{"GET", "/devices"}, {"DELETE", "/devices/abc"}, {"POST", "/recovery-codes/regenerate"},
+		{"GET", "/day"}, {"GET", "/upcoming"}, {"GET", "/bookings/abc"},
 	} {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(rt.method, "/api/admin"+rt.path, strings.NewReader(`{}`))
@@ -339,9 +341,9 @@ func TestAdminEnrolAndLoginEndToEnd(t *testing.T) {
 	w := e.enrol(a, e.seedToken(time.Hour))
 	wantStatus(t, w, http.StatusOK, "")
 	body := decode(t, w)
-	codes, _ := body["recovery_codes"].([]any)
+	codes, _ := body["recoveryCodes"].([]any)
 	if len(codes) != 10 {
-		t.Fatalf("recovery codes = %v", body["recovery_codes"])
+		t.Fatalf("recovery codes = %v", body["recoveryCodes"])
 	}
 	if w.Header().Get("Cache-Control") != "no-store" {
 		t.Errorf("Cache-Control = %q", w.Header().Get("Cache-Control"))
@@ -353,7 +355,7 @@ func TestAdminEnrolAndLoginEndToEnd(t *testing.T) {
 	// The enrol session works, and the response never shows the credential id or codes again.
 	me := e.me(c.Value)
 	wantStatus(t, me, http.StatusOK, "")
-	if m := decode(t, me); m["method"] != "enrol" || m["devices"] != float64(1) || m["recovery_codes_remaining"] != float64(10) {
+	if m := decode(t, me); m["method"] != "enrol" || m["devices"] != float64(1) || m["recoveryCodesRemaining"] != float64(10) {
 		t.Errorf("me = %v", m)
 	}
 	// Log out, then sign in with the passkey.
@@ -375,7 +377,7 @@ func TestAdminEnrolAndLoginEndToEnd(t *testing.T) {
 	}
 	// Sign-in recorded the sign count and last-used time.
 	devs := decode(t, e.do(adminReq{method: http.MethodGet, path: "/devices", cookie: lc.Value}))["devices"].([]any)
-	if d := devs[0].(map[string]any); d["last_used_at"] == nil || d["created_at"] == nil || len(d) != 3 {
+	if d := devs[0].(map[string]any); d["lastUsedAt"] == nil || d["createdAt"] == nil || len(d) != 3 {
 		t.Errorf("device = %v", d)
 	}
 }
@@ -388,13 +390,13 @@ func TestAdminLoginRejectsBadSignatureAndReplay(t *testing.T) {
 
 	// A ceremony answers once: replaying the same finish fails.
 	begin := decode(t, e.post("/login/begin", nil))
-	finish := map[string]any{"challenge_id": begin["challenge_id"], "credential": a.assert(begin["options"].(map[string]any), nil)}
+	finish := map[string]any{"challengeId": begin["challengeId"], "credential": a.assert(begin["options"].(map[string]any), nil)}
 	wantStatus(t, e.post("/login/finish", finish), http.StatusOK, "")
 	wantStatus(t, e.post("/login/finish", finish), http.StatusUnauthorized, "invalid_credentials")
 
 	// A ceremony older than five minutes fails even with a good answer.
 	begin = decode(t, e.post("/login/begin", nil))
-	finish = map[string]any{"challenge_id": begin["challenge_id"], "credential": a.assert(begin["options"].(map[string]any), nil)}
+	finish = map[string]any{"challengeId": begin["challengeId"], "credential": a.assert(begin["options"].(map[string]any), nil)}
 	e.advance(6 * time.Minute)
 	wantStatus(t, e.post("/login/finish", finish), http.StatusUnauthorized, "invalid_credentials")
 }
@@ -406,8 +408,8 @@ func TestAdminEnrolTokenSingleUse(t *testing.T) {
 	// Two ceremonies start with the same token; only one can finish.
 	b1 := decode(t, e.post("/enrol/begin", map[string]any{"token": tok}))
 	b2 := decode(t, e.post("/enrol/begin", map[string]any{"token": tok}))
-	wantStatus(t, e.post("/enrol/finish", map[string]any{"token": tok, "challenge_id": b1["challenge_id"], "credential": a.create(b1["options"].(map[string]any))}), http.StatusOK, "")
-	wantStatus(t, e.post("/enrol/finish", map[string]any{"token": tok, "challenge_id": b2["challenge_id"], "credential": b.create(b2["options"].(map[string]any))}), http.StatusUnauthorized, "invalid_credentials")
+	wantStatus(t, e.post("/enrol/finish", map[string]any{"token": tok, "challengeId": b1["challengeId"], "credential": a.create(b1["options"].(map[string]any))}), http.StatusOK, "")
+	wantStatus(t, e.post("/enrol/finish", map[string]any{"token": tok, "challengeId": b2["challengeId"], "credential": b.create(b2["options"].(map[string]any))}), http.StatusUnauthorized, "invalid_credentials")
 	wantStatus(t, e.post("/enrol/begin", map[string]any{"token": tok}), http.StatusUnauthorized, "invalid_credentials")
 	if devs, _ := e.svc.Devices(context.Background()); len(devs) != 1 {
 		t.Errorf("devices = %d", len(devs))
@@ -426,7 +428,7 @@ func TestAdminEnrolTokenExpiry(t *testing.T) {
 	cred := newFakeAuthenticator(t).create(b["options"].(map[string]any))
 	e.advance(4 * time.Minute)
 	e.advance(7 * time.Minute) // ceremony (5 min) and token both gone
-	wantStatus(t, e.post("/enrol/finish", map[string]any{"token": tok, "challenge_id": b["challenge_id"], "credential": cred}), http.StatusUnauthorized, "invalid_credentials")
+	wantStatus(t, e.post("/enrol/finish", map[string]any{"token": tok, "challengeId": b["challengeId"], "credential": cred}), http.StatusUnauthorized, "invalid_credentials")
 }
 
 func TestAdminRecoveryCodeSingleUse(t *testing.T) {
@@ -437,11 +439,11 @@ func TestAdminRecoveryCodeSingleUse(t *testing.T) {
 	w := e.post("/login/recovery", map[string]string{"code": sloppy})
 	wantStatus(t, w, http.StatusOK, "")
 	body := decode(t, w)
-	if body["method"] != "recovery" || body["recovery_codes_remaining"] != float64(9) {
+	if body["method"] != "recovery" || body["recoveryCodesRemaining"] != float64(9) {
 		t.Errorf("body = %v", body)
 	}
 	c := sessionCookie(t, w)
-	if m := decode(t, e.me(c.Value)); m["method"] != "recovery" || m["recovery_codes_remaining"] != float64(9) {
+	if m := decode(t, e.me(c.Value)); m["method"] != "recovery" || m["recoveryCodesRemaining"] != float64(9) {
 		t.Errorf("me = %v", m)
 	}
 	wantStatus(t, e.post("/login/recovery", map[string]string{"code": codes[0]}), http.StatusUnauthorized, "invalid_credentials")
@@ -491,7 +493,7 @@ func TestAdminBackupDeviceAndLastDevice(t *testing.T) {
 	second := newFakeAuthenticator(t)
 	w := e.enrol(second, tok)
 	wantStatus(t, w, http.StatusOK, "")
-	if _, ok := decode(t, w)["recovery_codes"]; ok {
+	if _, ok := decode(t, w)["recoveryCodes"]; ok {
 		t.Error("second enrolment returned recovery codes")
 	}
 	if n, _ := e.svc.RecoveryCodesRemaining(context.Background()); n != 10 {
@@ -640,8 +642,8 @@ func TestAdminIPLimitAppliesToEveryEntryPoint(t *testing.T) {
 		wantStatus(t, e.do(adminReq{method: http.MethodPost, path: "/enrol/begin", ip: ip, body: map[string]string{"token": "bad"}}), http.StatusUnauthorized, "invalid_credentials")
 	}
 	for _, p := range []struct{ path, body string }{
-		{"/enrol/begin", `{"token":"bad"}`}, {"/enrol/finish", `{"token":"bad","challenge_id":"x","credential":{}}`},
-		{"/login/begin", ``}, {"/login/finish", `{"challenge_id":"x","credential":{}}`}, {"/login/recovery", `{"code":"x"}`},
+		{"/enrol/begin", `{"token":"bad"}`}, {"/enrol/finish", `{"token":"bad","challengeId":"x","credential":{}}`},
+		{"/login/begin", ``}, {"/login/finish", `{"challengeId":"x","credential":{}}`}, {"/login/recovery", `{"code":"x"}`},
 	} {
 		var body any
 		if p.body != "" {
@@ -651,17 +653,19 @@ func TestAdminIPLimitAppliesToEveryEntryPoint(t *testing.T) {
 	}
 }
 
-func TestAdminGlobalLoginCeremonyBackstop(t *testing.T) {
+func TestAdminLoginBeginLimitPerIP(t *testing.T) {
 	e := newAdminEnv(t)
 	_, _, codes := e.enrolOwner()
-	for range admin.MaxLoginCeremonies {
-		wantStatus(t, e.post("/login/begin", nil), http.StatusOK, "")
+	const ip = "203.0.113.31"
+	for range admin.MaxLoginBegins {
+		wantStatus(t, e.do(adminReq{method: http.MethodPost, path: "/login/begin", ip: ip}), http.StatusOK, "")
 	}
-	wantStatus(t, e.post("/login/begin", nil), http.StatusTooManyRequests, "too_many_attempts")
-	// The recovery path is untouched, and the window ends.
-	wantStatus(t, e.post("/login/recovery", map[string]string{"code": codes[0]}), http.StatusOK, "")
+	wantStatus(t, e.do(adminReq{method: http.MethodPost, path: "/login/begin", ip: ip}), http.StatusTooManyRequests, "too_many_attempts")
+	// One visitor's flood doesn't touch anyone else (there is no global cap), or the recovery path.
+	wantStatus(t, e.do(adminReq{method: http.MethodPost, path: "/login/begin", ip: "198.51.100.3"}), http.StatusOK, "")
+	wantStatus(t, e.do(adminReq{method: http.MethodPost, path: "/login/recovery", ip: ip, body: map[string]string{"code": codes[0]}}), http.StatusOK, "")
 	e.advance(16 * time.Minute)
-	wantStatus(t, e.post("/login/begin", nil), http.StatusOK, "")
+	wantStatus(t, e.do(adminReq{method: http.MethodPost, path: "/login/begin", ip: ip}), http.StatusOK, "")
 }
 
 // failingStore makes selected reads fail, to exercise the 503 path and its logging.
@@ -670,6 +674,16 @@ type failingStore struct {
 	failCreds bool
 	// failCodes, when it points at true, fails the next ReplaceRecoveryCodes and resets itself.
 	failCodes *bool
+	// failEnrol, when it points at true, fails the next EnrolCredential and resets itself.
+	failEnrol *bool
+}
+
+func (f failingStore) EnrolCredential(ctx context.Context, th string, now time.Time, c admin.Credential) error {
+	if f.failEnrol != nil && *f.failEnrol {
+		*f.failEnrol = false
+		return errors.New("write failed")
+	}
+	return f.Store.EnrolCredential(ctx, th, now, c)
 }
 
 func (f failingStore) ReplaceRecoveryCodes(ctx context.Context, hashes []string) error {
@@ -712,7 +726,7 @@ func TestAdminLogsNothingSensitive(t *testing.T) {
 	raw, _ := a.key.PublicKey.Bytes()
 	secrets["public key x"] = b64.EncodeToString(raw[1:33])
 	secrets["session id"] = sessionCookie(t, w).Value
-	for i, c := range decode(t, w)["recovery_codes"].([]any) {
+	for i, c := range decode(t, w)["recoveryCodes"].([]any) {
 		secrets["recovery code "+string(rune('a'+i))] = c.(string)
 	}
 	// Sign in, fail, recover, invite, list, remove, log out, with a client address.
@@ -759,13 +773,13 @@ func TestAdminRecoveryCodesRepairedByNextEnrolment(t *testing.T) {
 	second := newFakeAuthenticator(t)
 	w = e.enrol(second, e.seedToken(time.Hour))
 	wantStatus(t, w, http.StatusOK, "")
-	if codes, _ := decode(t, w)["recovery_codes"].([]any); len(codes) != 10 {
+	if codes, _ := decode(t, w)["recoveryCodes"].([]any); len(codes) != 10 {
 		t.Fatalf("retry codes = %v", decode(t, w))
 	}
 	// With codes live, a further enrolment adds none.
 	w = e.enrol(newFakeAuthenticator(t), e.seedToken(time.Hour))
 	wantStatus(t, w, http.StatusOK, "")
-	if _, ok := decode(t, w)["recovery_codes"]; ok {
+	if _, ok := decode(t, w)["recoveryCodes"]; ok {
 		t.Error("codes returned although some are live")
 	}
 }
@@ -776,7 +790,7 @@ func TestAdminRegenerateRecoveryCodes(t *testing.T) {
 	_, cookie, old := e.enrolOwner()
 	w := e.do(adminReq{method: http.MethodPost, path: "/recovery-codes/regenerate", cookie: cookie, body: map[string]string{}})
 	wantStatus(t, w, http.StatusOK, "")
-	fresh, _ := decode(t, w)["recovery_codes"].([]any)
+	fresh, _ := decode(t, w)["recoveryCodes"].([]any)
 	if len(fresh) != 10 {
 		t.Fatalf("codes = %v", fresh)
 	}
@@ -784,7 +798,111 @@ func TestAdminRegenerateRecoveryCodes(t *testing.T) {
 		wantStatus(t, e.post("/login/recovery", map[string]string{"code": c}), http.StatusUnauthorized, "invalid_credentials")
 	}
 	wantStatus(t, e.post("/login/recovery", map[string]string{"code": fresh[0].(string)}), http.StatusOK, "")
-	if m := decode(t, e.me(cookie)); m["recovery_codes_remaining"] != float64(9) {
+	if m := decode(t, e.me(cookie)); m["recoveryCodesRemaining"] != float64(9) {
 		t.Errorf("me = %v", m)
 	}
+}
+
+// A ceremony only completes the call it was begun for, with the token it was begun with.
+func TestAdminCeremonyBinding(t *testing.T) {
+	e := newAdminEnv(t)
+	a := newFakeAuthenticator(t)
+	tokA, tokB := e.seedToken(time.Hour), e.seedToken(time.Hour)
+	// An enrol challenge begun with token A can't finish under token B.
+	b := decode(t, e.post("/enrol/begin", map[string]any{"token": tokA}))
+	cred := a.create(b["options"].(map[string]any))
+	wantStatus(t, e.post("/enrol/finish", map[string]any{"token": tokB, "challengeId": b["challengeId"], "credential": cred}), http.StatusUnauthorized, "invalid_credentials")
+
+	// A login challenge can't finish an enrolment.
+	lb := decode(t, e.post("/login/begin", nil))
+	eb := decode(t, e.post("/enrol/begin", map[string]any{"token": tokB}))
+	cred = a.create(eb["options"].(map[string]any))
+	wantStatus(t, e.post("/enrol/finish", map[string]any{"token": tokB, "challengeId": lb["challengeId"], "credential": cred}), http.StatusUnauthorized, "invalid_credentials")
+
+	// And an enrol challenge can't finish a login, even for a real credential.
+	owner, _, _ := e.enrolOwner()
+	eb = decode(t, e.post("/enrol/begin", map[string]any{"token": e.seedToken(time.Hour)}))
+	lb = decode(t, e.post("/login/begin", nil))
+	wantStatus(t, e.post("/login/finish", map[string]any{"challengeId": eb["challengeId"], "credential": owner.assert(lb["options"].(map[string]any), nil)}), http.StatusUnauthorized, "invalid_credentials")
+}
+
+func TestAdminRegenerateStoreFailureKeepsOldCodes(t *testing.T) {
+	fail := false
+	e := newAdminEnvStore(t, func(m *admin.Memory) admin.Store { return failingStore{Store: m, failCodes: &fail} })
+	_, cookie, codes := e.enrolOwner()
+	fail = true
+	wantStatus(t, e.do(adminReq{method: http.MethodPost, path: "/recovery-codes/regenerate", cookie: cookie}), http.StatusServiceUnavailable, "admin_unavailable")
+	wantStatus(t, e.post("/login/recovery", map[string]string{"code": codes[0]}), http.StatusOK, "")
+}
+
+func TestAdminCloneWarningAndSignCount(t *testing.T) {
+	e := newAdminEnv(t)
+	a, _, _ := e.enrolOwner()
+	wantStatus(t, e.login(a, nil, ""), http.StatusOK, "")
+	creds, _ := e.store.Credentials(context.Background())
+	if len(creds) != 1 || creds[0].SignCount != 1 || creds[0].LastUsedAt.IsZero() {
+		t.Fatalf("stored credential = %+v", creds)
+	}
+	wantStatus(t, e.login(a, nil, ""), http.StatusOK, "")
+	// Presenting an old (here repeated) count looks like a cloned authenticator.
+	a.counter = 1
+	wantStatus(t, e.login(a, nil, ""), http.StatusUnauthorized, "invalid_credentials")
+	creds, _ = e.store.Credentials(context.Background())
+	if creds[0].SignCount != 2 {
+		t.Errorf("sign count = %d, want 2 (a rejected sign-in must not change it)", creds[0].SignCount)
+	}
+}
+
+// Removing a device ends the sessions it signed in; a recovery-code session has no device and stays.
+func TestAdminRemovingDeviceEndsItsSessions(t *testing.T) {
+	e := newAdminEnv(t)
+	first, firstCookie, codes := e.enrolOwner()
+	e.advance(time.Minute)
+	inv := decode(t, e.do(adminReq{method: http.MethodPost, path: "/devices/invite", cookie: firstCookie}))
+	u, _ := url.Parse(inv["link"].(string))
+	second := newFakeAuthenticator(t)
+	w := e.enrol(second, strings.TrimPrefix(u.Fragment, "/admin/enrol?token="))
+	wantStatus(t, w, http.StatusOK, "")
+	secondCookie := sessionCookie(t, w).Value
+	firstLogin := sessionCookie(t, e.login(first, nil, "")).Value
+	rw := e.post("/login/recovery", map[string]string{"code": codes[0]})
+	wantStatus(t, rw, http.StatusOK, "")
+	recoveryCookie := sessionCookie(t, rw).Value
+
+	devs := decode(t, e.do(adminReq{method: http.MethodGet, path: "/devices", cookie: secondCookie}))["devices"].([]any)
+	firstID := devs[0].(map[string]any)["id"].(string) // oldest
+	wantStatus(t, e.do(adminReq{method: http.MethodDelete, path: "/devices/" + firstID, cookie: secondCookie}), http.StatusOK, "")
+
+	for name, c := range map[string]string{"enrol session": firstCookie, "passkey session": firstLogin} {
+		if w := e.me(c); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s of the removed device: %d", name, w.Code)
+		}
+	}
+	wantStatus(t, e.me(secondCookie), http.StatusOK, "")
+	wantStatus(t, e.me(recoveryCookie), http.StatusOK, "")
+}
+
+func TestAdminStateChangingRoutesNeedJSONContentType(t *testing.T) {
+	e := newAdminEnv(t)
+	_, cookie, _ := e.enrolOwner()
+	for _, rt := range []struct{ method, path string }{
+		{"POST", "/login/begin"}, {"POST", "/logout"}, {"POST", "/devices/invite"},
+		{"POST", "/recovery-codes/regenerate"}, {"DELETE", "/devices/abc"},
+	} {
+		w := e.do(adminReq{method: rt.method, path: rt.path, cookie: cookie, noContentType: true})
+		wantStatus(t, w, http.StatusUnsupportedMediaType, "unsupported_media_type")
+	}
+	// Reads need none.
+	wantStatus(t, e.do(adminReq{method: http.MethodGet, path: "/me", cookie: cookie}), http.StatusOK, "")
+	// And the session survived all of that.
+	wantStatus(t, e.do(adminReq{method: http.MethodPost, path: "/recovery-codes/regenerate", cookie: cookie}), http.StatusOK, "")
+}
+
+// If storing the credential fails, the token is still good for a retry.
+func TestAdminFailedEnrolmentKeepsToken(t *testing.T) {
+	fail := true
+	e := newAdminEnvStore(t, func(m *admin.Memory) admin.Store { return failingStore{Store: m, failEnrol: &fail} })
+	tok := e.seedToken(time.Hour)
+	wantStatus(t, e.enrol(newFakeAuthenticator(t), tok), http.StatusServiceUnavailable, "admin_unavailable")
+	wantStatus(t, e.enrol(newFakeAuthenticator(t), tok), http.StatusOK, "")
 }

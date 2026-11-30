@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -26,7 +27,7 @@ const (
 )
 
 type challengeResponse struct {
-	ChallengeID string `json:"challenge_id"`
+	ChallengeID string `json:"challengeId"`
 	Options     any    `json:"options"`
 }
 
@@ -36,12 +37,12 @@ type tokenRequest struct {
 
 type enrolFinishRequest struct {
 	Token       string          `json:"token"`
-	ChallengeID string          `json:"challenge_id"`
+	ChallengeID string          `json:"challengeId"`
 	Credential  json.RawMessage `json:"credential"`
 }
 
 type loginFinishRequest struct {
-	ChallengeID string          `json:"challenge_id"`
+	ChallengeID string          `json:"challengeId"`
 	Credential  json.RawMessage `json:"credential"`
 }
 
@@ -75,7 +76,7 @@ func adminRoutes(svc *admin.Service, cfg config.Config, store bookings.Store) fu
 }
 
 // adminCommon sets no-store, answers 503 without a service, and refuses a state-changing request whose Origin is
-// not the site (a second layer behind SameSite=Strict and the JSON content type).
+// not the site or whose Content-Type is not application/json (layers behind SameSite=Strict).
 func adminCommon(svc *admin.Service) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -87,6 +88,11 @@ func adminCommon(svc *admin.Service) func(http.Handler) http.Handler {
 			if r.Method != http.MethodGet && r.Method != http.MethodHead {
 				if o := r.Header.Get("Origin"); o != "" && o != svc.Origin() {
 					writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
+					return
+				}
+				// Bodyless POSTs and DELETEs too: a cross-site form can't send application/json.
+				if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+					writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "unsupported_media_type"})
 					return
 				}
 			}
@@ -159,6 +165,8 @@ func adminError(w http.ResponseWriter, msg string, err error) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too_many_attempts"})
 	case errors.Is(err, admin.ErrUnauthorized):
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+	case errors.Is(err, admin.ErrCodesChanged):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "codes_changed"})
 	case errors.Is(err, admin.ErrLastCredential):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "last_device"})
 	case errors.Is(err, admin.ErrNotFound):
@@ -202,7 +210,7 @@ func enrolFinish(svc *admin.Service) http.HandlerFunc {
 		setSession(w, res.SessionID)
 		body := map[string]any{"status": "enrolled"}
 		if len(res.RecoveryCodes) > 0 {
-			body["recovery_codes"] = res.RecoveryCodes
+			body["recoveryCodes"] = res.RecoveryCodes
 		}
 		writeJSON(w, http.StatusOK, body)
 	}
@@ -253,7 +261,7 @@ func loginRecovery(svc *admin.Service) http.HandlerFunc {
 			return
 		}
 		setSession(w, id)
-		writeJSON(w, http.StatusOK, map[string]any{"status": "signed_in", "method": "recovery", "recovery_codes_remaining": remaining})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "signed_in", "method": "recovery", "recoveryCodesRemaining": remaining})
 	}
 }
 
@@ -291,8 +299,8 @@ func me(svc *admin.Service) http.HandlerFunc {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"method": sess.Method, "expires_at": sess.Expires.UTC().Format(time.RFC3339),
-			"devices": len(devices), "recovery_codes_remaining": codes,
+			"method": sess.Method, "expiresAt": sess.Expires.UTC().Format(time.RFC3339),
+			"devices": len(devices), "recoveryCodesRemaining": codes,
 		})
 	}
 }
@@ -306,7 +314,7 @@ func invite(svc *admin.Service) http.HandlerFunc {
 			adminError(w, "admin invite failed", err)
 			return
 		}
-		writeJSON(w, http.StatusCreated, map[string]string{"link": inv.Link, "expires_at": inv.Expires.UTC().Format(time.RFC3339)})
+		writeJSON(w, http.StatusCreated, map[string]string{"link": inv.Link, "expiresAt": inv.Expires.UTC().Format(time.RFC3339)})
 	}
 }
 
@@ -320,14 +328,14 @@ func regenerateCodes(svc *admin.Service) http.HandlerFunc {
 			adminError(w, "admin recovery code regeneration failed", err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"recovery_codes": codes})
+		writeJSON(w, http.StatusOK, map[string]any{"recoveryCodes": codes})
 	}
 }
 
 type deviceJSON struct {
 	ID         string  `json:"id"`
-	CreatedAt  string  `json:"created_at"`
-	LastUsedAt *string `json:"last_used_at"`
+	CreatedAt  string  `json:"createdAt"`
+	LastUsedAt *string `json:"lastUsedAt"`
 }
 
 func listDevices(svc *admin.Service) http.HandlerFunc {

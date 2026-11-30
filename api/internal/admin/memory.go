@@ -42,6 +42,21 @@ func (m *Memory) AddCredential(_ context.Context, c Credential) error {
 	return nil
 }
 
+// EnrolCredential implements Store.
+func (m *Memory) EnrolCredential(_ context.Context, tokenHash string, now time.Time, c Credential) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if exp, ok := m.tokens[tokenHash]; !ok || !exp.After(now) {
+		return ErrNotFound
+	}
+	if _, ok := m.creds[c.ID]; ok {
+		return ErrExists
+	}
+	delete(m.tokens, tokenHash)
+	m.creds[c.ID] = c
+	return nil
+}
+
 // Credentials implements Store.
 func (m *Memory) Credentials(_ context.Context) ([]Credential, error) {
 	m.mu.Lock()

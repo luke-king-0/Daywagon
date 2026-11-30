@@ -99,8 +99,18 @@ export function credentialToJSON(cred: PublicKeyCredential): unknown {
   };
 }
 
-// Thrown when the browser can't do passkeys or the person cancelled the prompt.
-export class PasskeyError extends Error {}
+// What went wrong with a passkey prompt. The browser's own error stays in cause, with its name.
+//   unsupported: no WebAuthn here
+//   cancelled:   the person dismissed the prompt (NotAllowedError)
+//   failed:      anything else, including options the server sent that the browser can't use
+export class PasskeyError extends Error {
+  constructor(
+    public kind: 'unsupported' | 'cancelled' | 'failed',
+    cause?: unknown,
+  ) {
+    super(kind, { cause });
+  }
+}
 
 function credentials(): CredentialsContainer {
   if (typeof navigator === 'undefined' || !navigator.credentials)
@@ -108,23 +118,36 @@ function credentials(): CredentialsContainer {
   return navigator.credentials;
 }
 
+// Converts the server's options. A bad shape is a failure, not a cancel.
+function build<T>(make: () => T): T {
+  try {
+    return make();
+  } catch (e) {
+    throw new PasskeyError('failed', e);
+  }
+}
+
 async function ceremony(run: () => Promise<Credential | null>) {
   let cred: Credential | null;
   try {
     cred = await run();
-  } catch {
-    throw new PasskeyError('cancelled');
+  } catch (e) {
+    const cancelled =
+      (e as { name?: string } | null)?.name === 'NotAllowedError';
+    throw new PasskeyError(cancelled ? 'cancelled' : 'failed', e);
   }
   if (!cred) throw new PasskeyError('cancelled');
   return credentialToJSON(cred as PublicKeyCredential);
 }
 
-export function createPasskey(options: unknown): Promise<unknown> {
+export async function createPasskey(options: unknown): Promise<unknown> {
   const c = credentials();
-  return ceremony(() => c.create({ publicKey: creationOptions(options) }));
+  const publicKey = build(() => creationOptions(options));
+  return ceremony(() => c.create({ publicKey }));
 }
 
-export function getPasskey(options: unknown): Promise<unknown> {
+export async function getPasskey(options: unknown): Promise<unknown> {
   const c = credentials();
-  return ceremony(() => c.get({ publicKey: requestOptions(options) }));
+  const publicKey = build(() => requestOptions(options));
+  return ceremony(() => c.get({ publicKey }));
 }

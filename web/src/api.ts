@@ -26,7 +26,7 @@ export interface Place extends Suggestion {
 const REQUEST_TIMEOUT_MS = 10_000;
 
 // The caller's signal plus a timeout, so a hung request ends in the caller's error state.
-function withTimeout(signal?: AbortSignal): AbortSignal {
+export function withTimeout(signal?: AbortSignal): AbortSignal {
   if (
     typeof AbortSignal.any === 'function' &&
     typeof AbortSignal.timeout === 'function'

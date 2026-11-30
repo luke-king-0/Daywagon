@@ -1,9 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   b64urlToBuffer,
   bufferToB64url,
   creationOptions,
+  createPasskey,
   credentialToJSON,
+  getPasskey,
+  PasskeyError,
   requestOptions,
 } from './webauthn';
 
@@ -113,5 +116,64 @@ describe('credentialToJSON', () => {
         userHandle: 'BA',
       },
     });
+  });
+});
+
+type Failure = PasskeyError & { cause: { name: string } };
+const failure = (p: Promise<unknown>) =>
+  p.then(
+    () => {
+      throw new Error('expected a rejection');
+    },
+    (e) => e as Failure,
+  );
+
+describe('passkey ceremonies', () => {
+  const options = {
+    publicKey: {
+      challenge: 'AQID',
+      rp: { name: 'RB' },
+      user: { id: 'BAU', name: 'o', displayName: 'o' },
+    },
+  };
+  const stubCredentials = (value: unknown) =>
+    Object.defineProperty(navigator, 'credentials', {
+      value,
+      configurable: true,
+    });
+  afterEach(() => stubCredentials(undefined));
+
+  it('treats NotAllowedError as a cancel and keeps the original as the cause', async () => {
+    const err = new DOMException('no', 'NotAllowedError');
+    stubCredentials({ create: vi.fn().mockRejectedValue(err) });
+    const e = await failure(createPasskey(options));
+    expect(e).toBeInstanceOf(PasskeyError);
+    expect(e.kind).toBe('cancelled');
+    expect(e.cause).toBe(err);
+    expect(e.cause.name).toBe('NotAllowedError');
+  });
+
+  it('reports other errors as a failure with the cause', async () => {
+    const err = new DOMException('boom', 'InvalidStateError');
+    stubCredentials({ get: vi.fn().mockRejectedValue(err) });
+    const e = await failure(getPasskey({ publicKey: { challenge: 'AQID' } }));
+    expect(e.kind).toBe('failed');
+    expect(e.cause.name).toBe('InvalidStateError');
+  });
+
+  it('reports malformed server options as a failure, without calling the browser', async () => {
+    const create = vi.fn();
+    stubCredentials({ create });
+    const e = await failure(createPasskey({ publicKey: { rp: {} } }));
+    expect(e.kind).toBe('failed');
+    expect(e.cause).toBeInstanceOf(Error);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('treats a null credential as a cancel and a missing API as unsupported', async () => {
+    stubCredentials({ create: vi.fn().mockResolvedValue(null) });
+    expect((await failure(createPasskey(options))).kind).toBe('cancelled');
+    stubCredentials(undefined);
+    expect((await failure(createPasskey(options))).kind).toBe('unsupported');
   });
 });

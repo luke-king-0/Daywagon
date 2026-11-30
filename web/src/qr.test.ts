@@ -73,4 +73,70 @@ describe('qr', () => {
     expect(size).toBe(29);
     expect(path.startsWith('M')).toBe(true);
   });
+
+  // Reads the data back out of a version 6 code with its own reader (two blocks), then checks the bytes and that
+  // each block's Reed-Solomon codewords are the ones the data implies.
+  it('round-trips the bytes of a multi-block code', () => {
+    const text =
+      'https://d2yrxmkwct0uh0.cloudfront.net/#/admin/enrol?token=' +
+      'Qz9-_'.repeat(12);
+    expect(new TextEncoder().encode(text).length).toBeGreaterThan(106);
+    const m = qrMatrix(text);
+    const n = m.length;
+    expect(n).toBe(41); // version 6
+
+    const mask = ((formatBits(m) ^ 0x5412) >>> 10) & 7;
+    const masks = [
+      (x: number, y: number) => (x + y) % 2 === 0,
+      (_x: number, y: number) => y % 2 === 0,
+      (x: number) => x % 3 === 0,
+      (x: number, y: number) => (x + y) % 3 === 0,
+      (x: number, y: number) =>
+        (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0,
+      (x: number, y: number) => ((x * y) % 2) + ((x * y) % 3) === 0,
+      (x: number, y: number) => (((x * y) % 2) + ((x * y) % 3)) % 2 === 0,
+      (x: number, y: number) => (((x + y) % 2) + ((x * y) % 3)) % 2 === 0,
+    ];
+    const reserved = (x: number, y: number) =>
+      (x < 9 && y < 9) ||
+      (x >= n - 8 && y < 9) ||
+      (x < 9 && y >= n - 8) ||
+      x === 6 ||
+      y === 6 ||
+      (Math.abs(x - 34) <= 2 && Math.abs(y - 34) <= 2);
+
+    const bits: number[] = [];
+    for (let right = n - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (let vert = 0; vert < n; vert++) {
+        for (let j = 0; j < 2; j++) {
+          const x = right - j;
+          const y = ((right + 1) & 2) === 0 ? n - 1 - vert : vert;
+          if (!reserved(x, y)) bits.push(m[y][x] !== masks[mask](x, y) ? 1 : 0);
+        }
+      }
+    }
+    const words: number[] = [];
+    for (let i = 0; i + 8 <= bits.length; i += 8)
+      words.push(bits.slice(i, i + 8).reduce((v, b) => (v << 1) | b, 0));
+    expect(words.length).toBe(172);
+
+    // Two blocks of 68 data and 18 check codewords, interleaved.
+    const blocks = [0, 1].map((j) => ({
+      data: Array.from({ length: 68 }, (_, i) => words[i * 2 + j]),
+      ecc: Array.from({ length: 18 }, (_, i) => words[136 + i * 2 + j]),
+    }));
+    for (const b of blocks) expect(rsRemainder(b.data, 18)).toEqual(b.ecc);
+
+    const data = [...blocks[0].data, ...blocks[1].data];
+    const stream = data.flatMap((w) =>
+      Array.from({ length: 8 }, (_, i) => (w >> (7 - i)) & 1),
+    );
+    const take = (from: number, len: number) =>
+      stream.slice(from, from + len).reduce((v, b) => (v << 1) | b, 0);
+    expect(take(0, 4)).toBe(0b0100);
+    const len = take(4, 8);
+    const out = Array.from({ length: len }, (_, i) => take(12 + i * 8, 8));
+    expect(new TextDecoder().decode(new Uint8Array(out))).toBe(text);
+  });
 });

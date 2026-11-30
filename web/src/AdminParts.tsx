@@ -1,18 +1,11 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { AdminError } from './adminApi';
+import { formatDateTime } from './dates';
 import { qrPath } from './qr';
 
-const when = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'America/New_York',
-  dateStyle: 'medium',
-  timeStyle: 'short',
-});
-
 export function formatWhen(iso: string | null | undefined): string {
-  if (!iso) return 'never';
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : when.format(d);
+  return iso ? formatDateTime(iso) : 'never';
 }
 
 // The heading takes focus when a view appears, as in the booking steps.

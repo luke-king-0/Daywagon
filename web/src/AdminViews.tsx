@@ -62,21 +62,17 @@ function plural(n: number, one: string, many = `${one}s`) {
 function countsText(d: DayCounts): string {
   const parts: string[] = [];
   if (d.dropoff) parts.push(plural(d.dropoff, 'drop-off'));
-  if (d.handoff_pickup) parts.push(plural(d.handoff_pickup, 'handoff pick-up'));
+  if (d.handoffPickup) parts.push(plural(d.handoffPickup, 'handoff pick-up'));
   if (d.pickup) parts.push(plural(d.pickup, 'pickup'));
-  if (d.self_return) parts.push(plural(d.self_return, 'self-return'));
+  if (d.selfReturn) parts.push(plural(d.selfReturn, 'self-return'));
   return parts.join(', ');
 }
 
-export function AdminHome(props: {
-  onExpired: () => void;
-  children?: ComponentChildren;
-}) {
+export function AdminHome(props: { onExpired: () => void }) {
   const state = useAdminData(() => adminApi.upcoming(14), [], props.onExpired);
   return (
     <div class="step-panel">
       <Title>Next 14 days</Title>
-      {props.children}
       <LoadState state={state}>
         <ul class="admin-list">
           {state.data?.days.map((d) => (
@@ -262,7 +258,7 @@ function Row(props: { label: string; children: ComponentChildren }) {
   );
 }
 
-function Place(props: {
+function PlaceRow(props: {
   label: string;
   p: { label: string; lat: number; lng: number };
 }) {
@@ -319,8 +315,8 @@ function Detail(props: { b: BookingDetail }) {
       <section class="admin-card">
         <h2 class="admin-window">Addresses</h2>
         <dl>
-          {b.dropoff && <Place label="Drop-off" p={b.dropoff} />}
-          {b.pickup && <Place label="Pickup" p={b.pickup} />}
+          {b.dropoff && <PlaceRow label="Drop-off" p={b.dropoff} />}
+          {b.pickup && <PlaceRow label="Pickup" p={b.pickup} />}
           {b.handoff && (
             <>
               <Row label="Handoff">{b.handoff.label}</Row>

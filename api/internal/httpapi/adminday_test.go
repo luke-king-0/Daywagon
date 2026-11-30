@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sort"
 	"strings"
@@ -322,7 +323,7 @@ func TestAdminUpcomingCountsAcrossMonthBoundary(t *testing.T) {
 	for _, d := range days {
 		m := d.(map[string]any)
 		w := want[m["date"].(string)]
-		got := []float64{m["dropoff"].(float64), m["handoff_pickup"].(float64), m["pickup"].(float64), m["self_return"].(float64), m["total"].(float64), m["needsAttention"].(float64)}
+		got := []float64{m["dropoff"].(float64), m["handoffPickup"].(float64), m["pickup"].(float64), m["selfReturn"].(float64), m["total"].(float64), m["needsAttention"].(float64)}
 		for i := range w {
 			if got[i] != w[i] {
 				t.Errorf("%v = %v, want %v", m["date"], got, w)
@@ -415,3 +416,58 @@ var errPersonal = &personalErr{}
 type personalErr struct{}
 
 func (*personalErr) Error() string { return "read Pat Doe 5135550100 failed" }
+
+// An orphan schedule item (its booking is gone) is skipped; the day still answers.
+func TestAdminDaySkipsOrphanItems(t *testing.T) {
+	e := newDayEnv(t)
+	id := e.seed("a0000000000000000000000000000001", bookings.StatusConfirmed, nil)
+	e.seed("a0000000000000000000000000000002", bookings.StatusConfirmed, nil)
+	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, hidingBooking{e.store, id}, nil, nil, nil, WithAdmin(e.svc))
+	got := e.get("/day?date=2026-12-05")["stops"].([]any)
+	if len(got) != 1 || got[0].(map[string]any)["bookingId"] == id {
+		t.Fatalf("stops = %+v", got)
+	}
+	if !strings.Contains(e.log.String(), "schedule_orphan") || strings.Contains(e.log.String(), "Pat Doe") {
+		t.Errorf("log = %s", e.log)
+	}
+}
+
+// hidingBooking reports one booking as missing while its schedule items remain.
+type hidingBooking struct {
+	*bookings.Memory
+	id string
+}
+
+func (h hidingBooking) Get(ctx context.Context, id string) (bookings.Booking, error) {
+	if id == h.id {
+		return bookings.Booking{}, bookings.ErrNotFound
+	}
+	return h.Memory.Get(ctx, id)
+}
+
+func TestAdminDayUnknownWindowSortsLast(t *testing.T) {
+	e := newDayEnv(t)
+	odd := e.seed("a0000000000000000000000000000001", bookings.StatusConfirmed, func(b *bookings.Booking) { b.Trip.DropoffWindow = "mystery" })
+	late := e.seed("a0000000000000000000000000000002", bookings.StatusConfirmed, func(b *bookings.Booking) { b.Trip.DropoffWindow = "sat-pm" })
+	got := e.get("/day?date=2026-12-05")["stops"].([]any)
+	if len(got) != 2 || got[0].(map[string]any)["bookingId"] != late || got[1].(map[string]any)["bookingId"] != odd {
+		t.Fatalf("order = %+v", got)
+	}
+	if got[1].(map[string]any)["windowLabel"] != "mystery" {
+		t.Errorf("label = %v", got[1])
+	}
+}
+
+// When the confirm that writes the schedule fails, the webhook answers 5xx (so Stripe retries) and nothing is indexed.
+func TestWebhookConfirmFailureWritesNoScheduleItems(t *testing.T) {
+	e := newWebhookEnv()
+	id, _ := e.book(t, "near")
+	e.event("evt_1", payments.EventCompleted, id)
+	e.bookings = &failBookings{Store: e.bookings, setStatusErr: errors.New("transaction failed")}
+	if w := e.hook("{}"); w.Code < 500 {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if got := scheduleFor(t, e.bookings, id); len(got) != 0 {
+		t.Fatalf("items = %+v", got)
+	}
+}

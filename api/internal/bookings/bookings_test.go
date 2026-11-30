@@ -3,6 +3,7 @@ package bookings
 import (
 	"context"
 	"errors"
+	"maps"
 	"reflect"
 	"sort"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/attribution"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
@@ -178,6 +180,12 @@ type fakeDDB struct {
 	txs   []*dynamodb.TransactWriteItemsInput
 	qrys  []*dynamodb.QueryInput
 	ops   []string
+	// pageSize makes Query and Scan return at most this many items per call; zero means no limit.
+	pageSize int
+	// afterScan runs after a Scan page is read, to change the table mid-run.
+	afterScan func(f *fakeDDB)
+	// txErr fails every TransactWriteItems that has a ConditionCheck with this error.
+	txErr error
 }
 
 func (f *fakeDDB) k(key map[string]types.AttributeValue) string {
@@ -230,6 +238,13 @@ func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ 
 func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
 	f.txs = append(f.txs, in)
 	f.ops = append(f.ops, "TransactWriteItems")
+	if f.txErr != nil {
+		for _, it := range in.TransactItems {
+			if it.ConditionCheck != nil {
+				return nil, f.txErr
+			}
+		}
+	}
 	if f.items == nil {
 		f.items = map[string]map[string]types.AttributeValue{}
 	}
@@ -261,6 +276,15 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 			}
 		case it.Delete != nil:
 			f.ops = append(f.ops, "tx:Delete")
+		case it.ConditionCheck != nil:
+			f.ops = append(f.ops, "tx:ConditionCheck")
+			cc := it.ConditionCheck
+			cur, exists := f.items[f.k(cc.Key)]
+			ok = exists && cur["status"].(*types.AttributeValueMemberS).Value == cc.ExpressionAttributeValues[":s"].(*types.AttributeValueMemberS).Value
+			if want, has := cc.ExpressionAttributeValues[":t"]; has {
+				got, _ := cur["cardSaved"].(*types.AttributeValueMemberBOOL)
+				ok = ok && got != nil && got.Value == want.(*types.AttributeValueMemberBOOL).Value
+			}
 		default:
 			f.ops = append(f.ops, "tx:other")
 		}
@@ -291,7 +315,22 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 	return &dynamodb.TransactWriteItemsOutput{}, nil
 }
 
-// Query serves the schedule query: pk equal and sk BETWEEN :lo AND :hi.
+// page sorts items by key, drops those up to the ExclusiveStartKey and cuts the rest to pageSize (0 means one page),
+// returning the page and the LastEvaluatedKey when more remain, as DynamoDB paginates.
+func (f *fakeDDB) page(items []map[string]types.AttributeValue, start map[string]types.AttributeValue) ([]map[string]types.AttributeValue, map[string]types.AttributeValue) {
+	sort.Slice(items, func(i, j int) bool { return f.k(items[i]) < f.k(items[j]) })
+	if len(start) > 0 {
+		i := sort.Search(len(items), func(i int) bool { return f.k(items[i]) > f.k(start) })
+		items = items[i:]
+	}
+	if f.pageSize > 0 && len(items) > f.pageSize {
+		last := items[f.pageSize-1]
+		return items[:f.pageSize], map[string]types.AttributeValue{"pk": last["pk"], "sk": last["sk"]}
+	}
+	return items, nil
+}
+
+// Query serves the schedule query: pk equal and sk BETWEEN :lo AND :hi, with pagination.
 func (f *fakeDDB) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
 	f.ops = append(f.ops, "Query")
 	f.qrys = append(f.qrys, in)
@@ -305,20 +344,30 @@ func (f *fakeDDB) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*d
 			out = append(out, it)
 		}
 	}
-	return &dynamodb.QueryOutput{Items: out}, nil
+	items, last := f.page(out, in.ExclusiveStartKey)
+	return &dynamodb.QueryOutput{Items: items, LastEvaluatedKey: last}, nil
 }
 
-// Scan returns every item, ignoring the filter (the backfill filters again in code only for booking shape, so the
-// fake applies the same prefix test the filter expresses).
-func (f *fakeDDB) Scan(_ context.Context, _ *dynamodb.ScanInput, _ ...func(*dynamodb.Options)) (*dynamodb.ScanOutput, error) {
+// Scan returns the booking items (pk starting BOOKING# with sk BOOKING, which is what the backfill's filter
+// expresses; the filter text itself is not evaluated), as copies so a test can change the table afterwards, with
+// pagination. afterScan runs after each page is read.
+func (f *fakeDDB) Scan(_ context.Context, in *dynamodb.ScanInput, _ ...func(*dynamodb.Options)) (*dynamodb.ScanOutput, error) {
 	f.ops = append(f.ops, "Scan")
-	var out []map[string]types.AttributeValue
+	var all []map[string]types.AttributeValue
 	for _, it := range f.items {
 		if strings.HasPrefix(it["pk"].(*types.AttributeValueMemberS).Value, "BOOKING#") && it["sk"].(*types.AttributeValueMemberS).Value == "BOOKING" {
-			out = append(out, it)
+			all = append(all, it)
 		}
 	}
-	return &dynamodb.ScanOutput{Items: out}, nil
+	items, last := f.page(all, in.ExclusiveStartKey)
+	out := make([]map[string]types.AttributeValue, len(items))
+	for i, it := range items {
+		out[i] = maps.Clone(it)
+	}
+	if f.afterScan != nil {
+		f.afterScan(f)
+	}
+	return &dynamodb.ScanOutput{Items: out, LastEvaluatedKey: last}, nil
 }
 
 func newTestAWS(f *fakeDDB) *AWS {
@@ -797,5 +846,219 @@ func TestBackfillDryRunAndApply(t *testing.T) {
 	}
 	if _, err := Backfill(ctx, f, "tbl", true); err != nil || len(f.sched()) != 4 {
 		t.Fatalf("second apply duplicated: %v", err)
+	}
+}
+
+// confirmedBookings makes n confirmed booking items on one table, without schedule items, as before the index.
+func confirmedBookings(t *testing.T, f *fakeDDB, n int) []string {
+	t.Helper()
+	a := newTestAWS(f)
+	a.randRead = defaultRand
+	var ids []string
+	for i := range n {
+		id := newBooking(t, a, "a000000000000000000000000000010"+strconv.Itoa(i), nil)
+		if err := a.SetStatus(ctx, id, StatusPendingPayment, StatusConfirmed); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	for k := range f.items {
+		if strings.HasPrefix(k, "SCHEDULE#") {
+			delete(f.items, k)
+		}
+	}
+	return ids
+}
+
+// A booking whose status changes after the scan read it is skipped, not overwritten.
+func TestBackfillSkipsBookingChangedMidRun(t *testing.T) {
+	f := &fakeDDB{}
+	ids := confirmedBookings(t, f, 2)
+	moved := ids[0]
+	f.afterScan = func(f *fakeDDB) { f.items["BOOKING#"+moved+"|BOOKING"]["status"] = str(StatusNeedsAttention) }
+	res, err := Backfill(ctx, f, "tbl", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Bookings != 2 || res.Changed != 1 || res.Indexed != 1 || res.Items != 2 {
+		t.Fatalf("result = %+v", res)
+	}
+	got := f.sched()
+	if len(got) != 2 {
+		t.Fatalf("items = %v", got)
+	}
+	for _, s := range got {
+		if strings.Contains(s, moved) {
+			t.Errorf("changed booking was written: %s", s)
+		}
+	}
+}
+
+// pending_review is indexed only with a saved card, so its check carries cardSaved, and a booking whose card flag
+// is not set fails the check.
+func TestBackfillPendingReviewChecksCardSaved(t *testing.T) {
+	f := &fakeDDB{}
+	a := newTestAWS(f)
+	a.randRead = defaultRand
+	rv := newBooking(t, a, "a0000000000000000000000000000002", func(b *Booking) { b.Status, b.Mode = StatusPendingReview, ModeSetup })
+	_ = a.MarkCardSaved(ctx, rv)
+	for k := range f.items {
+		if strings.HasPrefix(k, "SCHEDULE#") {
+			delete(f.items, k)
+		}
+	}
+	f.txs = nil
+	if res, err := Backfill(ctx, f, "tbl", true); err != nil || res.Indexed != 1 || res.Changed != 0 {
+		t.Fatalf("result = %+v %v", res, err)
+	}
+	cc := f.txs[0].TransactItems[0].ConditionCheck
+	if cc == nil || !strings.Contains(*cc.ConditionExpression, "cardSaved") ||
+		!cc.ExpressionAttributeValues[":t"].(*types.AttributeValueMemberBOOL).Value ||
+		cc.ExpressionAttributeValues[":s"].(*types.AttributeValueMemberS).Value != StatusPendingReview {
+		t.Fatalf("check = %+v", cc)
+	}
+	// The card flag cleared after the scan: the check fails and the booking is counted as changed.
+	for k := range f.items {
+		if strings.HasPrefix(k, "SCHEDULE#") {
+			delete(f.items, k)
+		}
+	}
+	f.afterScan = func(f *fakeDDB) {
+		f.items["BOOKING#"+rv+"|BOOKING"]["cardSaved"] = &types.AttributeValueMemberBOOL{Value: false}
+	}
+	if res, err := Backfill(ctx, f, "tbl", true); err != nil || res.Changed != 1 || res.Items != 0 || len(f.sched()) != 0 {
+		t.Fatalf("result = %+v %v", res, err)
+	}
+}
+
+func TestBackfillReturnsOtherTransactErrorsWithCounts(t *testing.T) {
+	f := &fakeDDB{}
+	confirmedBookings(t, f, 3)
+	boom := errors.New("throttled")
+	f.txErr = boom
+	res, err := Backfill(ctx, f, "tbl", true)
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v", err)
+	}
+	if res.Bookings != 1 || res.Indexed != 0 || res.Items != 0 || res.Changed != 0 {
+		t.Fatalf("counts so far = %+v", res)
+	}
+	// Only the backfill uses ConditionCheck: the Lambda paths never do.
+	for _, op := range f.ops {
+		if op == "tx:ConditionCheck" {
+			t.Error("a ConditionCheck was sent by a non-backfill path")
+		}
+	}
+}
+
+func TestPaginationAcrossPages(t *testing.T) {
+	f := &fakeDDB{}
+	ids := confirmedBookings(t, f, 5)
+	f.pageSize = 2
+	res, err := Backfill(ctx, f, "tbl", true)
+	if err != nil || res.Bookings != 5 || res.Indexed != 5 || res.Items != 10 {
+		t.Fatalf("backfill = %+v %v", res, err)
+	}
+	if len(f.sched()) != 10 {
+		t.Fatalf("items = %d", len(f.sched()))
+	}
+	f.qrys = nil
+	items, err := newAWS(f, "tbl").Schedule(ctx, "2026-12-01", "2026-12-31")
+	if err != nil || len(items) != 10 {
+		t.Fatalf("schedule = %d %v", len(items), err)
+	}
+	if len(f.qrys) != 5 {
+		t.Errorf("queries = %d, want 5 pages of 2", len(f.qrys))
+	}
+	seen := map[string]int{}
+	for _, it := range items {
+		seen[it.BookingID]++
+	}
+	for _, id := range ids {
+		if seen[id] != 2 {
+			t.Errorf("booking %s has %d stops", id, seen[id])
+		}
+	}
+}
+
+// racyDDB changes the table right after a GetItem, so the transaction that follows sees a different status.
+type racyDDB struct {
+	*fakeDDB
+	onGet func()
+}
+
+func (r *racyDDB) GetItem(ctx context.Context, in *dynamodb.GetItemInput, o ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
+	out, err := r.fakeDDB.GetItem(ctx, in, o...)
+	if err == nil && out.Item != nil {
+		out.Item = maps.Clone(out.Item) // the caller keeps what it read, as with a real read
+	}
+	if r.onGet != nil {
+		r.onGet()
+	}
+	return out, err
+}
+
+func TestStatusMovedBetweenReadAndTransact(t *testing.T) {
+	f := &fakeDDB{}
+	a := newAWS(&racyDDB{fakeDDB: f, onGet: func() {
+		for k, it := range f.items {
+			if strings.HasPrefix(k, "BOOKING#") {
+				it["status"] = str(StatusExpired)
+			}
+		}
+	}}, "tbl")
+	id := newBooking(t, a, "a0000000000000000000000000000001", nil)
+	if err := a.SetStatus(ctx, id, StatusPendingPayment, StatusConfirmed); !errors.Is(err, ErrWrongStatus) {
+		t.Fatalf("SetStatus = %v", err)
+	}
+	if len(f.sched()) != 0 {
+		t.Fatalf("items written: %v", f.sched())
+	}
+	rv := newBooking(t, a, "a0000000000000000000000000000003", func(b *Booking) { b.Status, b.Mode = StatusPendingReview, ModeSetup })
+	f.items["BOOKING#"+rv+"|BOOKING"]["status"] = str(StatusPendingReview) // the racer expires it on the next read
+	if err := a.MarkCardSaved(ctx, rv); !errors.Is(err, ErrWrongStatus) {
+		t.Fatalf("MarkCardSaved = %v", err)
+	}
+	if len(f.sched()) != 0 {
+		t.Fatalf("items written: %v", f.sched())
+	}
+	if _, ok := f.items["BOOKING#"+rv+"|BOOKING"]["cardSaved"]; ok {
+		t.Error("cardSaved was set although the transaction was cancelled")
+	}
+}
+
+func TestScheduleInvalidRangeMakesNoQueries(t *testing.T) {
+	f := &fakeDDB{}
+	a := newAWS(f, "tbl")
+	for _, r := range [][2]calendar.Date{{"2026-12-10", "2026-12-01"}, {"nope", "2026-12-01"}, {"2026-12-01", "2026-13-40"}, {"", ""}} {
+		items, err := a.Schedule(ctx, r[0], r[1])
+		if err != nil || len(items) != 0 {
+			t.Errorf("%v = %v %v", r, items, err)
+		}
+	}
+	if len(f.qrys) != 0 {
+		t.Errorf("queries = %d", len(f.qrys))
+	}
+	if items, err := NewMemory().Schedule(ctx, "2026-12-10", "2026-12-01"); err != nil || len(items) != 0 {
+		t.Errorf("memory reversed = %v %v", items, err)
+	}
+}
+
+func TestScheduleSkipsMalformedItems(t *testing.T) {
+	f := &fakeDDB{}
+	ids := confirmedBookings(t, f, 1)
+	a := newAWS(f, "tbl")
+	_ = a.SetStatus(ctx, ids[0], StatusConfirmed, StatusNeedsAttention)
+	for name, it := range map[string]map[string]types.AttributeValue{
+		"no booking": {"pk": str("SCHEDULE#2026-12"), "sk": str("2026-12-05#dropoff#x"), "date": str("2026-12-05"), "kind": str("dropoff")},
+		"bad date":   {"pk": str("SCHEDULE#2026-12"), "sk": str("2026-12-06#dropoff#y"), "date": str("garbage"), "kind": str("dropoff"), "bookingId": str("y")},
+		"no kind":    {"pk": str("SCHEDULE#2026-12"), "sk": str("2026-12-07#dropoff#z"), "date": str("2026-12-07"), "bookingId": str("z")},
+	} {
+		f.items[f.k(it)] = it
+		_ = name
+	}
+	items, err := a.Schedule(ctx, "2026-12-01", "2026-12-31")
+	if err != nil || len(items) != 2 {
+		t.Fatalf("items = %+v %v", items, err)
 	}
 }

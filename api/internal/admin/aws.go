@@ -54,8 +54,8 @@ func key(pk, sk string) map[string]types.AttributeValue {
 	return map[string]types.AttributeValue{"pk": str(pk), "sk": str(sk)}
 }
 
-// AddCredential writes pk=ADMIN, sk=CRED#<id>, only if absent.
-func (a *AWS) AddCredential(ctx context.Context, c Credential) error {
+// credItem is the stored shape of a credential: pk=ADMIN, sk=CRED#<id>.
+func credItem(c Credential) map[string]types.AttributeValue {
 	item := key(adminPK, credPrefix+c.ID)
 	item["publicKey"] = &types.AttributeValueMemberB{Value: c.PublicKey}
 	item["signCount"] = num(int64(c.SignCount))
@@ -77,17 +77,51 @@ func (a *AWS) AddCredential(ctx context.Context, c Credential) error {
 	if !c.LastUsedAt.IsZero() {
 		item["lastUsedAt"] = str(c.LastUsedAt.UTC().Format(time.RFC3339))
 	}
+	return item
+}
+
+// AddCredential writes the credential and bumps META.credCount in one transaction, only if the credential is new.
+func (a *AWS) AddCredential(ctx context.Context, c Credential) error {
 	if err := a.ensureMeta(ctx); err != nil {
 		return err
 	}
 	_, err := a.c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
-		{Put: &types.Put{TableName: &a.table, Item: item, ConditionExpression: ptr("attribute_not_exists(pk)")}},
-		{Update: &types.Update{
-			TableName: &a.table, Key: key(adminPK, metaSK), UpdateExpression: ptr("ADD credCount :one"),
-			ExpressionAttributeValues: map[string]types.AttributeValue{":one": num(1)},
-		}},
+		{Put: &types.Put{TableName: &a.table, Item: credItem(c), ConditionExpression: ptr("attribute_not_exists(pk)")}},
+		{Update: a.bumpCount()},
 	}})
 	if cancelled(err, 0) {
+		return ErrExists
+	}
+	return err
+}
+
+func (a *AWS) bumpCount() *types.Update {
+	return &types.Update{
+		TableName: &a.table, Key: key(adminPK, metaSK), UpdateExpression: ptr("ADD credCount :one"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":one": num(1)},
+	}
+}
+
+// EnrolCredential spends the enrol token, stores the credential and bumps META.credCount in one transaction (Delete,
+// Put and Update items only), so a failure can neither burn the token nor leave a credential uncounted.
+func (a *AWS) EnrolCredential(ctx context.Context, tokenHash string, now time.Time, c Credential) error {
+	if err := a.ensureMeta(ctx); err != nil {
+		return err
+	}
+	_, err := a.c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
+		{Delete: &types.Delete{
+			TableName: &a.table, Key: key(enrolPrefix+tokenHash, enrolSK),
+			ConditionExpression:       ptr("attribute_exists(pk) AND #ttl > :now"),
+			ExpressionAttributeNames:  map[string]string{"#ttl": "ttl"},
+			ExpressionAttributeValues: map[string]types.AttributeValue{":now": num(now.Unix())},
+		}},
+		{Put: &types.Put{TableName: &a.table, Item: credItem(c), ConditionExpression: ptr("attribute_not_exists(pk)")}},
+		{Update: a.bumpCount()},
+	}})
+	switch {
+	case cancelled(err, 0):
+		return ErrNotFound
+	case cancelled(err, 1):
 		return ErrExists
 	}
 	return err
@@ -264,11 +298,22 @@ func (a *AWS) deleteLive(ctx context.Context, pk, sk string, now time.Time) erro
 
 // ReplaceRecoveryCodes writes the new codes under a fresh generation id, then makes that generation current with one
 // update of META.recoveryGen, then deletes the old ones. Until the switch only the old set counts, so a failure part
-// way leaves the previous codes (or none) in force and the stray new items inert.
+// way leaves the previous codes (or none) in force and the stray new items inert. The switch is conditional on the
+// generation read at the start, so of two concurrent replacements one wins and the other gets ErrCodesChanged and
+// removes its own items.
 func (a *AWS) ReplaceRecoveryCodes(ctx context.Context, hashes []string) error {
+	old, err := a.recoveryGen(ctx)
+	if err != nil {
+		return err
+	}
 	gen, err := randomToken()
 	if err != nil {
 		return err
+	}
+	removeNew := func() {
+		for _, h := range hashes {
+			_, _ = a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: &a.table, Key: key(adminPK, recoveryPrefix+h)})
+		}
 	}
 	for _, h := range hashes {
 		item := key(adminPK, recoveryPrefix+h)
@@ -278,10 +323,20 @@ func (a *AWS) ReplaceRecoveryCodes(ctx context.Context, hashes []string) error {
 			return err
 		}
 	}
-	if _, err := a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+	upd := &dynamodb.UpdateItemInput{
 		TableName: &a.table, Key: key(adminPK, metaSK), UpdateExpression: ptr("SET recoveryGen = :g"),
+		ConditionExpression:       ptr("attribute_not_exists(recoveryGen)"),
 		ExpressionAttributeValues: map[string]types.AttributeValue{":g": str(gen)},
-	}); err != nil {
+	}
+	if old != "" {
+		upd.ConditionExpression = ptr("attribute_not_exists(recoveryGen) OR recoveryGen = :old")
+		upd.ExpressionAttributeValues[":old"] = str(old)
+	}
+	if _, err := a.c.UpdateItem(ctx, upd); err != nil {
+		if isConditional(err) {
+			removeNew()
+			return ErrCodesChanged
+		}
 		return err
 	}
 	// Best effort: anything left over has an old generation, so it no longer counts or signs anyone in.
@@ -355,6 +410,9 @@ func (a *AWS) PutSession(ctx context.Context, hash string, sess Session) error {
 	item := key(sessionPrefix+hash, sessionSK)
 	item["method"] = str(sess.Method)
 	item["ttl"] = num(sess.Expires.Unix())
+	if sess.CredID != "" {
+		item["credId"] = str(sess.CredID)
+	}
 	_, err := a.c.PutItem(ctx, &dynamodb.PutItemInput{TableName: &a.table, Item: item})
 	return err
 }
@@ -370,7 +428,7 @@ func (a *AWS) GetSession(ctx context.Context, hash string, now time.Time) (Sessi
 	if res.Item == nil || n(res.Item, "ttl") <= now.Unix() {
 		return Session{}, ErrNotFound
 	}
-	return Session{Method: s(res.Item, "method"), Expires: time.Unix(n(res.Item, "ttl"), 0)}, nil
+	return Session{Method: s(res.Item, "method"), CredID: s(res.Item, "credId"), Expires: time.Unix(n(res.Item, "ttl"), 0)}, nil
 }
 
 // DeleteSession removes the session item; a missing one is fine.

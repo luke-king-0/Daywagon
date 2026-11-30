@@ -22,6 +22,8 @@ type fakeDDB struct {
 	txs   []*dynamodb.TransactWriteItemsInput
 	// onDelete runs after a delete succeeds, to simulate a concurrent delete.
 	onDelete func(f *fakeDDB)
+	// beforeUpdate runs at the start of each UpdateItem, to simulate a concurrent writer.
+	beforeUpdate func(f *fakeDDB)
 }
 
 func newFake() *fakeDDB { return &fakeDDB{items: map[string]map[string]types.AttributeValue{}} }
@@ -88,6 +90,11 @@ func (f *fakeDDB) DeleteItem(_ context.Context, in *dynamodb.DeleteItemInput, _ 
 func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
 	f.ops = append(f.ops, "UpdateItem")
 	f.upds = append(f.upds, in)
+	if f.beforeUpdate != nil {
+		hook := f.beforeUpdate
+		f.beforeUpdate = nil
+		hook(f)
+	}
 	it, ok := f.items[k(in.Key)]
 	switch *in.UpdateExpression {
 	case "SET signCount = :sc, bs = :bs, lastUsedAt = :at":
@@ -119,6 +126,15 @@ func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ 
 		}
 		it["credCount"] = in.ExpressionAttributeValues[":n"]
 	case "SET recoveryGen = :g":
+		if in.ConditionExpression == nil {
+			panic("recoveryGen set without a condition")
+		}
+		if cur, has := it["recoveryGen"]; ok && has {
+			old, withOld := in.ExpressionAttributeValues[":old"]
+			if !withOld || cur.(*types.AttributeValueMemberS).Value != old.(*types.AttributeValueMemberS).Value {
+				return nil, ccf()
+			}
+		}
 		if !ok {
 			it = map[string]types.AttributeValue{"pk": in.Key["pk"], "sk": in.Key["sk"]}
 			f.items[k(in.Key)] = it
@@ -179,7 +195,10 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 			}
 		case ti.Delete != nil:
 			f.ops = append(f.ops, "tx:Delete")
-			if _, ok := f.items[k(ti.Delete.Key)]; !ok && *ti.Delete.ConditionExpression == "attribute_exists(pk)" {
+			it, ok := f.items[k(ti.Delete.Key)]
+			if !ok {
+				code = "ConditionalCheckFailed"
+			} else if now, live := ti.Delete.ExpressionAttributeValues[":now"]; live && nv(it, "ttl") <= nv(map[string]types.AttributeValue{"x": now}, "x") {
 				code = "ConditionalCheckFailed"
 			}
 		case ti.Update != nil:
@@ -232,6 +251,12 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 		f.onDelete(f)
 	}
 	return &dynamodb.TransactWriteItemsOutput{}, nil
+}
+
+func tokenItem(f *fakeDDB, hash string, ttl time.Time) {
+	it := key(enrolPrefix+hash, enrolSK)
+	it["ttl"] = num(ttl.Unix())
+	f.items[k(it)] = it
 }
 
 func credCountOf(f *fakeDDB) int64 { return nv(f.items["ADMIN|META"], "credCount") }
@@ -587,5 +612,131 @@ func TestAWSUsesOnlyGrantedActions(t *testing.T) {
 		default:
 			t.Errorf("op %s is not granted", op)
 		}
+	}
+}
+
+// Legacy credentials with no META are counted first, so adding one gives the right total.
+func TestAWSAddOverLegacyCredentials(t *testing.T) {
+	ctx := context.Background()
+	f := newFake()
+	for _, id := range []string{"x", "y"} {
+		it := key(adminPK, credPrefix+id)
+		f.items[k(it)] = it
+	}
+	if err := newAWS(f, "tbl").AddCredential(ctx, Credential{ID: "z", CreatedAt: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if got := credCountOf(f); got != 3 {
+		t.Fatalf("count = %d, want 3", got)
+	}
+}
+
+// A delete that lands between another delete's read and write can't empty the table: the counter condition holds.
+func TestAWSConcurrentDelete(t *testing.T) {
+	ctx := context.Background()
+	f := newFake()
+	a := newAWS(f, "tbl")
+	_ = a.AddCredential(ctx, Credential{ID: "a", CreatedAt: t0})
+	_ = a.AddCredential(ctx, Credential{ID: "b", CreatedAt: t0})
+	var concurrent error
+	f.onDelete = func(f *fakeDDB) { // runs once "a" is gone, as a second request would
+		f.onDelete = nil
+		concurrent = a.DeleteCredential(ctx, "b")
+	}
+	if err := a.DeleteCredential(ctx, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(concurrent, ErrLastCredential) {
+		t.Fatalf("concurrent delete = %v", concurrent)
+	}
+	if _, ok := f.items["ADMIN|CRED#b"]; !ok || credCountOf(f) != 1 {
+		t.Fatalf("items = %v", f.items)
+	}
+}
+
+func TestAWSEnrolCredentialIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	f := newFake()
+	a := newAWS(f, "tbl")
+	tokenItem(f, "th", t0.Add(time.Hour))
+	if err := a.EnrolCredential(ctx, "th", t0, Credential{ID: "c1", CreatedAt: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.items["ADMINENROL#th|ENROL"]; ok {
+		t.Error("token still there")
+	}
+	if _, ok := f.items["ADMIN|CRED#c1"]; !ok || credCountOf(f) != 1 {
+		t.Fatalf("credential not stored: count %d", credCountOf(f))
+	}
+	tx := f.txs[len(f.txs)-1].TransactItems
+	if len(tx) != 3 || tx[0].Delete == nil || tx[1].Put == nil || tx[2].Update == nil || tx[0].ConditionCheck != nil {
+		t.Fatalf("transaction = %+v", tx)
+	}
+	// Reuse, and an expired token, write nothing.
+	if err := a.EnrolCredential(ctx, "th", t0, Credential{ID: "c2", CreatedAt: t0}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("reuse = %v", err)
+	}
+	tokenItem(f, "old", t0)
+	if err := a.EnrolCredential(ctx, "old", t0, Credential{ID: "c3", CreatedAt: t0}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expired = %v", err)
+	}
+	// A taken credential id leaves the token in place.
+	tokenItem(f, "t2", t0.Add(time.Hour))
+	if err := a.EnrolCredential(ctx, "t2", t0, Credential{ID: "c1", CreatedAt: t0}); !errors.Is(err, ErrExists) {
+		t.Fatalf("dup = %v", err)
+	}
+	if _, ok := f.items["ADMINENROL#t2|ENROL"]; !ok || credCountOf(f) != 1 {
+		t.Error("a failed enrolment changed state")
+	}
+	if _, ok := f.items["ADMIN|CRED#c2"]; ok {
+		t.Error("credential stored with a spent token")
+	}
+}
+
+// Of two replacements that read the same generation, only one can switch it; the loser removes its own items.
+func TestAWSRecoveryReplaceRace(t *testing.T) {
+	ctx := context.Background()
+	f := newFake()
+	a := newAWS(f, "tbl")
+	if err := a.ReplaceRecoveryCodes(ctx, []string{"o1", "o2"}); err != nil {
+		t.Fatal(err)
+	}
+	f.beforeUpdate = func(f *fakeDDB) { // the other request switches first
+		f.beforeUpdate = nil
+		if err := newAWS(f, "tbl").ReplaceRecoveryCodes(ctx, []string{"w1", "w2", "w3"}); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := a.ReplaceRecoveryCodes(ctx, []string{"l1", "l2"}); !errors.Is(err, ErrCodesChanged) {
+		t.Fatalf("loser = %v", err)
+	}
+	if n, _ := a.CountRecoveryCodes(ctx); n != 3 {
+		t.Fatalf("live codes = %d, want the winner's 3", n)
+	}
+	if err := a.ConsumeRecoveryCode(ctx, "w1"); err != nil {
+		t.Errorf("winner's code: %v", err)
+	}
+	for _, h := range []string{"l1", "l2"} {
+		if _, ok := f.items["ADMIN|RECOVERY#"+h]; ok {
+			t.Errorf("loser's %s left behind", h)
+		}
+	}
+}
+
+func TestAWSSessionKeepsCredential(t *testing.T) {
+	ctx := context.Background()
+	f := newFake()
+	a := newAWS(f, "tbl")
+	_ = a.PutSession(ctx, "s1", Session{Method: "passkey", CredID: "cred-1", Expires: t0.Add(time.Hour)})
+	_ = a.PutSession(ctx, "s2", Session{Method: "recovery", Expires: t0.Add(time.Hour)})
+	if sv(f.items["ADMINSESSION#s1|SESSION"], "credId") != "cred-1" {
+		t.Errorf("item = %v", f.items["ADMINSESSION#s1|SESSION"])
+	}
+	if _, ok := f.items["ADMINSESSION#s2|SESSION"]["credId"]; ok {
+		t.Error("recovery session has a credId")
+	}
+	got, err := a.GetSession(ctx, "s1", t0)
+	if err != nil || got.CredID != "cred-1" {
+		t.Fatalf("session = %+v %v", got, err)
 	}
 }
