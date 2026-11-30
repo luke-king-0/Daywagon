@@ -87,26 +87,21 @@ func (a *AWS) Hold(ctx context.Context, req HoldReq) (string, error) {
 			if q <= 0 {
 				continue
 			}
-			items = append(items, types.TransactWriteItem{Update: &types.Update{
-				TableName:                 &a.table,
-				Key:                       dayKey(t, d),
-				UpdateExpression:          ptr("ADD #h :q"),
-				ConditionExpression:       ptr("attribute_not_exists(#h) OR #h <= :lim"),
-				ExpressionAttributeNames:  map[string]string{"#h": "held"},
-				ExpressionAttributeValues: map[string]types.AttributeValue{":q": numInt(q), ":lim": numInt(a.limits[t] - q)},
-			}})
+			items = append(items, a.dayCounterUpdate(t, d, q))
 		}
 	}
 	days := len(items)
 
 	hold := map[string]types.AttributeValue{
-		"pk":        str("HOLD#" + id),
-		"sk":        str(holdSK),
-		"status":    str(StatusPending),
-		"expiresAt": str(expStr),
-		"items":     encodeItems(req.Days, req.Need),
-		"createdAt": str(a.now().UTC().Format(time.RFC3339)),
-		"ttl":       numInt(int(exp.AddDate(0, 0, holdTTLDays).Unix())),
+		"pk":         str("HOLD#" + id),
+		"sk":         str(holdSK),
+		"recordType": str("checkoutHold"),
+		"holdId":     str(id),
+		"status":     str(StatusPending),
+		"expiresAt":  str(expStr),
+		"items":      encodeItems(req.Days, req.Need),
+		"createdAt":  str(a.now().UTC().Format(time.RFC3339)),
+		"ttl":        numInt(int(exp.AddDate(0, 0, holdTTLDays).Unix())),
 	}
 	if t := req.Trip; t != (Trip{}) {
 		hold["trip"] = encodeTrip(t)
@@ -119,7 +114,7 @@ func (a *AWS) Hold(ctx context.Context, req HoldReq) (string, error) {
 		}},
 		types.TransactWriteItem{Put: &types.Put{
 			TableName: &a.table,
-			Item:      map[string]types.AttributeValue{"pk": str(pendingPK), "sk": str(pendingSK(expStr, id)), "holdId": str(id)},
+			Item:      pendingAttrs(expStr, id),
 		}},
 	)
 
@@ -157,13 +152,7 @@ func (a *AWS) Release(ctx context.Context, id string) error {
 			if q <= 0 {
 				continue
 			}
-			items = append(items, types.TransactWriteItem{Update: &types.Update{
-				TableName:                 &a.table,
-				Key:                       dayKey(t, d),
-				UpdateExpression:          ptr("ADD #h :q"),
-				ExpressionAttributeNames:  map[string]string{"#h": "held"},
-				ExpressionAttributeValues: map[string]types.AttributeValue{":q": numInt(-q)},
-			}})
+			items = append(items, a.dayCounterUpdate(t, d, -q))
 		}
 	}
 	items = append(items, a.deleteIndex(h.expiresAt, id))
@@ -388,7 +377,7 @@ func (a *AWS) Extend(ctx context.Context, id string, until time.Time) error {
 			a.deleteIndex(h.expiresAt, id),
 			{Put: &types.Put{
 				TableName: &a.table,
-				Item:      map[string]types.AttributeValue{"pk": str(pendingPK), "sk": str(pendingSK(newExp, id)), "holdId": str(id)},
+				Item:      pendingAttrs(newExp, id),
 			}},
 		}
 		err = a.transact(ctx, items)
@@ -535,13 +524,7 @@ func (a *AWS) freeTx(ctx context.Context, id string, need Need, release bool, ch
 			if q <= 0 {
 				continue
 			}
-			items = append(items, types.TransactWriteItem{Update: &types.Update{
-				TableName:                 &a.table,
-				Key:                       dayKey(t, d),
-				UpdateExpression:          ptr("ADD #h :q"),
-				ExpressionAttributeNames:  map[string]string{"#h": "held"},
-				ExpressionAttributeValues: map[string]types.AttributeValue{":q": numInt(-q)},
-			}})
+			items = append(items, a.dayCounterUpdate(t, d, -q))
 		}
 	}
 	return a.transact(ctx, items)
@@ -590,14 +573,7 @@ func (a *AWS) Reschedule(ctx context.Context, id string, newDays []calendar.Date
 				if q <= 0 {
 					continue
 				}
-				items = append(items, types.TransactWriteItem{Update: &types.Update{
-					TableName:                 &a.table,
-					Key:                       dayKey(t, d),
-					UpdateExpression:          ptr("ADD #h :q"),
-					ConditionExpression:       ptr("attribute_not_exists(#h) OR #h <= :lim"),
-					ExpressionAttributeNames:  map[string]string{"#h": "held"},
-					ExpressionAttributeValues: map[string]types.AttributeValue{":q": numInt(q), ":lim": numInt(a.limits[t] - q)},
-				}})
+				items = append(items, a.dayCounterUpdate(t, d, q))
 			}
 		}
 		counters := len(items)
@@ -744,6 +720,25 @@ func conditionFailed(err error) bool {
 	return false
 }
 
+func (a *AWS) dayCounterUpdate(t string, d calendar.Date, quantityDelta int) types.TransactWriteItem {
+	u := &types.Update{
+		TableName:        &a.table,
+		Key:              dayKey(t, d),
+		UpdateExpression: ptr("SET #type = :type, #sku = :sku, #date = :date ADD #h :q"),
+		ExpressionAttributeNames: map[string]string{
+			"#type": "recordType", "#sku": "equipmentSku", "#date": "inventoryDate", "#h": "held",
+		},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":type": str("inventoryDay"), ":sku": str(t), ":date": str(string(d)), ":q": numInt(quantityDelta),
+		},
+	}
+	if quantityDelta > 0 {
+		u.ConditionExpression = ptr("attribute_not_exists(#h) OR #h <= :lim")
+		u.ExpressionAttributeValues[":lim"] = numInt(a.limits[t] - quantityDelta)
+	}
+	return types.TransactWriteItem{Update: u}
+}
+
 func dayKey(t string, d calendar.Date) map[string]types.AttributeValue {
 	return map[string]types.AttributeValue{"pk": str("STOCK#" + t), "sk": str(dayPrefix + string(d))}
 }
@@ -753,6 +748,13 @@ func holdKey(id string) map[string]types.AttributeValue {
 }
 
 func pendingSK(expiresAt, id string) string { return expiresAt + "#" + id }
+
+func pendingAttrs(expiresAt, id string) map[string]types.AttributeValue {
+	return map[string]types.AttributeValue{
+		"pk": str(pendingPK), "sk": str(pendingSK(expiresAt, id)),
+		"recordType": str("holdExpiry"), "expiresAt": str(expiresAt), "holdId": str(id),
+	}
+}
 
 // encodeItems stores the exact days and per-type quantities so Release can reverse them.
 func encodeItems(days []calendar.Date, need Need) types.AttributeValue {

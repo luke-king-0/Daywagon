@@ -505,6 +505,11 @@ func TestAWSShape(t *testing.T) {
 		claim.Item["sk"].(*types.AttributeValueMemberS).Value != "HOLDBOOKING" || claim.Item["bookingId"].(*types.AttributeValueMemberS).Value != want {
 		t.Errorf("claim = %+v", claim)
 	}
+	for k, want := range map[string]string{"recordType": "bookingHoldClaim", "holdId": sample().HoldID} {
+		if got, ok := claim.Item[k].(*types.AttributeValueMemberS); !ok || got.Value != want {
+			t.Errorf("%s = %v, want %s", k, claim.Item[k], want)
+		}
+	}
 	if n := claim.Item["ttl"].(*types.AttributeValueMemberN).Value; n != strconv.FormatInt(time.Date(2026, 12, 2, 9, 30, 0, 0, time.UTC).Unix(), 10) {
 		t.Errorf("claim ttl = %s", n)
 	}
@@ -520,16 +525,21 @@ func TestAWSShape(t *testing.T) {
 	if c := f.txs[1].TransactItems[1].Put; *c.ConditionExpression != "attribute_not_exists(pk) OR bookingId = :prev" {
 		t.Errorf("takeover condition = %q", *c.ConditionExpression)
 	}
-	for k, v := range map[string]string{"pk": "BOOKING#" + want, "sk": "BOOKING", "status": "pending_payment", "mode": "payment", "createdAt": "2026-12-01T09:30:00Z"} {
-		if got := p.Item[k].(*types.AttributeValueMemberS).Value; got != v {
-			t.Errorf("%s = %q, want %q", k, got, v)
+	for k, v := range map[string]string{
+		"pk": "BOOKING#" + want, "sk": "BOOKING", "recordType": "booking", "bookingId": want,
+		"status": "pending_payment", "mode": "payment", "createdAt": "2026-12-01T09:30:00Z",
+	} {
+		if got, ok := p.Item[k].(*types.AttributeValueMemberS); !ok || got.Value != v {
+			t.Errorf("%s = %v, want %q", k, p.Item[k], v)
 		}
 	}
 	if n := p.Item["depositCents"].(*types.AttributeValueMemberN).Value; n != "2500" {
 		t.Errorf("depositCents = %s", n)
 	}
-	if _, err := a.Get(ctx, id); err != nil {
-		t.Fatal(err)
+	delete(p.Item, "recordType")
+	delete(p.Item, "bookingId")
+	if b, err := a.Get(ctx, id); err != nil || b.ID != id {
+		t.Fatalf("read legacy booking: id = %q, err = %v", b.ID, err)
 	}
 	if !*f.gets[0].ConsistentRead || f.gets[0].Key["pk"].(*types.AttributeValueMemberS).Value != "BOOKING#"+want {
 		t.Errorf("get = %+v", f.gets[0])
@@ -866,8 +876,11 @@ func TestAWSScheduleShapeAndGrantedActions(t *testing.T) {
 		t.Fatalf("items = %v", got)
 	}
 	it := f.items["SCHEDULE#2026-12|2026-12-05#dropoff#"+id]
-	for k, v := range map[string]string{"kind": "dropoff", "windowId": "sat-am", "status": "confirmed", "bookingId": id} {
-		if it[k].(*types.AttributeValueMemberS).Value != v {
+	for k, v := range map[string]string{
+		"recordType": "scheduleStop", "serviceDate": "2026-12-05", "date": "2026-12-05",
+		"kind": "dropoff", "windowId": "sat-am", "status": "confirmed", "bookingId": id,
+	} {
+		if got, ok := it[k].(*types.AttributeValueMemberS); !ok || got.Value != v {
 			t.Errorf("%s = %v, want %s", k, it[k], v)
 		}
 	}
@@ -1145,6 +1158,9 @@ func TestScheduleSkipsMalformedItems(t *testing.T) {
 	ids := confirmedBookings(t, f, 1)
 	a := newAWS(f, "tbl")
 	_ = a.SetStatus(ctx, ids[0], StatusConfirmed, StatusNeedsAttention)
+	for _, it := range f.items {
+		delete(it, "serviceDate")
+	}
 	for name, it := range map[string]map[string]types.AttributeValue{
 		"no booking": {"pk": str("SCHEDULE#2026-12"), "sk": str("2026-12-05#dropoff#x"), "date": str("2026-12-05"), "kind": str("dropoff")},
 		"bad date":   {"pk": str("SCHEDULE#2026-12"), "sk": str("2026-12-06#dropoff#y"), "date": str("garbage"), "kind": str("dropoff"), "bookingId": str("y")},

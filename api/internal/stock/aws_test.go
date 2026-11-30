@@ -106,6 +106,23 @@ func holdItem(status string) map[string]types.AttributeValue {
 	}
 }
 
+func checkInventoryAttrs(t *testing.T, u *types.Update, sku, date string) {
+	t.Helper()
+	if *u.UpdateExpression != "SET #type = :type, #sku = :sku, #date = :date ADD #h :q" {
+		t.Errorf("counter update = %q", *u.UpdateExpression)
+	}
+	for alias, name := range map[string]string{"#type": "recordType", "#sku": "equipmentSku", "#date": "inventoryDate"} {
+		if got := u.ExpressionAttributeNames[alias]; got != name {
+			t.Errorf("attribute name %s = %s, want %s", alias, got, name)
+		}
+	}
+	for alias, value := range map[string]string{":type": "inventoryDay", ":sku": sku, ":date": date} {
+		if got := sv(t, u.ExpressionAttributeValues, alias); got != value {
+			t.Errorf("attribute value %s = %s, want %s", alias, got, value)
+		}
+	}
+}
+
 func TestAWSHoldShape(t *testing.T) {
 	f := &fakeDDB{}
 	exp := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
@@ -129,8 +146,9 @@ func TestAWSHoldShape(t *testing.T) {
 	if sv(t, u.Key, "pk") != "STOCK#bigTotes" || sv(t, u.Key, "sk") != "DAY#2026-12-05" {
 		t.Errorf("key = %v", u.Key)
 	}
-	if *u.UpdateExpression != "ADD #h :q" || *u.ConditionExpression != "attribute_not_exists(#h) OR #h <= :lim" {
-		t.Errorf("expr = %q / %q", *u.UpdateExpression, *u.ConditionExpression)
+	checkInventoryAttrs(t, u, "bigTotes", "2026-12-05")
+	if *u.ConditionExpression != "attribute_not_exists(#h) OR #h <= :lim" {
+		t.Errorf("condition = %q", *u.ConditionExpression)
 	}
 	if u.ExpressionAttributeNames["#h"] != "held" || sv(t, u.ExpressionAttributeValues, ":q") != "20" || sv(t, u.ExpressionAttributeValues, ":lim") != "10" {
 		t.Errorf("values = %v %v", u.ExpressionAttributeNames, u.ExpressionAttributeValues)
@@ -147,7 +165,8 @@ func TestAWSHoldShape(t *testing.T) {
 		t.Errorf("hold condition = %q", *h.ConditionExpression)
 	}
 	want := map[string]string{
-		"pk": "HOLD#" + testID, "sk": "HOLD", "status": "pending", "expiresAt": "2026-12-01T10:00:00Z",
+		"pk": "HOLD#" + testID, "sk": "HOLD", "recordType": "checkoutHold", "holdId": testID,
+		"status": "pending", "expiresAt": "2026-12-01T10:00:00Z",
 		"createdAt": "2026-12-01T09:30:00Z", "ttl": strconv.FormatInt(exp.AddDate(0, 0, 30).Unix(), 10),
 	}
 	for k, w := range want {
@@ -162,6 +181,9 @@ func TestAWSHoldShape(t *testing.T) {
 	p := items[5].Put
 	if sv(t, p.Item, "pk") != "PENDING" || sv(t, p.Item, "sk") != "2026-12-01T10:00:00Z#"+testID {
 		t.Errorf("pending = %v", p.Item)
+	}
+	if sv(t, p.Item, "recordType") != "holdExpiry" || sv(t, p.Item, "expiresAt") != "2026-12-01T10:00:00Z" || sv(t, p.Item, "holdId") != testID {
+		t.Errorf("pending attributes = %v", p.Item)
 	}
 	if p.ConditionExpression != nil {
 		t.Errorf("pending index should be unconditional")
@@ -232,6 +254,7 @@ func TestAWSReleaseShape(t *testing.T) {
 		t.Errorf("hold key/names = %v %v", h.Key, h.ExpressionAttributeNames)
 	}
 	big := items[1].Update
+	checkInventoryAttrs(t, big, "bigTotes", "2026-12-05")
 	if sv(t, big.Key, "pk") != "STOCK#bigTotes" || sv(t, big.Key, "sk") != "DAY#2026-12-05" || sv(t, big.ExpressionAttributeValues, ":q") != "-20" {
 		t.Errorf("big = %v", big)
 	}
@@ -621,6 +644,9 @@ func TestAWSExtendShape(t *testing.T) {
 	if sv(t, p, "pk") != "PENDING" || sv(t, p, "sk") != "2026-12-01T10:41:00Z#"+testID || sv(t, p, "holdId") != testID {
 		t.Errorf("put = %v", p)
 	}
+	if sv(t, p, "recordType") != "holdExpiry" || sv(t, p, "expiresAt") != "2026-12-01T10:41:00Z" {
+		t.Errorf("pending attributes = %v", p)
+	}
 }
 
 func TestAWSExtendNotPending(t *testing.T) {
@@ -701,9 +727,10 @@ func TestAWSFreeDaysShape(t *testing.T) {
 	if l := h.ExpressionAttributeValues[":days"].(*types.AttributeValueMemberL).Value; len(l) != 1 {
 		t.Errorf("days = %v", l)
 	}
-	for _, it := range items[1:] {
-		u := it.Update
-		if sv(t, u.Key, "sk") != "DAY#2026-12-06" || u.ConditionExpression != nil || *u.UpdateExpression != "ADD #h :q" {
+	for i, sku := range []string{"bigTotes", "dollies"} {
+		u := items[i+1].Update
+		checkInventoryAttrs(t, u, sku, "2026-12-06")
+		if sv(t, u.Key, "sk") != "DAY#2026-12-06" || u.ConditionExpression != nil {
 			t.Errorf("counter update = %v", u)
 		}
 	}
@@ -886,10 +913,11 @@ func TestAWSRescheduleShape(t *testing.T) {
 	}
 	for i, d := range []string{"DAY#2026-12-07", "DAY#2026-12-07", "DAY#2026-12-08", "DAY#2026-12-08"} {
 		u := items[i].Update
-		if sv(t, u.Key, "sk") != d || *u.UpdateExpression != "ADD #h :q" || *u.ConditionExpression != "attribute_not_exists(#h) OR #h <= :lim" {
+		if sv(t, u.Key, "sk") != d || *u.ConditionExpression != "attribute_not_exists(#h) OR #h <= :lim" {
 			t.Errorf("counter %d = %v / %v", i, u.Key, *u.ConditionExpression)
 		}
 	}
+	checkInventoryAttrs(t, items[0].Update, "bigTotes", "2026-12-07")
 	h := items[4].Update
 	if sv(t, h.Key, "pk") != "HOLD#"+testID ||
 		*h.UpdateExpression != "SET #i = :items, #t = :trip REMOVE #f" ||

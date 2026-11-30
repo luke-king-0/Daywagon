@@ -62,6 +62,8 @@ func (a *AWS) Create(ctx context.Context, b Booking, replaces string) (string, e
 	item := map[string]types.AttributeValue{
 		"pk":            str(bookingPrefix + id),
 		"sk":            str(bookingSK),
+		"recordType":    str("booking"),
+		"bookingId":     str(id),
 		"status":        str(b.Status),
 		"mode":          str(b.Mode),
 		"holdId":        str(b.HoldID),
@@ -122,10 +124,12 @@ func (a *AWS) Create(ctx context.Context, b Booking, replaces string) (string, e
 		{Put: &types.Put{
 			TableName: &a.table,
 			Item: map[string]types.AttributeValue{
-				"pk":        str(claimPrefix + b.HoldID),
-				"sk":        str(claimSK),
-				"bookingId": str(id),
-				"ttl":       num(a.now().Add(claimTTL).Unix()),
+				"pk":         str(claimPrefix + b.HoldID),
+				"sk":         str(claimSK),
+				"recordType": str("bookingHoldClaim"),
+				"holdId":     str(b.HoldID),
+				"bookingId":  str(id),
+				"ttl":        num(a.now().Add(claimTTL).Unix()),
 			},
 			ConditionExpression:       &claimCond,
 			ExpressionAttributeValues: claimVals,
@@ -313,7 +317,8 @@ func scheduleKey(s ScheduleItem) map[string]types.AttributeValue {
 
 func scheduleAttrs(s ScheduleItem) map[string]types.AttributeValue {
 	return map[string]types.AttributeValue{
-		"pk": str(s.PK()), "sk": str(s.SK()), "date": str(string(s.Date)), "leg": str(s.Leg), "kind": str(s.Kind),
+		"pk": str(s.PK()), "sk": str(s.SK()), "recordType": str("scheduleStop"),
+		"date": str(string(s.Date)), "serviceDate": str(string(s.Date)), "leg": str(s.Leg), "kind": str(s.Kind),
 		"windowId": str(s.WindowID), "status": str(s.Status), "bookingId": str(s.BookingID),
 	}
 }
