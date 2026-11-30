@@ -105,7 +105,7 @@ type routerOptions struct {
 	blocks blocks.Store
 }
 
-// WithBlocks turns on blocked dates: availability and holds respect them and the admin manages them. Without it
+// WithBlocks turns on blocked dates: availability, holds and bookings respect them and the admin manages them. Without it
 // nothing is blocked and the admin block routes answer 503 blocks_unavailable.
 func WithBlocks(s blocks.Store) RouterOption { return func(o *routerOptions) { o.blocks = s } }
 

@@ -282,10 +282,10 @@ func TestMemoryFreeDaysAndReleaseConfirmed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.FreeDays(ctx, id, days[2:]); !errors.Is(err, ErrNotPending) {
+	if err := m.FreeDays(ctx, id, days[2:]); !errors.Is(err, ErrNotConfirmed) {
 		t.Fatalf("pending hold = %v", err)
 	}
-	if err := m.ReleaseConfirmed(ctx, id); !errors.Is(err, ErrNotPending) {
+	if err := m.ReleaseConfirmed(ctx, id); !errors.Is(err, ErrNotConfirmed) {
 		t.Fatalf("pending hold release = %v", err)
 	}
 	if err := m.Confirm(ctx, id); err != nil {
@@ -320,7 +320,7 @@ func TestMemoryFreeDaysAndReleaseConfirmed(t *testing.T) {
 	if info, _ := m.Get(ctx, id); info.Status != StatusReleased {
 		t.Errorf("status = %s", info.Status)
 	}
-	if err := m.FreeDays(ctx, id, days); !errors.Is(err, ErrNotPending) {
+	if err := m.FreeDays(ctx, id, days); !errors.Is(err, ErrNotConfirmed) {
 		t.Errorf("free after release = %v", err)
 	}
 	if err := m.ReleaseConfirmed(ctx, "nope"); !errors.Is(err, ErrNotFound) {

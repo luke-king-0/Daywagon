@@ -191,7 +191,7 @@ func freeStockOnCollection(ctx context.Context, holdStore stock.Store, b booking
 		return nil
 	}
 	err = holdStore.FreeDays(ctx, b.HoldID, days)
-	if errors.Is(err, stock.ErrNotPending) || errors.Is(err, stock.ErrNotFound) {
+	if errors.Is(err, stock.ErrNotConfirmed) || errors.Is(err, stock.ErrNotFound) {
 		slog.WarnContext(ctx, "collected booking hold not confirmed", "kind", "hold_not_confirmed")
 		return nil
 	}

@@ -255,7 +255,7 @@ func refundDeposit(ctx context.Context, w http.ResponseWriter, store bookings.St
 // configured, or the answer is 503 before anything changes. The booking write (status, history, schedule delete) is
 // one transaction; the stock release follows; the refund is last. A failed refund leaves the booking cancelled with
 // refundFailed set, and the answer is still 200. Repeating a cancel with a refund on a cancelled booking retries the release and,
-// if a deposit is recorded and no refund is, the refund (this also returns a payment that arrived after the cancel). The key "refund:<id>" and the stored
+// if a deposit is recorded and no refund is, the refund (this also returns a payment that arrived after the cancel). The key "refund:<id>:<attempt>" and the stored
 // refundId stop a second refund.
 func adminCancel(store bookings.Store, holdStore stock.Store, pay payments.Checkout) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -336,7 +336,7 @@ func adminCancel(store bookings.Store, holdStore stock.Store, pay payments.Check
 // completed) is released with Release. A hold that is gone is fine.
 func releaseBookingStock(ctx context.Context, w http.ResponseWriter, holdStore stock.Store, holdID, msg string) bool {
 	err := holdStore.ReleaseConfirmed(ctx, holdID)
-	if errors.Is(err, stock.ErrNotPending) {
+	if errors.Is(err, stock.ErrNotConfirmed) {
 		err = holdStore.Release(ctx, holdID)
 	}
 	if err != nil && !errors.Is(err, stock.ErrNotFound) {

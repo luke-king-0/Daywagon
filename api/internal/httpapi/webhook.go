@@ -28,7 +28,8 @@ const (
 // An event that was already marked is acknowledged without work. Otherwise it is processed, and only then marked, so
 // a delivery that fails or is cut off midway gets a 500 or no answer and Stripe retries it. Every step below is safe to
 // repeat: stock Confirm and Release are idempotent, SetStatus only moves a booking out of the expected status, and
-// completed returns early once the booking is confirmed or its card is saved.
+// completed handles awaiting_payment confirmation plus late/duplicate payment refunds before returning early on
+// confirmed, settled, or card-saved bookings.
 func stripeWebhook(pay payments.Checkout, store bookings.Store, holds stock.Store, notifier notify.Notifier) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if pay == nil || store == nil || holds == nil {

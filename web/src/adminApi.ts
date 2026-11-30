@@ -124,12 +124,13 @@ export interface BookingDetail {
   cardSaved: boolean;
   hasSession: boolean;
   createdAt: string;
-  // Set once the kit is collected.
+  // countsOut, countsReturned and missingItems are set once the kit is collected.
   countsOut?: Counts;
   countsReturned?: Counts;
   missingItems?: boolean;
+  // Admin actions in chronological order.
   history?: HistoryEntry[];
-  // Payment state. Stripe ids never reach the browser.
+  // Payment state. Stripe ids are never returned directly; duplicate-payment history entries include the PaymentIntent id in details.reason.
   depositPaid?: boolean;
   depositPaidAt?: string;
   payLink?: string;

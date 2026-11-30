@@ -14,7 +14,6 @@ import {
   shortfalls,
   NoticeBar,
   QuickAction,
-  dollars,
   useAction,
   type Notice,
 } from './AdminActions';
@@ -22,6 +21,7 @@ import { LoadState, Title, formatWhen, useAdminData } from './AdminParts';
 import { AdminMap } from './AdminMap';
 import { addDays, formatDay, formatLongDay } from './dates';
 import { formatMoney } from './money';
+import { dollars } from './pricing';
 import type { StopPin } from './map';
 
 export const KIND_LABEL: Record<string, string> = {

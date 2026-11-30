@@ -324,8 +324,9 @@ func decodeSchedule(it map[string]types.AttributeValue) (ScheduleItem, bool) {
 	return si, si.Date.Valid() && si.BookingID != "" && si.Kind != ""
 }
 
-// Apply is SetStatus plus the history entry and counts, in one transaction with the schedule writes. The booking
-// update is item 0 and conditional on the status read, so a status that moved in between gives ErrWrongStatus.
+// Apply is SetStatus plus the history entry, counts and optional payment fields, in one transaction with the schedule
+// writes. The booking update is item 0 and conditional on the status read (plus attribute_not_exists(refundId) when
+// t.OnlyIfNoRefund is set), returning ErrWrongStatus or ErrRefundRecorded if a concurrent write moved it in between.
 func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 	b, err := a.Get(ctx, id)
 	if errors.Is(err, ErrNotFound) {

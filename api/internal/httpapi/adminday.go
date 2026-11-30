@@ -9,8 +9,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
@@ -314,12 +312,12 @@ type bookingDetailJSON struct {
 	HasSession bool   `json:"hasSession"`
 	CreatedAt  string `json:"createdAt"`
 	// CountsOut, CountsReturned and MissingItems are set once the kit is collected.
-	CountsOut      *packsJSON    `json:"countsOut,omitempty"`
-	CountsReturned *packsJSON    `json:"countsReturned,omitempty"`
-	MissingItems   bool          `json:"missingItems"`
-	History        []historyJSON `json:"history"`
-	// Payment state. Stripe ids are never returned: only whether a deposit was paid and refunded, and the pay link
-	// of a booking that is awaiting payment.
+	CountsOut      *bookings.Counts        `json:"countsOut,omitempty"`
+	CountsReturned *bookings.Counts        `json:"countsReturned,omitempty"`
+	MissingItems   bool                    `json:"missingItems"`
+	History        []bookings.HistoryEntry `json:"history"`
+	// Payment state. Stripe ids are never returned directly; duplicate-payment history entries include the PaymentIntent
+	// id in details.reason. Otherwise only paid/refunded flags and the awaiting-payment pay link are returned.
 	DepositPaid   bool   `json:"depositPaid"`
 	DepositPaidAt string `json:"depositPaidAt,omitempty"`
 	PayLink       string `json:"payLink,omitempty"`
@@ -328,46 +326,19 @@ type bookingDetailJSON struct {
 	RefundFailed  bool   `json:"refundFailed"`
 }
 
-type historyJSON struct {
-	Action  string                  `json:"action"`
-	At      string                  `json:"at"`
-	Details bookings.HistoryDetails `json:"details"`
-}
-
-func packsFrom(c *bookings.Counts) *packsJSON {
-	if c == nil {
-		return nil
-	}
-	return &packsJSON{BigTotes: c.BigTotes, SmallTotes: c.SmallTotes, Dollies: c.Dollies}
-}
-
 // adminBooking returns one booking in full, for the owner.
 func adminBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id := chi.URLParam(r, "id")
-		if !bookings.ValidID(id) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_booking"})
-			return
-		}
-		if store == nil {
-			storeUnavailable(w, "booking_unavailable")
-			return
-		}
 		ctx, cancel := context.WithTimeout(r.Context(), dayTimeout)
 		defer cancel()
-		b, err := store.Get(ctx, id)
-		if errors.Is(err, bookings.ErrNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
-			return
-		}
-		if err != nil {
-			scheduleReadFailed(w, "admin booking read failed", err)
+		b, ok := bookingForAction(ctx, w, r, store)
+		if !ok {
 			return
 		}
 		cal := calendarFor(cfg)
 		q := b.Quote
 		out := bookingDetailJSON{
-			ID: id, Status: b.Status, Mode: b.Mode, Plan: b.Trip.Plan,
+			ID: b.ID, Status: b.Status, Mode: b.Mode, Plan: b.Trip.Plan,
 			DropoffDate: b.Trip.DropoffDate.String(), DropoffWindow: b.Trip.DropoffWindow,
 			DropoffWindowLabel: windowLabel(cal.DropoffWindows(b.SelfPickup), b.Trip.DropoffWindow),
 			PickupDate:         b.Trip.PickupDate.String(), PickupWindow: b.Trip.PickupWindow,
@@ -381,16 +352,13 @@ func adminBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			DepositCents: q.DepositCents, DueLaterCents: q.DueLaterCents, CardSaved: b.CardSaved,
 			HasSession: b.SessionID != "", CreatedAt: b.CreatedAt,
 		}
-		out.CountsOut, out.CountsReturned, out.MissingItems = packsFrom(b.CountsOut), packsFrom(b.CountsReturned), b.MissingItems
+		out.CountsOut, out.CountsReturned, out.MissingItems = b.CountsOut, b.CountsReturned, b.MissingItems
 		out.DepositPaid, out.DepositPaidAt = b.DepositPaymentIntentID != "", b.DepositPaidAt
 		out.Refunded, out.RefundedAt, out.RefundFailed = b.RefundID != "", b.RefundedAt, b.RefundFailed
 		if b.Status == bookings.StatusAwaitingPayment {
 			out.PayLink = b.CheckoutURL
 		}
-		out.History = make([]historyJSON, len(b.History))
-		for i, h := range b.History {
-			out.History[i] = historyJSON{Action: h.Action, At: h.At, Details: h.Details}
-		}
+		out.History = append([]bookings.HistoryEntry{}, b.History...)
 		if out.Quote.Lines == nil {
 			out.Quote.Lines = []pricing.Line{}
 		}

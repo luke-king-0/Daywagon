@@ -16,6 +16,8 @@ const MAX_EMAIL = 254;
 
 export const HOLD_EXPIRED = 'Your hold ran out. Pick your dates again.';
 export const HOLD_MISMATCH = 'Your selection changed. Pick your dates again.';
+export const DATE_BLOCKED =
+  'Those dates are no longer available. Pick another day.';
 const PAYMENTS_UNAVAILABLE =
   'Online booking opens soon. Text us at [FOUNDER TO CONFIRM] to book.';
 const GENERIC = "We couldn't start checkout. Try again in a moment.";
@@ -235,6 +237,7 @@ export function BookingForm(props: Props) {
       const code = err instanceof RequestError ? err.code : '';
       if (code === 'hold_expired') props.onHoldLost(HOLD_EXPIRED);
       else if (code === 'hold_mismatch') props.onHoldLost(HOLD_MISMATCH);
+      else if (code === 'date_blocked') props.onHoldLost(DATE_BLOCKED);
       else if (code === 'terms_changed') {
         setAgreedVersion(null);
         setTermsRejected(true);

@@ -55,8 +55,8 @@ func NewStripe(secretKey, webhookSecret string, opts ...Option) *Stripe {
 	}
 }
 
-// CreateSession creates a hosted Checkout session. The booking id is the idempotency key, so a retried call
-// returns the same session.
+// CreateSession creates a hosted Checkout session. It uses in.IdempotencyKey when set and defaults to
+// "checkout-" + in.BookingID, so a retried call returns the same session.
 func (s *Stripe) CreateSession(ctx context.Context, in SessionInput) (Session, error) {
 	params := &stripe.CheckoutSessionCreateParams{
 		SuccessURL: stripe.String(in.SuccessURL),

@@ -381,7 +381,7 @@ export function Admin(props: { hash: string }) {
       />
     );
   } else if (route.name === 'day') {
-    body = <AdminDay date={route.date} onExpired={expired} />;
+    body = <AdminDay key={route.date} date={route.date} onExpired={expired} />;
   } else if (route.name === 'booking') {
     body = <AdminBooking key={route.id} id={route.id} onExpired={expired} />;
   } else if (route.name === 'blocks') {

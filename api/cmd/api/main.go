@@ -90,7 +90,7 @@ func newAPIHandler(cfg config.Config) http.Handler {
 		blockStore = blocks.NewAWS(ddb, cfg.TableName)
 		adminSvc = newAdmin(cfg, admin.NewAWS(ddb, cfg.TableName))
 	} else if cfg.Stage != "local" {
-		slog.Warn("TABLE_NAME unset, demand logging, holds, bookings, funnel counts and waitlist disabled")
+		slog.Warn("TABLE_NAME unset, demand logging, holds, bookings, funnel counts, waitlist, blocks and admin disabled")
 	}
 	loader := secrets.NewSSM(ssm.NewFromConfig(awsCfg))
 	verifyOrigin := originGuard(ctx, cfg.OriginVerifyParam, loader)

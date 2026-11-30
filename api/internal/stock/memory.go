@@ -209,7 +209,7 @@ func (m *Memory) FreeDays(_ context.Context, id string, days []calendar.Date) er
 		return ErrNotFound
 	}
 	if h.status != StatusConfirmed {
-		return ErrNotPending
+		return ErrNotConfirmed
 	}
 	m.free(h, days)
 	return nil
@@ -247,7 +247,7 @@ func (m *Memory) ReleaseConfirmed(_ context.Context, id string) error {
 	case StatusReleased:
 		return nil
 	case StatusPending:
-		return ErrNotPending
+		return ErrNotConfirmed
 	}
 	m.free(h, h.days)
 	h.status = StatusReleased

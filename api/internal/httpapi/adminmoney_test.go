@@ -447,6 +447,12 @@ func TestRefundFailureThenRetry(t *testing.T) {
 	if d, _ := e.detail(t, id); d["refundFailed"] != true || d["refunded"] != false {
 		t.Errorf("detail = %v", d)
 	}
+	// GET /api/bookings/{id} reports refunded: true even while the retry is pending.
+	gw := httptest.NewRecorder()
+	e.h.ServeHTTP(gw, httptest.NewRequest(http.MethodGet, "/api/bookings/"+id, nil))
+	if gw.Code != http.StatusOK || decode(t, gw)["status"] != "cancelled" || decode(t, gw)["refunded"] != true {
+		t.Errorf("public booking = %d %s", gw.Code, gw.Body)
+	}
 
 	// Still failing: the flag stays.
 	w = e.act(id, "refund", nil)
@@ -662,7 +668,7 @@ func TestApprovePayLinkRetrySendsIdenticalParameters(t *testing.T) {
 	}
 }
 
-// failApply fails Apply once with a store error, or loses a race by cancelling the booking first.
+// failApply fails Apply while fail is true, or loses a race by cancelling the booking first.
 type failApply struct {
 	bookings.Store
 	fail bool
@@ -707,6 +713,91 @@ func TestApproveRaceRefundsTheCharge(t *testing.T) {
 	if !strings.Contains(e.log.String(), "approve_race_refund") {
 		t.Error("the race was not logged")
 	}
+
+	t.Run("race read error returns 503 without refunding", func(t *testing.T) {
+		e2 := newMoneyEnv(t, true)
+		id2, _ := e2.seedReview(t, true)
+		fb2 := &failApplyWithGetErr{failApply: failApply{Store: e2.store, race: true}, getErr: errors.New("ddb down")}
+		e2.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e2.flaky, e2.pay, fb2, nil, nil, nil, WithAdmin(e2.svc), WithBlocks(e2.blocks))
+		wantStatus(t, e2.act(id2, "approve", nil), http.StatusServiceUnavailable, "booking_unavailable")
+		if len(e2.pay.Refunds()) != 0 {
+			t.Errorf("refunds = %+v", e2.pay.Refunds())
+		}
+	})
+
+	t.Run("race confirmed by different intent refunds our charge", func(t *testing.T) {
+		e2 := newMoneyEnv(t, true)
+		id2, _ := e2.seedReview(t, true)
+		fb2 := &failApplyConfirmOther{Store: e2.store, otherPI: "pi_other"}
+		e2.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e2.flaky, e2.pay, fb2, nil, nil, nil, WithAdmin(e2.svc), WithBlocks(e2.blocks))
+		wantStatus(t, e2.act(id2, "approve", nil), http.StatusConflict, "wrong_status")
+		rs2 := e2.pay.Refunds()
+		if len(rs2) != 1 || rs2[0].PaymentIntentID != "pi_fake_"+id2 {
+			t.Errorf("refunds = %+v", rs2)
+		}
+	})
+
+	t.Run("race refund failure flags RefundFailed", func(t *testing.T) {
+		e2 := newMoneyEnv(t, true)
+		id2, _ := e2.seedReview(t, true)
+		fb2 := &failApply{Store: e2.store, race: true}
+		e2.pay.RefundErr = errors.New("stripe down")
+		e2.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e2.flaky, e2.pay, fb2, nil, nil, nil, WithAdmin(e2.svc), WithBlocks(e2.blocks))
+		wantStatus(t, e2.act(id2, "approve", nil), http.StatusConflict, "wrong_status")
+		b2 := e2.booking(t, id2)
+		if b2.DepositPaymentIntentID != "pi_fake_"+id2 || !b2.RefundFailed || b2.RefundID != "" {
+			t.Errorf("booking = %+v", b2)
+		}
+	})
+
+	t.Run("transient Apply failure after charge returns 503 and retry confirms once", func(t *testing.T) {
+		e2 := newMoneyEnv(t, true)
+		id2, _ := e2.seedReview(t, true)
+		fb2 := &failApply{Store: e2.store, fail: true}
+		e2.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e2.flaky, e2.pay, fb2, nil, nil, nil, WithAdmin(e2.svc), WithBlocks(e2.blocks))
+		wantStatus(t, e2.act(id2, "approve", nil), http.StatusServiceUnavailable, "booking_unavailable")
+		if len(e2.pay.Refunds()) != 0 {
+			t.Fatalf("refunded on transient write failure: %+v", e2.pay.Refunds())
+		}
+		fb2.fail = false
+		wantStatus(t, e2.act(id2, "approve", nil), http.StatusOK, "")
+		if e2.pay.CreatedCharges() != 1 || e2.booking(t, id2).Status != bookings.StatusConfirmed {
+			t.Errorf("charges=%d booking=%+v", e2.pay.CreatedCharges(), e2.booking(t, id2))
+		}
+	})
+}
+
+type failApplyWithGetErr struct {
+	failApply
+	getErr error
+	calls  int
+}
+
+func (f *failApplyWithGetErr) Get(ctx context.Context, id string) (bookings.Booking, error) {
+	f.calls++
+	if f.calls == 2 && f.getErr != nil {
+		return bookings.Booking{}, f.getErr
+	}
+	return f.Store.Get(ctx, id)
+}
+
+type failApplyConfirmOther struct {
+	bookings.Store
+	otherPI string
+	once    bool
+}
+
+func (f *failApplyConfirmOther) Apply(ctx context.Context, id string, t bookings.Transition) error {
+	if !f.once {
+		f.once = true
+		if err := f.Store.Apply(ctx, id, bookings.Transition{
+			From: t.From, To: bookings.StatusConfirmed, Entry: bookings.HistoryEntry{Action: "approved"},
+			Payment: &bookings.PaymentFields{DepositPaymentIntentID: f.otherPI},
+		}); err != nil {
+			return err
+		}
+	}
+	return f.Store.Apply(ctx, id, t)
 }
 
 func TestApproveNotifiesLikeTheWebhook(t *testing.T) {

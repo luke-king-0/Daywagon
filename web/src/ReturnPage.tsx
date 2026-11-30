@@ -168,9 +168,11 @@ export function ReturnPage(props: {
       <Shell title="Payment not completed">
         <p>Payment wasn't completed. Your dates are held for now.</p>
         {link ? (
-          <a class="rp-link" href={link}>
-            Pay the deposit
-          </a>
+          <p>
+            <a class="rp-link" href={link}>
+              Pay the deposit
+            </a>
+          </p>
         ) : (
           <p>We'll send you a new payment link.</p>
         )}

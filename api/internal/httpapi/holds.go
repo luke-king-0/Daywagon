@@ -67,11 +67,11 @@ type windowJSON struct {
 	Label string `json:"label"`
 }
 
-// availabilityDay describes one calendar day. All three flags are computed server-side against the same stock
-// data, so the client can build contiguous drop-off to pickup ranges without another call:
+// availabilityDay describes one calendar day. All four flags are computed server-side against the same stock and
+// blocked-date data, so the client can build contiguous drop-off to pickup ranges without another call:
 //
 //   - Fits: the need fits on this day alone.
-//   - PickupFits: the need fits on this day and each cleaning-buffer day after it, so a pickup here is feasible.
+//   - PickupFits: the day is not blocked and the need fits on this day and each cleaning-buffer day after it, so a pickup here is feasible.
 //   - Available: a necessary condition for a booking to start (drop off) here. The day has at least one window and
 //     is not blocked, Fits(D) holds, and some day P from D+MinDays up to the longest plan later is an allowed pickup:
 //     it has a pickup window, is inside the horizon, is not blocked, and PickupFits(P). It does not check the days

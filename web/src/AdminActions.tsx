@@ -8,12 +8,7 @@ import {
   type Counts,
 } from './adminApi';
 import { CopyButton } from './AdminParts';
-import { formatMoney } from './money';
-
-// Whole dollars read as "$25"; anything else keeps its cents.
-export function dollars(cents: number): string {
-  return cents % 100 === 0 ? `$${cents / 100}` : formatMoney(cents);
-}
+import { dollars } from './pricing';
 
 export function actionError(e: unknown): string {
   if (e instanceof AdminError) {
@@ -36,7 +31,8 @@ export interface Notice {
 }
 
 // Runs one admin action: a 401 ends the session, other failures become an error notice, and a success
-// becomes the notice built from the reply. onDone runs after a success, or a 409 (the page is out of date).
+// becomes the notice built from the reply. onDone runs after a success, a 409, no reply, or a 503
+// hold_unavailable/booking_unavailable.
 export function useAction(
   onExpired: () => void,
   onDone: () => void,

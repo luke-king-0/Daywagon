@@ -51,7 +51,7 @@ const (
 // Errors; callers map them to API error codes.
 var (
 	ErrNotFound = errors.New("booking not found")
-	// ErrWrongStatus means SetStatus found the booking in a different status than expected, or missing.
+	// ErrWrongStatus means SetStatus or Apply found the booking in a different status than expected, or missing.
 	ErrWrongStatus = errors.New("booking is not in the expected status")
 	// ErrRefundRecorded means Apply with OnlyIfNoRefund found a refund already recorded, and wrote nothing.
 	ErrRefundRecorded = errors.New("refund already recorded")
@@ -118,9 +118,10 @@ type Booking struct {
 	CountsOut      *Counts
 	CountsReturned *Counts
 	MissingItems   bool
-	// Stripe ids and payment times. These are ids, never card data. The API never returns the ids to a client.
+	// Stripe ids and payment times. These are ids, never card data. The API never returns these fields directly;
+	// duplicate-payment history entries record the PaymentIntent id in HistoryDetails.Reason.
 	// StripeCustomerID and PaymentMethodID come from the Checkout session (the method from its SetupIntent in setup
-	// mode, and are empty in payment mode before the owner's charge). DepositPaymentIntentID is the paid deposit.
+	// mode, and from its PaymentIntent in payment mode). DepositPaymentIntentID is the paid deposit.
 	StripeCustomerID       string
 	PaymentMethodID        string
 	DepositPaymentIntentID string
@@ -162,7 +163,8 @@ type HistoryEntry struct {
 	Details HistoryDetails `json:"details"`
 }
 
-// HistoryDetails holds only counts, amounts, the refund choice and the owner's reason text. No other personal data.
+// HistoryDetails holds counts, amounts, the refund choice, and the owner's reason text (or the PaymentIntent id on
+// duplicate-payment entries). No other personal data.
 type HistoryDetails struct {
 	Counts *Counts `json:"counts,omitempty"`
 	Refund *bool   `json:"refund,omitempty"`
@@ -222,7 +224,8 @@ type Store interface {
 	// status, and a move out deletes them.
 	SetStatus(ctx context.Context, id, from, to string) error
 	// Apply moves the booking from t.From to t.To like SetStatus (ErrWrongStatus when it is not in From, or missing)
-	// and in the same transaction appends t.Entry to its history and stores any counts.
+	// and in the same transaction appends t.Entry to its history, stores any counts, and writes any t.Payment fields.
+	// With t.OnlyIfNoRefund, Apply fails with ErrRefundRecorded if a refund is already recorded.
 	Apply(ctx context.Context, id string, t Transition) error
 	// SetPayment stores the payment fields without a status change. It is idempotent. An unknown id returns ErrNotFound.
 	SetPayment(ctx context.Context, id string, p PaymentFields) error

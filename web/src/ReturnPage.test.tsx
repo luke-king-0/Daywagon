@@ -91,22 +91,17 @@ describe('return page', () => {
     expect(screen.getByText('Booking confirmed')).toBeTruthy();
   });
 
-  it('shows delivered, collected and declined bookings', async () => {
-    for (const [status, text] of [
-      ['delivered', 'Delivered'],
-      ['collected', 'All done. Thanks for renting with ReadyBorrow.'],
-      ['declined', "We couldn't take this trip. You weren't charged."],
-    ] as const) {
-      vi.useFakeTimers();
-      visit('?booking=b1&status=success', [() => json(booking({ status }))]);
-      await flush();
-      expect(screen.getByText(text)).toBeTruthy();
-      expect(screen.queryByText('Payment received, confirming…')).toBeNull();
-      expect(screen.queryByText(/Checking your payment/)).toBeNull();
-      cleanup();
-      vi.useRealTimers();
-      vi.unstubAllGlobals();
-    }
+  it.each([
+    ['delivered', 'Delivered'],
+    ['collected', 'All done. Thanks for renting with ReadyBorrow.'],
+    ['declined', "We couldn't take this trip. You weren't charged."],
+  ] as const)('shows a %s booking', async (status, text) => {
+    vi.useFakeTimers();
+    visit('?booking=b1&status=success', [() => json(booking({ status }))]);
+    await flush();
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.queryByText('Payment received, confirming…')).toBeNull();
+    expect(screen.queryByText(/Checking your payment/)).toBeNull();
   });
 
   it('shows a confirmed booking with its dates and windows', async () => {
@@ -328,6 +323,20 @@ describe('return page', () => {
     ]);
     expect(
       await screen.findByText("We'll send you a new payment link."),
+    ).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Pay the deposit' })).toBeNull();
+  });
+
+  it('after a cancelled checkout keeps the timer text when loading the booking fails', async () => {
+    const f = visit('?booking=b1&status=cancel', [
+      () => json({ error: 'booking_unavailable' }, 503),
+    ]);
+    await waitFor(() => expect(f).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(
+      screen.getByText(
+        'Checkout cancelled. Your dates are held until the timer runs out.',
+      ),
     ).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Pay the deposit' })).toBeNull();
   });

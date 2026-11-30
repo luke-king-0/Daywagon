@@ -393,6 +393,11 @@ describe('booking form', () => {
   it.each([
     [409, 'hold_expired', 'Your hold ran out. Pick your dates again.'],
     [409, 'hold_mismatch', 'Your selection changed. Pick your dates again.'],
+    [
+      409,
+      'date_blocked',
+      'Those dates are no longer available. Pick another day.',
+    ],
   ])(
     'on %i %s sends the customer back to pick dates',
     async (status, code, text) => {

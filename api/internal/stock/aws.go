@@ -415,7 +415,7 @@ func (a *AWS) FreeDays(ctx context.Context, id string, days []calendar.Date) err
 		return ErrNotFound
 	}
 	if h.status != StatusConfirmed {
-		return ErrNotPending
+		return ErrNotConfirmed
 	}
 	return a.freeChunks(ctx, id, h, days, false)
 }
@@ -434,7 +434,7 @@ func (a *AWS) ReleaseConfirmed(ctx context.Context, id string) error {
 	case StatusReleased:
 		return nil
 	case StatusPending:
-		return ErrNotPending
+		return ErrNotConfirmed
 	}
 	err = a.freeChunks(ctx, id, h, h.days, true)
 	if err != nil && conditionFailed(err) {
@@ -487,7 +487,7 @@ func (a *AWS) freeChunks(ctx context.Context, id string, h *holdRecord, days []c
 				if release && cur != nil && cur.status == StatusReleased {
 					return nil
 				}
-				return ErrNotPending
+				return ErrNotConfirmed
 			}
 			return a.freeChunks(ctx, id, cur, days, release)
 		}

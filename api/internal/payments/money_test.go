@@ -10,14 +10,16 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stripe/stripe-go/v87"
 )
 
-// moneyServer answers every request with the canned status and body, and records the last request.
 type moneyReq struct {
 	method, path, auth, idem string
 	form                     url.Values
 }
 
+// newMoneyServer answers every request with the canned status and body, and records the last request.
 func newMoneyServer(t *testing.T, got *moneyReq, status int, body string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -288,5 +290,26 @@ func TestIntentPaymentMethodAndExpireSession(t *testing.T) {
 	srv4 := newMoneyServer(t, &got, 400, `{"error":{"type":"invalid_request_error","message":"x"}}`)
 	if err := NewStripe(testSecretKey, testWebhookSecret, WithBaseURL(srv4.URL)).ExpireSession(context.Background(), "cs_1"); err == nil {
 		t.Error("want an error")
+	}
+}
+
+func TestDefiniteFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"400", fmt.Errorf("wrap: %w", &stripe.Error{HTTPStatusCode: 400}), true},
+		{"402", &stripe.Error{HTTPStatusCode: 402}, true},
+		{"409", &stripe.Error{HTTPStatusCode: http.StatusConflict}, false},
+		{"429", &stripe.Error{HTTPStatusCode: http.StatusTooManyRequests}, false},
+		{"500", &stripe.Error{HTTPStatusCode: 500}, false},
+		{"503", &stripe.Error{HTTPStatusCode: 503}, false},
+		{"deadline", context.DeadlineExceeded, false},
+		{"plain", errors.New("boom"), false},
+	} {
+		if got := DefiniteFailure(tc.err); got != tc.want {
+			t.Errorf("%s: DefiniteFailure = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

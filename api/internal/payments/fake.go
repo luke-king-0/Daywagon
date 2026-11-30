@@ -13,8 +13,9 @@ type Fake struct {
 	// ParseEvent and ParseErr are the result of Parse. A nil ParseErr with a zero ParseEvent is a zero Event.
 	ParseEvent Event
 	ParseErr   error
-	// ChargeErr, RefundErr and SetupPMErr are returned by ChargeOffSession, Refund and SetupPaymentMethod. Set one to
-	// ErrAuthenticationRequired or ErrCardDeclined to test the charge fallbacks, and clear it to test a retry.
+	// ChargeErr, RefundErr, SetupPMErr, IntentPMErr and ExpireErr are returned by ChargeOffSession, Refund,
+	// SetupPaymentMethod, IntentPaymentMethod and ExpireSession. Set ChargeErr to ErrAuthenticationRequired or
+	// ErrCardDeclined to test the charge fallbacks, and clear it to test a retry.
 	ChargeErr, RefundErr, SetupPMErr, IntentPMErr, ExpireErr error
 
 	mu       sync.Mutex

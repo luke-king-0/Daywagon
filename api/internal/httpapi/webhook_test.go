@@ -798,7 +798,7 @@ func TestWebhookPaymentAfterCancelIsRefunded(t *testing.T) {
 		t.Fatalf("refunds = %+v", e.pay.Refunds())
 	}
 
-	// The owner retries through the admin refund endpoint's logic: clear the flag as it would, and redeliver.
+	// The non-failing automatic refund path: a late payment is refunded once and redeliveries are no-ops.
 	e2 := newWebhookEnv()
 	id2 := e2.awaitingBooking(t)
 	if err := e2.bookings.Apply(context.Background(), id2, bookings.Transition{
@@ -842,6 +842,25 @@ func TestWebhookRedeliveryAfterCancelKeepsAKeptDeposit(t *testing.T) {
 	e.hook("{}")
 	if len(e.pay.Refunds()) != 0 {
 		t.Error("a kept deposit was refunded")
+	}
+
+	// Same for a pay-link booking that was paid before cancel with refund=false.
+	e2 := newWebhookEnv()
+	id2 := e2.awaitingBooking(t)
+	e2.event("evt_paid", payments.EventCompleted, id2)
+	e2.pay.ParseEvent.Mode, e2.pay.ParseEvent.PaymentIntentID = "payment", "pi_link"
+	if w := e2.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if err := e2.bookings.Apply(context.Background(), id2, bookings.Transition{
+		From: bookings.StatusConfirmed, To: bookings.StatusCancelled, Entry: bookings.HistoryEntry{Action: "cancelled"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e2.pay.ParseEvent.ID = "evt_paid2"
+	e2.hook("{}")
+	if len(e2.pay.Refunds()) != 0 {
+		t.Error("a kept pay-link deposit was refunded")
 	}
 }
 

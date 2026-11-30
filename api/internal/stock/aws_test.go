@@ -721,7 +721,7 @@ func TestAWSFreeDaysSkipsFreedAndRefusesOtherStatuses(t *testing.T) {
 	}
 	for _, status := range []string{"pending", "released"} {
 		f = &fakeDDB{getItem: holdItem(status)}
-		if err := newTestAWS(f).FreeDays(ctx, testID, []calendar.Date{"2026-12-06"}); !errors.Is(err, ErrNotPending) || len(f.transacts) != 0 {
+		if err := newTestAWS(f).FreeDays(ctx, testID, []calendar.Date{"2026-12-06"}); !errors.Is(err, ErrNotConfirmed) || len(f.transacts) != 0 {
 			t.Errorf("%s: err %v, calls %d", status, err, len(f.transacts))
 		}
 	}
@@ -786,7 +786,7 @@ func TestAWSReleaseConfirmedShapeAndIdempotence(t *testing.T) {
 		t.Errorf("released: err %v, calls %d", err, len(f.transacts))
 	}
 	f = &fakeDDB{getItem: holdItem("pending")}
-	if err := newTestAWS(f).ReleaseConfirmed(ctx, testID); !errors.Is(err, ErrNotPending) || len(f.transacts) != 0 {
+	if err := newTestAWS(f).ReleaseConfirmed(ctx, testID); !errors.Is(err, ErrNotConfirmed) || len(f.transacts) != 0 {
 		t.Errorf("pending: err %v", err)
 	}
 	if err := newTestAWS(&fakeDDB{}).ReleaseConfirmed(ctx, testID); !errors.Is(err, ErrNotFound) {
@@ -812,5 +812,53 @@ func TestAWSReleaseConfirmedShapeAndIdempotence(t *testing.T) {
 				t.Errorf("item = %+v", it)
 			}
 		}
+	}
+}
+
+func TestAWSFreeAndReleaseRaceRecovery(t *testing.T) {
+	// FreeDays retries remaining unfreed days after a ConditionalCheckFailed race.
+	partial := holdItem("confirmed")
+	partial["freed"] = &types.AttributeValueMemberL{Value: []types.AttributeValue{str("2026-12-05")}}
+	f := &fakeDDB{
+		getItems:     []map[string]types.AttributeValue{holdItem("confirmed"), partial},
+		transactErrs: []error{canceled("ConditionalCheckFailed"), nil},
+	}
+	if err := newTestAWS(f).FreeDays(ctx, testID, []calendar.Date{"2026-12-05", "2026-12-06"}); err != nil {
+		t.Fatalf("FreeDays retry: %v", err)
+	}
+	if len(f.transacts) != 2 || len(f.transacts[1].TransactItems) != 3 { // 1 hold + 2 types for 2026-12-06 only
+		t.Errorf("retry transacts = %d (items in 2nd = %d)", len(f.transacts), len(f.transacts[1].TransactItems))
+	}
+
+	// FreeDays returns ErrNotConfirmed if the concurrent caller released the hold.
+	f = &fakeDDB{
+		getItems:     []map[string]types.AttributeValue{holdItem("confirmed"), holdItem("released")},
+		transactErrs: []error{canceled("ConditionalCheckFailed")},
+	}
+	if err := newTestAWS(f).FreeDays(ctx, testID, []calendar.Date{"2026-12-05"}); !errors.Is(err, ErrNotConfirmed) {
+		t.Errorf("FreeDays released race = %v, want ErrNotConfirmed", err)
+	}
+
+	// ReleaseConfirmed returns nil if a concurrent caller released the hold mid-chunk or on final flip.
+	for _, tc := range []struct {
+		name  string
+		first map[string]types.AttributeValue
+	}{
+		{"mid-chunk", holdItem("confirmed")},
+		{"all-freed-flip", func() map[string]types.AttributeValue {
+			it := holdItem("confirmed")
+			it["freed"] = &types.AttributeValueMemberL{Value: []types.AttributeValue{str("2026-12-05"), str("2026-12-06")}}
+			return it
+		}()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeDDB{
+				getItems:     []map[string]types.AttributeValue{tc.first, holdItem("released")},
+				transactErrs: []error{canceled("ConditionalCheckFailed")},
+			}
+			if err := newTestAWS(f).ReleaseConfirmed(ctx, testID); err != nil {
+				t.Errorf("ReleaseConfirmed race = %v", err)
+			}
+		})
 	}
 }

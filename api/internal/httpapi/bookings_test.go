@@ -79,9 +79,9 @@ func newBookingEnv() *bookingEnv {
 	}
 }
 
-// jsonPost is a POST with the JSON content type the API requires.
-func jsonPost(target, body string) *http.Request {
-	r := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))
+// postBooking is a POST /api/bookings with the JSON content type the API requires.
+func postBooking(body string) *http.Request {
+	r := httptest.NewRequest(http.MethodPost, "/api/bookings", strings.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	return r
 }
@@ -691,13 +691,13 @@ func TestBookingRouteAndPlaceFailures(t *testing.T) {
 	}
 	nr := NewRouter(e.cfg, e.places, nil, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil)
 	w := httptest.NewRecorder()
-	nr.ServeHTTP(w, jsonPost("/api/bookings", bookBody(holdID, "near", "near", goodContact, "")))
+	nr.ServeHTTP(w, postBooking(bookBody(holdID, "near", "near", goodContact, "")))
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "route_unavailable" {
 		t.Errorf("nil routes: %d %s", w.Code, w.Body)
 	}
 	nr = NewRouter(e.cfg, nil, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil)
 	w = httptest.NewRecorder()
-	nr.ServeHTTP(w, jsonPost("/api/bookings", bookBody(holdID, "near", "near", goodContact, "")))
+	nr.ServeHTTP(w, postBooking(bookBody(holdID, "near", "near", goodContact, "")))
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "lookup_unavailable" {
 		t.Errorf("nil places: %d %s", w.Code, w.Body)
 	}
@@ -988,7 +988,7 @@ func TestCreateBookingRefusesABlockedDay(t *testing.T) {
 		if _, err := blk.Put(context.Background(), blocks.Block{Date: day}); err != nil {
 			t.Fatal(err)
 		}
-		r := jsonPost("/api/bookings", bookBody(holdID, "near", "near", goodContact, ""))
+		r := postBooking(bookBody(holdID, "near", "near", goodContact, ""))
 		w := httptest.NewRecorder()
 		NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil, WithBlocks(blk)).ServeHTTP(w, r)
 		wantStatus(t, w, http.StatusConflict, "date_blocked")
@@ -998,5 +998,17 @@ func TestCreateBookingRefusesABlockedDay(t *testing.T) {
 		if _, err := e.bookings.HoldOwner(context.Background(), holdID); !errors.Is(err, bookings.ErrNotFound) {
 			t.Errorf("a booking claimed the hold: %v", err)
 		}
+	}
+}
+
+func TestCreateBookingBlocksReadFailureFailsClosed(t *testing.T) {
+	e := newBookingEnv()
+	holdID, _ := e.hold(t)
+	r := postBooking(bookBody(holdID, "near", "near", goodContact, ""))
+	w := httptest.NewRecorder()
+	NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil, WithBlocks(failBlocks{})).ServeHTTP(w, r)
+	wantStatus(t, w, http.StatusServiceUnavailable, "hold_unavailable")
+	if len(e.pay.Inputs()) != 0 {
+		t.Error("a session was created on block read failure")
 	}
 }

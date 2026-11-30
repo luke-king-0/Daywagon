@@ -17,6 +17,7 @@ var ctx = context.Background()
 type fakeDDB struct {
 	items map[string]map[string]types.AttributeValue
 	ops   []string
+	ups   []*dynamodb.UpdateItemInput
 	qrys  []*dynamodb.QueryInput
 	page  int
 }
@@ -28,6 +29,7 @@ func sk(it map[string]types.AttributeValue) string {
 // UpdateItem evaluates the one expression shape Put sends: createdAt if absent, reason set or removed.
 func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
 	f.ops = append(f.ops, "UpdateItem")
+	f.ups = append(f.ups, in)
 	if f.items == nil {
 		f.items = map[string]map[string]types.AttributeValue{}
 	}
@@ -93,6 +95,13 @@ func exercise(t *testing.T, s Store) {
 	if got, _ := s.List(ctx, "2026-12-12", "2026-12-12"); len(got) != 1 || got[0].Reason != "Changed" || got[0].CreatedAt != first[0].CreatedAt {
 		t.Errorf("replace = %+v", got)
 	}
+	cleared, err := s.Put(ctx, Block{Date: "2026-12-12", Reason: ""})
+	if err != nil || cleared.CreatedAt != first[0].CreatedAt || cleared.Reason != "" {
+		t.Fatalf("clear reason = %+v, %v", cleared, err)
+	}
+	if got, _ := s.List(ctx, "2026-12-12", "2026-12-12"); len(got) != 1 || got[0].Reason != "" || got[0].CreatedAt != first[0].CreatedAt {
+		t.Errorf("after clear = %+v", got)
+	}
 	for range 2 {
 		if err := s.Delete(ctx, "2026-12-12"); err != nil {
 			t.Fatal(err)
@@ -133,6 +142,17 @@ func TestAWS(t *testing.T) {
 	}
 	if _, has := it["reason"]; has {
 		t.Error("empty reason stored")
+	}
+	if len(f.ups) < 5 {
+		t.Fatalf("updates = %d", len(f.ups))
+	}
+	withReason := f.ups[0]
+	clearedReason := f.ups[4]
+	if *withReason.UpdateExpression != "SET createdAt = if_not_exists(createdAt, :now), reason = :r" || withReason.ReturnValues != types.ReturnValueAllNew {
+		t.Errorf("withReason update = %q, return = %v", *withReason.UpdateExpression, withReason.ReturnValues)
+	}
+	if *clearedReason.UpdateExpression != "SET createdAt = if_not_exists(createdAt, :now) REMOVE reason" || clearedReason.ReturnValues != types.ReturnValueAllNew {
+		t.Errorf("clearedReason update = %q, return = %v", *clearedReason.UpdateExpression, clearedReason.ReturnValues)
 	}
 	q := f.qrys[0]
 	if *q.KeyConditionExpression != "pk = :pk AND sk BETWEEN :from AND :to" || q.ConsistentRead == nil || !*q.ConsistentRead {
