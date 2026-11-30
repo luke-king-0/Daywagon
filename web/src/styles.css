@@ -1,6 +1,7 @@
 /* Design tokens: every colour, radius, shadow and type size, and the common spacing steps. One-off layout
    dimensions (page padding, scroll margins, a few odd paddings) stay literal where they are used. */
 :root {
+  --page-max-wide: 1280px; /* page width at 1024px and up */
   color-scheme: light;
 
   /* Colour: surfaces and text */
@@ -2405,4 +2406,282 @@ label,
   font-size: var(--fs-14);
   color: var(--green);
   font-weight: 600;
+}
+
+/* Tablet (700px and up). Phone rules above are untouched: everything below lives inside min-width queries. */
+/* Tablet: two-column steps until the 900px desktop block makes them four */
+@media (min-width: 700px) and (max-width: 899.98px) {
+  .steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Tablet and up */
+@media (min-width: 700px) {
+  .quote-flow {
+    max-width: 40rem;
+  }
+
+  /* Steps: a centred, comfortable column. */
+  .step-panel {
+    max-width: 44rem;
+    gap: var(--space-16);
+    padding-top: var(--space-24);
+  }
+
+  .step-title {
+    font-size: var(--fs-28);
+  }
+
+  .dates {
+    padding: var(--space-24);
+  }
+
+  /* The weekend strip wraps into a grid instead of scrolling sideways. */
+  .dp-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr));
+    gap: var(--space-12);
+    overflow: visible;
+    padding-bottom: 0;
+  }
+
+  .dp-wkd,
+  .dp-wkd + .dp-wkd {
+    padding: var(--space-12);
+    border: 1px solid var(--hairline);
+    border-left: 1px solid var(--hairline);
+    border-radius: var(--radius-12);
+  }
+
+  .dp-chips .dp-chip {
+    flex: 1;
+  }
+
+  /* The bar is a contained card under the content, not a full-width phone bar. */
+  .page.has-bar,
+  .sticky-bar + .site-footer {
+    padding-bottom: var(--space-24);
+  }
+
+  .sticky-bar {
+    position: sticky;
+    left: auto;
+    right: auto;
+    bottom: var(--space-16);
+    width: min(44rem, calc(100% - 4rem));
+    margin: var(--space-16) auto 0;
+    padding: var(--space-12) var(--space-16);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-16);
+  }
+
+  .sticky-bar .cta {
+    flex: 1 1 0;
+  }
+
+  main.page:has(.quote-flow) ~ .sticky-bar {
+    width: min(40rem, calc(100% - 4rem));
+  }
+
+  /* Return, manage and legal pages: readable line lengths. */
+  .rp-card {
+    max-width: 36rem;
+    padding: var(--space-24);
+  }
+
+  .mp {
+    max-width: 40rem;
+    padding-top: var(--space-32);
+  }
+
+  .legal {
+    max-width: 42rem;
+    padding-top: var(--space-16);
+  }
+
+  /* Landing (the 4-column steps start at the existing 900px desktop block) */
+  .faq {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: var(--space-12);
+  }
+
+  .seating {
+    max-width: 40rem;
+    margin: 0 auto;
+    padding: var(--space-24);
+  }
+
+  .owner {
+    max-width: 40rem;
+    margin: 0 auto;
+  }
+
+  /* Admin: centred, wider than the phone column. */
+  .admin .step-panel {
+    max-width: 44rem;
+  }
+}
+
+/* Desktop (1024px and up) */
+@media (min-width: 1024px) {
+  .header-inner,
+  .page,
+  .landing,
+  .footer-inner {
+    max-width: var(--page-max-wide);
+  }
+
+  /* Reading pages keep their narrow measure on desktop (same specificity as .page, so they must come after it). */
+  .page.legal {
+    max-width: 42rem;
+  }
+
+  .page.mp {
+    max-width: 40rem;
+  }
+
+  .step-title {
+    font-size: var(--fs-30);
+  }
+
+  /* Quote with a map: form and price on the left, a tall sticky map on the right. The price block and its parts
+     are laid out as grid items of .quote-flow (display: contents), so the map can sit in the second column. */
+  .quote-flow:has(.route-map) {
+    display: grid;
+    grid-template-columns: minmax(24rem, 28rem) minmax(0, 1fr);
+    column-gap: var(--space-32);
+    row-gap: 0;
+    align-content: start;
+    align-items: start;
+    max-width: none;
+    padding-top: var(--space-16);
+    min-height: calc(100vh - 6rem);
+  }
+
+  .quote-flow:has(.route-map) .price-section,
+  .quote-flow:has(.route-map) .price-section .quote {
+    display: contents;
+  }
+
+  .quote-flow:has(.route-map) > :not(.price-section),
+  .quote-flow:has(.route-map) .price-section > :not(.quote),
+  .quote-flow:has(.route-map) .price-section .quote > :not(.route-map) {
+    grid-column: 1;
+    margin-bottom: var(--space-16);
+  }
+
+  .quote-flow:has(.route-map) .price-section .quote.busy {
+    opacity: 1;
+  }
+
+  /* The map sits outside the dimmed price, so it stays clear while the price updates. */
+  .quote-flow:has(.route-map) .price-section .quote.busy > :not(.route-map) {
+    opacity: 0.55;
+  }
+
+  /* The wrapper is as tall as the map, so sticky stops at the end of the quote instead of letting the map hang over
+     the landing sections below. */
+  .quote-flow:has(.route-map) .route-map {
+    grid-column: 2;
+    grid-row: 1 / span 20;
+    align-self: start;
+    position: sticky;
+    top: var(--space-16);
+    display: block;
+    height: calc(100vh - 7rem);
+    min-height: 28rem;
+    max-height: 60rem;
+  }
+
+  .quote-flow:has(.route-map) .map-toggle {
+    display: none;
+  }
+
+  .quote-flow:has(.route-map) .map-box,
+  .quote-flow:has(.route-map) .map-box--expanded {
+    aspect-ratio: auto;
+    height: calc(100vh - 7rem);
+    min-height: 28rem;
+    max-height: 60rem;
+  }
+
+  /* The bar stays inside the left column. */
+  main.page:has(.quote-flow .route-map) ~ .sticky-bar {
+    width: 28rem;
+    max-width: calc(100% - 4rem);
+    margin-left: max(
+      var(--space-32),
+      calc((100% - var(--page-max-wide)) / 2 + var(--space-32))
+    );
+    margin-right: auto;
+  }
+
+  .faq {
+    gap: var(--space-16);
+  }
+
+  /* Admin day: stops on the left, the map on the right. */
+  .admin .step-panel:has(.route-map) {
+    display: grid;
+    grid-template-columns: minmax(0, 28rem) minmax(0, 1fr);
+    column-gap: var(--space-32);
+    row-gap: 0;
+    align-content: start;
+    align-items: start;
+    max-width: 80rem;
+    min-height: calc(100vh - 6rem);
+  }
+
+  .admin .step-panel:has(.route-map) > :not(.route-map) {
+    grid-column: 1;
+    margin-bottom: var(--space-16);
+  }
+
+  .admin .step-panel:has(.route-map) > .route-map {
+    grid-column: 2;
+    grid-row: 1 / span 20;
+    position: sticky;
+    top: var(--space-16);
+    display: block;
+    height: 0;
+  }
+
+  .admin .step-panel:has(.route-map) .map-box {
+    aspect-ratio: auto;
+    height: calc(100vh - 7rem);
+    min-height: 28rem;
+    max-height: 60rem;
+  }
+
+  /* Admin dashboard: two columns of days. */
+  .admin .step-panel:has(.admin-row) {
+    max-width: 56rem;
+  }
+
+  .admin-list:has(.admin-row) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-12);
+  }
+
+  /* Admin booking: cards flow in two columns, the heading and notices span both. */
+  .admin .step-panel:has(.admin-history) {
+    display: block;
+    max-width: 64rem;
+    column-count: 2;
+    column-gap: var(--space-24);
+  }
+
+  .admin .step-panel:has(.admin-history) > * {
+    break-inside: avoid;
+    margin-bottom: var(--space-16);
+  }
+
+  .admin .step-panel:has(.admin-history) > .step-nav,
+  .admin .step-panel:has(.admin-history) > .step-title,
+  .admin .step-panel:has(.admin-history) > .step-title + div {
+    column-span: all;
+  }
 }
