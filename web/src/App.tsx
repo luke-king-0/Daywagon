@@ -43,9 +43,9 @@ export function App() {
   }, [admin, manage]);
   if (admin) return <Admin hash={hash} />;
   return (
-    <>
+    <div class="customer-shell">
       <View />
       <SiteFooter />
-    </>
+    </div>
   );
 }

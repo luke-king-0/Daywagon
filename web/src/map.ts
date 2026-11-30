@@ -44,12 +44,14 @@ export interface MapHandle {
 // Colours come from the CSS tokens in styles.css; the fallbacks are the same hex values.
 export const COLOR_FALLBACKS = {
   '--surface': '#ffffff',
-  '--green': '#1f6f4a',
-  '--pickup': '#d9480f',
+  '--green': '#1e5b3e',
+  '--pickup': '#c2410c',
   '--drop': '#2563eb',
   '--muted-pin': '#9aa5b1',
-  '--fg': '#14212b',
-  '--muted': '#4a5763',
+  '--map-drop': '#90b9ff',
+  '--map-free': '#75d79b',
+  '--map-paid': '#ffad71',
+  '--map-casing': '#1b2420',
 } as const;
 
 function color(name: keyof typeof COLOR_FALLBACKS): string {
@@ -75,6 +77,7 @@ function el(tag: string, cls: string, text?: string): HTMLElement {
 
 function pinElement(fill: string): HTMLElement {
   const wrap = el('div', 'map-pin');
+  const casing = color('--map-casing');
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('width', String(PIN_W));
   svg.setAttribute('height', String(PIN_H));
@@ -86,13 +89,13 @@ function pinElement(fill: string): HTMLElement {
     'M13 31s11-11 11-18A11 11 0 0 0 2 13c0 7 11 18 11 18z',
   );
   path.setAttribute('fill', fill);
-  path.setAttribute('stroke', color('--surface'));
+  path.setAttribute('stroke', casing);
   path.setAttribute('stroke-width', '2');
   const dot = document.createElementNS(SVG_NS, 'circle');
   dot.setAttribute('cx', '13');
   dot.setAttribute('cy', '13');
   dot.setAttribute('r', '4');
-  dot.setAttribute('fill', color('--surface'));
+  dot.setAttribute('fill', casing);
   svg.append(path, dot);
   wrap.append(svg);
   return wrap;
@@ -138,9 +141,11 @@ export function createMap(
   hub: LngLat,
   onFail: () => void,
 ): MapHandle {
+  const style = new URL(styleUrl, document.baseURI);
+  style.searchParams.set('color-scheme', 'Dark');
   const map = new maplibregl.Map({
     container,
-    style: styleUrl,
+    style: style.href,
     center: [hub.lng, hub.lat],
     zoom: HUB_ZOOM,
     // Two-finger / ctrl+scroll, so the map never hijacks page scroll.
@@ -148,8 +153,8 @@ export function createMap(
   });
   map.addControl(new maplibregl.NavigationControl({ showCompass: false }));
 
-  const green = color('--green');
-  const orange = color('--pickup');
+  const free = color('--map-free');
+  const paid = color('--map-paid');
   const markers: maplibregl.Marker[] = [];
   let dropPill: maplibregl.Marker | undefined;
   let pickupPill: maplibregl.Marker | undefined;
@@ -215,7 +220,7 @@ export function createMap(
     });
 
     // Hub marker and its label.
-    addMarker(hubElement(green), t.hub, 'center');
+    addMarker(hubElement(color('--green')), t.hub, 'center');
     addMarker(
       el('div', 'map-label map-label--hub', 'Amelia · we start here'),
       t.hub,
@@ -230,16 +235,16 @@ export function createMap(
       if (!trip) continue;
       const fill =
         trip.pinTone === 'drop'
-          ? color('--drop')
+          ? color('--map-drop')
           : trip.pinTone === 'pickup'
-            ? orange
+            ? paid
             : color('--muted-pin');
       addMarker(pinElement(fill), trip.pin, 'bottom');
       const pill = el('div', 'map-pill', trip.pill);
       if (trip.pillMuted) {
         pill.classList.add('map-pill--muted');
       } else {
-        pill.style.background = fill;
+        pill.style.background = color(key === 'drop' ? '--drop' : '--pickup');
         pill.style.color = color('--surface');
       }
       const m = addMarker(pill, trip.pin, 'bottom', [0, -PIN_H - PILL_GAP]);
@@ -272,7 +277,7 @@ export function createMap(
       source: 'trips',
       layout: round,
       paint: {
-        'line-color': color('--surface'),
+        'line-color': color('--map-casing'),
         'line-width': 7,
         'line-opacity': 0.95,
       },
@@ -283,7 +288,7 @@ export function createMap(
       source: 'trips',
       filter: ['==', ['get', 'part'], 'free'],
       layout: round,
-      paint: { 'line-color': green, 'line-width': 4 },
+      paint: { 'line-color': free, 'line-width': 4 },
     });
     map.addLayer({
       id: 'trips-paid',
@@ -291,7 +296,7 @@ export function createMap(
       source: 'trips',
       filter: ['==', ['get', 'part'], 'paid'],
       layout: round,
-      paint: { 'line-color': orange, 'line-width': 4 },
+      paint: { 'line-color': paid, 'line-width': 4 },
     });
     loaded = true;
     if (pending) {

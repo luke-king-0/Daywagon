@@ -237,9 +237,8 @@ describe('quote page', () => {
       'Amelia → Collection21 road mi · first 12 free + 9 × $2 · +$18.00',
     );
     expect(c.textContent).toContain('Collection distance');
-    expect(c.textContent).toContain(
-      '$25 deposit today · $142.60 charged on delivery day',
-    );
+    expect(c.textContent).toContain('$25 deposit today');
+    expect(c.textContent).toContain('$142.60 charged on delivery day');
     expect(c.textContent).not.toContain('Booking opens soon');
     // the sticky bar holds the step's one action; the price card has none of its own
     expect(
@@ -550,20 +549,27 @@ describe('address field states', () => {
 });
 
 describe('landing and home-size helper', () => {
-  it('renders the landing sections and six FAQ questions', () => {
+  it('renders the landing sections and published content without placeholders', () => {
     stubFetch();
     render(<App />);
-    for (const name of [
-      'How it works',
-      "What's included",
-      'FAQ',
-      'Local and owner-run in Amelia',
-    ]) {
+    for (const name of ['How it works', "What's included", 'FAQ']) {
       expect(screen.getByRole('heading', { name })).toBeTruthy();
     }
-    expect(document.querySelectorAll('.faq summary')).toHaveLength(6);
+    expect(document.querySelectorAll('.faq summary')).toHaveLength(5);
     expect(
-      screen.getByText('Photo: kit at a front door (coming soon)'),
+      screen.getByRole('img', {
+        name: 'Moving totes and a dolly at a front door',
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText(/\[FOUNDER TO CONFIRM|\[Owner name\]/),
+    ).toBeNull();
+    expect(screen.queryByText('What if a tote is damaged or lost?')).toBeNull();
+    expect(
+      screen.queryByRole('heading', { name: 'Local and owner-run in Amelia' }),
+    ).toBeNull();
+    expect(
+      screen.getByText('Need longer? Message us before your collection day.'),
     ).toBeTruthy();
   });
 
@@ -687,11 +693,11 @@ describe('quote errors', () => {
     stubFetch();
     render(<App />);
     await fillBoth();
-    expect(
-      await within(await findCard()).findByText(
-        '$25 deposit today · $142.60 charged on delivery day',
-      ),
-    ).toBeTruthy();
+    const price = await findCard();
+    expect(within(price).getByText('$25 deposit today')).toBeTruthy();
+    expect(price.querySelector('.price-payment')?.textContent).toContain(
+      '$142.60 charged on delivery day',
+    );
   });
 });
 
@@ -789,7 +795,7 @@ describe('pricing from the API', () => {
     const add = screen.getByRole('button', { name: 'Add 10 big totes' });
     for (let i = 0; i < 6; i++) fireEvent.click(add);
     await waitFor(() => expect(add.hasAttribute('disabled')).toBe(true));
-    expect(screen.getByText('4')).toBeTruthy();
+    expect(within(add.closest('.stepper')!).getByText('4')).toBeTruthy();
     expect(await screen.findByText(/Over 40 road miles/)).toBeTruthy();
     expect(card().textContent).toContain(
       'The first 15 miles of each trip are free, then $3 a mile.',

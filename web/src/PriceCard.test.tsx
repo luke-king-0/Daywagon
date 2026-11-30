@@ -1,0 +1,91 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from '@testing-library/preact';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Quote } from './api';
+import { PriceHeadline, PriceLines } from './PriceCard';
+import { FALLBACK_PRICING } from './pricing';
+
+const quote: Quote = {
+  lines: [
+    { code: 'base', label: 'Starter kit', amountCents: 13900, why: 'Rental' },
+    { code: 'pickup', label: 'Distance', amountCents: 1600, why: '8 miles' },
+  ],
+  trips: [],
+  subtotalCents: 15500,
+  taxCents: 0,
+  totalCents: 15500,
+  depositCents: 2500,
+  dueLaterCents: 13000,
+  needsReview: false,
+  pricingVersion: 'test',
+};
+
+const repriced: Quote = {
+  ...quote,
+  lines: [
+    quote.lines[0],
+    { ...quote.lines[1], amountCents: 2000, why: '10 miles' },
+  ],
+  subtotalCents: 15900,
+  totalCents: 15900,
+  dueLaterCents: 13400,
+};
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('quote feedback', () => {
+  it('keeps the real total alone in a stable live region while the prior total animates', () => {
+    const app = render(<PriceHeadline quote={quote} reviewMiles={30} />);
+    const live = app.container.querySelector('[aria-live="polite"]')!;
+    expect(live.textContent).toBe('$155.00');
+
+    app.rerender(<PriceHeadline quote={repriced} reviewMiles={30} />);
+    expect(app.container.querySelectorAll('[aria-live]')).toHaveLength(1);
+    expect(app.container.querySelector('[aria-live]')).toBe(live);
+    expect(live.textContent).toBe('$159.00');
+    const outgoing = screen.getByText('$155.00');
+    expect(outgoing.getAttribute('aria-hidden')).toBe('true');
+    expect(live.contains(outgoing)).toBe(false);
+
+    fireEvent.animationEnd(within(live as HTMLElement).getByText('$159.00'));
+    expect(screen.queryByText('$155.00')).toBeNull();
+    expect(live.textContent).toBe('$159.00');
+  });
+
+  it('swaps the total immediately with reduced motion', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    const app = render(<PriceHeadline quote={quote} reviewMiles={30} />);
+    app.rerender(<PriceHeadline quote={repriced} reviewMiles={30} />);
+    expect(screen.queryByText('$155.00')).toBeNull();
+    expect(screen.getByText('$159.00').classList).not.toContain(
+      'price-total-incoming',
+    );
+  });
+
+  it('highlights changed quote lines, including a second change on the same line', () => {
+    const price = (value: Quote) => (
+      <PriceLines quote={value} pricing={FALLBACK_PRICING} />
+    );
+    const app = render(price(quote));
+    expect(app.container.querySelector('.line-changed')).toBeNull();
+
+    app.rerender(price(repriced));
+    const changed = app.container.querySelector('.line-changed');
+    expect(changed?.textContent).toContain('Distance');
+    expect(changed?.textContent).toContain('$20.00');
+    expect(app.container.querySelectorAll('.line-changed')).toHaveLength(1);
+
+    app.rerender(price(quote));
+    const next = app.container.querySelector('.line-changed');
+    expect(next).not.toBe(changed);
+    expect(next?.textContent).toContain('$16.00');
+  });
+});

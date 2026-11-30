@@ -75,6 +75,7 @@ describe('return page', () => {
     await flush();
     expect(screen.getByText('This booking was cancelled.')).toBeTruthy();
     expect(screen.getByText('Your deposit is being refunded.')).toBeTruthy();
+    expect(document.querySelector('.rp-success')).toBeNull();
     cleanup();
     vi.unstubAllGlobals();
     visit('?booking=b1&status=success', [
@@ -116,9 +117,12 @@ describe('return page', () => {
     const f = visit('?booking=b1&status=success', [() => json(booking())]);
     await flush();
     expect(f.mock.calls[0][0]).toBe('/api/bookings/b1');
+    const heading = screen.getByRole('heading', { name: 'Booking confirmed' });
+    expect(document.activeElement).toBe(heading);
+    expect(screen.getByRole('banner').textContent).toBe('ReadyBorrow');
     expect(
-      screen.getByRole('heading', { name: 'Booking confirmed' }),
-    ).toBeTruthy();
+      document.querySelector('.rp-success')?.getAttribute('aria-hidden'),
+    ).toBe('true');
     expect(screen.getByText('Delivery: Sat Dec 5, 8–11 AM')).toBeTruthy();
     expect(screen.getByText('Collection: Sat Dec 12, 1–4 PM')).toBeTruthy();
     expect(screen.getByRole('status')).toBeTruthy();

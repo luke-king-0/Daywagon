@@ -1,5 +1,7 @@
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { Pricing, Quote, QuoteTrip } from './api';
 import { formatMoney } from './money';
+import { prefersReducedMotion } from './motion';
 import { dollars } from './pricing';
 
 export type QuoteStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -41,10 +43,9 @@ function TripStrip({ quote, pricing }: { quote: Quote; pricing: Pricing }) {
   const selfPickup = quote.lines.find((l) => l.code === 'self_pickup');
   return (
     <div class="trips">
-      <ul>
+      <ul class="route-rail">
         {dropoff && (
-          <li>
-            <span class="pin pin--drop" />
+          <li class="route-stop" data-route-tone="drop">
             <span class="trip-text">
               <strong>Amelia → Delivery</strong>
               <span>{tripDetail(dropoff)}</span>
@@ -52,8 +53,7 @@ function TripStrip({ quote, pricing }: { quote: Quote; pricing: Pricing }) {
           </li>
         )}
         {!dropoff && selfPickup && (
-          <li>
-            <span class="pin pin--muted" />
+          <li class="route-stop">
             <span class="trip-text">
               <strong>Delivery</strong>
               <span>
@@ -64,8 +64,7 @@ function TripStrip({ quote, pricing }: { quote: Quote; pricing: Pricing }) {
           </li>
         )}
         {pickup && (
-          <li>
-            <span class="pin pin--pickup" />
+          <li class="route-stop" data-route-tone="pickup">
             <span class="trip-text">
               <strong>Amelia → Collection</strong>
               <span>{tripDetail(pickup)}</span>
@@ -73,8 +72,7 @@ function TripStrip({ quote, pricing }: { quote: Quote; pricing: Pricing }) {
           </li>
         )}
         {!pickup && selfReturn && (
-          <li>
-            <span class="pin pin--muted" />
+          <li class="route-stop">
             <span class="trip-text">
               <strong>Collection</strong>
               <span>
@@ -129,12 +127,41 @@ export function PriceHeadline({
   quote: Quote;
   reviewMiles: number;
 }) {
+  const total = quote.totalCents;
+  const previousTotal = useRef(total);
+  const [settle, setSettle] = useState<{ from: number; to: number } | null>(
+    null,
+  );
+  useLayoutEffect(() => {
+    const from = previousTotal.current;
+    previousTotal.current = total;
+    if (from !== total) {
+      setSettle(prefersReducedMotion() ? null : { from, to: total });
+    }
+  }, [total]);
+  const active = settle?.to === total ? settle : null;
+
   return (
     <div class="price-hero">
       <p class="price-label">Your total, all in</p>
-      <p class="price-total" aria-live="polite">
-        {formatMoney(quote.totalCents)}
-      </p>
+      <div class="price-total">
+        {active && (
+          <span key={active.to} class="price-total-outgoing" aria-hidden="true">
+            {formatMoney(active.from)}
+          </span>
+        )}
+        <p aria-live="polite" aria-atomic="true">
+          <span
+            key={total}
+            class={active ? 'price-total-incoming' : undefined}
+            onAnimationEnd={() =>
+              setSettle((current) => (current === active ? null : current))
+            }
+          >
+            {formatMoney(total)}
+          </span>
+        </p>
+      </div>
       {quote.needsReview ? (
         <>
           <p class="review">
@@ -144,10 +171,15 @@ export function PriceHeadline({
           <p class="due">Nothing is charged until we confirm.</p>
         </>
       ) : (
-        <p class="due">
-          {dollars(quote.depositCents)} deposit today ·{' '}
-          {dollars(quote.dueLaterCents)} charged on delivery day
-        </p>
+        <div class="price-payment">
+          <p class="price-deposit due">
+            <strong>{dollars(quote.depositCents)} deposit today</strong>
+          </p>
+          <p class="due">
+            <strong>{dollars(quote.dueLaterCents)}</strong> charged on delivery
+            day
+          </p>
+        </div>
       )}
     </div>
   );
@@ -161,12 +193,33 @@ export function PriceLines({
   quote: Quote;
   pricing: Pricing;
 }) {
+  const previousQuote = useRef(quote);
+  const [changed, setChanged] = useState<ReadonlySet<string>>(() => new Set());
+  useLayoutEffect(() => {
+    const previous = previousQuote.current;
+    if (previous === quote) return;
+    previousQuote.current = quote;
+    const previousAmounts = new Map(
+      previous.lines.map((line) => [line.code, line.amountCents]),
+    );
+    setChanged(
+      new Set(
+        quote.lines
+          .filter((line) => previousAmounts.get(line.code) !== line.amountCents)
+          .map((line) => line.code),
+      ),
+    );
+  }, [quote]);
+
   return (
     <div class="price-card">
       <TripStrip quote={quote} pricing={pricing} />
       <div class="rule" />
       {quote.lines.map((l) => (
-        <div class="line" key={l.code}>
+        <div
+          class={changed.has(l.code) ? 'line line-changed' : 'line'}
+          key={`${l.code}:${l.amountCents}`}
+        >
           <span class="line-text">
             <span class="line-label">{l.label}</span>
             <span class="line-why">{l.why}</span>

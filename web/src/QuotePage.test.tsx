@@ -204,8 +204,9 @@ describe('quote screen, pricing and revealed', () => {
       `Collection${PLACES.p1.label}Edit`,
     ]);
     const total = screen.getAllByText('$115.00')[0];
-    const due = screen.getByText(
-      '$25 deposit today · $90 charged on delivery day',
+    const due = screen.getByText('$25 deposit today');
+    expect(due.closest('.price-payment')?.textContent).toContain(
+      '$90 charged on delivery day',
     );
     const map = document.querySelector('.map-box')!;
     const lines = screen.getByText('Starter kit');
@@ -384,7 +385,7 @@ describe('quote screen, pricing and revealed', () => {
 describe('quote screen, re-pricing', () => {
   const region = () => screen.getByRole('region', { name: 'Your price' });
 
-  it('keeps the price, map and options on screen, dimmed, while a re-price loads', async () => {
+  it('keeps the price, map and options on screen while a re-price loads', async () => {
     let hold: ((r: Response) => void) | undefined;
     let n = 0;
     stub(() => {
@@ -399,7 +400,7 @@ describe('quote screen, re-pricing', () => {
     const total = within(region()).getByText('$115.00');
     fireEvent.click(screen.getByRole('radio', { name: '2 weeks (+$50)' }));
     await waitFor(() => expect(hold).toBeDefined());
-    // still there, same nodes, dimmed and marked busy, with a note
+    // still there, same nodes and marked busy, with a note
     expect(document.querySelector('.map-box')).toBe(map);
     expect(within(region()).getByText('$115.00')).toBe(total);
     expect(
@@ -414,7 +415,7 @@ describe('quote screen, re-pricing', () => {
     expect(document.querySelector('.map-box')).toBe(map);
   });
 
-  it('keeps the old price dimmed while an address is edited and re-prices on the new one', async () => {
+  it('keeps the old price while an address is edited and re-prices on the new one', async () => {
     stub();
     render(<App />);
     await pick(DROP, 'drop st');

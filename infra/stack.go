@@ -199,14 +199,14 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 		CustomHeaders:  &map[string]*string{"X-Origin-Verify": jsii.String("{{resolve:ssm:" + originParam + "}}")},
 	})
 
-	// Security headers on both behaviours. The CSP is built from what the web app loads: Google Fonts (index.html),
+	// Security headers on both behaviours. The CSP is built from what the web app loads: same-origin fonts (index.html),
 	// the Amazon Location Maps V2 host for style, tiles, sprites and glyphs (mapconfig.go), a same-origin MapLibre
 	// worker (map.ts setWorkerUrl) plus blob: for its tile workers, and same-origin /api calls. Stripe Checkout is a
 	// full-page redirect, so no Stripe host is listed. MapLibre 6 needs no unsafe-eval, and it sets styles through the
 	// CSSOM, which a CSP allows, so style-src has no unsafe-inline.
 	mapHost := awscdk.Fn_Join(jsii.String(""), &[]*string{jsii.String("https://maps.geo."), stack.Region(), jsii.String(".amazonaws.com")})
 	csp := awscdk.Fn_Join(jsii.String(""), &[]*string{
-		jsii.String("default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: "),
+		jsii.String("default-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob: "),
 		mapHost,
 		jsii.String("; connect-src 'self' "), mapHost,
 		jsii.String("; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"),

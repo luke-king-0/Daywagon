@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { flushSync } from 'preact/compat';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import {
   getPricing,
   quote,
@@ -28,14 +29,17 @@ import { formatMoney } from './money';
 import { prefersReducedMotion } from './motion';
 import { dollars, FALLBACK_PRICING, planLabel } from './pricing';
 import { HomeSizeHelper } from './HomeSizeHelper';
+import { KitIllustration } from './KitIllustration';
 import { Landing } from './Landing';
 import { RouteMap, type QuotedSpots } from './RouteMap';
+import { SiteHeader } from './SiteHeader';
 
 const QUOTE_DEBOUNCE_MS = 300;
 const BOOKING_FORM_ID = 'booking-form';
 
 // The on-site steps. Each one after the first is a history entry (?step=dates, ?step=details); Stripe follows.
 type Step = 'quote' | 'dates' | 'details';
+const STEP_ORDER: Record<Step, number> = { quote: 0, dates: 1, details: 2 };
 
 const STEP_TITLES: Record<
   Exclude<Step, 'quote'>,
@@ -118,6 +122,11 @@ function Stepper(props: {
   onChange: (n: number) => void;
 }) {
   const { count, noun, max, onChange } = props;
+  const initialCount = useRef(count);
+  const [changed, setChanged] = useState(false);
+  useLayoutEffect(() => {
+    if (count !== initialCount.current) setChanged(true);
+  }, [count]);
   return (
     <div class="addon">
       <span class="addon-text">
@@ -134,7 +143,9 @@ function Stepper(props: {
           −
         </button>
         <span class="count" aria-live="polite">
-          {count}
+          <span key={count} class={changed ? 'count-changed' : undefined}>
+            {count}
+          </span>
         </span>
         <button
           type="button"
@@ -149,17 +160,6 @@ function Stepper(props: {
   );
 }
 
-function Logo() {
-  return (
-    <div class="brand">
-      <span class="logo" aria-hidden="true">
-        <img src="/favicon.svg" alt="" width="22" height="22" />
-      </span>
-      <span class="brand-name">ReadyBorrow</span>
-    </div>
-  );
-}
-
 function Check() {
   return (
     <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
@@ -170,14 +170,12 @@ function Check() {
 
 // A confirmed address, collapsed to one row. Edit opens the field again, prefilled.
 function AddressRow(props: {
-  tone: 'drop' | 'pickup';
   label: string;
   value: string;
   onEdit: () => void;
 }) {
   return (
     <div class="addr-row">
-      <span class={`dot dot--${props.tone}`} aria-hidden="true" />
       <span class="addr-text">
         <span class="addr-label">{props.label}</span>
         <span class="addr-value">{props.value}</span>
@@ -283,7 +281,7 @@ export function QuotePage() {
   // Only the doorstep trips that remain need an address.
   const needDrop = !selfPickup;
   const needPickup = !selfReturn;
-  // While an address is being edited, the previous quote stays (dimmed) until the new address is confirmed.
+  // While an address is being edited, the previous quote stays until the new address is confirmed.
   const editingRef = useRef(editing);
   editingRef.current = editing;
   useEffect(() => {
@@ -308,7 +306,7 @@ export function QuotePage() {
     if (!selfReturn && pickup) {
       req.pickup = { lat: pickup.lat, lng: pickup.lng };
     }
-    // Keep showing the previous quote (dimmed) while the new one loads.
+    // Keep showing the previous quote while the new one loads.
     setStatus('loading');
     const ctrl = new AbortController();
     const timer = setTimeout(() => {
@@ -406,20 +404,74 @@ export function QuotePage() {
   // The latest values for the popstate listener, which is registered once.
   const latest = useRef({ result, hold: selection.hold, step });
   latest.current = { result, hold: selection.hold, step };
+  const pendingStep = useRef<{
+    target: Step;
+    transition?: ViewTransition;
+  } | null>(null);
+  const intendedStep = () => pendingStep.current?.target ?? latest.current.step;
+  const cancelStepTransition = () => {
+    const pending = pendingStep.current;
+    if (!pending) return;
+    pendingStep.current = null;
+    pending.transition?.skipTransition();
+    delete document.documentElement.dataset.bookingDirection;
+  };
+  useLayoutEffect(() => cancelStepTransition, []);
 
   // Show a step. The history entry is pushed (a new step), replaced (a correction) or left alone (the browser already
   // moved). Going back to the quote drops the selection and releases a live hold, like Change dates.
   const show = (next: Step, how: 'push' | 'replace' | 'none') => {
-    if (how === 'push')
-      window.history.pushState({ rbStep: next }, '', stepUrl(next));
-    else if (how === 'replace')
-      window.history.replaceState({ rbStep: next }, '', stepUrl(next));
-    if (next === 'quote') {
-      selection.changeDates();
-      setDraft(EMPTY_DRAFT);
+    const current = latest.current.step;
+    const pending = pendingStep.current;
+    if (how === 'push' && (pending?.target === next || current === next))
+      return;
+    const update = () => {
+      if (how === 'push')
+        window.history.pushState({ rbStep: next }, '', stepUrl(next));
+      else if (how === 'replace')
+        window.history.replaceState({ rbStep: next }, '', stepUrl(next));
+      if (next === 'quote') {
+        selection.changeDates();
+        setDraft(EMPTY_DRAFT);
+      }
+      setSubmitState(IDLE_SUBMIT);
+      setStep(next);
+    };
+    cancelStepTransition();
+    if (
+      pending ||
+      current === next ||
+      prefersReducedMotion() ||
+      typeof document.startViewTransition !== 'function'
+    ) {
+      update();
+      return;
     }
-    setSubmitState(IDLE_SUBMIT);
-    setStep(next);
+
+    const navigation: NonNullable<typeof pendingStep.current> = {
+      target: next,
+    };
+    pendingStep.current = navigation;
+    document.documentElement.dataset.bookingDirection =
+      STEP_ORDER[next] > STEP_ORDER[current] ? 'forward' : 'back';
+    const transition = document.startViewTransition(() => {
+      if (
+        pendingStep.current !== navigation ||
+        (next === 'details' && !latest.current.hold)
+      )
+        return;
+      // The browser takes its second snapshot when this callback returns.
+      flushSync(update);
+    });
+    navigation.transition = transition;
+    const clear = () => {
+      if (pendingStep.current !== navigation) return;
+      pendingStep.current = null;
+      delete document.documentElement.dataset.bookingDirection;
+    };
+    void transition.ready.catch(() => {});
+    void transition.updateCallbackDone.catch(() => {});
+    void transition.finished.then(clear, clear);
   };
   const showRef = useRef(show);
   showRef.current = show;
@@ -436,7 +488,7 @@ export function QuotePage() {
       if (next === 'details' && !hold) next = 'dates';
       if (next !== 'quote' && !r) next = 'quote';
       // An in-page #anchor click fires popstate too, with the step unchanged: nothing to do.
-      if (next === cur && next === want) return;
+      if (next === cur && next === want && !pendingStep.current) return;
       showRef.current(next, next === want ? 'none' : 'replace');
     };
     window.addEventListener('popstate', onPop);
@@ -453,7 +505,7 @@ export function QuotePage() {
 
   // Each step change scrolls to the top and moves focus to the step's heading, for screen readers.
   const shown = useRef(step);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (shown.current === step) return;
     shown.current = step;
     window.scrollTo?.(0, 0);
@@ -461,7 +513,7 @@ export function QuotePage() {
   }, [step]);
 
   const ready = (!needDrop || !!dropoff) && (!needPickup || !!pickup);
-  // revealed: a quote is showing (dimmed while it re-prices). requote: no valid price right now, after one existed.
+  // revealed: a quote is showing. requote: no valid price right now, after one existed.
   const view: 'empty' | 'pricing' | 'error' | 'revealed' | 'requote' =
     result && (ready || editing !== null)
       ? 'revealed'
@@ -506,7 +558,7 @@ export function QuotePage() {
       ? 'Choose your new address to continue.'
       : 'Updating your price…';
   const openDates = () => {
-    if (!canPickDates) return;
+    if (!canPickDates || pendingStep.current?.target === 'dates') return;
     track('dates_opened');
     show('dates', 'push');
   };
@@ -517,7 +569,7 @@ export function QuotePage() {
   };
   const holdDates = async () => {
     // If the customer left the dates step while the hold was being made, the new hold is released, not shown.
-    const held = await selection.submit(() => latest.current.step !== 'dates');
+    const held = await selection.submit(() => intendedStep() !== 'dates');
     if (held) show('details', 'push');
   };
 
@@ -574,47 +626,40 @@ export function QuotePage() {
 
   return (
     <>
-      <header class="site-header">
-        <div class="header-inner">
-          <Logo />
-          {/* The section links point at the quote page, so they go on steps 2 and 3, leaving one primary button. */}
-          {onQuoteStep && (
-            <nav class="header-nav" aria-label="Page sections">
-              <a class="nav-extra" href="#how-it-works">
-                How it works
-              </a>
-              <a class="nav-extra" href="#faq">
-                FAQ
-              </a>
-            </nav>
-          )}
-        </div>
-      </header>
+      <SiteHeader showSections={onQuoteStep} />
       {onQuoteStep ? (
-        <main class={result ? 'page has-bar' : 'page'}>
+        <main class={result ? 'page has-bar quote-step' : 'page quote-step'}>
           <div class="quote-flow" id="quote">
             {view === 'empty' && editing === null && (
-              <section class="hero">
-                <h1 tabIndex={-1} ref={headingRef}>
-                  Moving totes, delivered to your door in Amelia &amp; Batavia
-                </h1>
-                <p>
-                  20 big totes, 5 small and a dolly for{' '}
-                  {dollars(pricing.baseCents)}, with your total in 30 seconds.
-                </p>
-              </section>
+              <>
+                <section class="hero">
+                  <h1 tabIndex={-1} ref={headingRef}>
+                    Moving totes, delivered to your door in Amelia &amp; Batavia
+                  </h1>
+                  <p>
+                    20 big totes, 5 small and a dolly for{' '}
+                    {dollars(pricing.baseCents)}, with your total in 30 seconds.
+                  </p>
+                </section>
+                <div class="hero-art">
+                  <KitIllustration decorative />
+                </div>
+              </>
             )}
 
-            <section class="addresses card-plain" aria-label="Addresses">
+            <section
+              class="addresses card-plain route-rail"
+              aria-label="Addresses"
+            >
               {/* Hidden, not unmounted, so a typed drop-off survives toggling self-pickup. */}
               <div
-                class="slot"
+                class="slot route-stop"
+                data-route-tone="drop"
                 hidden={selfPickup}
                 onBlurCapture={(e) => closeEdit('drop', e)}
               >
                 {view !== 'empty' && dropoff && editing !== 'drop' ? (
                   <AddressRow
-                    tone="drop"
                     label="Delivery"
                     value={dropoff.label}
                     onEdit={() => setEditing('drop')}
@@ -623,7 +668,6 @@ export function QuotePage() {
                   <AddressField
                     id="dropoff"
                     label="Delivery address (where you're moving from)"
-                    tone="drop"
                     value={dropoff}
                     onChange={(v) => {
                       setDropoff(v);
@@ -635,13 +679,13 @@ export function QuotePage() {
               </div>
               {/* Hidden, not unmounted, so a picked pickup survives toggling self-return. */}
               <div
-                class="slot"
+                class="slot route-stop"
+                data-route-tone="pickup"
                 hidden={selfReturn}
                 onBlurCapture={(e) => closeEdit('pickup', e)}
               >
                 {view !== 'empty' && pickup && editing !== 'pickup' ? (
                   <AddressRow
-                    tone="pickup"
                     label="Collection"
                     value={pickup.label}
                     onEdit={() => setEditing('pickup')}
@@ -650,7 +694,6 @@ export function QuotePage() {
                   <AddressField
                     id="pickup"
                     label="Collection address (where you're moving to)"
-                    tone="pickup"
                     value={pickup}
                     onChange={(v) => {
                       setPickup(v);
@@ -842,6 +885,7 @@ export function QuotePage() {
                   depositCents={pricing.depositCents}
                   termsVersion={pricing.termsVersion}
                   onRedirect={selection.keepForCheckout}
+                  isCurrentStep={() => intendedStep() === 'details'}
                   onHoldLost={selection.holdLost}
                 />
               </section>
