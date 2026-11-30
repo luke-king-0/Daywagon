@@ -148,8 +148,8 @@ function stub(
 const releases = (calls: { url: string; method?: string }[]) =>
   calls.filter((c) => c.method === 'DELETE' && c.url === '/api/holds/h1');
 
-const DROP = "Drop-off address (where you're moving from)";
-const PICK = "Pickup address (where you're moving to)";
+const DROP = "Delivery address (where you're moving from)";
+const PICK = "Collection address (where you're moving to)";
 
 async function pick(label: string, typed: string) {
   fireEvent.input(screen.getByLabelText(label), { target: { value: typed } });
@@ -181,19 +181,19 @@ async function toDates() {
 function chooseDates() {
   fireEvent.click(screen.getByRole('button', { name: 'Saturday, December 5' }));
   fireEvent.click(
-    screen.getByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' }),
+    screen.getByRole('button', { name: 'Delivery Sat Dec 5, 8–11 AM' }),
   );
   fireEvent.click(
     screen.getByRole('button', { name: 'Saturday, December 12' }),
   );
   fireEvent.click(
-    screen.getByRole('button', { name: 'Pickup Sat Dec 12, 1–4 PM' }),
+    screen.getByRole('button', { name: 'Collection Sat Dec 12, 1–4 PM' }),
   );
 }
 
 // A retry after a partial attempt: re-open a collapsed drop-off so the choices start from the top.
 function cleanChoices() {
-  const change = screen.queryByRole('button', { name: 'Change drop-off' });
+  const change = screen.queryByRole('button', { name: 'Change delivery' });
   if (change) fireEvent.click(change);
 }
 
@@ -283,20 +283,20 @@ describe('step flow', () => {
     const help = document.getElementById(
       hold.getAttribute('aria-describedby')!,
     )!;
-    expect(help.textContent).toBe('Pick a drop-off day to hold your dates.');
+    expect(help.textContent).toBe('Pick a delivery day to hold your dates.');
     fireEvent.click(
       screen.getByRole('button', { name: 'Saturday, December 5' }),
     );
     fireEvent.click(
-      screen.getByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' }),
+      screen.getByRole('button', { name: 'Delivery Sat Dec 5, 8–11 AM' }),
     );
     expect(hold.disabled).toBe(true);
-    expect(help.textContent).toBe('Pick a pickup day to hold your dates.');
+    expect(help.textContent).toBe('Pick a collection day to hold your dates.');
     fireEvent.click(
       screen.getByRole('button', { name: 'Saturday, December 12' }),
     );
     fireEvent.click(
-      screen.getByRole('button', { name: 'Pickup Sat Dec 12, 1–4 PM' }),
+      screen.getByRole('button', { name: 'Collection Sat Dec 12, 1–4 PM' }),
     );
     expect(hold.disabled).toBe(false);
     expect(hold.hasAttribute('aria-describedby')).toBe(false);

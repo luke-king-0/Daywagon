@@ -524,3 +524,58 @@ func TestBookingSelfPickupRetainedPickupOutOfArea(t *testing.T) {
 		t.Errorf("booking stored: %v", err)
 	}
 }
+
+// With selfPickup=true each day also carries deliveryWindows (the normal schedule, for the collection day) next to the
+// handoff windows; without it the response has no such key, so older callers see the same shape as before.
+func TestAvailabilitySelfPickupCarriesDeliveryWindows(t *testing.T) {
+	sat := nextSaturday(2)
+	q := "from=" + sat.String() + "&to=" + sat.AddDays(2).String()
+	e := pickupEnv(t)
+	days := func(extra string) []map[string]any {
+		t.Helper()
+		w := e.do(http.MethodGet, "/api/availability?"+q+extra, "")
+		var out struct {
+			Days []map[string]any `json:"days"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("status %d err %v body %s", w.Code, err, w.Body)
+		}
+		return out.Days
+	}
+	ids := func(v any) []string {
+		var out []string
+		list, _ := v.([]any)
+		for _, x := range list {
+			out = append(out, x.(map[string]any)["id"].(string))
+		}
+		return out
+	}
+
+	got := days("&selfPickup=true")
+	if len(got) != 3 {
+		t.Fatalf("days = %v", got)
+	}
+	if h, d := ids(got[0]["windows"]), ids(got[0]["deliveryWindows"]); len(h) != 1 || h[0] != "pickup-sat-am" || len(d) != 2 || d[0] != "sat-am" || d[1] != "sat-pm" {
+		t.Errorf("saturday handoff %v delivery %v", h, d)
+	}
+	if d := ids(got[1]["deliveryWindows"]); len(d) != 1 || d[0] != "sun-pm" {
+		t.Errorf("sunday delivery %v", d)
+	}
+	if _, ok := got[2]["deliveryWindows"]; ok {
+		t.Errorf("monday has no delivery windows, got %v", got[2]["deliveryWindows"])
+	}
+	// The flags a collection day needs are on the same response.
+	for _, k := range []string{"fits", "pickupFits", "blocked"} {
+		if _, ok := got[0][k]; !ok {
+			t.Errorf("missing %s", k)
+		}
+	}
+
+	for _, extra := range []string{"", "&selfPickup=false"} {
+		for i, d := range days(extra) {
+			if _, ok := d["deliveryWindows"]; ok {
+				t.Errorf("%q day %d has deliveryWindows", extra, i)
+			}
+		}
+	}
+}

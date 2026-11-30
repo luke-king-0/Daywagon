@@ -215,9 +215,14 @@ export interface AvailabilityWindow {
 export interface AvailabilityDay {
   date: string;
   windows: AvailabilityWindow[];
+  // Only with selfPickup: the normal delivery windows, used for the collection day, while windows are then the
+  // handoff windows. Absent (or empty) means none that day.
+  deliveryWindows?: AvailabilityWindow[];
   available: boolean;
   fits: boolean;
   pickupFits: boolean;
+  // The owner closed this day. Older responses leave it out.
+  blocked?: boolean;
 }
 
 export async function getAvailability(
@@ -225,7 +230,7 @@ export async function getAvailability(
   to: string,
   addOns: QuoteRequest['addOns'],
   signal?: AbortSignal,
-  // With selfPickup, each day's windows are the handoff appointment windows.
+  // With selfPickup, each day's windows are the handoff appointment windows and deliveryWindows the normal ones.
   selfPickup = false,
 ): Promise<AvailabilityDay[]> {
   const qs = new URLSearchParams({

@@ -17,6 +17,7 @@ require (
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/go-webauthn/webauthn v0.18.2
 	github.com/stripe/stripe-go/v87 v87.2.0
+	rsc.io/qr v0.2.0
 )
 
 require (

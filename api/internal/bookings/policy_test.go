@@ -97,7 +97,7 @@ func TestRefundForOtherCases(t *testing.T) {
 }
 
 func TestCancelPolicyText(t *testing.T) {
-	if got, want := DefaultCancelPolicy().Text(2500), "Cancel 72+ hours before drop-off for a full $25 refund. Inside 72 hours the deposit is kept."; got != want {
+	if got, want := DefaultCancelPolicy().Text(2500), "Cancel 72+ hours before delivery for a full $25 refund. Inside 72 hours the deposit is kept."; got != want {
 		t.Errorf("text = %q", got)
 	}
 	got := CancelPolicy{FullRefundHours: 48, LateRefundCents: 1250}.Text(2550)

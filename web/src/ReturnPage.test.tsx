@@ -119,8 +119,8 @@ describe('return page', () => {
     expect(
       screen.getByRole('heading', { name: 'Booking confirmed' }),
     ).toBeTruthy();
-    expect(screen.getByText('Drop-off: Sat Dec 5, 8–11 AM')).toBeTruthy();
-    expect(screen.getByText('Pickup: Sat Dec 12, 1–4 PM')).toBeTruthy();
+    expect(screen.getByText('Delivery: Sat Dec 5, 8–11 AM')).toBeTruthy();
+    expect(screen.getByText('Collection: Sat Dec 12, 1–4 PM')).toBeTruthy();
     expect(screen.getByRole('status')).toBeTruthy();
     expect(events.mock.calls.map(([b]) => JSON.parse(b).name)).toEqual([
       'page_view',
@@ -144,14 +144,12 @@ describe('return page', () => {
         ),
     ]);
     await flush();
-    expect(
-      screen.getByText('Pick-up appointment: Sat Dec 5, 9–10 AM'),
-    ).toBeTruthy();
+    expect(screen.getByText('Pick-up: Sat Dec 5, 9–10 AM')).toBeTruthy();
     expect(screen.getByText('Collection: Sat Dec 12, 1–4 PM')).toBeTruthy();
     expect(screen.getByText('Amelia Library lot')).toBeTruthy();
     expect(screen.getByText('1 Main St, Amelia, OH')).toBeTruthy();
     expect(screen.getByText('Park by the blue sign and text us.')).toBeTruthy();
-    expect(screen.queryByText(/^Drop-off:/)).toBeNull();
+    expect(screen.queryByText(/^Delivery:/)).toBeNull();
   });
 
   it('says Return by, without a window, for a self-return booking', async () => {
@@ -161,8 +159,8 @@ describe('return page', () => {
     ]);
     await flush();
     expect(screen.getByText('Return by: Sat Dec 12')).toBeTruthy();
-    expect(screen.queryByText(/^Pickup:/)).toBeNull();
-    expect(screen.getByText('Drop-off: Sat Dec 5, 8–11 AM')).toBeTruthy();
+    expect(screen.queryByText(/^Collection:/)).toBeNull();
+    expect(screen.getByText('Delivery: Sat Dec 5, 8–11 AM')).toBeTruthy();
   });
 
   it('does not count a confirmed view for a booking in review', async () => {

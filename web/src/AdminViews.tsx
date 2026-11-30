@@ -29,10 +29,10 @@ import { dollars } from './pricing';
 import type { StopPin } from './map';
 
 export const KIND_LABEL: Record<string, string> = {
-  dropoff: 'Drop-off',
-  handoff_pickup: 'Pick-up at handoff',
-  pickup: 'Pickup',
-  self_return: 'Self-return',
+  dropoff: 'Delivery',
+  handoff_pickup: 'Pick-up at our spot',
+  pickup: 'Collection',
+  self_return: 'Return to our spot',
 };
 
 const STATUS_LABEL: Record<string, string> = {
@@ -82,10 +82,16 @@ function plural(n: number, one: string, many = `${one}s`) {
 
 function countsText(d: DayCounts): string {
   const parts: string[] = [];
-  if (d.dropoff) parts.push(plural(d.dropoff, 'drop-off'));
-  if (d.handoffPickup) parts.push(plural(d.handoffPickup, 'handoff pick-up'));
-  if (d.pickup) parts.push(plural(d.pickup, 'pickup'));
-  if (d.selfReturn) parts.push(plural(d.selfReturn, 'self-return'));
+  if (d.dropoff) parts.push(plural(d.dropoff, 'delivery', 'deliveries'));
+  if (d.handoffPickup)
+    parts.push(
+      plural(d.handoffPickup, 'pick-up at our spot', 'pick-ups at our spot'),
+    );
+  if (d.pickup) parts.push(plural(d.pickup, 'collection'));
+  if (d.selfReturn)
+    parts.push(
+      plural(d.selfReturn, 'return to our spot', 'returns to our spot'),
+    );
   return parts.join(', ');
 }
 
@@ -477,11 +483,11 @@ function Detail(props: {
       <section class="admin-card">
         <h2 class="admin-window">Trip</h2>
         <dl>
-          <Row label="Drop-off">
+          <Row label="Delivery">
             {formatDay(b.dropoffDate)}, {b.dropoffWindowLabel}
             {b.selfPickup ? ' (customer picks up)' : ''}
           </Row>
-          <Row label="Pickup">
+          <Row label="Collection">
             {formatDay(b.pickupDate)}, {b.pickupWindowLabel}
             {b.selfReturn ? ' (customer returns)' : ''}
           </Row>
@@ -505,8 +511,8 @@ function Detail(props: {
       <section class="admin-card">
         <h2 class="admin-window">Addresses</h2>
         <dl>
-          {b.dropoff && <PlaceRow label="Drop-off" p={b.dropoff} />}
-          {b.pickup && <PlaceRow label="Pickup" p={b.pickup} />}
+          {b.dropoff && <PlaceRow label="Delivery" p={b.dropoff} />}
+          {b.pickup && <PlaceRow label="Collection" p={b.pickup} />}
           {b.handoff && (
             <>
               <Row label="Handoff">{b.handoff.label}</Row>

@@ -60,7 +60,7 @@ export function TermsPage({ version }: { version: string | null }) {
       <Section title="What's included">
         <p>
           The tote kit and any extras you chose at booking, as listed in your
-          quote, with delivery and pickup as quoted.
+          quote, with delivery and collection as quoted.
         </p>
       </Section>
       <Section title="Deposit and balance">
@@ -69,9 +69,9 @@ export function TermsPage({ version }: { version: string | null }) {
           The rest of the total is due {TBC}.
         </p>
       </Section>
-      <Section title="Drop-off and pickup windows">
+      <Section title="Delivery and collection windows">
         <p>
-          You choose a drop-off window and a pickup window when you book. We
+          You choose a delivery window and a collection window when you book. We
           arrive within the window you chose. If you return the totes yourself,
           you return them by the date you chose.
         </p>
@@ -79,7 +79,7 @@ export function TermsPage({ version }: { version: string | null }) {
       <Section title="Care of totes">
         <p>
           Keep the totes and lids clean and dry. Stack the empty totes with
-          their lids for pickup.
+          their lids for collection.
         </p>
       </Section>
       <Section title="Damage or lost items">
@@ -91,15 +91,15 @@ export function TermsPage({ version }: { version: string | null }) {
       <Section title="Cancellation">
         <ul>
           <li>
-            Cancel at least 72 hours before drop-off and your full deposit is
+            Cancel at least 72 hours before delivery and your full deposit is
             refunded.
           </li>
           <li>
-            Change your dates free up to 72 hours before drop-off, up to 2
+            Change your dates free up to 72 hours before delivery, up to 2
             times. Your deposit moves with you.
           </li>
           <li>
-            Inside 72 hours of drop-off the deposit is kept, because we have
+            Inside 72 hours of delivery the deposit is kept, because we have
             already reserved your kit and cleaning time.
           </li>
           <li>
@@ -138,8 +138,8 @@ export function PrivacyPage() {
       <Section title="What we collect">
         <ul>
           <li>
-            For a booking: your name, phone, email and the drop-off and pickup
-            addresses.
+            For a booking: your name, phone, email and the delivery and
+            collection addresses.
           </li>
           <li>
             Card details are handled by Stripe. We never see or store them.

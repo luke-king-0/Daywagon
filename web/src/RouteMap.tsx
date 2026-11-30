@@ -43,10 +43,10 @@ export function summaryText(
   };
   const drop = q.trips.find((t) => t.kind === 'dropoff');
   const pick = q.trips.find((t) => t.kind === 'pickup');
-  if (drop) part('Drop-off', drop);
-  else if (selfPickup) parts.push('Drop-off: you pick it up.');
-  if (pick) part('Pickup', pick);
-  else if (selfReturn) parts.push('Pickup: you return it.');
+  if (drop) part('Delivery', drop);
+  else if (selfPickup) parts.push('Delivery: you pick it up at our spot.');
+  if (pick) part('Collection', pick);
+  else if (selfReturn) parts.push('Collection: you return it to our spot.');
   return parts.join(' ');
 }
 
@@ -72,7 +72,7 @@ export function buildTrips(
       pin: spots.dropoff,
       freePath: drop.freePath,
       paidPath: drop.paidPath,
-      pill: `Drop-off · ${drop.needsReview ? "We'll confirm" : feeText(drop)}`,
+      pill: `Delivery · ${drop.needsReview ? "We'll confirm" : feeText(drop)}`,
       pinTone: 'drop',
       pillMuted: drop.needsReview,
     };
@@ -83,7 +83,7 @@ export function buildTrips(
       pin: spots.pickup,
       freePath: pick.freePath,
       paidPath: pick.paidPath,
-      pill: `Pickup · ${confirm ? "We'll confirm" : feeText(pick)}`,
+      pill: `Collection · ${confirm ? "We'll confirm" : feeText(pick)}`,
       pinTone: 'pickup',
       pillMuted: confirm,
     };
@@ -92,7 +92,7 @@ export function buildTrips(
       pin: spots.pickup,
       freePath: [],
       paidPath: [],
-      pill: 'Pickup · You return it',
+      pill: 'Collection · You return it',
       pinTone: 'muted',
       pillMuted: true,
     };

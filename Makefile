@@ -67,7 +67,8 @@ origin-secret:
 			&& echo "origin-secret: created /readyborrow/$(STAGE)/origin-verify"; \
 	fi
 
-# Founder-run only. Writes a one-time admin enrol token (hash only, 1 hour) and prints the enrol link once. See README.
+# Founder-run only. Writes a one-time admin enrol token (hash only, 1 hour) and prints the enrol link once, then as a QR
+# code for the phone. Works for any STAGE (stack ReadyBorrow-<stage>). See README.
 admin-invite:
 	@sh infra/admin-invite.sh $(STAGE)
 

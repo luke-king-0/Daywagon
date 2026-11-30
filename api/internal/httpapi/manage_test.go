@@ -135,7 +135,7 @@ func TestManageViewFieldsAndNoPII(t *testing.T) {
 		"reschedulesUsed": float64(0), "reschedulesLeft": float64(2), "canReschedule": true, "canCancel": true,
 		"cancelRefundCents": float64(2500), "cancelFreeHours": float64(72),
 		"addOns": nil, "heldDays": nil, // checked below
-		"cancelPolicyText": "Cancel 72+ hours before drop-off for a full $25 refund. Inside 72 hours the deposit is kept.",
+		"cancelPolicyText": "Cancel 72+ hours before delivery for a full $25 refund. Inside 72 hours the deposit is kept.",
 	}
 	for k, v := range want {
 		if k == "packs" || k == "addOns" || k == "heldDays" {

@@ -114,8 +114,8 @@ async function pick(label: string, typed: string) {
 
 // From the landing page to the pay button on the details step.
 async function reachForm() {
-  await pick("Drop-off address (where you're moving from)", 'drop st');
-  await pick("Pickup address (where you're moving to)", 'pick rd');
+  await pick("Delivery address (where you're moving from)", 'drop st');
+  await pick("Collection address (where you're moving to)", 'pick rd');
   // the sticky bar carries the step's one action
   fireEvent.click(
     await screen.findByRole('button', { name: 'Pick delivery dates' }),
@@ -124,13 +124,13 @@ async function reachForm() {
     await screen.findByRole('button', { name: 'Saturday, December 5' }),
   );
   fireEvent.click(
-    screen.getByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' }),
+    screen.getByRole('button', { name: 'Delivery Sat Dec 5, 8–11 AM' }),
   );
   fireEvent.click(
     screen.getByRole('button', { name: 'Saturday, December 12' }),
   );
   fireEvent.click(
-    screen.getByRole('button', { name: 'Pickup Sat Dec 12, 1–4 PM' }),
+    screen.getByRole('button', { name: 'Collection Sat Dec 12, 1–4 PM' }),
   );
   fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
   await screen.findByRole('form', { name: 'Booking details' });

@@ -94,8 +94,8 @@ afterEach(() => {
 describe('summaryText', () => {
   it('says the drop-off is picked up by the customer when only the pickup trip remains', () => {
     const text = summaryText(quote({ trips: [pick] }), false, true);
-    expect(text).toContain('Drop-off: you pick it up.');
-    expect(text).toContain('Pickup 21 road miles');
+    expect(text).toContain('Delivery: you pick it up at our spot.');
+    expect(text).toContain('Collection 21 road miles');
   });
 
   it('does not mention a skipped drop-off without self-pickup', () => {
@@ -136,14 +136,14 @@ describe('RouteMap', () => {
       pin: spots.dropoff,
       freePath: drop.freePath,
       paidPath: [],
-      pill: 'Drop-off · Free',
+      pill: 'Delivery · Free',
       pinTone: 'drop',
     });
     expect(arg.pickup).toMatchObject({
       pin: spots.pickup,
       freePath: pick.freePath,
       paidPath: pick.paidPath,
-      pill: 'Pickup · +$18.00',
+      pill: 'Collection · +$18.00',
       pinTone: 'pickup',
       pillMuted: false,
     });
@@ -189,10 +189,10 @@ describe('RouteMap', () => {
     await waitFor(() => expect(handle.setTrips).toHaveBeenCalled());
     const arg = handle.setTrips.mock.calls[0][0];
     expect(arg.needsReview).toBe(true);
-    expect(arg.pickup.pill).toBe("Pickup · We'll confirm");
-    expect(arg.drop.pill).toBe('Drop-off · Free');
+    expect(arg.pickup.pill).toBe("Collection · We'll confirm");
+    expect(arg.drop.pill).toBe('Delivery · Free');
     expect(
-      screen.getByText(/Pickup 21 road miles, we'll confirm/),
+      screen.getByText(/Collection 21 road miles, we'll confirm/),
     ).toBeTruthy();
   });
 
@@ -211,7 +211,7 @@ describe('RouteMap', () => {
       pin: spots.pickup,
       freePath: [],
       paidPath: [],
-      pill: 'Pickup · You return it',
+      pill: 'Collection · You return it',
       pinTone: 'muted',
       pillMuted: true,
     });
@@ -261,7 +261,7 @@ describe('RouteMap', () => {
     render(<RouteMap freeMiles={12} quote={quote()} spots={spots} />);
     const live = document.querySelector('[aria-live="polite"]')!;
     expect(live.textContent).toBe(
-      'Drop-off 6 road miles, free. Pickup 21 road miles, plus $18.00.',
+      'Delivery 6 road miles, free. Collection 21 road miles, plus $18.00.',
     );
   });
 

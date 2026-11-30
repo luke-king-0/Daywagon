@@ -403,7 +403,7 @@ describe('dashboard', () => {
     );
     const first = rows[0];
     expect(first.getAttribute('href')).toBe('#/admin/day/2026-12-05');
-    expect(first.textContent).toContain('2 drop-offs, 1 pickup');
+    expect(first.textContent).toContain('2 deliveries, 1 collection');
     expect(within(first).getByText('Needs attention')).toBeTruthy();
     expect(rows[1].textContent).toContain('Nothing scheduled');
     expect(rows[1].className).toContain('admin-row--empty');
@@ -511,11 +511,13 @@ describe('day view', () => {
     const am = within(groups[0]);
     const pm = within(groups[1]);
     expect(am.getAllByRole('listitem').map((li) => li.textContent)).toEqual([
-      expect.stringContaining('Drop-off'),
-      expect.stringContaining('Pick-up at handoff'),
+      expect.stringContaining('Delivery'),
+      expect.stringContaining('Pick-up at our spot'),
     ]);
-    expect(pm.getAllByRole('listitem')[0].textContent).toContain('Pickup');
-    expect(pm.getAllByRole('listitem')[1].textContent).toContain('Self-return');
+    expect(pm.getAllByRole('listitem')[0].textContent).toContain('Collection');
+    expect(pm.getAllByRole('listitem')[1].textContent).toContain(
+      'Return to our spot',
+    );
 
     expect(
       am.getByRole('link', { name: '(513) 555-0101' }).getAttribute('href'),
@@ -569,7 +571,7 @@ describe('day view', () => {
       }),
     );
     open('#/admin/day/2026-12-05');
-    await screen.findByText('Pick-up at handoff');
+    await screen.findByText('Pick-up at our spot');
     expect(calls.some((c) => c.key === 'GET /api/map-config')).toBe(false);
     expect(stops.createStopsMap).not.toHaveBeenCalled();
   });

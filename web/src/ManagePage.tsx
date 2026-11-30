@@ -11,6 +11,7 @@ import {
 } from './api';
 import {
   DayChoices,
+  collectionDays,
   dropoffOptions,
   pickupOptions,
   type Choice,
@@ -60,7 +61,7 @@ export function rescheduleMessage(
       case 'date_blocked':
         return "We're not available that day. Pick another.";
       case 'too_late':
-        return `It's now less than ${hours} hours before your drop-off, so dates can't be changed online. ${TEXT_US}`;
+        return `It's now less than ${hours} hours before your delivery, so dates can't be changed online. ${TEXT_US}`;
       case 'too_many_changes':
         return `You've used all your free date changes. ${TEXT_US}`;
       case 'wrong_status':
@@ -111,23 +112,23 @@ function Trip({ b }: { b: ManageBooking }) {
   const last = b.selfReturn
     ? ['Return by', formatDay(b.pickupDate)]
     : [
-        b.selfPickup ? 'Collection' : 'Pickup',
+        'Collection',
         `${formatDay(b.pickupDate)}, ${shortLabel(b.pickupWindowLabel)}`,
       ];
   return (
     <section class="mp-card" aria-labelledby="mp-trip">
       <h2 id="mp-trip">Your trip</h2>
       <dl>
-        <Row label={b.selfPickup ? 'Pick-up appointment' : 'Drop-off'}>
+        <Row label={b.selfPickup ? 'Pick-up' : 'Delivery'}>
           {formatDay(b.dropoffDate)}, {shortLabel(b.dropoffWindowLabel)}
         </Row>
         {b.selfPickup && b.handoff && (
-          <Row label="Pick-up appointment at">{b.handoff.label}</Row>
+          <Row label="Pick-up at">{b.handoff.label}</Row>
         )}
         <Row label={last[0]}>{last[1]}</Row>
         <Row label="Kit">{packsText(b.packs)}</Row>
-        {b.dropoffLabel && <Row label="Drop-off address">{b.dropoffLabel}</Row>}
-        {b.pickupLabel && <Row label="Pickup address">{b.pickupLabel}</Row>}
+        {b.dropoffLabel && <Row label="Delivery address">{b.dropoffLabel}</Row>}
+        {b.pickupLabel && <Row label="Collection address">{b.pickupLabel}</Row>}
       </dl>
       {b.selfPickup && b.handoff && (
         <div class="rp-handoff">
@@ -143,7 +144,7 @@ function Trip({ b }: { b: ManageBooking }) {
 }
 
 function Money({ b }: { b: ManageBooking }) {
-  const day = b.selfPickup ? 'pick-up day' : 'drop-off day';
+  const day = b.selfPickup ? 'pick-up day' : 'delivery day';
   return (
     <section class="mp-card" aria-labelledby="mp-pay">
       <h2 id="mp-pay">Payment</h2>
@@ -164,7 +165,7 @@ function Money({ b }: { b: ManageBooking }) {
 // Why the dates can't be changed here, in the order a customer would wonder: the booking's state, then the limit,
 // then the 72-hour cutoff.
 export function whyNoReschedule(b: ManageBooking): string {
-  const stop = b.selfPickup ? 'pick-up' : 'drop-off';
+  const stop = b.selfPickup ? 'pick-up' : 'delivery';
   if (b.status === 'cancelled') return '';
   if (b.status === 'pending_review')
     return `We're still reviewing your trip, so dates can't be changed yet. ${TEXT_US}`;
@@ -190,7 +191,6 @@ export function withOwnDays(
 
 function useReschedulePick(b: ManageBooking, reload: number) {
   const [days, setDays] = useState<AvailabilityDay[] | null>(null);
-  const [pickDays, setPickDays] = useState<AvailabilityDay[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [drop, setDrop] = useState<Choice | null>(null);
@@ -202,28 +202,21 @@ function useReschedulePick(b: ManageBooking, reload: number) {
 
   useEffect(() => {
     setDays(null);
-    setPickDays(null);
     setLoadFailed(false);
     setDrop(null);
     setPick(null);
     const ctrl = new AbortController();
     const from = todayInNewYork();
-    const load = (handoff: boolean) =>
-      getAvailability(
-        from,
-        addDays(from, SPAN_DAYS),
-        { bigTotes, smallTotes, dollies },
-        ctrl.signal,
-        handoff,
-      ).then((d) => withOwnDays(d, new Set(heldKey.split(','))));
-    Promise.all([
-      load(selfPickup),
-      selfPickup ? load(false) : Promise.resolve(null),
-    ]).then(
-      ([d, p]) => {
+    getAvailability(
+      from,
+      addDays(from, SPAN_DAYS),
+      { bigTotes, smallTotes, dollies },
+      ctrl.signal,
+      selfPickup,
+    ).then(
+      (d) => {
         if (ctrl.signal.aborted) return;
-        setDays(d);
-        setPickDays(p);
+        setDays(withOwnDays(d, new Set(heldKey.split(','))));
       },
       () => {
         if (!ctrl.signal.aborted) setLoadFailed(true);
@@ -233,14 +226,18 @@ function useReschedulePick(b: ManageBooking, reload: number) {
   }, [selfPickup, bigTotes, smallTotes, dollies, heldKey, reload, retry]);
 
   const planDays = planWeeks(b.plan) * 7;
+  const pickDays = useMemo(
+    () => (days && selfPickup ? collectionDays(days) : days),
+    [days, selfPickup],
+  );
   const dropOptions = useMemo(
-    () => dropoffOptions(days ?? [], pickDays ?? days ?? [], planDays),
+    () => dropoffOptions(days ?? [], pickDays ?? [], planDays),
     [days, pickDays, planDays],
   );
   const pickOptions = useMemo(
     () =>
-      drop && days ? pickupOptions(pickDays ?? days, drop.date, planDays) : [],
-    [days, pickDays, drop, planDays],
+      drop && pickDays ? pickupOptions(pickDays, drop.date, planDays) : [],
+    [pickDays, drop, planDays],
   );
   return {
     days,
@@ -276,10 +273,10 @@ function tripText(
   pick: Choice,
 ): [string, string] {
   return [
-    `${b.selfPickup ? 'Pick-up appointment' : 'Drop-off'} ${formatDay(drop.date)}, ${drop.label}`,
+    `${b.selfPickup ? 'Pick-up' : 'Delivery'} ${formatDay(drop.date)}, ${drop.label}`,
     b.selfReturn
       ? `Return by ${formatDay(pick.date)}`
-      : `${b.selfPickup ? 'Collection' : 'Pickup'} ${formatDay(pick.date)}, ${pick.label}`,
+      : `Collection ${formatDay(pick.date)}, ${pick.label}`,
   ];
 }
 
@@ -338,9 +335,9 @@ function Reschedule(props: {
         Change dates
       </h2>
       <p class="mp-note">
-        Pick a new {b.selfPickup ? 'pick-up' : 'drop-off'} and{' '}
-        {b.selfReturn ? 'return-by day' : 'pickup'}. Your current days are open
-        for you to keep.
+        Pick a new {b.selfPickup ? 'pick-up' : 'delivery'} and{' '}
+        {b.selfReturn ? 'return-by day' : 'collection'}. Your current days are
+        open for you to keep.
       </p>
       <div class="dates mp-dates">
         {days === null && !loadFailed && <p class="dp-note">Loading dates…</p>}
@@ -399,7 +396,7 @@ export function CancelOutcome({ b }: { b: ManageBooking }) {
       </p>
     );
   }
-  const stop = b.selfPickup ? 'pick-up' : 'drop-off';
+  const stop = b.selfPickup ? 'pick-up' : 'delivery';
   return (
     <>
       <p>
@@ -650,7 +647,7 @@ export function ManagePage({ token }: { token: string }) {
                 Free. You can change dates {b.reschedulesLeft} more{' '}
                 {b.reschedulesLeft === 1 ? 'time' : 'times'}, up to{' '}
                 {freeHours(b)} hours before{' '}
-                {b.selfPickup ? 'pick-up' : 'drop-off'}. Your deposit moves with
+                {b.selfPickup ? 'pick-up' : 'delivery'}. Your deposit moves with
                 you.
               </p>
               <button

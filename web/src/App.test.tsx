@@ -37,9 +37,9 @@ function makeQuote(over: Partial<Quote> = {}): Quote {
       },
       {
         code: 'pickup_distance',
-        label: 'Pickup distance fee',
+        label: 'Collection distance',
         amountCents: 1800,
-        why: 'Pickup: 21 road mi, 9 mi past free delivery',
+        why: 'Collection: 21 road mi, 9 mi past free delivery',
       },
     ],
     trips: [
@@ -83,7 +83,7 @@ const selfReturnQuote = () =>
         code: 'self_return',
         label: 'Return it yourself',
         amountCents: -2000,
-        why: 'No pickup trip',
+        why: 'No collection trip',
       },
     ],
     trips: [makeQuote().trips[0]],
@@ -156,8 +156,8 @@ const quoteBodies = (f: ReturnType<typeof stubFetch>) =>
     .filter(([u]) => u === '/api/quote')
     .map(([, init]) => JSON.parse(init!.body as string));
 
-const DROP_LABEL = "Drop-off address (where you're moving from)";
-const PICK_LABEL = "Pickup address (where you're moving to)";
+const DROP_LABEL = "Delivery address (where you're moving from)";
+const PICK_LABEL = "Collection address (where you're moving to)";
 
 async function pickAddress(label: string, typed: string) {
   fireEvent.input(screen.getByLabelText(label), { target: { value: typed } });
@@ -232,13 +232,13 @@ describe('quote page', () => {
       },
     ]);
     const c = card();
-    expect(c.textContent).toContain('Amelia → Drop-off6 road mi · Free');
+    expect(c.textContent).toContain('Amelia → Delivery6 road mi · Free');
     expect(c.textContent).toContain(
-      'Amelia → Pickup21 road mi · first 12 free + 9 × $2 · +$18.00',
+      'Amelia → Collection21 road mi · first 12 free + 9 × $2 · +$18.00',
     );
-    expect(c.textContent).toContain('Pickup distance fee');
+    expect(c.textContent).toContain('Collection distance');
     expect(c.textContent).toContain(
-      '$25 deposit today · $142.60 charged on drop-off day',
+      '$25 deposit today · $142.60 charged on delivery day',
     );
     expect(c.textContent).not.toContain('Booking opens soon');
     // the sticky bar holds the step's one action; the price card has none of its own
@@ -273,7 +273,9 @@ describe('quote page', () => {
         addOns: { bigTotes: 0, smallTotes: 0, dollies: 0 },
       },
     ]);
-    expect(card().textContent).toContain('PickupYou return it · −$20.00');
+    expect(card().textContent).toContain(
+      'CollectionYou return it to our spot · −$20.00',
+    );
   });
 
   it('plan and steppers change the request body', async () => {
@@ -401,7 +403,7 @@ describe('self-return savings', () => {
     render(<App />);
     await fillBoth();
     await within(await findCard()).findByText('$167.60');
-    expect(switchBtn().textContent).toContain('Save $20. No pickup trip.');
+    expect(switchBtn().textContent).toContain('Save $20. No collection trip.');
     expect(switchBtn().textContent).not.toContain('mileage');
   });
 
@@ -409,7 +411,7 @@ describe('self-return savings', () => {
     stubFetch();
     render(<App />);
     expect(switchBtn().textContent).toContain(
-      'Save $20 and skip any pickup mileage fees.',
+      'Save $20 and skip any collection mileage fees.',
     );
   });
 
@@ -429,7 +431,7 @@ describe('self-return savings', () => {
     pickupQuote.lines[1] = {
       ...pickupQuote.lines[1],
       amountCents: 2800,
-      why: 'Pickup: 26 road mi, 14 mi past free delivery',
+      why: 'Collection: 26 road mi, 14 mi past free delivery',
     };
     const f = stubFetch((b) => {
       if (!b.selfReturn) return json(pickupQuote);
@@ -479,11 +481,11 @@ describe('self-return savings', () => {
     places.p1 = { ...places.p1, lat: 39.5 };
     try {
       fireEvent.click(
-        screen.getByRole('button', { name: 'Edit pickup address' }),
+        screen.getByRole('button', { name: 'Edit collection address' }),
       );
       await pickAddress(PICK_LABEL, 'pick again');
       expect(switchBtn().textContent).toContain(
-        'Save $20 and skip any pickup mileage fees.',
+        'Save $20 and skip any collection mileage fees.',
       );
       await waitFor(() => expect(release).toBeDefined());
       release!();
@@ -681,13 +683,13 @@ describe('quote errors', () => {
     expect(screen.getByRole('radio', { name: '2 weeks (+$40)' })).toBeTruthy();
   });
 
-  it('words the due line as deposit today and the rest on drop-off day', async () => {
+  it('words the due line as deposit today and the rest on delivery day', async () => {
     stubFetch();
     render(<App />);
     await fillBoth();
     expect(
       await within(await findCard()).findByText(
-        '$25 deposit today · $142.60 charged on drop-off day',
+        '$25 deposit today · $142.60 charged on delivery day',
       ),
     ).toBeTruthy();
   });
@@ -768,15 +770,15 @@ describe('pricing from the API', () => {
     // the quote's pickup fee ($18) joins the $15 discount in the savings text
     expect(
       screen.getByText(
-        'Save $33 before tax. $15 off plus $18 in pickup mileage (9 mi past our free miles).',
+        'Save $33 before tax. $15 off plus $18 in collection mileage (9 mi past our free miles).',
       ),
     ).toBeTruthy();
     expect(
-      screen.getByText(/save \$15 and skip any pickup mileage fees/),
+      screen.getByText(/save \$15 and skip any collection mileage fees/),
     ).toBeTruthy();
     expect(
       screen.getByText(
-        'Delivery and pickup (first 15 road miles each way free)',
+        'Delivery and collection (first 15 road miles each way free)',
       ),
     ).toBeTruthy();
     expect(screen.getByText('1 week rental (2 weeks +$50)')).toBeTruthy();

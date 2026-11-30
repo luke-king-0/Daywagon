@@ -37,7 +37,7 @@ describe('terms page', () => {
     for (const h of [
       "What's included",
       'Deposit and balance',
-      'Drop-off and pickup windows',
+      'Delivery and collection windows',
       'Care of totes',
       'Damage or lost items',
       'Late return',
@@ -50,7 +50,7 @@ describe('terms page', () => {
     expect(
       screen.getAllByText(/\[FOUNDER TO CONFIRM\]/).length,
     ).toBeGreaterThan(3);
-    expect(screen.getByText(/at least 72 hours before drop-off/)).toBeTruthy();
+    expect(screen.getByText(/at least 72 hours before delivery/)).toBeTruthy();
     expect(screen.queryByText('Pick your dates')).toBeNull();
   });
 
@@ -104,7 +104,7 @@ describe('terms cancellation policy', () => {
   it('states the decided cancellation policy', () => {
     const { container } = visit('?page=terms');
     const text = container.textContent ?? '';
-    expect(text).toContain('Cancel at least 72 hours before drop-off');
+    expect(text).toContain('Cancel at least 72 hours before delivery');
     expect(text).toContain('Change your dates free');
     expect(text).toContain('the deposit is kept');
     expect(text).toContain("can't serve your booking, your full deposit");

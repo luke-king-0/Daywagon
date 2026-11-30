@@ -356,7 +356,7 @@ describe('cancel', () => {
     expect(radios.map((r) => r.checked)).toEqual([false, false]);
     expect(
       screen.getByText(
-        "Our terms: full deposit back if cancelled 72+ hours before drop-off, or if we can't serve the booking.",
+        "Our terms: full deposit back if cancelled 72+ hours before delivery, or if we can't serve the booking.",
       ),
     ).toBeTruthy();
     fireEvent.click(screen.getByLabelText('Keep the deposit'));

@@ -1116,7 +1116,7 @@ label,
   scroll-margin-top: var(--space-12);
 }
 
-.dp-booked {
+.dp-unavail {
   font-size: var(--fs-12);
   font-weight: 500;
   color: var(--orange-text);
