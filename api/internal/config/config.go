@@ -42,12 +42,16 @@ type Config struct {
 	// SelfPickupEnabled turns on scheduled kit pickup at the handoff spot (SELF_PICKUP_ENABLED=true). Off by
 	// default, so holds and bookings with selfPickup answer 400 self_pickup_unavailable.
 	SelfPickupEnabled bool
+	// FakePaymentsEnabled turns on the dev-only fake payment provider when Stripe SSM parameters are unset.
+	// Load forces it false unless Stage is "dev" or "local", so prod can never enable it.
+	FakePaymentsEnabled bool
 }
 
 // Load reads the environment, applying defaults for local development.
 func Load() Config {
+	stage := getenv("STAGE", "local")
 	return Config{
-		Stage:     getenv("STAGE", "local"),
+		Stage:     stage,
 		TableName: getenv("TABLE_NAME", ""),
 		Version:   getenv("VERSION", "dev"),
 
@@ -58,12 +62,13 @@ func Load() Config {
 			Lng: getenvCoord("HUB_LNG", defaultHubLng, 180),
 		},
 
-		StripeSecretParam:  getenv("STRIPE_SECRET_PARAM", ""),
-		StripeWebhookParam: getenv("STRIPE_WEBHOOK_PARAM", ""),
-		OriginVerifyParam:  getenv("ORIGIN_VERIFY_PARAM", ""),
-		PublicBaseURL:      strings.TrimRight(getenv("PUBLIC_BASE_URL", ""), "/"),
-		AdminOrigin:        strings.TrimRight(getenv("ADMIN_ORIGIN", ""), "/"),
-		SelfPickupEnabled:  getenv("SELF_PICKUP_ENABLED", "") == "true",
+		StripeSecretParam:   getenv("STRIPE_SECRET_PARAM", ""),
+		StripeWebhookParam:  getenv("STRIPE_WEBHOOK_PARAM", ""),
+		OriginVerifyParam:   getenv("ORIGIN_VERIFY_PARAM", ""),
+		PublicBaseURL:       strings.TrimRight(getenv("PUBLIC_BASE_URL", ""), "/"),
+		AdminOrigin:         strings.TrimRight(getenv("ADMIN_ORIGIN", ""), "/"),
+		SelfPickupEnabled:   getenv("SELF_PICKUP_ENABLED", "") == "true",
+		FakePaymentsEnabled: getenv("FAKE_PAYMENTS_ENABLED", "") == "true" && (stage == "dev" || stage == "local"),
 	}
 }
 

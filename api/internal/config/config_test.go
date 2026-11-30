@@ -24,6 +24,7 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("ORIGIN_VERIFY_PARAM", "")
 	t.Setenv("PUBLIC_BASE_URL", "")
 	t.Setenv("SELF_PICKUP_ENABLED", "")
+	t.Setenv("FAKE_PAYMENTS_ENABLED", "")
 
 	got := Load()
 	want := Config{Stage: "local", TableName: "", Version: "dev", Hub: defaultHub}
@@ -145,5 +146,26 @@ func TestLoadAdminOrigin(t *testing.T) {
 	t.Setenv("ADMIN_ORIGIN", "https://d123.cloudfront.net/")
 	if got := Load().AdminOrigin; got != "https://d123.cloudfront.net" {
 		t.Errorf("AdminOrigin = %q", got)
+	}
+}
+
+func TestLoadFakePaymentsEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		stage, val string
+		want       bool
+	}{
+		{"dev", "true", true},
+		{"local", "true", true},
+		{"", "true", true},
+		{"prod", "true", false},
+		{"staging", "true", false},
+		{"dev", "false", false},
+		{"dev", "", false},
+	} {
+		t.Setenv("STAGE", tc.stage)
+		t.Setenv("FAKE_PAYMENTS_ENABLED", tc.val)
+		if got := Load().FakePaymentsEnabled; got != tc.want {
+			t.Errorf("STAGE=%q FAKE_PAYMENTS_ENABLED=%q: got %v, want %v", tc.stage, tc.val, got, tc.want)
+		}
 	}
 }

@@ -1012,3 +1012,186 @@ func TestCreateBookingBlocksReadFailureFailsClosed(t *testing.T) {
 		t.Error("a session was created on block read failure")
 	}
 }
+
+func TestDevFakeBookingEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	setupWith := func(stage string, fakeOn bool, pay payments.Checkout, wrap func(bookings.Store) bookings.Store) (http.Handler, *opsEnv, *recordingNotifier) {
+		ops := newOpsEnv(t)
+		st := bookings.Store(ops.store)
+		if wrap != nil {
+			st = wrap(ops.store)
+		}
+		n := &recordingNotifier{}
+		cfg := config.Config{
+			Stage:               stage,
+			Hub:                 testHub,
+			PublicBaseURL:       "https://rent.example.test",
+			FakePaymentsEnabled: fakeOn,
+		}
+		h := NewRouter(cfg, newFakePlaces(), newFakeRoutes(), nil, nil, ops.stock, pay, st, n, nil, nil, WithAdmin(ops.svc), WithBlocks(ops.blocks))
+		ops.h = h
+		return h, ops, n
+	}
+	setup := func(stage string, fakeOn bool) (http.Handler, *opsEnv, *recordingNotifier) {
+		return setupWith(stage, fakeOn, payments.NewDevFake(), nil)
+	}
+
+	hold := func(t *testing.T, h http.Handler) string {
+		t.Helper()
+		sat := nextSaturday(3)
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/holds", strings.NewReader(holdBody(sat, sat.AddDays(1), "")))
+		r.Header.Set("Content-Type", "application/json")
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("hold status = %d %s", w.Code, w.Body)
+		}
+		var out struct{ HoldID string }
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return out.HoldID
+	}
+
+	t.Run("normal booking confirms immediately and admin can cancel with refund", func(t *testing.T) {
+		h, ops, n := setup("dev", true)
+		hid := hold(t, h)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, postBooking(bookBody(hid, "near", "near", goodContact, "")))
+		if w.Code != http.StatusCreated {
+			t.Fatalf("status = %d %s", w.Code, w.Body)
+		}
+		var out bookingResp
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		if want := "https://rent.example.test/?booking=" + out.BookingID + "&status=success"; out.CheckoutURL != want {
+			t.Errorf("checkoutUrl = %q, want %q", out.CheckoutURL, want)
+		}
+		if n.n != 1 {
+			t.Errorf("notifications = %d, want 1", n.n)
+		}
+		if seen, err := ops.store.HasEvent(ctx, "evt_dev_"+out.BookingID); err != nil || !seen {
+			t.Errorf("HasEvent = %v, %v", seen, err)
+		}
+		b, err := ops.store.Get(ctx, out.BookingID)
+		if err != nil || b.Status != bookings.StatusConfirmed || b.DepositPaymentIntentID != "pi_dev_"+out.BookingID ||
+			b.StripeCustomerID != "cus_dev_"+out.BookingID || b.PaymentMethodID != "pm_dev_pi_dev_"+out.BookingID {
+			t.Fatalf("booking = %+v, err=%v", b, err)
+		}
+		if info, err := ops.stock.Get(ctx, hid); err != nil || info.Status != stock.StatusConfirmed {
+			t.Errorf("hold = %+v, err=%v", info, err)
+		}
+		if got := scheduleFor(t, ops.store, out.BookingID); len(got) != 2 {
+			t.Errorf("schedule = %+v", got)
+		}
+		// Admin cancel with refund succeeds using DevFake.
+		cw := ops.act(out.BookingID, "cancel", map[string]any{"refund": true, "reason": "test"})
+		wantStatus(t, cw, http.StatusOK, "")
+		if b2 := ops.booking(t, out.BookingID); b2.Status != bookings.StatusCancelled || b2.RefundID != "re_dev_pi_dev_"+out.BookingID {
+			t.Errorf("after cancel = %+v", b2)
+		}
+	})
+
+	t.Run("review booking saves card immediately and admin can approve", func(t *testing.T) {
+		h, ops, n := setup("dev", true)
+		hid := hold(t, h)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, postBooking(bookBody(hid, "far", "near", goodContact, "")))
+		if w.Code != http.StatusCreated {
+			t.Fatalf("status = %d %s", w.Code, w.Body)
+		}
+		var out bookingResp
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		if n.n != 0 {
+			t.Errorf("review notifications = %d, want 0", n.n)
+		}
+		if seen, err := ops.store.HasEvent(ctx, "evt_dev_"+out.BookingID); err != nil || !seen {
+			t.Errorf("HasEvent = %v, %v", seen, err)
+		}
+		b, err := ops.store.Get(ctx, out.BookingID)
+		if err != nil || b.Status != bookings.StatusPendingReview || !b.CardSaved ||
+			b.StripeCustomerID != "cus_dev_"+out.BookingID || b.PaymentMethodID != "pm_dev_seti_dev_"+out.BookingID {
+			t.Fatalf("booking = %+v, err=%v", b, err)
+		}
+		if got := scheduleFor(t, ops.store, out.BookingID); len(got) != 2 {
+			t.Errorf("schedule = %+v", got)
+		}
+		aw := ops.act(out.BookingID, "approve", nil)
+		wantStatus(t, aw, http.StatusOK, "")
+		if b2 := ops.booking(t, out.BookingID); b2.Status != bookings.StatusConfirmed || b2.DepositPaymentIntentID != "pi_dev_"+out.BookingID {
+			t.Errorf("after approve = %+v", b2)
+		}
+	})
+
+	t.Run("webhook rejects forged requests under DevFake", func(t *testing.T) {
+		h, _, _ := setup("dev", true)
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/stripe/webhook", strings.NewReader(`{"id":"evt_1"}`))
+		r.Header.Set("Stripe-Signature", "t=1,v1=bad")
+		h.ServeHTTP(w, r)
+		wantStatus(t, w, http.StatusBadRequest, "invalid_signature")
+	})
+
+	t.Run("processEvent failure marks booking failed, frees confirmed hold, and returns 503", func(t *testing.T) {
+		var fb2 *failConfirmOnly
+		h, ops2, _ := setupWith("dev", true, payments.NewDevFake(), func(s bookings.Store) bookings.Store {
+			fb2 = &failConfirmOnly{Store: s}
+			return fb2
+		})
+		hid := hold(t, h)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, postBooking(bookBody(hid, "near", "near", goodContact, "")))
+		wantStatus(t, w, http.StatusServiceUnavailable, "booking_unavailable")
+		if b, _ := ops2.store.Get(ctx, fb2.id); b.Status != bookings.StatusFailed || b.CheckoutURL != "" {
+			t.Errorf("failed booking = %+v", b)
+		}
+		if info, _ := ops2.stock.Get(ctx, hid); info.Status != stock.StatusReleased {
+			t.Errorf("hold = %+v, want released", info)
+		}
+	})
+
+	t.Run("guards: stage, flag, and provider type", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			stage  string
+			fakeOn bool
+			pay    payments.Checkout
+			want   string
+		}{
+			{"prod ignores flag", "prod", true, payments.NewDevFake(), bookings.StatusPendingPayment},
+			{"dev flag off stays pending", "dev", false, payments.NewDevFake(), bookings.StatusPendingPayment},
+			{"non-DevFake provider stays pending", "dev", true, &payments.Fake{}, bookings.StatusPendingPayment},
+			{"local confirms", "local", true, payments.NewDevFake(), bookings.StatusConfirmed},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				h, ops, _ := setupWith(tc.stage, tc.fakeOn, tc.pay, nil)
+				hid := hold(t, h)
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, postBooking(bookBody(hid, "near", "near", goodContact, "")))
+				if w.Code != http.StatusCreated {
+					t.Fatalf("status = %d %s", w.Code, w.Body)
+				}
+				var out bookingResp
+				_ = json.Unmarshal(w.Body.Bytes(), &out)
+				if b, _ := ops.store.Get(ctx, out.BookingID); b.Status != tc.want {
+					t.Errorf("status = %q, want %q", b.Status, tc.want)
+				}
+			})
+		}
+	})
+}
+
+type failConfirmOnly struct {
+	bookings.Store
+	id string
+}
+
+func (f *failConfirmOnly) Create(ctx context.Context, b bookings.Booking, replaces string) (string, error) {
+	id, err := f.Store.Create(ctx, b, replaces)
+	f.id = id
+	return id, err
+}
+
+func (f *failConfirmOnly) SetStatus(ctx context.Context, id, from, to string) error {
+	if to == bookings.StatusConfirmed {
+		return errBoom
+	}
+	return f.Store.SetStatus(ctx, id, from, to)
+}

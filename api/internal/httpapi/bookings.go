@@ -19,6 +19,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
@@ -174,7 +175,7 @@ func compactNeed(n stock.Need) stock.Need {
 // createBooking re-prices a held trip on the server, saves the booking, extends the hold past the Checkout
 // session and returns the Checkout URL. It never trusts a client total, and never logs contact details,
 // addresses, ids or coordinates.
-func createBooking(cfg config.Config, provider places.Provider, rp routes.Provider, holdStore stock.Store, pay payments.Checkout, store bookings.Store, blk blocks.Store) http.HandlerFunc {
+func createBooking(cfg config.Config, provider places.Provider, rp routes.Provider, holdStore stock.Store, pay payments.Checkout, store bookings.Store, blk blocks.Store, notifier notify.Notifier) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req bookingRequest
 		if !decodeJSON(w, r, maxBody, &req) {
@@ -408,6 +409,11 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			unavailable(w, http.StatusBadGateway)
 			return
 		}
+		if isDevFake(cfg, pay) {
+			if !confirmDevFake(r.Context(), w, pay, store, holdStore, notifier, id, sess.ID, req.HoldID, mode, failed) {
+				return
+			}
+		}
 		// The webhook finds the booking by its id, so a failed save here does not stop the customer paying. The
 		// session exists now, so the save is not cut short by the client hanging up.
 		ctx, cancel = context.WithTimeout(context.WithoutCancel(r.Context()), lookupTimeout)
@@ -418,6 +424,46 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		}
 		checkoutResponse(w, http.StatusCreated, id, sess.URL)
 	}
+}
+
+func isDevFake(cfg config.Config, pay payments.Checkout) bool {
+	if !cfg.FakePaymentsEnabled || (cfg.Stage != "dev" && cfg.Stage != "local") {
+		return false
+	}
+	_, ok := pay.(*payments.DevFake)
+	return ok
+}
+
+// confirmDevFake runs the completion flow inline when dev-only fake payments are active, before SetSession
+// stores CheckoutURL so a failed confirmation never leaves an unconfirmed booking retryable to 200.
+func confirmDevFake(ctx context.Context, w http.ResponseWriter, pay payments.Checkout, store bookings.Store, holdStore stock.Store, notifier notify.Notifier, id, sessionID, holdID string, mode payments.Mode, failed func()) bool {
+	ev := payments.Event{
+		ID:         "evt_dev_" + id,
+		Type:       payments.EventCompleted,
+		BookingID:  id,
+		SessionID:  sessionID,
+		Mode:       string(mode),
+		CustomerID: "cus_dev_" + id,
+	}
+	if mode == payments.ModePayment {
+		ev.PaymentStatus = "paid"
+		ev.PaymentIntentID = "pi_dev_" + id
+	} else {
+		ev.SetupIntentID = "seti_dev_" + id
+	}
+	wctx, wcancel := context.WithTimeout(context.WithoutCancel(ctx), webhookTimeout)
+	defer wcancel()
+	if err := processEvent(wctx, ev, pay, store, holdStore, notifier); err != nil {
+		logErrorKind("dev fake booking confirm failed", err)
+		failed()
+		_ = holdStore.ReleaseConfirmed(wctx, holdID)
+		storeUnavailable(w, "booking_unavailable")
+		return false
+	}
+	if _, err := store.MarkEvent(wctx, ev.ID); err != nil {
+		logErrorKind("dev fake event mark failed", err)
+	}
+	return true
 }
 
 // existingBooking checks whether the hold already has a booking. It returns done=true after writing the response:
