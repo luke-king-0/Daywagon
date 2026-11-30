@@ -83,8 +83,12 @@ answers 503 `admin_unavailable` until the next deploy. A new domain means enroll
 
 `make admin-invite STAGE=dev` is founder-run. It creates a random token with `openssl`, writes only its SHA-256 to the
 table (`pk=ADMINENROL#<hash>`, `sk=ENROL`, TTL 1 hour) and prints the enrol link
-`<SiteUrl>/#/admin/enrol?token=<token>` once, on the last line, for you to open on your phone. The link works once. The
-token is not logged or stored anywhere else, so run the target again if you lose the link. The first enrolment shows 10
+`<SiteUrl>/#/admin/enrol?token=<token>` once, then the same link as a QR code in the Terminal, so you can scan it with
+the phone camera instead of typing it. The QR comes from `api/cmd/qr` (the `rsc.io/qr` encoder, no network), which
+reads the link from stdin so the token is never in the process list. It needs Go, as `make` does anyway; if it fails the
+link above is still printed. `STAGE` is any deployed stage, for example `make admin-invite STAGE=prod`: the stack is
+`ReadyBorrow-<stage>`, and a missing stack stops with a clear error. The link works once. The token is not logged or
+stored anywhere else, so run the target again if you lose the link. The first enrolment shows 10
 recovery codes once: print them. "Regenerate recovery codes" (`POST /api/admin/recovery-codes/regenerate`) replaces the
 set. A viewer-request CloudFront Function on `/api/*` sets `x-rb-viewer-ip`, which the API uses for the per-visitor
 attempt limit (10 failures per 15 minutes, IPv6 grouped by /64). After signing in, "Add a backup phone" makes a 15-minute link for a second phone.

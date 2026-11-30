@@ -46,7 +46,7 @@ function TripStrip({ quote, pricing }: { quote: Quote; pricing: Pricing }) {
           <li>
             <span class="pin pin--drop" />
             <span class="trip-text">
-              <strong>Amelia → Drop-off</strong>
+              <strong>Amelia → Delivery</strong>
               <span>{tripDetail(dropoff)}</span>
             </span>
           </li>
@@ -55,9 +55,10 @@ function TripStrip({ quote, pricing }: { quote: Quote; pricing: Pricing }) {
           <li>
             <span class="pin pin--muted" />
             <span class="trip-text">
-              <strong>Drop-off</strong>
+              <strong>Delivery</strong>
               <span>
-                You pick it up · {formatMoney(selfPickup.amountCents)}
+                You pick it up at our spot ·{' '}
+                {formatMoney(selfPickup.amountCents)}
               </span>
             </span>
           </li>
@@ -66,7 +67,7 @@ function TripStrip({ quote, pricing }: { quote: Quote; pricing: Pricing }) {
           <li>
             <span class="pin pin--pickup" />
             <span class="trip-text">
-              <strong>Amelia → Pickup</strong>
+              <strong>Amelia → Collection</strong>
               <span>{tripDetail(pickup)}</span>
             </span>
           </li>
@@ -75,8 +76,11 @@ function TripStrip({ quote, pricing }: { quote: Quote; pricing: Pricing }) {
           <li>
             <span class="pin pin--muted" />
             <span class="trip-text">
-              <strong>Pickup</strong>
-              <span>You return it · {formatMoney(selfReturn.amountCents)}</span>
+              <strong>Collection</strong>
+              <span>
+                You return it to our spot ·{' '}
+                {formatMoney(selfReturn.amountCents)}
+              </span>
             </span>
           </li>
         )}
@@ -142,7 +146,7 @@ export function PriceHeadline({
       ) : (
         <p class="due">
           {dollars(quote.depositCents)} deposit today ·{' '}
-          {dollars(quote.dueLaterCents)} charged on drop-off day
+          {dollars(quote.dueLaterCents)} charged on delivery day
         </p>
       )}
     </div>

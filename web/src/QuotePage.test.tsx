@@ -103,8 +103,8 @@ function stub(
   return bodies;
 }
 
-const DROP = "Drop-off address (where you're moving from)";
-const PICK = "Pickup address (where you're moving to)";
+const DROP = "Delivery address (where you're moving from)";
+const PICK = "Collection address (where you're moving to)";
 
 async function pick(label: string, typed: string) {
   fireEvent.input(screen.getByLabelText(label), { target: { value: typed } });
@@ -200,12 +200,12 @@ describe('quote screen, pricing and revealed', () => {
     const heading = await priceHeading();
     const rows = [...document.querySelectorAll('.addr-row')];
     expect(rows.map((r) => r.textContent)).toEqual([
-      `Drop-off${PLACES.d1.label}Edit`,
-      `Pickup${PLACES.p1.label}Edit`,
+      `Delivery${PLACES.d1.label}Edit`,
+      `Collection${PLACES.p1.label}Edit`,
     ]);
     const total = screen.getAllByText('$115.00')[0];
     const due = screen.getByText(
-      '$25 deposit today · $90 charged on drop-off day',
+      '$25 deposit today · $90 charged on delivery day',
     );
     const map = document.querySelector('.map-box')!;
     const lines = screen.getByText('Starter kit');
@@ -299,14 +299,14 @@ describe('quote screen, pricing and revealed', () => {
     expect(bodies).toHaveLength(1);
 
     fireEvent.click(
-      screen.getByRole('button', { name: 'Edit drop-off address' }),
+      screen.getByRole('button', { name: 'Edit delivery address' }),
     );
     const field = screen.getByLabelText(DROP) as HTMLInputElement;
     expect(field.value).toBe(PLACES.d1.label);
     expect(document.activeElement).toBe(field);
     // the pickup stays collapsed
     expect(
-      screen.getByRole('button', { name: 'Edit pickup address' }),
+      screen.getByRole('button', { name: 'Edit collection address' }),
     ).toBeTruthy();
 
     await pick(DROP, 'new dr');
@@ -329,13 +329,13 @@ describe('quote screen, pricing and revealed', () => {
     await pick(PICK, 'pick rd');
     await priceHeading();
     fireEvent.click(
-      screen.getByRole('button', { name: 'Edit pickup address' }),
+      screen.getByRole('button', { name: 'Edit collection address' }),
     );
     const field = screen.getByLabelText(PICK);
     fireEvent.blur(field, { relatedTarget: null });
     await waitFor(() => expect(screen.queryByLabelText(PICK)).toBeNull());
     expect(
-      screen.getByRole('button', { name: 'Edit pickup address' }),
+      screen.getByRole('button', { name: 'Edit collection address' }),
     ).toBeTruthy();
   });
 
@@ -353,7 +353,7 @@ describe('quote screen, pricing and revealed', () => {
       (r) => !r.closest('[hidden]'),
     );
     expect(visible).toHaveLength(1);
-    expect(visible[0].textContent).toContain('Drop-off');
+    expect(visible[0].textContent).toContain('Delivery');
     // the switch moved into the options and is still on
     const sw = within(
       screen.getByRole('region', { name: 'Options' }),
@@ -373,7 +373,7 @@ describe('quote screen, pricing and revealed', () => {
     expect(screen.queryByRole('heading', { name: 'Your price' })).toBeNull();
     // Edit still works to fix the address
     fireEvent.click(
-      screen.getByRole('button', { name: 'Edit drop-off address' }),
+      screen.getByRole('button', { name: 'Edit delivery address' }),
     );
     expect((screen.getByLabelText(DROP) as HTMLInputElement).value).toBe(
       PLACES.d1.label,
@@ -422,7 +422,7 @@ describe('quote screen, re-pricing', () => {
     await priceHeading();
     const map = document.querySelector('.map-box')!;
     fireEvent.click(
-      screen.getByRole('button', { name: 'Edit drop-off address' }),
+      screen.getByRole('button', { name: 'Edit delivery address' }),
     );
     fireEvent.input(screen.getByLabelText(DROP), { target: { value: 'new' } });
     expect(within(region()).getByText('$115.00')).toBeTruthy();
@@ -495,7 +495,7 @@ describe('quote screen, step action and edit focus', () => {
 
     // editing an address
     fireEvent.click(
-      screen.getByRole('button', { name: 'Edit drop-off address' }),
+      screen.getByRole('button', { name: 'Edit delivery address' }),
     );
     expect(dates().hasAttribute('disabled')).toBe(true);
     expect(
@@ -513,7 +513,7 @@ describe('quote screen, step action and edit focus', () => {
     await pick(PICK, 'pick rd');
     await priceHeading();
     fireEvent.click(
-      screen.getByRole('button', { name: 'Edit pickup address' }),
+      screen.getByRole('button', { name: 'Edit collection address' }),
     );
     const field = screen.getByLabelText(PICK);
     const slot = field.closest('.slot')!;
@@ -529,7 +529,7 @@ describe('quote screen, step action and edit focus', () => {
     await pick(PICK, 'pick rd');
     await priceHeading();
     fireEvent.click(
-      screen.getByRole('button', { name: 'Edit pickup address' }),
+      screen.getByRole('button', { name: 'Edit collection address' }),
     );
     fireEvent.input(screen.getByLabelText(PICK), { target: { value: '' } });
     fireEvent.blur(screen.getByLabelText(PICK), { relatedTarget: null });
@@ -544,7 +544,7 @@ describe('quote screen, step action and edit focus', () => {
     await pick(PICK, 'pick rd');
     await priceHeading();
     fireEvent.click(
-      screen.getByRole('button', { name: 'Edit drop-off address' }),
+      screen.getByRole('button', { name: 'Edit delivery address' }),
     );
     fireEvent.input(screen.getByLabelText(DROP), { target: { value: 'new' } });
     expect(

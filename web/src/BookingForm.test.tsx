@@ -168,14 +168,14 @@ async function openForm(
     await screen.findByRole('button', { name: 'Saturday, December 5' }),
   );
   fireEvent.click(
-    screen.getByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' }),
+    screen.getByRole('button', { name: 'Delivery Sat Dec 5, 8–11 AM' }),
   );
   fireEvent.click(
     screen.getByRole('button', { name: 'Saturday, December 12' }),
   );
   if (!over.selfReturn)
     fireEvent.click(
-      screen.getByRole('button', { name: 'Pickup Sat Dec 12, 1–4 PM' }),
+      screen.getByRole('button', { name: 'Collection Sat Dec 12, 1–4 PM' }),
     );
   fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
   await screen.findByRole('form', { name: 'Booking details' });
@@ -251,7 +251,7 @@ describe('booking form', () => {
     expect(screen.getByLabelText(/Notes/)).toBeTruthy();
     expect(
       screen.getAllByText(
-        /Drop-off Sat Dec 5, 8–11 AM · Pickup Sat Dec 12, 1–4 PM/,
+        /Delivery Sat Dec 5, 8–11 AM · Collection Sat Dec 12, 1–4 PM/,
       ).length,
     ).toBeGreaterThan(0);
     expect(screen.getByText('$157.00')).toBeTruthy();

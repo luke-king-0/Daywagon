@@ -277,7 +277,7 @@ function CancelForm(props: {
         <strong>Cancel this booking?</strong>
       </p>
       <p class="due">
-        Our terms: full deposit back if cancelled 72+ hours before drop-off, or
+        Our terms: full deposit back if cancelled 72+ hours before delivery, or
         if we can't serve the booking.
       </p>
       {paid ? (

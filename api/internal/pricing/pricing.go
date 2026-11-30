@@ -172,13 +172,13 @@ func Quote(cfg Config, in Input) (Result, error) {
 		legs = append(legs, struct {
 			kind, label string
 			miles       float64
-		}{KindDropoff, "Drop-off", in.DropoffMiles})
+		}{KindDropoff, "Delivery", in.DropoffMiles})
 	}
 	if !in.SelfReturn {
 		legs = append(legs, struct {
 			kind, label string
 			miles       float64
-		}{KindPickup, "Pickup", *in.PickupMiles})
+		}{KindPickup, "Collection", *in.PickupMiles})
 	}
 	for _, l := range legs {
 		t := newTrip(cfg, l.kind, l.miles)
@@ -187,17 +187,17 @@ func Quote(cfg Config, in Input) (Result, error) {
 		if t.FeeCents > 0 {
 			res.Lines = append(res.Lines, Line{
 				Code:        l.kind + "_distance",
-				Label:       l.label + " distance fee",
+				Label:       l.label + " distance",
 				AmountCents: t.FeeCents,
 				Why:         fmt.Sprintf("%s: %d road mi, %d mi past free delivery", l.label, t.BilledMiles, t.BillableMiles),
 			})
 		}
 	}
 	if in.SelfPickup {
-		res.Lines = append(res.Lines, Line{Code: "self_pickup", Label: "Pick it up yourself", AmountCents: -cfg.SelfPickupDiscountCents, Why: "You collect the kit at the handoff spot, so there is no delivery trip"})
+		res.Lines = append(res.Lines, Line{Code: "self_pickup", Label: "You pick it up at our spot", AmountCents: -cfg.SelfPickupDiscountCents, Why: "You pick the kit up at our spot, so there is no delivery trip"})
 	}
 	if in.SelfReturn {
-		res.Lines = append(res.Lines, Line{Code: "self_return", Label: "Return it yourself", AmountCents: -cfg.SelfReturnDiscountCents, Why: "You bring the kit back, so there is no pickup trip"})
+		res.Lines = append(res.Lines, Line{Code: "self_return", Label: "You return it to our spot", AmountCents: -cfg.SelfReturnDiscountCents, Why: "You return the kit to our spot, so there is no collection trip"})
 	}
 
 	for _, l := range res.Lines {

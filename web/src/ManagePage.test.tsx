@@ -60,7 +60,7 @@ const view = (over: Partial<ManageBooking> = {}): ManageBooking => ({
   canCancel: true,
   cancelRefundCents: 2500,
   cancelPolicyText:
-    'Cancel 72+ hours before drop-off for a full $25 refund. Inside 72 hours the deposit is kept.',
+    'Cancel 72+ hours before delivery for a full $25 refund. Inside 72 hours the deposit is kept.',
   ...over,
 });
 
@@ -141,13 +141,13 @@ async function pickNewDates() {
   });
   fireEvent.click(chip);
   fireEvent.click(
-    screen.getByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' }),
+    screen.getByRole('button', { name: 'Delivery Sat Dec 5, 8–11 AM' }),
   );
   fireEvent.click(
     await screen.findByRole('button', { name: 'Saturday, December 12' }),
   );
   fireEvent.click(
-    screen.getByRole('button', { name: 'Pickup Sat Dec 12, 1–4 PM' }),
+    screen.getByRole('button', { name: 'Collection Sat Dec 12, 1–4 PM' }),
   );
 }
 
@@ -167,7 +167,7 @@ describe('manage page', () => {
     expect(screen.getByText('20 Pick Rd, Mt Orab')).toBeTruthy();
     expect(screen.getByText('Deposit paid')).toBeTruthy();
     expect(screen.getByText('$25')).toBeTruthy();
-    expect(screen.getByText('Balance due on drop-off day')).toBeTruthy();
+    expect(screen.getByText('Balance due on delivery day')).toBeTruthy();
     expect(screen.getByText('$132.00')).toBeTruthy();
     const text = container.textContent ?? '';
     expect(text).not.toMatch(/@|\d{3}-\d{4}|lat|lng|39\.0/);
@@ -199,8 +199,8 @@ describe('manage page', () => {
     });
     open();
     await screen.findByText('Hi Dana');
-    expect(screen.getByText('Pick-up appointment')).toBeTruthy();
-    expect(screen.getByText('Pick-up appointment at')).toBeTruthy();
+    expect(screen.getByText('Pick-up')).toBeTruthy();
+    expect(screen.getByText('Pick-up at')).toBeTruthy();
     expect(screen.getAllByText('Amelia hub').length).toBeGreaterThan(0);
     expect(screen.getByText('1 Hub Way, Amelia')).toBeTruthy();
     expect(screen.getByText('Ring the bell')).toBeTruthy();
@@ -213,7 +213,7 @@ describe('manage page', () => {
     await screen.findByText('Hi Dana');
     expect(
       screen.getByText(
-        /Free\. You can change dates 1 more time, up to 72 hours before drop-off\./,
+        /Free\. You can change dates 1 more time, up to 72 hours before delivery\./,
       ),
     ).toBeTruthy();
   });
@@ -241,7 +241,7 @@ describe('manage page', () => {
     ],
     [
       { canReschedule: false, reschedulesLeft: 2, canCancel: true },
-      /less than 72 hours before your drop-off/,
+      /less than 72 hours before your delivery/,
     ],
     [
       { canReschedule: false, status: 'pending_review' as const },
@@ -357,7 +357,7 @@ describe('reschedule', () => {
   });
 
   it.each([
-    ['too_late', /less than 72 hours before your drop-off/],
+    ['too_late', /less than 72 hours before your delivery/],
     ['too_many_changes', /used all your free date changes/],
   ])('shows %s and leaves the picker', async (code, re) => {
     stub(routes(() => json({ error: code }, 409)));
@@ -389,14 +389,32 @@ describe('reschedule', () => {
           handoff: { label: 'Amelia hub', address: 'x', instructions: '' },
         }),
       ),
-      'GET /api/availability': () => json({ days: days() }),
+      // Handoff windows, with the normal schedule alongside for the collection day.
+      'GET /api/availability': () =>
+        json({
+          days: days().map((d) => ({
+            ...d,
+            windows: d.windows.length
+              ? [{ id: 'pickup-sat-am', label: 'Sat 9–10 AM' }]
+              : [],
+            deliveryWindows: d.windows,
+          })),
+        }),
     });
     open();
     await screen.findByText('Hi Dana');
     click('Change dates');
     await screen.findByRole('button', { name: 'Saturday, December 5' });
-    expect(s.calls.some((c) => c.url.includes('selfPickup=true'))).toBe(true);
-    expect(screen.getByText('Pick-up appointment at Amelia hub')).toBeTruthy();
+    const av = s.calls.filter((c) => c.url.startsWith('/api/availability'));
+    expect(av).toHaveLength(1);
+    expect(av[0].url).toContain('selfPickup=true');
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Saturday, December 5' }),
+    );
+    expect(
+      screen.getByRole('button', { name: 'Pick-up Sat Dec 5, 9–10 AM' }),
+    ).toBeTruthy();
+    expect(screen.getByText('Pick-up at Amelia hub')).toBeTruthy();
   });
 });
 
@@ -427,7 +445,7 @@ describe('held days and add-ons', () => {
     expect((held as HTMLButtonElement).disabled).toBe(false);
     // booked and not one of the booking's own days: stays disabled
     const booked = screen.getByRole('button', {
-      name: 'Saturday, December 5, booked',
+      name: 'Saturday, December 5, sold out',
     });
     expect((booked as HTMLButtonElement).disabled).toBe(true);
     const av = s.calls.find((c) => c.url.startsWith('/api/availability'))!;
@@ -594,7 +612,7 @@ describe('failed actions keep the page usable', () => {
       await screen.findByRole('button', { name: 'Saturday, December 5' }),
     );
     fireEvent.click(
-      screen.getByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' }),
+      screen.getByRole('button', { name: 'Delivery Sat Dec 5, 8–11 AM' }),
     );
     fireEvent.click(
       await screen.findByRole('button', { name: 'Saturday, December 12' }),

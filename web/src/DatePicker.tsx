@@ -40,7 +40,7 @@ const EXPIRED = 'Your hold ran out. Pick your dates again.';
 const HOLD_FAILED =
   "We couldn't hold those dates right now. Try again in a moment.";
 const NO_PICKUPS =
-  'No pickup days fit this plan. Try the 2-week plan or another drop-off day.';
+  'No collection days fit this plan. Try the 2-week plan or another delivery day.';
 const LOAD_FAILED =
   "We couldn't load open dates right now. Try again in a moment.";
 
@@ -90,6 +90,22 @@ export function dropoffOptions(
     }));
 }
 
+// Why a disabled day can't be picked: the owner closed it, no kits are left that day, or kits are free but no trip
+// fits from it (for example no collection day is open within the plan).
+export function unavailableText(
+  day: AvailabilityDay,
+): 'Closed' | 'Sold out' | 'Unavailable' {
+  if (day.blocked) return 'Closed';
+  if (!day.fits) return 'Sold out';
+  return 'Unavailable';
+}
+
+// With self-pickup the days carry the handoff windows, and the collection or return day uses the delivery schedule
+// from the same response, so no second call is needed.
+export function collectionDays(days: AvailabilityDay[]): AvailabilityDay[] {
+  return days.map((d) => ({ ...d, windows: d.deliveryWindows ?? [] }));
+}
+
 // The days as a horizontally scrollable strip of chips, grouped by weekend. The chips are plain buttons, so touch
 // scrolling and Tab both work.
 export function DayStrip(props: {
@@ -125,14 +141,17 @@ export function DayStrip(props: {
                     disabled={!enabled}
                     aria-pressed={on}
                     aria-label={
-                      formatLongDay(day.date) + (enabled ? '' : ', booked')
+                      formatLongDay(day.date) +
+                      (enabled ? '' : `, ${unavailableText(day).toLowerCase()}`)
                     }
                     onClick={() => props.onSelect(day.date)}
                   >
                     <span class="dp-chip-wd">{p.weekday}</span>
                     <span class="dp-chip-day">{p.day}</span>
                     <span class="dp-chip-mo">{p.month}</span>
-                    {!enabled && <span class="dp-booked">Booked</span>}
+                    {!enabled && (
+                      <span class="dp-unavail">{unavailableText(day)}</span>
+                    )}
                   </button>
                 );
               })}
@@ -208,9 +227,6 @@ export function useDateSelection({
   resetKey,
 }: SelectionInput) {
   const [days, setDays] = useState<AvailabilityDay[] | null>(null);
-  // With self-pickup the days above carry handoff windows, but the collection or return day still uses the delivery
-  // schedule, so those come from a second, plain availability call.
-  const [pickDays, setPickDays] = useState<AvailabilityDay[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [reload, setReload] = useState(0);
   const [drop, setDrop] = useState<Choice | null>(null);
@@ -242,26 +258,19 @@ export function useDateSelection({
     if (!active) return;
     // Fresh data on every entry (and retry): never show the last list or error as live while this loads.
     setDays(null);
-    setPickDays(null);
     setLoadFailed(false);
     const ctrl = new AbortController();
     const from = todayInNewYork();
-    const load = (pickup: boolean) =>
-      getAvailability(
-        from,
-        addDays(from, SPAN_DAYS),
-        { bigTotes, smallTotes, dollies },
-        ctrl.signal,
-        pickup,
-      );
-    Promise.all([
-      load(selfPickup),
-      selfPickup ? load(false) : Promise.resolve(null),
-    ]).then(
-      ([d, p]) => {
+    getAvailability(
+      from,
+      addDays(from, SPAN_DAYS),
+      { bigTotes, smallTotes, dollies },
+      ctrl.signal,
+      selfPickup,
+    ).then(
+      (d) => {
         if (ctrl.signal.aborted) return;
         setDays(d);
-        setPickDays(p);
         setLoadFailed(false);
       },
       () => {
@@ -314,14 +323,18 @@ export function useDateSelection({
 
   // A drop-off day needs the server's go-ahead and a feasible pickup within the plan: a Sunday drop's first pickup
   // window is the next Saturday, which may not fit or may be past the plan.
+  const pickDays = useMemo(
+    () => (days && selfPickup ? collectionDays(days) : days),
+    [days, selfPickup],
+  );
   const dropOptions = useMemo<DayOption[]>(
-    () => dropoffOptions(days ?? [], pickDays ?? days ?? [], planDays),
+    () => dropoffOptions(days ?? [], pickDays ?? [], planDays),
     [days, pickDays, planDays],
   );
   const pickOptions = useMemo(
     () =>
-      drop && days ? pickupOptions(pickDays ?? days, drop.date, planDays) : [],
-    [days, pickDays, drop, planDays],
+      drop && pickDays ? pickupOptions(pickDays, drop.date, planDays) : [],
+    [pickDays, drop, planDays],
   );
   const anyPickup = pickOptions.some((o) => o.enabled);
 
@@ -396,14 +409,13 @@ export function useDateSelection({
     }
   };
 
-  // With self-pickup the first stop is "Pick up" and the doorstep collection is "Collection", so the two never read
-  // alike.
+  // The doorstep stops are Delivery and Collection; with self-pickup the first stop is a Pick-up at our spot.
   const summary = drop
-    ? `${selfPickup ? 'Pick up' : 'Drop-off'} ${formatDay(drop.date)}${selfPickup ? ' · ' : ', '}${drop.label}` +
+    ? `${selfPickup ? 'Pick-up' : 'Delivery'} ${formatDay(drop.date)}${selfPickup ? ' · ' : ', '}${drop.label}` +
       (pick
         ? selfReturn
           ? ` · Return by ${formatDay(pick.date)}`
-          : ` · ${selfPickup ? 'Collection' : 'Pickup'} ${formatDay(pick.date)}, ${pick.label}`
+          : ` · Collection ${formatDay(pick.date)}, ${pick.label}`
         : '')
     : '';
 
@@ -519,23 +531,23 @@ export function DayChoices({ sel }: { sel: DayChoicesSel }) {
   return (
     <>
       <h3 class="dp-step" tabIndex={-1} ref={dropHeadRef}>
-        {selfPickup ? '1. Pick-up appointment' : '1. Drop-off day'}
+        {selfPickup ? '1. Pick-up' : '1. Delivery day'}
       </h3>
       {selfPickup && (
         <p class="dp-note" id="dp-handoff">
-          Pick-up appointment at {sel.handoffLabel || 'our handoff spot'}
+          Pick-up at {sel.handoffLabel || 'our spot'}
         </p>
       )}
       {drop ? (
         <p class="dp-collapsed">
           <span>
-            {selfPickup ? 'Pick up' : 'Drop-off'} {formatDay(drop.date)} ·{' '}
+            {selfPickup ? 'Pick-up' : 'Delivery'} {formatDay(drop.date)} ·{' '}
             {drop.label}
           </span>
           <button
             type="button"
             class="dp-change"
-            aria-label={selfPickup ? 'Change pick-up' : 'Change drop-off'}
+            aria-label={selfPickup ? 'Change pick-up' : 'Change delivery'}
             onClick={() => {
               sel.changeDrop();
               setPickDay(null);
@@ -547,14 +559,14 @@ export function DayChoices({ sel }: { sel: DayChoicesSel }) {
       ) : sel.dropOptions.length === 0 ? (
         <p class="dp-note">
           {selfPickup
-            ? 'No pick-up appointments are open right now.'
-            : 'No drop-off days are open right now.'}
+            ? 'No pick-up times are open right now.'
+            : 'No delivery days are open right now.'}
         </p>
       ) : (
         <>
           <DayStrip
             id="dp-drop"
-            label={selfPickup ? 'Pick-up day' : 'Drop-off day'}
+            label={selfPickup ? 'Pick-up day' : 'Delivery day'}
             options={sel.dropOptions}
             selected={dropDay}
             onSelect={setDropDay}
@@ -563,7 +575,7 @@ export function DayChoices({ sel }: { sel: DayChoicesSel }) {
             <Windows
               day={dropDayOpt.day}
               chosen={drop}
-              verb={selfPickup ? 'Pick up' : 'Drop-off'}
+              verb={selfPickup ? 'Pick-up' : 'Delivery'}
               onChoose={sel.chooseDrop}
             />
           )}
@@ -572,24 +584,13 @@ export function DayChoices({ sel }: { sel: DayChoicesSel }) {
       {drop && (
         <div ref={pickRef} class="dp-next">
           <h3 class="dp-step" tabIndex={-1} ref={pickHeadRef}>
-            2.{' '}
-            {selfReturn
-              ? 'Return by'
-              : selfPickup
-                ? 'Collection day'
-                : 'Pickup day'}
+            2. {selfReturn ? 'Return by' : 'Collection day'}
           </h3>
           {sel.anyPickup ? (
             <>
               <DayStrip
                 id="dp-pick"
-                label={
-                  selfReturn
-                    ? 'Return-by day'
-                    : selfPickup
-                      ? 'Collection day'
-                      : 'Pickup day'
-                }
+                label={selfReturn ? 'Return-by day' : 'Collection day'}
                 options={sel.pickOptions}
                 selected={selfReturn ? (pick?.date ?? null) : pickDay}
                 onSelect={(date) => {
@@ -613,7 +614,7 @@ export function DayChoices({ sel }: { sel: DayChoicesSel }) {
                 <Windows
                   day={pickDayOpt.day}
                   chosen={pick}
-                  verb={selfPickup ? 'Collection' : 'Pickup'}
+                  verb="Collection"
                   onChoose={sel.choosePick}
                 />
               )}

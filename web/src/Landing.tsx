@@ -33,7 +33,7 @@ function steps(
     },
     {
       title: 'Pick your dates',
-      text: 'Choose a drop-off and pickup window.',
+      text: 'Choose a delivery and collection window.',
       icon: (
         <>
           <rect x="3" y="5" width="18" height="16" rx="2" />
@@ -42,7 +42,7 @@ function steps(
       ),
     },
     {
-      title: 'We drop off the kit',
+      title: 'We deliver the kit',
       text: '20 big totes, 5 small totes and a dolly, delivered to your door.',
       icon: (
         <>
@@ -52,8 +52,8 @@ function steps(
       ),
     },
     {
-      title: 'We pick them up',
-      text: `Stack the empty totes with their lids and we'll collect them, or return them yourself to save ${dollars(p.selfReturnDiscountCents)} and skip any pickup mileage fees.`,
+      title: 'We collect them',
+      text: `Stack the empty totes with their lids and we'll collect them, or return them yourself to save ${dollars(p.selfReturnDiscountCents)} and skip any collection mileage fees.`,
       icon: (
         <>
           <path d="M3 7h11v9H3zM14 10h4l3 3v3h-7" />
@@ -74,7 +74,7 @@ function included(p: Pricing): string[] {
     '20 big 27-gallon totes with lids',
     '5 small totes for books and heavy items',
     '1 dolly',
-    `Delivery and pickup (first ${p.freeRoadMiles} road miles each way free)`,
+    `Delivery and collection (first ${p.freeRoadMiles} road miles each way free)`,
     `${weeksText(base?.code ?? '1w')} rental${options.length ? ` (${options.join(', ')})` : ''}`,
   ];
 }
@@ -87,11 +87,11 @@ function faqs(p: Pricing): { q: string; a: string }[] {
     },
     {
       q: 'What if I need to keep them longer?',
-      a: 'Need longer? Message us before your pickup day. [FOUNDER TO CONFIRM: late fee]',
+      a: 'Need longer? Message us before your collection day. [FOUNDER TO CONFIRM: late fee]',
     },
     {
       q: 'Can I cancel?',
-      a: 'Cancel 72 hours or more before drop-off for a full refund of your deposit.',
+      a: 'Cancel 72 hours or more before delivery for a full refund of your deposit.',
     },
     { q: 'Are the totes clean?', a: 'Every tote is cleaned between rentals.' },
     {

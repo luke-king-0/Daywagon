@@ -78,7 +78,7 @@ func (p CancelPolicy) RefundFor(cal calendar.Config, b Booking, now time.Time) (
 
 // Text is the plain policy sentence shown to the customer.
 func (p CancelPolicy) Text(depositCents int64) string {
-	s := fmt.Sprintf("Cancel %d+ hours before drop-off for a full %s refund.", p.FullRefundHours, Dollars(depositCents))
+	s := fmt.Sprintf("Cancel %d+ hours before delivery for a full %s refund.", p.FullRefundHours, Dollars(depositCents))
 	if p.LateRefundCents > 0 {
 		return s + fmt.Sprintf(" Inside %d hours, %s of the deposit is refunded.", p.FullRefundHours, Dollars(p.LateRefundCents))
 	}

@@ -103,7 +103,7 @@ func TestPickupWhyAndSubtotal(t *testing.T) {
 		t.Fatal(err)
 	}
 	l, _ := lineByCode(r, "pickup_distance")
-	if l.Why != "Pickup: 21 road mi, 9 mi past free delivery" || r.SubtotalCents != 13900+1800 {
+	if l.Label != "Collection distance" || l.Why != "Collection: 21 road mi, 9 mi past free delivery" || r.SubtotalCents != 13900+1800 {
 		t.Fatalf("line %+v subtotal %d", l, r.SubtotalCents)
 	}
 	if _, ok := lineByCode(r, "dropoff_distance"); ok {
@@ -345,5 +345,24 @@ func TestSelfPickupSkipsDropoffMilesAndReview(t *testing.T) {
 	// Only the pickup leg's 9 billable miles are charged: 13900 - 1000 + 1800.
 	if r.NeedsReview || len(r.Trips) != 1 || r.Trips[0].Kind != "pickup" || r.SubtotalCents != 13900-1000+1800 {
 		t.Fatalf("result: %+v", r)
+	}
+}
+
+func TestStopLabelsUseDeliveryAndCollection(t *testing.T) {
+	r, err := Quote(DefaultConfig(), base(15, mi(20.4)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, ok := lineByCode(r, "dropoff_distance"); !ok || l.Label != "Delivery distance" {
+		t.Fatalf("dropoff line: %+v", l)
+	}
+	r, err = Quote(DefaultConfig(), Input{SelfPickup: true, SelfReturn: true, Plan: "1w"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp, _ := lineByCode(r, "self_pickup")
+	sr, _ := lineByCode(r, "self_return")
+	if sp.Label != "You pick it up at our spot" || sr.Label != "You return it to our spot" {
+		t.Fatalf("self lines: %+v %+v", sp, sr)
 	}
 }

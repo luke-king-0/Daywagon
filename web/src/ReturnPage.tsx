@@ -32,13 +32,12 @@ const SETTLED = [
 ];
 
 // The last stop. A self-return has only a return-by day (its window is a placeholder); a doorstep pickup keeps its
-// window. With self-pickup the doorstep pickup is called a collection, so it does not read like the handoff pick-up.
+// window. The doorstep stop is always called a collection.
 function LastStop({ b }: { b: Booking }) {
   if (b.selfReturn) return <li>Return by: {formatDay(b.pickupDate)}</li>;
   return (
     <li>
-      {b.selfPickup ? 'Collection' : 'Pickup'}: {formatDay(b.pickupDate)},{' '}
-      {shortLabel(b.pickupWindowLabel)}
+      Collection: {formatDay(b.pickupDate)}, {shortLabel(b.pickupWindowLabel)}
     </li>
   );
 }
@@ -49,7 +48,7 @@ function Trip({ b }: { b: Booking }) {
       <>
         <ul class="rp-trip">
           <li>
-            Pick-up appointment: {formatDay(b.dropoffDate)},{' '}
+            Pick-up: {formatDay(b.dropoffDate)},{' '}
             {shortLabel(b.dropoffWindowLabel)}
           </li>
           <LastStop b={b} />
@@ -67,7 +66,7 @@ function Trip({ b }: { b: Booking }) {
   return (
     <ul class="rp-trip">
       <li>
-        Drop-off: {formatDay(b.dropoffDate)}, {shortLabel(b.dropoffWindowLabel)}
+        Delivery: {formatDay(b.dropoffDate)}, {shortLabel(b.dropoffWindowLabel)}
       </li>
       <LastStop b={b} />
     </ul>

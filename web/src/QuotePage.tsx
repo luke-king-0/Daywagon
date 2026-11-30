@@ -522,12 +522,12 @@ export function QuotePage() {
   };
 
   const baseSaving = dollars(pricing.selfReturnDiscountCents);
-  let savingText = `Save ${baseSaving} and skip any pickup mileage fees.`;
+  let savingText = `Save ${baseSaving} and skip any collection mileage fees.`;
   if (saving) {
     savingText =
       saving.feeCents > 0
-        ? `Save ${dollars(pricing.selfReturnDiscountCents + saving.feeCents)} before tax. ${baseSaving} off plus ${dollars(saving.feeCents)} in pickup mileage (${saving.billableMiles} mi past our free miles).`
-        : `Save ${baseSaving}. No pickup trip.`;
+        ? `Save ${dollars(pricing.selfReturnDiscountCents + saving.feeCents)} before tax. ${baseSaving} off plus ${dollars(saving.feeCents)} in collection mileage (${saving.billableMiles} mi past our free miles).`
+        : `Save ${baseSaving}. No collection trip.`;
   }
   const selfReturnSwitch = (
     <ServiceSwitch
@@ -540,20 +540,20 @@ export function QuotePage() {
   const basePickupSaving = dollars(pricing.selfPickupDiscountCents);
   const spotText = pricing.handoffLabel
     ? `at ${pricing.handoffLabel}`
-    : 'at our handoff spot';
-  let pickupText = `Collect it ${spotText}. Save ${basePickupSaving} and skip any delivery mileage fees.`;
+    : 'at our spot';
+  let pickupText = `You pick it up ${spotText}. Save ${basePickupSaving} and skip any delivery mileage fees.`;
   if (dropSavingNow) {
     pickupText =
       dropSavingNow.feeCents > 0
-        ? `Collect it ${spotText}. Save ${dollars(pricing.selfPickupDiscountCents + dropSavingNow.feeCents)} before tax. ${basePickupSaving} off plus ${dollars(dropSavingNow.feeCents)} in delivery mileage (${dropSavingNow.billableMiles} mi past our free miles).`
-        : `Collect it ${spotText}. Save ${basePickupSaving}. No delivery trip.`;
+        ? `You pick it up ${spotText}. Save ${dollars(pricing.selfPickupDiscountCents + dropSavingNow.feeCents)} before tax. ${basePickupSaving} off plus ${dollars(dropSavingNow.feeCents)} in delivery mileage (${dropSavingNow.billableMiles} mi past our free miles).`
+        : `You pick it up ${spotText}. Save ${basePickupSaving}. No delivery trip.`;
   }
   const selfPickupSwitch = pickupAvailable ? (
     <ServiceSwitch
       label="I'll pick it up myself"
       checked={selfPickup}
       onToggle={() => {
-        // The drop-off field is going away, so don't leave it waiting for an edit.
+        // The delivery field is going away, so don't leave it waiting for an edit.
         if (!selfPickup && editing === 'drop') setEditing(null);
         setSelfPickupOn(!selfPickupOn);
       }}
@@ -568,9 +568,9 @@ export function QuotePage() {
   const helpId = 'hold-help';
   const holdHelp = !selection.drop
     ? selfPickup
-      ? 'Pick a pick-up appointment to hold your dates.'
-      : 'Pick a drop-off day to hold your dates.'
-    : `Pick a ${selfReturn ? 'return-by' : selfPickup ? 'collection' : 'pickup'} day to hold your dates.`;
+      ? 'Pick a pick-up time to hold your dates.'
+      : 'Pick a delivery day to hold your dates.'
+    : `Pick a ${selfReturn ? 'return-by' : 'collection'} day to hold your dates.`;
 
   return (
     <>
@@ -615,14 +615,14 @@ export function QuotePage() {
                 {view !== 'empty' && dropoff && editing !== 'drop' ? (
                   <AddressRow
                     tone="drop"
-                    label="Drop-off"
+                    label="Delivery"
                     value={dropoff.label}
                     onEdit={() => setEditing('drop')}
                   />
                 ) : (
                   <AddressField
                     id="dropoff"
-                    label="Drop-off address (where you're moving from)"
+                    label="Delivery address (where you're moving from)"
                     tone="drop"
                     value={dropoff}
                     onChange={(v) => {
@@ -642,14 +642,14 @@ export function QuotePage() {
                 {view !== 'empty' && pickup && editing !== 'pickup' ? (
                   <AddressRow
                     tone="pickup"
-                    label="Pickup"
+                    label="Collection"
                     value={pickup.label}
                     onEdit={() => setEditing('pickup')}
                   />
                 ) : (
                   <AddressField
                     id="pickup"
-                    label="Pickup address (where you're moving to)"
+                    label="Collection address (where you're moving to)"
                     tone="pickup"
                     value={pickup}
                     onChange={(v) => {

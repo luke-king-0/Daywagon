@@ -51,13 +51,15 @@ const quoteOf = (over: Record<string, unknown>) => ({
 const DELIVERY = [{ id: 'sat-pm', label: 'Sat 1–4 PM' }];
 const HANDOFF = [{ id: 'pickup-sat-am', label: 'Sat 9–10 AM' }];
 // Dec 3 to Dec 27, with windows on Saturdays only.
-const days = (windows: typeof DELIVERY) =>
+// With self-pickup the server adds deliveryWindows (the normal schedule) next to the handoff windows.
+const days = (windows: typeof DELIVERY, deliveryWindows?: typeof DELIVERY) =>
   Array.from({ length: 25 }, (_, i) => {
     const date = `2026-12-${String(3 + i).padStart(2, '0')}`;
     const isSat = new Date(`${date}T12:00:00Z`).getUTCDay() === 6;
     return {
       date,
       windows: isSat ? windows : [],
+      ...(deliveryWindows && isSat ? { deliveryWindows } : {}),
       available: isSat,
       fits: true,
       pickupFits: true,
@@ -116,10 +118,10 @@ function stub(available: boolean) {
               lines: [
                 line('base', 'Starter kit', 13900),
                 ...(sp
-                  ? [line('self_pickup', 'Pick it up yourself', -1000)]
+                  ? [line('self_pickup', 'You pick it up at our spot', -1000)]
                   : []),
                 ...(sr
-                  ? [line('self_return', 'Return it yourself', -2000)]
+                  ? [line('self_return', 'You return it to our spot', -2000)]
                   : []),
               ],
               trips: [
@@ -136,7 +138,9 @@ function stub(available: boolean) {
           'selfPickup',
         );
         return Promise.resolve(
-          json({ days: days(selfPickup ? HANDOFF : DELIVERY) }),
+          json({
+            days: selfPickup ? days(HANDOFF, DELIVERY) : days(DELIVERY),
+          }),
         );
       }
       if (url === '/api/holds') {
@@ -179,8 +183,8 @@ function stub(available: boolean) {
   return { quotes, urls, holds, bookings };
 }
 
-const DROP = "Drop-off address (where you're moving from)";
-const PICK = "Pickup address (where you're moving to)";
+const DROP = "Delivery address (where you're moving from)";
+const PICK = "Collection address (where you're moving to)";
 const PICKUP_SWITCH = { name: /pick it up myself/ };
 const RETURN_SWITCH = { name: /return it myself/ };
 
@@ -258,8 +262,8 @@ describe('self-pickup on the quote screen', () => {
     expect((slots[0] as HTMLElement).hidden).toBe(true);
     expect((slots[1] as HTMLElement).hidden).toBe(false);
     // the credit line renders from the server's lines
-    await screen.findByText('Pick it up yourself');
-    expect(screen.getByText(/You pick it up/)).toBeTruthy();
+    await screen.findByText('You pick it up at our spot');
+    expect(screen.getByText(/You pick it up at our spot ·/)).toBeTruthy();
     // toggling back shows the typed address again and delivers
     fireEvent.click(screen.getByRole('switch', PICKUP_SWITCH));
     await waitFor(() => expect(quotes.at(-1)).toHaveProperty('dropoff'));
@@ -283,8 +287,8 @@ describe('self-pickup on the quote screen', () => {
     );
     expect(quotes[0]).not.toHaveProperty('dropoff');
     expect(quotes[0]).not.toHaveProperty('pickup');
-    expect(screen.getByText('Pick it up yourself')).toBeTruthy();
-    expect(screen.getByText('Return it yourself')).toBeTruthy();
+    expect(screen.getByText('You pick it up at our spot')).toBeTruthy();
+    expect(screen.getByText('You return it to our spot')).toBeTruthy();
     expect(document.querySelector('.route-map')).toBeNull();
     // nothing is delivered, so the button does not say delivery
     expect(
@@ -318,24 +322,20 @@ describe('self-pickup dates and booking', () => {
 
   it('uses the handoff windows, asks availability with selfPickup, and holds and books it', async () => {
     const { urls, holds, bookings } = await toDates();
-    expect(
-      urls.some(
-        (u) => new URL(u, 'http://x').searchParams.get('selfPickup') === 'true',
-      ),
-    ).toBe(true);
-    expect(
-      screen.getByRole('heading', { name: '1. Pick-up appointment' }),
-    ).toBeTruthy();
-    expect(
-      screen.getByText('Pick-up appointment at Amelia Library lot'),
-    ).toBeTruthy();
+    // One call carries both the handoff and the delivery windows.
+    expect(urls).toHaveLength(1);
+    expect(new URL(urls[0], 'http://x').searchParams.get('selfPickup')).toBe(
+      'true',
+    );
+    expect(screen.getByRole('heading', { name: '1. Pick-up' })).toBeTruthy();
+    expect(screen.getByText('Pick-up at Amelia Library lot')).toBeTruthy();
     fireEvent.click(
       screen.getByRole('button', { name: 'Saturday, December 5' }),
     );
     fireEvent.click(
-      screen.getByRole('button', { name: 'Pick up Sat Dec 5, 9–10 AM' }),
+      screen.getByRole('button', { name: 'Pick-up Sat Dec 5, 9–10 AM' }),
     );
-    expect(screen.getByText('Pick up Sat Dec 5 · 9–10 AM')).toBeTruthy();
+    expect(screen.getByText('Pick-up Sat Dec 5 · 9–10 AM')).toBeTruthy();
     // the collection day uses the delivery schedule, not the handoff one
     fireEvent.click(
       screen.getByRole('button', { name: 'Saturday, December 12' }),
@@ -352,7 +352,7 @@ describe('self-pickup dates and booking', () => {
       pickupWindow: 'sat-pm',
     });
     expect(
-      screen.getAllByText(/^Pick up Sat Dec 5 · 9–10 AM/).length,
+      screen.getAllByText(/^Pick-up Sat Dec 5 · 9–10 AM/).length,
     ).toBeGreaterThan(0);
 
     const form = within(screen.getByRole('form', { name: 'Booking details' }));
@@ -402,9 +402,9 @@ describe('self-pickup changed after dates were chosen', () => {
       await screen.findByRole('button', { name: 'Saturday, December 5' }),
     );
     fireEvent.click(
-      screen.getByRole('button', { name: 'Drop-off Sat Dec 5, 1–4 PM' }),
+      screen.getByRole('button', { name: 'Delivery Sat Dec 5, 1–4 PM' }),
     );
-    expect(screen.getByText('Drop-off Sat Dec 5 · 1–4 PM')).toBeTruthy();
+    expect(screen.getByText('Delivery Sat Dec 5 · 1–4 PM')).toBeTruthy();
     // back to the options, turn self-pickup on, and return to the dates
     fireEvent.click(screen.getByRole('button', { name: /Back/ }));
     fireEvent.click(await screen.findByRole('switch', PICKUP_SWITCH));
@@ -421,8 +421,8 @@ describe('self-pickup changed after dates were chosen', () => {
     fireEvent.click(
       screen.getByRole('button', { name: 'Pick delivery dates' }),
     );
-    await screen.findByRole('heading', { name: '1. Pick-up appointment' });
-    expect(screen.queryByText(/Drop-off Sat Dec 5/)).toBeNull();
+    await screen.findByRole('heading', { name: '1. Pick-up' });
+    expect(screen.queryByText(/Delivery Sat Dec 5/)).toBeNull();
     expect(
       (
         screen.getByRole('button', {
@@ -434,7 +434,7 @@ describe('self-pickup changed after dates were chosen', () => {
       await screen.findByRole('button', { name: 'Saturday, December 5' }),
     );
     fireEvent.click(
-      screen.getByRole('button', { name: 'Pick up Sat Dec 5, 9–10 AM' }),
+      screen.getByRole('button', { name: 'Pick-up Sat Dec 5, 9–10 AM' }),
     );
     fireEvent.click(
       screen.getByRole('button', { name: 'Saturday, December 12' }),
@@ -463,7 +463,7 @@ describe('self-pickup changed after dates were chosen', () => {
       await screen.findByRole('button', { name: 'Saturday, December 5' }),
     );
     fireEvent.click(
-      screen.getByRole('button', { name: 'Pick up Sat Dec 5, 9–10 AM' }),
+      screen.getByRole('button', { name: 'Pick-up Sat Dec 5, 9–10 AM' }),
     );
     // self-return needs only the day
     fireEvent.click(

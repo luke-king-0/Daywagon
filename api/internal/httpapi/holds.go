@@ -85,11 +85,15 @@ type windowJSON struct {
 // A booking from D to pickup P is feasible when Fits holds on every day D..P-1 and PickupFits(P) holds, and P has a
 // pickup window within the plan. Clients check that before offering the day.
 type availabilityDay struct {
-	Date       string       `json:"date"`
-	Windows    []windowJSON `json:"windows"`
-	Available  bool         `json:"available"`
-	Fits       bool         `json:"fits"`
-	PickupFits bool         `json:"pickupFits"`
+	Date    string       `json:"date"`
+	Windows []windowJSON `json:"windows"`
+	// DeliveryWindows is only set with selfPickup=true (and only when the day has some): the normal delivery
+	// schedule, which the collection day uses, while Windows then holds the handoff appointment windows. Fits and
+	// PickupFits are the same either way, so with this one response the client needs no second plain call.
+	DeliveryWindows []windowJSON `json:"deliveryWindows,omitempty"`
+	Available       bool         `json:"available"`
+	Fits            bool         `json:"fits"`
+	PickupFits      bool         `json:"pickupFits"`
 	// Blocked is true when the owner blocked the day: no drop-off, handoff or pickup, so Available and PickupFits
 	// are false. Fits stays about stock, since a kit may sit through a blocked day.
 	Blocked bool `json:"blocked"`
@@ -110,7 +114,8 @@ func blockedDays(ctx context.Context, blk blocks.Store, from, to calendar.Date) 
 // availability reports per-day stock for a pack set. A nil store answers 503.
 //
 // With selfPickup=true each day's windows are the handoff appointment windows instead of delivery windows; the stock
-// and cleaning-buffer rules are the same. It answers 400 self_pickup_unavailable while self-pickup is off.
+// and cleaning-buffer rules are the same, and each day also carries deliveryWindows (the normal windows, used for the
+// collection day). Without selfPickup the response has no deliveryWindows. It answers 400 self_pickup_unavailable while self-pickup is off.
 func availability(cfg config.Config, store stock.Store, blk blocks.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		cal := calendarFor(cfg)
@@ -216,13 +221,20 @@ func availability(cfg config.Config, store stock.Store, blk blocks.Store) http.H
 			for _, win := range cal.DropoffWindowsOn(d, selfPickup) {
 				ws = append(ws, windowJSON{ID: win.ID, Label: win.Label})
 			}
+			var dws []windowJSON
+			if selfPickup {
+				for _, win := range cal.WindowsOn(d) {
+					dws = append(dws, windowJSON{ID: win.ID, Label: win.Label})
+				}
+			}
 			days = append(days, availabilityDay{
-				Date:       d.String(),
-				Windows:    ws,
-				Available:  len(ws) > 0 && !blocked[d] && fits[d] && canStart(d),
-				Fits:       fits[d],
-				PickupFits: !blocked[d] && pickupFits(d),
-				Blocked:    blocked[d],
+				Date:            d.String(),
+				Windows:         ws,
+				DeliveryWindows: dws,
+				Available:       len(ws) > 0 && !blocked[d] && fits[d] && canStart(d),
+				Fits:            fits[d],
+				PickupFits:      !blocked[d] && pickupFits(d),
+				Blocked:         blocked[d],
 			})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"days": days})
