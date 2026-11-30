@@ -65,6 +65,30 @@ func TestNewPaymentsDevFakeGuards(t *testing.T) {
 		}
 	})
 
+	t.Run("local with FakePaymentsEnabled and no Stripe params uses DevFake", func(t *testing.T) {
+		got := newPayments(context.Background(), config.Config{Stage: "local", FakePaymentsEnabled: true}, &fakeLoader{})
+		if _, ok := got.(*payments.DevFake); !ok {
+			t.Fatalf("got %T, want *payments.DevFake", got)
+		}
+	})
+
+	t.Run("dev with FakePaymentsEnabled false returns nil", func(t *testing.T) {
+		if got := newPayments(context.Background(), config.Config{Stage: "dev", FakePaymentsEnabled: false}, &fakeLoader{}); got != nil {
+			t.Fatalf("got %T, want nil", got)
+		}
+	})
+
+	t.Run("partial Stripe params fail closed instead of falling back to DevFake", func(t *testing.T) {
+		for _, cfg := range []config.Config{
+			{Stage: "dev", FakePaymentsEnabled: true, StripeSecretParam: "/s"},
+			{Stage: "dev", FakePaymentsEnabled: true, StripeWebhookParam: "/w"},
+		} {
+			if got := newPayments(context.Background(), cfg, &fakeLoader{values: values}); got != nil {
+				t.Fatalf("%+v: got %T, want nil", cfg, got)
+			}
+		}
+	})
+
 	t.Run("prod ignores FakePaymentsEnabled even if forced true", func(t *testing.T) {
 		got := newPayments(context.Background(), config.Config{Stage: "prod", FakePaymentsEnabled: true}, &fakeLoader{})
 		if got != nil {

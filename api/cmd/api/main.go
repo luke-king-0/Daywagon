@@ -200,11 +200,14 @@ func originGuardAt(ctx context.Context, param string, loader secrets.Loader, int
 // always takes precedence and a load failure fails closed (nil, answering 503). Only when Stripe parameter names
 // are unset, Stage is "dev" or "local", and FakePaymentsEnabled is true does it return payments.NewDevFake().
 func newPayments(ctx context.Context, cfg config.Config, loader secrets.Loader) payments.Checkout {
-	if cfg.StripeSecretParam == "" || cfg.StripeWebhookParam == "" {
+	if cfg.StripeSecretParam == "" && cfg.StripeWebhookParam == "" {
 		if cfg.FakePaymentsEnabled && (cfg.Stage == "dev" || cfg.Stage == "local") {
 			slog.Warn("FAKE_PAYMENTS_ENABLED active, using dev fake payments", "stage", cfg.Stage)
 			return payments.NewDevFake()
 		}
+		return nil
+	}
+	if cfg.StripeSecretParam == "" || cfg.StripeWebhookParam == "" {
 		return nil
 	}
 	secretKey, err := loader.Get(ctx, cfg.StripeSecretParam)

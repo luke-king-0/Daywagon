@@ -409,6 +409,11 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			unavailable(w, http.StatusBadGateway)
 			return
 		}
+		if isDevFake(cfg, pay) {
+			if !confirmDevFake(r.Context(), w, pay, store, holdStore, notifier, id, sess.ID, req.HoldID, mode, failed) {
+				return
+			}
+		}
 		// The webhook finds the booking by its id, so a failed save here does not stop the customer paying. The
 		// session exists now, so the save is not cut short by the client hanging up.
 		ctx, cancel = context.WithTimeout(context.WithoutCancel(r.Context()), lookupTimeout)
@@ -417,22 +422,21 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		if err != nil {
 			logErrorKind("booking session save failed", err)
 		}
-		if !confirmDevFake(r.Context(), w, cfg, pay, store, holdStore, notifier, id, sess.ID, mode) {
-			return
-		}
 		checkoutResponse(w, http.StatusCreated, id, sess.URL)
 	}
 }
 
-// confirmDevFake runs the completion flow inline when dev-only fake payments are active, so dev testing can
-// complete a full booking without Stripe. Prod and non-DevFake providers always skip it.
-func confirmDevFake(ctx context.Context, w http.ResponseWriter, cfg config.Config, pay payments.Checkout, store bookings.Store, holdStore stock.Store, notifier notify.Notifier, id, sessionID string, mode payments.Mode) bool {
+func isDevFake(cfg config.Config, pay payments.Checkout) bool {
 	if !cfg.FakePaymentsEnabled || (cfg.Stage != "dev" && cfg.Stage != "local") {
-		return true
+		return false
 	}
-	if _, ok := pay.(*payments.DevFake); !ok {
-		return true
-	}
+	_, ok := pay.(*payments.DevFake)
+	return ok
+}
+
+// confirmDevFake runs the completion flow inline when dev-only fake payments are active, before SetSession
+// stores CheckoutURL so a failed confirmation never leaves an unconfirmed booking retryable to 200.
+func confirmDevFake(ctx context.Context, w http.ResponseWriter, pay payments.Checkout, store bookings.Store, holdStore stock.Store, notifier notify.Notifier, id, sessionID, holdID string, mode payments.Mode, failed func()) bool {
 	ev := payments.Event{
 		ID:         "evt_dev_" + id,
 		Type:       payments.EventCompleted,
@@ -451,6 +455,8 @@ func confirmDevFake(ctx context.Context, w http.ResponseWriter, cfg config.Confi
 	defer wcancel()
 	if err := processEvent(wctx, ev, pay, store, holdStore, notifier); err != nil {
 		logErrorKind("dev fake booking confirm failed", err)
+		failed()
+		_ = holdStore.ReleaseConfirmed(wctx, holdID)
 		storeUnavailable(w, "booking_unavailable")
 		return false
 	}
