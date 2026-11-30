@@ -198,6 +198,9 @@ func freeStockOnCollection(ctx context.Context, holdStore stock.Store, b booking
 		RequestLogger(ctx).WarnContext(ctx, "collected booking hold not confirmed", "event", "stock.hold", "operation", "collection", "outcome", "hold_not_confirmed")
 		return nil
 	}
+	if err == nil {
+		logOperation(ctx, "stock.hold", "collection", "released")
+	}
 	return err
 }
 

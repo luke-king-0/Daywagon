@@ -151,4 +151,28 @@ func TestRequestLogsRecoverWithoutLoggingPanicOrChangingStartedResponse(t *testi
 			t.Fatalf("panic logs = %v", records)
 		}
 	}
+
+	t.Run("ErrAbortHandler re-panics and logs aborted warning", func(t *testing.T) {
+		buf.Reset()
+		abortRouter := chi.NewRouter()
+		abortRouter.Use(captureRoute)
+		abortRouter.Get("/abort/{id}", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
+		w := httptest.NewRecorder()
+		var panicked any
+		func() {
+			defer func() { panicked = recover() }()
+			logRequests(abortRouter).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/abort/token", nil))
+		}()
+		if panicked != http.ErrAbortHandler {
+			t.Fatalf("panic = %v, want http.ErrAbortHandler", panicked)
+		}
+		if w.Body.Len() != 0 {
+			t.Fatalf("body = %q, want empty", w.Body.String())
+		}
+		records := readRequestLogs(t, buf)
+		if len(records) != 1 || records[0]["event"] != "http.request" || records[0]["kind"] != "aborted" || records[0]["level"] != "WARN" ||
+			records[0]["route"] != "/abort/{id}" || records[0]["request_id"] != w.Header().Get("X-Request-Id") {
+			t.Fatalf("aborted logs = %v", records)
+		}
+	})
 }

@@ -415,6 +415,46 @@ func TestAWSUnexpiredActionsAtDeadline(t *testing.T) {
 	}
 }
 
+func TestAWSConflictCrossingExpiryReReadsLatestHold(t *testing.T) {
+	expiry := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	t.Run("confirm succeeds when concurrent writer confirmed", func(t *testing.T) {
+		f := &fakeDDB{
+			getItems:     []map[string]types.AttributeValue{holdItem("pending"), holdItem("confirmed")},
+			transactErrs: []error{canceled("TransactionConflict")},
+		}
+		now := expiry.Add(-time.Second)
+		a := newTestAWS(f)
+		a.now = func() time.Time { return now }
+		a.sleep = func(context.Context, time.Duration) error {
+			now = expiry
+			return nil
+		}
+		if err := a.Confirm(ctx, testID); err != nil || len(f.transacts) != 1 {
+			t.Fatalf("confirm = %v, transactions = %d", err, len(f.transacts))
+		}
+	})
+
+	t.Run("extend succeeds when concurrent writer extended", func(t *testing.T) {
+		extended := holdItem("pending")
+		extended["expiresAt"] = str(expiry.Add(30 * time.Minute).Format(time.RFC3339))
+		f := &fakeDDB{
+			getItems:     []map[string]types.AttributeValue{holdItem("pending"), extended},
+			transactErrs: []error{canceled("TransactionConflict")},
+		}
+		now := expiry.Add(-time.Second)
+		a := newTestAWS(f)
+		a.now = func() time.Time { return now }
+		a.sleep = func(context.Context, time.Duration) error {
+			now = expiry
+			return nil
+		}
+		if err := a.Extend(ctx, testID, expiry.Add(time.Hour)); err != nil || len(f.transacts) != 2 {
+			t.Fatalf("extend = %v, transactions = %d", err, len(f.transacts))
+		}
+	})
+}
+
 func TestAWSUsed(t *testing.T) {
 	day := func(d string, n int) map[string]types.AttributeValue {
 		return map[string]types.AttributeValue{"pk": str("x"), "sk": str("DAY#" + d), "held": numInt(n)}
@@ -644,6 +684,50 @@ func TestAWSSweepErrors(t *testing.T) {
 	}
 }
 
+func TestAWSSweepBoundariesAndMalformedKeys(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 5, 0, 0, time.UTC)
+	idx := func(sk string) map[string]types.AttributeValue {
+		return map[string]types.AttributeValue{"pk": str("PENDING"), "sk": str(sk)}
+	}
+	for name, sk := range map[string]string{
+		"empty expiry": "#" + testID,
+		"empty id":     "2026-12-01T10:00:00Z#",
+	} {
+		t.Run("malformed "+name, func(t *testing.T) {
+			f := &fakeDDB{
+				getItem:  holdItem("pending"),
+				queryOut: []*dynamodb.QueryOutput{{Items: []map[string]types.AttributeValue{idx(sk)}}},
+			}
+			n, err := newTestAWS(f).Sweep(ctx, now, 25)
+			if n != 0 || err == nil || len(f.transacts) != 0 {
+				t.Fatalf("%s: n = %d, err = %v, transacts = %d", name, n, err, len(f.transacts))
+			}
+		})
+	}
+	t.Run("exact deadline", func(t *testing.T) {
+		it := holdItem("pending")
+		it["expiresAt"] = str("2026-12-01T10:05:00Z")
+		f := &fakeDDB{
+			getItem:  it,
+			queryOut: []*dynamodb.QueryOutput{{Items: []map[string]types.AttributeValue{idx("2026-12-01T10:05:00Z#" + testID)}}},
+		}
+		n, err := newTestAWS(f).Sweep(ctx, now, 25)
+		if n != 1 || err != nil || len(f.transacts) != 1 {
+			t.Fatalf("exact deadline: n = %d, err = %v, transacts = %d", n, err, len(f.transacts))
+		}
+	})
+	t.Run("future expiry skipped", func(t *testing.T) {
+		f := &fakeDDB{
+			getItem:  holdItem("pending"),
+			queryOut: []*dynamodb.QueryOutput{{Items: []map[string]types.AttributeValue{idx("2026-12-01T10:05:01Z#" + testID)}}},
+		}
+		n, err := newTestAWS(f).Sweep(ctx, now, 25)
+		if n != 0 || err != nil || len(f.transacts) != 0 {
+			t.Fatalf("future expiry: n = %d, err = %v, transacts = %d", n, err, len(f.transacts))
+		}
+	})
+}
+
 func TestAWSSweepLimit(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 5, 0, 0, time.UTC)
 	for limit, want := range map[int]int32{1: 1, maxSweep: maxSweep, maxSweep + 400: maxSweep} {
@@ -674,6 +758,21 @@ func TestAWSConfirmRetriesConflict(t *testing.T) {
 	}
 	if len(f.transacts) != 2 {
 		t.Errorf("attempts = %d, want 2", len(f.transacts))
+	}
+}
+
+func TestAWSReleaseAndConfirmConflictExhaustion(t *testing.T) {
+	cc := canceled("ConditionalCheckFailed")
+	for name, action := range map[string]func(*AWS) error{
+		"release": func(a *AWS) error { return a.Release(ctx, testID) },
+		"confirm": func(a *AWS) error { return a.Confirm(ctx, testID) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeDDB{getItem: holdItem("pending"), transactErrs: []error{cc, cc, cc}}
+			if err := action(newTestAWS(f)); !errors.Is(err, ErrConflict) || len(f.transacts) != 3 {
+				t.Fatalf("%s: err = %v, transacts = %d", name, err, len(f.transacts))
+			}
+		})
 	}
 }
 

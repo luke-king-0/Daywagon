@@ -49,7 +49,7 @@ const (
 )
 
 func main() {
-	cfg := loadConfig(os.Stderr)
+	cfg := initLoggingAndConfig(os.Stderr)
 	isLambda := os.Getenv("AWS_LAMBDA_RUNTIME_API") != ""
 	cfg.OriginVerifyParam = originParam(cfg, isLambda)
 	handler := newAPIHandler(cfg)

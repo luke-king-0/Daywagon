@@ -64,6 +64,9 @@ func settleHold(ctx context.Context, holdStore stock.Store, holdID string, keep 
 	if errors.Is(err, stock.ErrNotConfirmed) || errors.Is(err, stock.ErrNotFound) {
 		return nil
 	}
+	if err == nil {
+		logOperation(ctx, "stock.hold", "reschedule_release", "released")
+	}
 	return err
 }
 

@@ -54,7 +54,7 @@ func stripeWebhook(pay payments.Checkout, store bookings.Store, holds stock.Stor
 			w.WriteHeader(http.StatusOK)
 			return
 		case err != nil || ev.ID == "":
-			logOperation(r.Context(), "payment.webhook", "delivery", "invalid_signature")
+			RequestLogger(r.Context()).WarnContext(r.Context(), "webhook invalid signature", "event", "payment.webhook", "operation", "delivery", "outcome", "invalid_signature")
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_signature"})
 			return
 		}
@@ -313,7 +313,11 @@ func completed(ctx context.Context, ev payments.Event, b bookings.Booking, pay p
 			return err
 		}
 		// The owner still reviews the trip, so the customer is not told it is confirmed.
-		return store.MarkCardSaved(ctx, b.ID)
+		if err := store.MarkCardSaved(ctx, b.ID); err != nil {
+			return err
+		}
+		logOperation(ctx, "booking.transition", "card_saved", "stored")
+		return nil
 	}
 
 	if b.Status != bookings.StatusPendingPayment {

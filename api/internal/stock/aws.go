@@ -35,6 +35,8 @@ const (
 	pendingExpiry  = "#s = :pending AND expiresAt = :old"
 )
 
+var errExpiryDuringRetry = errors.New("stock: hold expiry crossed during conflict retry")
+
 // client is the slice of the DynamoDB client we use.
 type client interface {
 	GetItem(ctx context.Context, in *dynamodb.GetItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error)
@@ -191,7 +193,7 @@ func (a *AWS) Confirm(ctx context.Context, id string) error {
 		update := a.unexpiredUpdate(id, h.expiresAt, "SET #s = :confirmed REMOVE #ttl")
 		update.ExpressionAttributeValues[":confirmed"] = str(StatusConfirmed)
 		err = a.transactBeforeExpiry(ctx, h.expiresAt, update, a.deleteIndex(h.expiresAt, id))
-		if !conditionFailed(err) {
+		if !conditionFailed(err) && !errors.Is(err, errExpiryDuringRetry) {
 			return err
 		}
 	}
@@ -369,7 +371,7 @@ func (a *AWS) Extend(ctx context.Context, id string, until time.Time) error {
 			}})
 		}
 		err = a.transactBeforeExpiry(ctx, h.expiresAt, update, indexWrites...)
-		if !conditionFailed(err) {
+		if !conditionFailed(err) && !errors.Is(err, errExpiryDuringRetry) {
 			return err
 		}
 	}
@@ -390,12 +392,17 @@ func (a *AWS) unexpiredUpdate(id, expiry, expression string) *types.Update {
 }
 
 func (a *AWS) transactBeforeExpiry(ctx context.Context, expiry string, update *types.Update, indexWrites ...types.TransactWriteItem) error {
+	attempted := false
 	return a.transactRetry(ctx, func() ([]types.TransactWriteItem, error) {
 		// The time must be fresh on every attempt, including retries after a transaction conflict.
 		now := a.now().UTC().Format(time.RFC3339)
 		if expiry <= now {
+			if attempted {
+				return nil, errExpiryDuringRetry
+			}
 			return nil, ErrNotPending
 		}
+		attempted = true
 		attempt := *update
 		attempt.ExpressionAttributeValues = maps.Clone(update.ExpressionAttributeValues)
 		attempt.ExpressionAttributeValues[":now"] = str(now)

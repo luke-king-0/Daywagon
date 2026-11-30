@@ -298,7 +298,7 @@ func holds(cfg config.Config, store stock.Store, blk blocks.Store) http.HandlerF
 		blocked, err := blockedDays(bctx, blk, drop, pick)
 		bcancel()
 		if err != nil {
-			logErrorKind(bctx, "hold blocks read failed", err)
+			logErrorKind(r.Context(), "hold blocks read failed", err)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_unavailable"})
 			return
 		}

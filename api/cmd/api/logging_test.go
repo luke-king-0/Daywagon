@@ -27,7 +27,7 @@ func TestLoggerEmitsDeploymentFields(t *testing.T) {
 	}
 }
 
-func TestLoadConfigLogsInvalidHubCoordAsJSON(t *testing.T) {
+func TestInitLoggingAndConfigLogsInvalidHubCoordAsJSON(t *testing.T) {
 	t.Setenv("STAGE", "dev")
 	t.Setenv("VERSION", "test-build")
 	t.Setenv("HUB_LAT", "bad-lat-value")
@@ -37,7 +37,7 @@ func TestLoadConfigLogsInvalidHubCoordAsJSON(t *testing.T) {
 	old := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(old) })
 
-	_ = loadConfig(&buf)
+	_ = initLoggingAndConfig(&buf)
 	if strings.Contains(buf.String(), "bad-lat-value") {
 		t.Fatalf("log leaks env value: %s", buf.String())
 	}

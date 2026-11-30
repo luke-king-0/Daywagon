@@ -158,6 +158,22 @@ func TestAdminCollectedLogsStockHoldFailure(t *testing.T) {
 	}
 }
 
+func TestAdminCollectedLogsStockHoldReleased(t *testing.T) {
+	e := newOpsEnv(t)
+	id, _ := e.seedOps(t, today().AddDays(-2), today().AddDays(5), bookings.StatusDelivered)
+	buf := requestLogBuffer(t)
+	need := opsNeed()
+	body := map[string]int{"bigTotes": need[stock.BigTotes], "smallTotes": need[stock.SmallTotes], "dollies": need[stock.Dollies]}
+
+	w := e.act(id, "collected", body)
+	wantStatus(t, w, http.StatusOK, "")
+	reqID := w.Header().Get("X-Request-Id")
+	records := readRequestLogs(t, buf)
+	if !hasOpLog(records, reqID, "stock.hold", "collection", "released", "INFO") {
+		t.Fatalf("missing stock.hold collection/released in %v", records)
+	}
+}
+
 type rescheduleStockErr struct {
 	stock.Store
 	err error
@@ -207,6 +223,16 @@ func TestManageRescheduleOperationLogs(t *testing.T) {
 		records2 := readRequestLogs(t, buf)
 		if !hasOpLog(records2, reqID2, "stock.hold", "reschedule_release", "failed", "ERROR") {
 			t.Errorf("missing repeat reschedule_release/failed in %v", records2)
+		}
+
+		buf.Reset()
+		e.flaky.failFree = false
+		w3 := e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm")
+		wantStatus(t, w3, http.StatusOK, "")
+		reqID3 := w3.Header().Get("X-Request-Id")
+		records3 := readRequestLogs(t, buf)
+		if !hasOpLog(records3, reqID3, "stock.hold", "reschedule_release", "released", "INFO") {
+			t.Errorf("missing repeat reschedule_release/released in %v", records3)
 		}
 	})
 
@@ -258,12 +284,6 @@ func TestManageRescheduleOperationLogs(t *testing.T) {
 	})
 }
 
-type wrongStatusOnSet struct{ bookings.Store }
-
-func (w *wrongStatusOnSet) SetStatus(context.Context, string, string, string) error {
-	return bookings.ErrWrongStatus
-}
-
 func TestWebhookExpiredOperationLogs(t *testing.T) {
 	t.Run("releases hold and marks expired", func(t *testing.T) {
 		e := newWebhookEnv()
@@ -294,7 +314,7 @@ func TestWebhookExpiredOperationLogs(t *testing.T) {
 		e.event("evt_exp_race", payments.EventExpired, id)
 
 		w := httptest.NewRecorder()
-		NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, &wrongStatusOnSet{Store: e.bookings}, nil, nil, nil).
+		NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, &failBookings{Store: e.bookings, setStatusErr: bookings.ErrWrongStatus}, nil, nil, nil).
 			ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/stripe/webhook", strings.NewReader("{}")))
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d", w.Code)
@@ -341,12 +361,6 @@ func TestReleaseBookingStockOperationLogs(t *testing.T) {
 	})
 }
 
-type realignTripChangedStore struct{ bookings.Store }
-
-func (s *realignTripChangedStore) Reschedule(context.Context, string, bookings.Reschedule) error {
-	return bookings.ErrTripChanged
-}
-
 type nthRescheduleErr struct {
 	stock.Store
 	failCall int
@@ -370,7 +384,7 @@ func TestRealignHoldOperationLogs(t *testing.T) {
 		id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
 		st := &nthRescheduleErr{Store: e.flaky, failCall: 2, err: errors.New("ddb down")}
 		e.h = NewRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil,
-			st, e.pay, &realignTripChangedStore{Store: e.store}, nil, nil, nil,
+			st, e.pay, &rescheduleBookingErr{Store: e.store, err: bookings.ErrTripChanged}, nil, nil, nil,
 			WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
 		buf := requestLogBuffer(t)
 
@@ -388,7 +402,7 @@ func TestRealignHoldOperationLogs(t *testing.T) {
 		id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
 		e.flaky.failFree = true
 		e.h = NewRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil,
-			e.flaky, e.pay, &realignTripChangedStore{Store: e.store}, nil, nil, nil,
+			e.flaky, e.pay, &rescheduleBookingErr{Store: e.store, err: bookings.ErrTripChanged}, nil, nil, nil,
 			WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
 		buf := requestLogBuffer(t)
 
@@ -563,6 +577,43 @@ func TestWebhookLatePaymentOperationLogs(t *testing.T) {
 		if hasOpLog(records, reqID, "booking.transition", "refunded_late", "stored", "") ||
 			hasOpLog(records, reqID, "booking.transition", "refunded_late", "failed", "") {
 			t.Fatalf("unexpected refunded_late transition log on ErrRefundRecorded: %v", records)
+		}
+	})
+}
+
+func TestWebhookSetupCardSavedAndInvalidSignatureOperationLogs(t *testing.T) {
+	t.Run("setup card_saved stored", func(t *testing.T) {
+		e := newWebhookEnv()
+		id, _ := e.book(t, "far")
+		e.event("evt_setup", payments.EventCompleted, id)
+		e.pay.ParseEvent.Mode = string(payments.ModeSetup)
+		e.pay.ParseEvent.PaymentStatus = "no_payment_required"
+		buf := requestLogBuffer(t)
+
+		w := e.hook("{}")
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d", w.Code)
+		}
+		reqID := w.Header().Get("X-Request-Id")
+		records := readRequestLogs(t, buf)
+		if !hasOpLog(records, reqID, "booking.transition", "card_saved", "stored", "INFO") {
+			t.Fatalf("missing booking.transition card_saved/stored in %v", records)
+		}
+	})
+
+	t.Run("invalid_signature logs WARN", func(t *testing.T) {
+		e := newWebhookEnv()
+		e.pay.ParseErr = errors.New("bad signature")
+		buf := requestLogBuffer(t)
+
+		w := e.hook("{}")
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d", w.Code)
+		}
+		reqID := w.Header().Get("X-Request-Id")
+		records := readRequestLogs(t, buf)
+		if !hasOpLog(records, reqID, "payment.webhook", "delivery", "invalid_signature", "WARN") {
+			t.Fatalf("missing payment.webhook delivery/invalid_signature WARN in %v", records)
 		}
 	})
 }
