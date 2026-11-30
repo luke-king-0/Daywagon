@@ -16,13 +16,7 @@ const onChange = vi.fn();
 
 function field() {
   return render(
-    <AddressField
-      id="a"
-      label={LABEL}
-      tone="drop"
-      value={null}
-      onChange={onChange}
-    />,
+    <AddressField id="a" label={LABEL} value={null} onChange={onChange} />,
   );
 }
 

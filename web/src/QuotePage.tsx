@@ -28,8 +28,10 @@ import { formatMoney } from './money';
 import { prefersReducedMotion } from './motion';
 import { dollars, FALLBACK_PRICING, planLabel } from './pricing';
 import { HomeSizeHelper } from './HomeSizeHelper';
+import { KitIllustration } from './KitIllustration';
 import { Landing } from './Landing';
 import { RouteMap, type QuotedSpots } from './RouteMap';
+import { SiteHeader } from './SiteHeader';
 
 const QUOTE_DEBOUNCE_MS = 300;
 const BOOKING_FORM_ID = 'booking-form';
@@ -149,17 +151,6 @@ function Stepper(props: {
   );
 }
 
-function Logo() {
-  return (
-    <div class="brand">
-      <span class="logo" aria-hidden="true">
-        <img src="/favicon.svg" alt="" width="22" height="22" />
-      </span>
-      <span class="brand-name">ReadyBorrow</span>
-    </div>
-  );
-}
-
 function Check() {
   return (
     <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
@@ -170,14 +161,12 @@ function Check() {
 
 // A confirmed address, collapsed to one row. Edit opens the field again, prefilled.
 function AddressRow(props: {
-  tone: 'drop' | 'pickup';
   label: string;
   value: string;
   onEdit: () => void;
 }) {
   return (
     <div class="addr-row">
-      <span class={`dot dot--${props.tone}`} aria-hidden="true" />
       <span class="addr-text">
         <span class="addr-label">{props.label}</span>
         <span class="addr-value">{props.value}</span>
@@ -574,47 +563,40 @@ export function QuotePage() {
 
   return (
     <>
-      <header class="site-header">
-        <div class="header-inner">
-          <Logo />
-          {/* The section links point at the quote page, so they go on steps 2 and 3, leaving one primary button. */}
-          {onQuoteStep && (
-            <nav class="header-nav" aria-label="Page sections">
-              <a class="nav-extra" href="#how-it-works">
-                How it works
-              </a>
-              <a class="nav-extra" href="#faq">
-                FAQ
-              </a>
-            </nav>
-          )}
-        </div>
-      </header>
+      <SiteHeader showSections={onQuoteStep} />
       {onQuoteStep ? (
         <main class={result ? 'page has-bar' : 'page'}>
           <div class="quote-flow" id="quote">
             {view === 'empty' && editing === null && (
-              <section class="hero">
-                <h1 tabIndex={-1} ref={headingRef}>
-                  Moving totes, delivered to your door in Amelia &amp; Batavia
-                </h1>
-                <p>
-                  20 big totes, 5 small and a dolly for{' '}
-                  {dollars(pricing.baseCents)}, with your total in 30 seconds.
-                </p>
-              </section>
+              <>
+                <section class="hero">
+                  <h1 tabIndex={-1} ref={headingRef}>
+                    Moving totes, delivered to your door in Amelia &amp; Batavia
+                  </h1>
+                  <p>
+                    20 big totes, 5 small and a dolly for{' '}
+                    {dollars(pricing.baseCents)}, with your total in 30 seconds.
+                  </p>
+                </section>
+                <div class="hero-art">
+                  <KitIllustration decorative />
+                </div>
+              </>
             )}
 
-            <section class="addresses card-plain" aria-label="Addresses">
+            <section
+              class="addresses card-plain route-rail"
+              aria-label="Addresses"
+            >
               {/* Hidden, not unmounted, so a typed drop-off survives toggling self-pickup. */}
               <div
-                class="slot"
+                class="slot route-stop"
+                data-route-tone="drop"
                 hidden={selfPickup}
                 onBlurCapture={(e) => closeEdit('drop', e)}
               >
                 {view !== 'empty' && dropoff && editing !== 'drop' ? (
                   <AddressRow
-                    tone="drop"
                     label="Delivery"
                     value={dropoff.label}
                     onEdit={() => setEditing('drop')}
@@ -623,7 +605,6 @@ export function QuotePage() {
                   <AddressField
                     id="dropoff"
                     label="Delivery address (where you're moving from)"
-                    tone="drop"
                     value={dropoff}
                     onChange={(v) => {
                       setDropoff(v);
@@ -635,13 +616,13 @@ export function QuotePage() {
               </div>
               {/* Hidden, not unmounted, so a picked pickup survives toggling self-return. */}
               <div
-                class="slot"
+                class="slot route-stop"
+                data-route-tone="pickup"
                 hidden={selfReturn}
                 onBlurCapture={(e) => closeEdit('pickup', e)}
               >
                 {view !== 'empty' && pickup && editing !== 'pickup' ? (
                   <AddressRow
-                    tone="pickup"
                     label="Collection"
                     value={pickup.label}
                     onEdit={() => setEditing('pickup')}
@@ -650,7 +631,6 @@ export function QuotePage() {
                   <AddressField
                     id="pickup"
                     label="Collection address (where you're moving to)"
-                    tone="pickup"
                     value={pickup}
                     onChange={(v) => {
                       setPickup(v);

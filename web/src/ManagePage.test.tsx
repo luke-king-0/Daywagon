@@ -181,6 +181,10 @@ describe('manage page', () => {
     open();
     await screen.findByText('Hi Dana');
     expect(window.location.search).toBe(`?manage=${TOKEN}`);
+    expect(screen.getByRole('banner').textContent).toBe('ReadyBorrow');
+    expect(
+      screen.queryByRole('navigation', { name: 'Page sections' }),
+    ).toBeNull();
   });
 
   it('shows a self-pickup trip with the handoff', async () => {

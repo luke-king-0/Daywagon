@@ -1,5 +1,5 @@
 import type { ComponentChildren } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   absoluteManageUrl,
   ApiError,
@@ -9,6 +9,7 @@ import {
 } from './api';
 import { CopyButton } from './CopyButton';
 import { formatDay, shortLabel } from './dates';
+import { SiteHeader } from './SiteHeader';
 
 const POLL_MS = 2000;
 const POLL_LIMIT_MS = 30_000;
@@ -34,25 +35,29 @@ const SETTLED = [
 // The last stop. A self-return has only a return-by day (its window is a placeholder); a doorstep pickup keeps its
 // window. The doorstep stop is always called a collection.
 function LastStop({ b }: { b: Booking }) {
-  if (b.selfReturn) return <li>Return by: {formatDay(b.pickupDate)}</li>;
+  if (b.selfReturn)
+    return <li class="route-stop">Return by: {formatDay(b.pickupDate)}</li>;
   return (
-    <li>
+    <li class="route-stop" data-route-tone="pickup">
       Collection: {formatDay(b.pickupDate)}, {shortLabel(b.pickupWindowLabel)}
     </li>
   );
 }
 
 function Trip({ b }: { b: Booking }) {
-  if (b.selfPickup) {
-    return (
-      <>
-        <ul class="rp-trip">
-          <li>
-            Pick-up: {formatDay(b.dropoffDate)},{' '}
-            {shortLabel(b.dropoffWindowLabel)}
-          </li>
-          <LastStop b={b} />
-        </ul>
+  return (
+    <>
+      <ul class="rp-trip route-rail" aria-label="Booking stops">
+        <li
+          class="route-stop"
+          data-route-tone={b.selfPickup ? undefined : 'drop'}
+        >
+          {b.selfPickup ? 'Pick-up' : 'Delivery'}: {formatDay(b.dropoffDate)},{' '}
+          {shortLabel(b.dropoffWindowLabel)}
+        </li>
+        <LastStop b={b} />
+      </ul>
+      {b.selfPickup && (
         <div class="rp-handoff">
           <p>
             <strong>{b.handoffLabel}</strong>
@@ -60,16 +65,8 @@ function Trip({ b }: { b: Booking }) {
           {b.handoffAddress && <p>{b.handoffAddress}</p>}
           {b.handoffInstructions && <p>{b.handoffInstructions}</p>}
         </div>
-      </>
-    );
-  }
-  return (
-    <ul class="rp-trip">
-      <li>
-        Delivery: {formatDay(b.dropoffDate)}, {shortLabel(b.dropoffWindowLabel)}
-      </li>
-      <LastStop b={b} />
-    </ul>
+      )}
+    </>
   );
 }
 
@@ -85,7 +82,7 @@ function ManageCard({ path }: { path: string }) {
         <CopyButton
           text={url}
           label="Copy"
-          buttonClass="rp-btn"
+          buttonClass="rp-btn rp-btn--primary"
           noteClass="rp-copied"
         />
         <a class="rp-btn" href={path}>
@@ -108,16 +105,37 @@ function Home() {
   );
 }
 
-function Shell(props: { title: string; children?: ComponentChildren }) {
+function Shell(props: {
+  title: string;
+  confirmed?: boolean;
+  children?: ComponentChildren;
+}) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (props.confirmed) heading.current?.focus({ preventScroll: true });
+  }, [props.confirmed]);
+
   return (
-    <main class="page rp">
-      <section class="card-plain rp-card">
-        <h1>{props.title}</h1>
-        <div role="status" aria-live="polite">
-          {props.children}
-        </div>
-      </section>
-    </main>
+    <>
+      <SiteHeader />
+      <main class="page rp">
+        <section class="card-plain rp-card">
+          {props.confirmed && (
+            <span class="rp-success" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="28" height="28">
+                <path d="m4 12 5 5 11-11" pathLength="24" />
+              </svg>
+            </span>
+          )}
+          <h1 ref={heading} tabIndex={props.confirmed ? -1 : undefined}>
+            {props.title}
+          </h1>
+          <div role="status" aria-live="polite">
+            {props.children}
+          </div>
+        </section>
+      </main>
+    </>
   );
 }
 
@@ -247,7 +265,7 @@ export function ReturnPage(props: {
   switch (b.status) {
     case 'confirmed':
       return (
-        <Shell title="Booking confirmed">
+        <Shell title="Booking confirmed" confirmed>
           <Trip b={b} />
           {b.managePath && <ManageCard path={b.managePath} />}
           <Home />

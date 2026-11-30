@@ -420,16 +420,8 @@ describe('booking form', () => {
       'invalid_contact',
       'Check your name, phone and email, then try again.',
     ],
-    [
-      503,
-      'payments_unavailable',
-      'Online booking opens soon. Text us at [FOUNDER TO CONFIRM] to book.',
-    ],
-    [
-      502,
-      'payments_unavailable',
-      'Online booking opens soon. Text us at [FOUNDER TO CONFIRM] to book.',
-    ],
+    [503, 'payments_unavailable', 'Online booking opens soon.'],
+    [502, 'payments_unavailable', 'Online booking opens soon.'],
     [500, '', "We couldn't start checkout. Try again in a moment."],
     [
       503,

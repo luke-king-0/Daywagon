@@ -19,6 +19,7 @@ import {
 import { addDays, formatDay, shortLabel, todayInNewYork } from './dates';
 import { formatMoney } from './money';
 import { dollars, planWeeks } from './pricing';
+import { SiteHeader } from './SiteHeader';
 
 const SPAN_DAYS = 61;
 // The cutoff comes from the server (cancelFreeHours); this is used only if an older API omits it.
@@ -689,9 +690,12 @@ export function ManagePage({ token }: { token: string }) {
 
 function Shell(props: { children: ComponentChildren }) {
   return (
-    <main class="page mp">
-      <h1>Your booking</h1>
-      {props.children}
-    </main>
+    <>
+      <SiteHeader />
+      <main class="page mp">
+        <h1>Your booking</h1>
+        {props.children}
+      </main>
+    </>
   );
 }

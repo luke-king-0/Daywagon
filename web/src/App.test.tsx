@@ -550,20 +550,24 @@ describe('address field states', () => {
 });
 
 describe('landing and home-size helper', () => {
-  it('renders the landing sections and six FAQ questions', () => {
+  it('renders the landing sections and published content without placeholders', () => {
     stubFetch();
     render(<App />);
-    for (const name of [
-      'How it works',
-      "What's included",
-      'FAQ',
-      'Local and owner-run in Amelia',
-    ]) {
+    for (const name of ['How it works', "What's included", 'FAQ']) {
       expect(screen.getByRole('heading', { name })).toBeTruthy();
     }
-    expect(document.querySelectorAll('.faq summary')).toHaveLength(6);
+    expect(document.querySelectorAll('.faq summary')).toHaveLength(5);
     expect(
-      screen.getByText('Photo: kit at a front door (coming soon)'),
+      screen.getByRole('img', {
+        name: 'Moving totes and a dolly at a front door',
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText(/\[FOUNDER TO CONFIRM|\[Owner name\]/),
+    ).toBeNull();
+    expect(screen.queryByText('What if a tote is damaged or lost?')).toBeNull();
+    expect(
+      screen.getByText('Need longer? Message us before your collection day.'),
     ).toBeTruthy();
   });
 
@@ -789,7 +793,7 @@ describe('pricing from the API', () => {
     const add = screen.getByRole('button', { name: 'Add 10 big totes' });
     for (let i = 0; i < 6; i++) fireEvent.click(add);
     await waitFor(() => expect(add.hasAttribute('disabled')).toBe(true));
-    expect(screen.getByText('4')).toBeTruthy();
+    expect(within(add.closest('.stepper')!).getByText('4')).toBeTruthy();
     expect(await screen.findByText(/Over 40 road miles/)).toBeTruthy();
     expect(card().textContent).toContain(
       'The first 15 miles of each trip are free, then $3 a mile.',

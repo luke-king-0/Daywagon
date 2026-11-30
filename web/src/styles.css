@@ -106,6 +106,8 @@
   --space-24: 24px;
   --space-28: 28px;
   --space-32: 32px;
+  --space-48: 48px;
+  --space-64: 64px;
 
   /* Radius scale (px) plus pill and circle */
   --radius-4: 4px;
@@ -143,6 +145,18 @@ body {
   font-family: var(--body);
   font-size: var(--fs-16);
   line-height: 1.5;
+}
+
+.customer-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - env(safe-area-inset-top));
+  min-height: calc(100svh - env(safe-area-inset-top));
+}
+
+.customer-shell > .page,
+.customer-shell > .landing {
+  width: 100%;
 }
 
 ::selection {
@@ -291,6 +305,10 @@ html {
   color: var(--muted);
 }
 
+.hero-art {
+  display: none;
+}
+
 /* The quote step is one column: addresses, then (once quoted) the price, then the options. */
 .quote-flow {
   display: flex;
@@ -360,25 +378,52 @@ label,
   height: 100%;
 }
 
-.dot--drop,
-.pin--drop {
+/* Empty pseudo-elements connect the visible stops without changing their labels or controls. */
+.route-rail {
+  --route-stop-y: 12px;
+  --route-rail-gap: 0px;
+}
+
+.route-rail > .route-stop {
+  position: relative;
+  min-width: 0;
+  padding-inline-start: var(--space-20);
+}
+
+.route-stop::before {
+  content: '';
+  position: absolute;
+  inset-block-start: calc(var(--route-stop-y) - 5px);
+  inset-inline-start: 0;
+  width: 10px;
+  height: 10px;
+  background: var(--muted-pin);
+  border-radius: var(--radius-circle);
+}
+
+.route-stop[data-route-tone='drop']::before {
   background: var(--drop);
 }
 
-.dot--pickup,
-.pin--pickup {
+.route-stop[data-route-tone='pickup']::before {
   background: var(--pickup);
 }
 
-.pin--muted {
-  background: var(--muted-pin);
+.route-stop:has(~ .route-stop:not([hidden]))::after {
+  content: '';
+  position: absolute;
+  inset-block: calc(var(--route-stop-y) + 6px)
+    calc(6px - var(--route-stop-y) - var(--route-rail-gap));
+  inset-inline-start: 4px;
+  border-inline-start: 2px dashed var(--border);
 }
 
-.dot {
-  width: 10px;
-  height: 10px;
-  border-radius: var(--radius-circle);
-  flex: none;
+.addresses.route-rail {
+  --route-rail-gap: var(--space-12);
+}
+
+.addresses .route-stop {
+  padding-inline-start: var(--space-16);
 }
 
 .suggestions {
@@ -935,6 +980,7 @@ label,
 }
 
 .trips ul {
+  --route-stop-y: 18px;
   list-style: none;
   margin: 0;
   padding: 0;
@@ -950,15 +996,6 @@ label,
 
 .trips li:first-child {
   border-top: 0;
-  padding-top: 0;
-}
-
-.pin {
-  width: 10px;
-  height: 10px;
-  margin-top: var(--space-6);
-  border-radius: var(--radius-circle);
-  flex: none;
 }
 
 .trip-text {
@@ -1432,11 +1469,15 @@ label,
 .landing {
   max-width: 1100px;
   margin: 0 auto;
-  padding: var(--space-8) var(--space-16) 0;
+  padding: var(--space-8) var(--space-16) var(--space-48);
 }
 
 .land-section {
-  padding: var(--space-28) 0 var(--space-8);
+  margin-top: var(--space-48);
+}
+
+.land-section:first-child {
+  margin-top: var(--space-24);
 }
 
 .land-section h2 {
@@ -1448,20 +1489,26 @@ label,
 }
 
 .steps {
+  --timeline-gap: var(--space-24);
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
-  gap: var(--space-12);
+  gap: var(--timeline-gap);
 }
 
 .step {
+  position: relative;
   display: flex;
   gap: var(--space-12);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-16);
-  padding: var(--space-14);
+}
+
+.step:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  inset-block: 36px calc(6px - var(--timeline-gap));
+  inset-inline-start: 15px;
+  border-inline-start: 2px dashed var(--field-border);
 }
 
 .step h3 {
@@ -1476,21 +1523,18 @@ label,
 }
 
 .step-num {
-  color: var(--green);
-}
-
-.step-icon {
+  display: grid;
+  place-items: center;
   flex: none;
-  width: 44px;
-  height: 44px;
-  border-radius: var(--radius-12);
+  width: var(--space-32);
+  height: var(--space-32);
+  border-radius: var(--radius-circle);
   background: var(--green-tint);
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  color: var(--green);
+  font-family: var(--display);
+  font-weight: 800;
 }
 
-.icon,
 .tick {
   fill: none;
   stroke: var(--green);
@@ -1522,37 +1566,56 @@ label,
   gap: var(--space-10);
 }
 
-.photo-ph {
-  min-height: 200px;
+.kit-art,
+.hero-art {
   border-radius: var(--radius-16);
-  background: var(--gray-200);
-  color: var(--muted);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
+  background: var(--sun-tint);
+}
+
+.kit-art {
+  display: grid;
+  place-items: center;
   padding: var(--space-16);
-  font-size: var(--fs-15);
+}
+
+.kit-illustration {
+  display: block;
+  width: 100%;
+  max-width: 32rem;
+  height: auto;
 }
 
 .faq {
-  display: grid;
-  gap: var(--space-8);
+  border-bottom: 1px solid var(--border);
 }
 
 .faq details {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-12);
-  padding: 0 var(--space-14);
+  border-top: 1px solid var(--border);
 }
 
 .faq summary {
   min-height: 48px;
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
   font-weight: 600;
   cursor: pointer;
+}
+
+.faq summary::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  margin-inline-end: var(--space-4);
+  border: solid var(--green);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+  flex: none;
+}
+
+.faq details[open] summary::after {
+  transform: rotate(225deg);
 }
 
 .faq details p {
@@ -1588,11 +1651,11 @@ label,
   width: 80px;
   height: 80px;
   border-radius: var(--radius-circle);
-  background: var(--gray-200);
+  object-fit: cover;
 }
 
 .site-footer {
-  margin-top: var(--space-32);
+  margin-top: auto;
   border-top: 1px solid var(--gray-200);
   background: var(--surface);
   padding-bottom: env(safe-area-inset-bottom);
@@ -1613,19 +1676,11 @@ label,
   }
 
   .landing {
-    padding: var(--space-16) var(--space-32) 0;
+    padding-inline: var(--space-32);
   }
 
   .land-section h2 {
     font-size: var(--fs-28);
-  }
-
-  .steps {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-
-  .step {
-    flex-direction: column;
   }
 
   .included {
@@ -1767,10 +1822,67 @@ label,
 }
 
 .rp-trip {
+  --route-rail-gap: var(--space-8);
+  display: grid;
+  gap: var(--route-rail-gap);
   list-style: none;
   margin: 0 0 var(--space-12);
-  padding: 0;
+  padding: var(--space-12);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-12);
+  background: var(--surface);
   font-weight: 600;
+}
+
+.rp-success {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: var(--radius-circle);
+  background: var(--green);
+  color: var(--white);
+}
+
+.rp-success path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rp-success {
+    animation: confirmation-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+
+  .rp-success path {
+    stroke-dasharray: 24;
+    animation: confirmation-check 300ms 140ms ease-out both;
+  }
+}
+
+@keyframes confirmation-in {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes confirmation-check {
+  from {
+    stroke-dashoffset: 24;
+  }
+
+  to {
+    stroke-dashoffset: 0;
+  }
 }
 
 .rp-handoff {
@@ -2468,6 +2580,12 @@ label,
   text-decoration: none;
 }
 
+.rp-btn--primary {
+  background: var(--green);
+  border-color: var(--green);
+  color: var(--white);
+}
+
 .rp-copied {
   font-size: var(--fs-15);
   color: var(--green);
@@ -2475,13 +2593,6 @@ label,
 }
 
 /* Tablet (700px and up). Phone rules above are untouched: everything below lives inside min-width queries. */
-/* Tablet: two-column steps until the 900px desktop block makes them four */
-@media (min-width: 700px) and (max-width: 899.98px) {
-  .steps {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
 /* Tablet and up */
 @media (min-width: 700px) {
   .quote-flow {
@@ -2566,22 +2677,13 @@ label,
     padding-top: var(--space-16);
   }
 
-  /* Landing (the 4-column steps start at the existing 900px desktop block) */
-  .faq {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: start;
-    gap: var(--space-12);
-  }
-
   .seating {
     max-width: 40rem;
-    margin: 0 auto;
     padding: var(--space-24);
   }
 
   .owner {
     max-width: 40rem;
-    margin: 0 auto;
   }
 
   /* Admin: centred, wider than the phone column. */
@@ -2614,6 +2716,49 @@ label,
 
   .hero h1 {
     font-size: var(--fs-52);
+  }
+
+  .quote-flow:has(.hero-art) {
+    display: grid;
+    grid-template-columns: minmax(24rem, 28rem) minmax(0, 1fr);
+    column-gap: var(--space-32);
+    max-width: none;
+  }
+
+  .quote-flow:has(.hero-art) > :not(.hero-art) {
+    grid-column: 1;
+  }
+
+  .hero-art {
+    display: grid;
+    place-items: center;
+    grid-column: 2;
+    grid-row: 1 / span 3;
+    margin-top: var(--space-20);
+    padding: var(--space-24);
+  }
+
+  .landing {
+    padding-bottom: var(--space-64);
+  }
+
+  .land-section {
+    margin-top: var(--space-64);
+  }
+
+  .steps {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .step {
+    flex-direction: column;
+  }
+
+  .step:not(:last-child)::before {
+    inset-block: 15px auto;
+    inset-inline: 38px calc(6px - var(--timeline-gap));
+    border-inline-start: 0;
+    border-block-start: 2px dashed var(--field-border);
   }
 
   /* Quote with a map: form and price on the left, a tall sticky map on the right. The price block and its parts

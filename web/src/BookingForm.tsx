@@ -9,6 +9,7 @@ import {
 } from './api';
 import { formatMoney } from './money';
 import { dollars, TERMS_VERSION } from './pricing';
+import { SITE_CONTENT } from './siteContent';
 
 const MAX_NAME = 80;
 const MAX_NOTES = 500;
@@ -18,8 +19,9 @@ export const HOLD_EXPIRED = 'Your hold ran out. Pick your dates again.';
 export const HOLD_MISMATCH = 'Your selection changed. Pick your dates again.';
 export const DATE_BLOCKED =
   'Those dates are no longer available. Pick another day.';
-const PAYMENTS_UNAVAILABLE =
-  'Online booking opens soon. Text us at [FOUNDER TO CONFIRM] to book.';
+const PAYMENTS_UNAVAILABLE = SITE_CONTENT.bookingPhone
+  ? `Online booking opens soon. Text us at ${SITE_CONTENT.bookingPhone} to book.`
+  : 'Online booking opens soon.';
 const GENERIC = "We couldn't start checkout. Try again in a moment.";
 const TERMS_CHANGED =
   'Our rental terms have changed. Reload this page and review the current terms before booking.';
