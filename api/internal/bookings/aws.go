@@ -318,8 +318,10 @@ func scheduleKey(s ScheduleItem) map[string]types.AttributeValue {
 func scheduleAttrs(s ScheduleItem) map[string]types.AttributeValue {
 	return map[string]types.AttributeValue{
 		"pk": str(s.PK()), "sk": str(s.SK()), "recordType": str("scheduleStop"),
+		// date is the legacy attribute the reader (Schedule) uses and serviceDate is its readable copy; windowId and
+		// serviceWindowId likewise. Neither legacy name is removed or renamed.
 		"date": str(string(s.Date)), "serviceDate": str(string(s.Date)), "leg": str(s.Leg), "kind": str(s.Kind),
-		"windowId": str(s.WindowID), "status": str(s.Status), "bookingId": str(s.BookingID),
+		"windowId": str(s.WindowID), "serviceWindowId": str(s.WindowID), "status": str(s.Status), "bookingId": str(s.BookingID),
 	}
 }
 
@@ -651,9 +653,10 @@ func (a *AWS) MarkEvent(ctx context.Context, eventID string) (bool, error) {
 	_, err := a.c.PutItem(ctx, &dynamodb.PutItemInput{
 		TableName: &a.table,
 		Item: map[string]types.AttributeValue{
-			"pk":  str(eventPrefix + eventID),
-			"sk":  str(eventSK),
-			"ttl": num(a.now().Add(eventTTL).Unix()),
+			"pk":         str(eventPrefix + eventID),
+			"sk":         str(eventSK),
+			"recordType": str("webhookEvent"),
+			"ttl":        num(a.now().Add(eventTTL).Unix()),
 		},
 		ConditionExpression: ptr("attribute_not_exists(pk)"),
 	})

@@ -116,8 +116,8 @@ type Line struct {
 	Why         string `json:"why"`
 }
 
-// Trip is one delivered leg from the hub. BilledMiles is the road distance rounded up, which is what the
-// customer sees and what the fee uses.
+// Trip is one priced drive leg from the hub (not stock.Trip, which is the dates and windows of a rental).
+// BilledMiles is the road distance rounded up, which is what the customer sees and what the fee uses.
 type Trip struct {
 	Kind          string  `json:"kind"`
 	RoadMiles     float64 `json:"roadMiles"`

@@ -107,8 +107,9 @@ func tokenPuts(table string, b Booking, token, hash string, expires, issued time
 	ttl := num(expires.Unix())
 	notExists := ptr("attribute_not_exists(pk)")
 	lookup := manageLookupKey(hash)
-	lookup["bookingId"], lookup["ttl"] = str(b.ID), ttl
+	lookup["recordType"], lookup["bookingId"], lookup["ttl"] = str("manageLookup"), str(b.ID), ttl
 	plain := manageTokenKey(b.ID)
+	plain["recordType"], plain["bookingId"] = str("manageToken"), str(b.ID)
 	plain["token"], plain["ttl"], plain["manageIssuedAt"] = str(token), ttl, num(issued.Unix())
 	return []types.TransactWriteItem{
 		{Put: &types.Put{TableName: &table, Item: lookup, ConditionExpression: notExists}},

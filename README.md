@@ -1,7 +1,9 @@
 # ReadyBorrow Rentals
 
-ReadyBorrow is a moving box rental site for Amelia and Batavia, Ohio. The current dev site shows the landing page and
-checks its connection to the Go API.
+ReadyBorrow is a moving box rental site for Amelia and Batavia, Ohio. The site quotes a rental, takes a
+card-backed booking with delivery and collection windows, lets customers manage a booking from an emailed link, and
+has a passkey-protected admin for the day's route, approvals, refunds and date blocks. It runs on CloudFront, S3,
+API Gateway, Lambda and DynamoDB.
 
 ## Local development
 
@@ -14,12 +16,22 @@ From the repository root, run `make dev` and open <http://localhost:5173>. Vite 
 port 8080. When both are up, the page shows **API: ok**. Check the API directly with
 `curl http://localhost:8080/api/health`.
 
-| Command                | What it does                                                                                   |
-| ---------------------- | ---------------------------------------------------------------------------------------------- |
-| `make test`            | Runs the API, web and CDK assertion tests.                                                     |
-| `make lint`            | Checks Go and web lint and formatting.                                                         |
-| `make build`           | Builds the Lambda binary and static site.                                                      |
-| `make synth STAGE=dev`  | Builds the app and writes CloudFormation templates to `infra/cdk.out` without AWS credentials. |
+| Command                               | What it does                                                                                   | Who may run it         |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------- | ---------------------- |
+| `make dev`                            | Runs the API on port 8080 and the site on port 5173.                                           | Agent                  |
+| `make test`                           | Runs the API, web and CDK assertion tests (`test-api`, `test-web`, `test-infra`).              | Agent                  |
+| `make lint`                           | Lints and format-checks the API, web and infra code (`lint-api`, `lint-web`, `lint-infra`).    | Agent                  |
+| `make build`                          | Builds the Lambda binary and the static site (`build-api`, `build-web`).                       | Agent                  |
+| `make synth STAGE=dev`                | Builds the app and writes CloudFormation templates to `infra/cdk.out` without AWS credentials. | Agent                  |
+| `make deploy-dev`                     | Creates the origin secret if missing, then deploys `ReadyBorrow-dev`.                          | Agent (authorized)     |
+| `make destroy-dev`                    | Tears down `ReadyBorrow-dev`.                                                                  | Founder approval first |
+| `make deploy-account ALERT_EMAIL=...` | Deploys the account-wide budget and cost guardrails once.                                      | Founder approval first |
+| `make origin-secret STAGE=dev`        | Creates the origin-verify SSM parameter if it is missing.                                      | Founder approval first |
+| `make admin-invite STAGE=dev`         | Prints a one-time admin enrol link and QR code.                                                | Founder only           |
+| `make backfill-schedule STAGE=dev`    | Dry-run count of bookings to index into the schedule. Add `APPLY=-apply` to write.             | Founder only           |
+
+"Agent" targets match CLAUDE.md: agents may run the checks and `make deploy-dev`. Everything else needs the founder or
+explicit approval in chat.
 
 GitHub Actions runs `make lint test synth` on pushes and pull requests using read-only repository access.
 
@@ -122,6 +134,40 @@ Older rows can lack `recordType` and newer readable attributes. The same key que
 SKU and inventory date from the stock keys, the booking ID from the booking partition key, and the service date
 from the existing `date` field on a stop.
 
+### Item types and expiry
+
+Every item in the table, with its keys, its `recordType` and how it expires. `ttl` is the table's TTL attribute: an
+epoch-seconds Number that DynamoDB deletes lazily (an expired item can linger for up to a couple of days). A
+`recordType` of "none" is an older item written before the attribute existed. Where the logical expiry differs from
+`ttl`, the last column says which attribute the code checks.
+
+| Item | `pk` | `sk` | `recordType` | `ttl` and expiry |
+| --- | --- | --- | --- | --- |
+| Stock day | `STOCK#<sku>` | `DAY#<yyyy-mm-dd>` | `inventoryDay` | None. |
+| Checkout hold | `HOLD#<id>` | `HOLD` | `checkoutHold` | Logical expiry is `expiresAt` (RFC3339). `ttl` is set only when the hold is released or expired (30 days, cleanup). A confirmed hold has none. |
+| Hold expiry index | `PENDING` (fixed partition) | `<expiresAt>#<id>` | `holdExpiry` | None. Removed when the hold settles. |
+| Booking | `BOOKING#<id>` | `BOOKING` | `booking` | None. |
+| Hold claim | `HOLDBOOKING#<holdId>` | `HOLDBOOKING` | `bookingHoldClaim` | `ttl` 24 hours (cleanup). |
+| Schedule stop | `SCHEDULE#<yyyy-mm>` | `<date>#<leg>#<bookingId>` | `scheduleStop` | None. Read `date`; `serviceDate` and `serviceWindowId` are the readable copies. |
+| Manage lookup | `MANAGE#<token hash>` | `MANAGE` | `manageLookup` (older: none) | `ttl` is the logical expiry too: end of the collection date plus 30 days, moved on reschedule. |
+| Manage token | `BOOKING#<id>` | `MANAGETOKEN` | `manageToken` (older: none; `bookingId` added) | Same as the lookup. |
+| Owner block | `BLOCK` (fixed partition) | `<yyyy-mm-dd>` | `ownerBlock` (older: none) | None. |
+| Webhook marker | `EVENT#<stripe event id>` | `EVENT` | `webhookEvent` (older: none) | `ttl` 30 days (cleanup). |
+| Funnel counters | `FUNNEL#<yyyy-mm>` | `DAY#<yyyy-mm-dd>` | none | None. |
+| Waitlist entry | `WAITLIST#<product>` | `<createdAt>#<random>` | `waitlistEntry` (older: none; `type` = `waitlist`) | None. Holds an email address; retention is an open decision. |
+| Demand quote | `DEMAND#<yyyy-mm>` | `<time>#<random>` | `demandQuote` (older: none; `type` = `demand`) | `ttl` 400 days (cleanup). |
+| Admin credential | `ADMIN` (fixed partition) | `CRED#<id>` | `adminCredential` (older: `type` = `admin_credential`) | None. |
+| Admin recovery code | `ADMIN` | `RECOVERY#<hash>` | `adminRecoveryCode` (older: `type` = `admin_recovery`) | None. Consumed on use. |
+| Admin meta | `ADMIN` | `META` | `adminMeta` when created by the first enrolment (rows created earlier, or first by a recovery-code update, have none) | None. Holds `credCount` and `recoveryGen`. |
+| Admin enrol token | `ADMINENROL#<hash>` | `ENROL` | `adminEnrolToken` (older: none) | `ttl` is the logical expiry (1 hour); reads check it. |
+| Admin session | `ADMINSESSION#<hash>` | `SESSION` | `adminSession` (older: none) | `ttl` is the logical expiry; reads check it. |
+| Admin ceremony | `ADMINCEREMONY#<hash>` | `CEREMONY` | `adminCeremony` (older: none) | `ttl` is the logical expiry (minutes); reads check it. |
+| Login attempts | `ADMINATTEMPT#<scope>` | `ATTEMPT` | `adminLoginAttempts` (older: none) | `ttl` ends the counting window; reads check it. |
+
+Two more queries: blocked dates are `pk` = `BLOCK` with `sk` between two dates, and the waitlist is `pk` =
+`WAITLIST#seating`. The Go constants named `*Lifetime` in `api/internal/httpapi` are how long a hold, checkout
+session or pay link lives, not DynamoDB TTLs.
+
 ### Trace a request in CloudWatch
 
 In **CloudFormation → ReadyBorrow-dev → Resources**, find the API log group (`AWS::Logs::LogGroup`). Select that
@@ -138,14 +184,53 @@ To see recent checkout, booking, and payment activity, use the event names as fi
 
 ```text
 fields @timestamp, event, operation, outcome, kind, request_id
-| filter event in ["stock.hold", "booking.transition", "payment.webhook"]
+| filter event in ["stock.hold", "booking.transition", "payment.webhook", "payment.charge", "payment.refund"]
 | sort @timestamp desc
 | limit 50
+```
+
+To see everything that needs a look, filter on level and count by event. WARN is something to read (a card decline, a
+booking in `needs_attention`, a failing-open limiter). ERROR is a failure.
+
+```text
+fields @timestamp, level, event, operation, outcome, kind, request_id
+| filter level in ["ERROR", "WARN"]
+| sort @timestamp desc
+| limit 50
+```
+
+```text
+filter level in ["ERROR", "WARN"]
+| stats count() by level, event
 ```
 
 API events include `service`, `stage`, `version`, and `level`. Request logs use route templates like
 `/api/manage/{token}` and omit customer details and token values. Use the booking record's history for the
 details of an individual booking.
+
+Field rules: `event` names the source and `operation` is an imperative verb for what was attempted (`confirm`,
+`approve`, `refund`). `outcome` is the past-tense result or new state (`confirmed`, `held`, `needs_attention`), or
+`failed`. `kind` is an error class or an AWS or Stripe code, never a message. A Stripe error adds `stripe_code`,
+`stripe_type` and `stripe_status` (Stripe's HTTP status; `status` is only the API's own response on `http.request`).
+Request-path code never logs an `err` key; the operator CLIs in `api/cmd` are terminal tools and may.
+
+| Event | Meaning |
+| --- | --- |
+| `http.request` | One completion line per request: `route`, `method`, `status`, `duration_ms`. |
+| `stock.hold` | Checkout hold acquire, release, extend, confirm, reschedule and the expiry sweep. |
+| `booking.transition` | A booking status change was stored, or failed. `needs_attention` logs at WARN. |
+| `payment.webhook` | Stripe webhook delivery, processing and refunds of duplicate or late payments. |
+| `payment.charge` | The owner's off-session charge on approve, for example `needs_pay_link` after a decline (WARN). |
+| `payment.refund` | An approve lost a race after the charge: `started` (ERROR) then `failed` if the refund or the save failed. |
+| `quote.route` | A quote or booking address with no drivable route (`no_route`, WARN). |
+| `places.resolve` | A place id that does not exist (INFO). |
+| `dependency.error` | A store, Stripe, route or map call failed. `kind` says which error. WARN when the request survives. |
+| `security.csp_violation` | A browser reported a CSP violation (scheme and host only). |
+| `schedule.orphan` | A schedule stop whose booking is missing. |
+| `notification.skipped` | The confirmation email was not sent. |
+| `origin.secret_unavailable` | The origin-verify secret could not be read or is unusable. |
+| `startup.*` | Lambda or server start: `listening`, `server_failed`, `aws_config_failed`, `table_unset`, `admin_disabled`, `payments_disabled`, `fake_payments`, `self_pickup_disabled`, `invalid_hub_coord`, `timezone_unavailable`. |
+| `cli.*` | `cli.qr_failed` and `cli.backfill_failed`, from the operator tools (terminal only). |
 
 ### Account budget and deployment lock
 

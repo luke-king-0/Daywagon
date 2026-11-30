@@ -85,7 +85,7 @@ func TestRecordItemShape(t *testing.T) {
 	if got, want := s(t, it, "sk"), at.Format(time.RFC3339Nano)+"#deadbeef"; got != want {
 		t.Fatalf("sk = %q, want %q", got, want)
 	}
-	if s(t, it, "type") != "demand" || s(t, it, "plan") != "2w" {
+	if s(t, it, "type") != "demand" || s(t, it, "recordType") != "demandQuote" || s(t, it, "plan") != "2w" {
 		t.Fatalf("item = %v", it)
 	}
 	if !bl(t, it, "needsReview") || !bl(t, it, "selfReturn") {

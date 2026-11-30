@@ -18,9 +18,9 @@ import (
 const (
 	// moneyTimeout bounds an admin action that calls Stripe (a charge or session, then a store write).
 	moneyTimeout = 20 * time.Second
-	// payLinkTTL is how long the pay-now Checkout link lives. Stripe allows at most 24 hours, so stay a little under.
+	// payLinkLifetime is how long the pay-now Checkout link lives. Stripe allows at most 24 hours, so stay a little under.
 	// The booking's hold is already confirmed, so nothing about it expires with the link.
-	payLinkTTL = 24*time.Hour - 5*time.Minute
+	payLinkLifetime = 24*time.Hour - 5*time.Minute
 )
 
 // countActions counts the history entries with the action.
@@ -79,17 +79,18 @@ func adminApprove(cfg config.Config, store bookings.Store, pay payments.Checkout
 					return
 				}
 				if err != nil {
-					logOperationError(ctx, "booking.transition", "approved", "admin action failed", err)
+					logOperationError(ctx, "booking.transition", "approve", "admin action failed", err)
 					storeUnavailable(w, "booking_unavailable")
 					return
 				}
-				logOperation(ctx, "booking.transition", "approved", "stored")
+				logTransition(ctx, "approved")
 				b.Status = bookings.StatusConfirmed
 				notifier.BookingConfirmed(ctx, b)
 				writeJSON(w, http.StatusOK, map[string]any{"id": b.ID, "status": bookings.StatusConfirmed, "charged": deposit})
 				return
 			case errors.Is(err, payments.ErrAuthenticationRequired), errors.Is(err, payments.ErrCardDeclined):
-				logErrorKind(ctx, "admin approve charge needs a pay link", err)
+				// An expected outcome (declined or needs the customer), not an outage: the owner sends a pay link instead.
+				logOperationWarn(ctx, "payment.charge", "approve", "needs_pay_link", "admin approve charge needs a pay link", err)
 			default:
 				logErrorKind(ctx, "admin approve charge failed", err)
 				unavailable(w, http.StatusBadGateway)
@@ -144,7 +145,7 @@ func adminApprove(cfg config.Config, store bookings.Store, pay payments.Checkout
 // session life); a staler one gets a new expiry under a new key suffix, "<n>-r<k>".
 func payLinkPlan(b bookings.Booking, now time.Time) (suffix string, expires time.Time) {
 	base := strconv.Itoa(countActions(b, "approved_pay_link"))
-	fresh := now.Add(payLinkTTL).UTC().Truncate(time.Second)
+	fresh := now.Add(payLinkLifetime).UTC().Truncate(time.Second)
 	stored := b.PayLinkAttempt
 	if stored != base && !strings.HasPrefix(stored, base+"-r") {
 		return base, fresh
@@ -172,7 +173,7 @@ func expireSession(ctx context.Context, pay payments.Checkout, sessionID string)
 func approveLostRace(ctx context.Context, w http.ResponseWriter, store bookings.Store, pay payments.Checkout, b bookings.Booking, paymentIntentID, paidAt string, deposit int64) {
 	cur, err := store.Get(ctx, b.ID)
 	if err != nil {
-		logErrorKind(ctx, "approve race read failed", err)
+		logOperationError(ctx, "payment.refund", "approve_race", "approve race read failed", err)
 		storeUnavailable(w, "booking_unavailable")
 		return
 	}
@@ -190,19 +191,20 @@ func approveLostRace(ctx context.Context, w http.ResponseWriter, store bookings.
 // refundApproveRace refunds a deposit that was charged for an approve whose booking write lost a race, and records
 // the ids on the booking.
 func refundApproveRace(ctx context.Context, store bookings.Store, pay payments.Checkout, b bookings.Booking, paymentIntentID, paidAt string) {
-	RequestLogger(ctx).ErrorContext(ctx, "approve lost a race after the charge", "event", "payment.refund", "kind", "approve_race_refund")
+	// One event for the whole incident: started here, then failed on either follow-up error below. Filter event = payment.refund to see every line.
+	RequestLogger(ctx).ErrorContext(ctx, "approve lost a race after the charge", "event", "payment.refund", "operation", "approve_race", "outcome", "started")
 	p := bookings.PaymentFields{DepositPaymentIntentID: paymentIntentID, DepositPaidAt: paidAt}
 	failed := true
 	res, err := pay.Refund(ctx, payments.RefundInput{PaymentIntentID: paymentIntentID, IdempotencyKey: "refund:" + b.ID + ":approve-race"})
 	if err != nil {
-		logErrorKind(ctx, "approve race refund failed", err)
+		logOperationError(ctx, "payment.refund", "approve_race", "approve race refund failed", err)
 	} else {
 		failed = false
 		p.RefundID, p.RefundedAt = res.RefundID, time.Now().UTC().Format(time.RFC3339)
 	}
 	p.RefundFailed = &failed
 	if err := store.SetPayment(ctx, b.ID, p); err != nil {
-		logErrorKind(ctx, "approve race save failed", err)
+		logOperationError(ctx, "payment.refund", "approve_race", "approve race save failed", err)
 	}
 }
 
@@ -254,7 +256,7 @@ func refundDeposit(ctx context.Context, w http.ResponseWriter, store bookings.St
 	if !applyResult(ctx, w, err, "refunded") {
 		return true, false
 	}
-	logOperation(ctx, "booking.transition", "refunded", "stored")
+	logTransition(ctx, "refunded")
 	return true, true
 }
 

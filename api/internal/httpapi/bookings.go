@@ -30,9 +30,9 @@ import (
 const (
 	// Checkout sessions live at least 30 minutes, so ask for 31. The hold outlives the session by 10 minutes, so a
 	// payment completed at the last moment can still confirm it.
-	sessionTTL     = 31 * time.Minute
-	holdSlack      = 10 * time.Minute
-	sessionTimeout = 10 * time.Second
+	checkoutSessionLifetime = 31 * time.Minute
+	holdSlack               = 10 * time.Minute
+	sessionTimeout          = 10 * time.Second
 
 	maxNameRunes  = 80
 	maxNotesRunes = 500
@@ -368,7 +368,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			storeUnavailable(w, "booking_unavailable")
 			return
 		}
-		logOperation(r.Context(), "booking.transition", "create", "stored")
+		logOperation(r.Context(), "booking.transition", "create", "created")
 		// failed marks the booking dead when a later step fails. The hold is left to expire.
 		failed := func() {
 			fctx, fcancel := context.WithTimeout(context.WithoutCancel(r.Context()), lookupTimeout)
@@ -377,10 +377,10 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 				logOperationError(fctx, "booking.transition", "mark_failed", "booking fail mark failed", err)
 				return
 			}
-			logOperation(fctx, "booking.transition", "mark_failed", "stored")
+			logOperation(fctx, "booking.transition", "mark_failed", "marked_failed")
 		}
 
-		sessionExpires := now.Add(sessionTTL).UTC()
+		sessionExpires := now.Add(checkoutSessionLifetime).UTC()
 		ctx, cancel = context.WithTimeout(r.Context(), lookupTimeout)
 		err = holdStore.Extend(ctx, req.HoldID, sessionExpires.Add(holdSlack))
 		cancel()

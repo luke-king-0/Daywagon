@@ -102,18 +102,18 @@ func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ 
 			return nil, ccf()
 		}
 		it["signCount"], it["bs"], it["lastUsedAt"] = in.ExpressionAttributeValues[":sc"], in.ExpressionAttributeValues[":bs"], in.ExpressionAttributeValues[":at"]
-	case "ADD #n :one SET #ttl = if_not_exists(#ttl, :end)":
+	case "ADD #n :one SET #ttl = if_not_exists(#ttl, :end), recordType = :t":
 		now := nv(map[string]types.AttributeValue{"x": in.ExpressionAttributeValues[":now"]}, "x")
 		if ok && nv(it, "ttl") <= now {
 			return nil, ccf()
 		}
 		if !ok {
-			it = map[string]types.AttributeValue{"pk": in.Key["pk"], "sk": in.Key["sk"], "ttl": in.ExpressionAttributeValues[":end"], "count": num(0)}
+			it = map[string]types.AttributeValue{"pk": in.Key["pk"], "sk": in.Key["sk"], "ttl": in.ExpressionAttributeValues[":end"], "count": num(0), "recordType": in.ExpressionAttributeValues[":t"]}
 			f.items[k(in.Key)] = it
 		}
 		it["count"] = num(nv(it, "count") + 1)
 		return &dynamodb.UpdateItemOutput{Attributes: it}, nil
-	case "SET credCount = :n":
+	case "SET credCount = :n, recordType = :t":
 		if ok && nv(it, "credCount") != 0 {
 			return nil, ccf()
 		}
@@ -125,6 +125,7 @@ func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ 
 			f.items[k(in.Key)] = it
 		}
 		it["credCount"] = in.ExpressionAttributeValues[":n"]
+		it["recordType"] = in.ExpressionAttributeValues[":t"]
 	case "SET recoveryGen = :g":
 		if in.ConditionExpression == nil {
 			panic("recoveryGen set without a condition")
@@ -278,6 +279,9 @@ func TestAWSCredentialShape(t *testing.T) {
 	if _, ok := in.Item["ttl"]; ok {
 		t.Error("credential has a ttl")
 	}
+	if sv(in.Item, "recordType") != "adminCredential" || sv(in.Item, "type") != "admin_credential" {
+		t.Errorf("credential recordType/type = %q/%q", sv(in.Item, "recordType"), sv(in.Item, "type"))
+	}
 	if _, ok := in.Item["lastUsedAt"]; ok {
 		t.Error("unused credential has lastUsedAt")
 	}
@@ -392,6 +396,9 @@ func TestAWSMetaInitialisedFromCount(t *testing.T) {
 	if got := credCountOf(f); got != 1 {
 		t.Fatalf("count = %d", got)
 	}
+	if rt := sv(f.items["ADMIN|META"], "recordType"); rt != "adminMeta" {
+		t.Errorf("meta recordType = %q", rt)
+	}
 	if err := a.DeleteCredential(ctx, "y"); !errors.Is(err, ErrLastCredential) {
 		t.Fatalf("last = %v", err)
 	}
@@ -405,7 +412,7 @@ func TestAWSEnrolToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	it := f.puts[0].Item
-	if sv(it, "pk") != "ADMINENROL#h1" || sv(it, "sk") != "ENROL" || nv(it, "ttl") != t0.Add(time.Hour).Unix() || len(it) != 3 {
+	if sv(it, "pk") != "ADMINENROL#h1" || sv(it, "sk") != "ENROL" || nv(it, "ttl") != t0.Add(time.Hour).Unix() || sv(it, "recordType") != "adminEnrolToken" || len(it) != 4 {
 		t.Fatalf("item = %v", it)
 	}
 	if err := a.CheckEnrolToken(ctx, "h1", t0); err != nil {
@@ -451,6 +458,9 @@ func TestAWSRecoveryCodes(t *testing.T) {
 	}
 	if n, _ := a.CountRecoveryCodes(ctx); n != 3 {
 		t.Fatalf("count = %d", n)
+	}
+	if rc := f.items["ADMIN|RECOVERY#h1"]; sv(rc, "recordType") != "adminRecoveryCode" || sv(rc, "type") != "admin_recovery" {
+		t.Errorf("recovery item = %v", rc)
 	}
 	if err := a.ConsumeRecoveryCode(ctx, "h2"); err != nil {
 		t.Fatal(err)
@@ -517,7 +527,7 @@ func TestAWSSessionAndCeremony(t *testing.T) {
 		t.Fatal(err)
 	}
 	it := f.puts[0].Item
-	if sv(it, "pk") != "ADMINSESSION#sh" || sv(it, "sk") != "SESSION" || sv(it, "method") != "passkey" || nv(it, "ttl") != t0.Add(12*time.Hour).Unix() {
+	if sv(it, "pk") != "ADMINSESSION#sh" || sv(it, "sk") != "SESSION" || sv(it, "method") != "passkey" || sv(it, "recordType") != "adminSession" || nv(it, "ttl") != t0.Add(12*time.Hour).Unix() {
 		t.Fatalf("item = %v", it)
 	}
 	s, err := a.GetSession(ctx, "sh", t0)
@@ -538,7 +548,7 @@ func TestAWSSessionAndCeremony(t *testing.T) {
 		t.Fatal(err)
 	}
 	it = f.puts[1].Item
-	if sv(it, "pk") != "ADMINCEREMONY#ch" || sv(it, "sk") != "CEREMONY" || sv(it, "kind") != "enrol" || sv(it, "tokenHash") != "th" || nv(it, "ttl") != t0.Add(5*time.Minute).Unix() {
+	if sv(it, "pk") != "ADMINCEREMONY#ch" || sv(it, "sk") != "CEREMONY" || sv(it, "kind") != "enrol" || sv(it, "recordType") != "adminCeremony" || sv(it, "tokenHash") != "th" || nv(it, "ttl") != t0.Add(5*time.Minute).Unix() {
 		t.Fatalf("item = %v", it)
 	}
 	c, err := a.TakeCeremony(ctx, "ch", t0)
@@ -567,6 +577,9 @@ func TestAWSAttempts(t *testing.T) {
 		}
 	}
 	it := f.items["ADMINATTEMPT#sc|ATTEMPT"]
+	if sv(it, "recordType") != "adminLoginAttempts" {
+		t.Errorf("attempt recordType = %q", sv(it, "recordType"))
+	}
 	if nv(it, "ttl") != t0.Add(time.Minute+15*time.Minute).Unix() {
 		t.Errorf("ttl = %d, set by the first failure", nv(it, "ttl"))
 	}

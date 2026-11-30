@@ -1,4 +1,9 @@
-import { ApiError, MONEY_TIMEOUT_MS, withTimeout } from './api';
+import {
+  ApiError,
+  MONEY_TIMEOUT_MS,
+  withTimeout,
+  type ItemCounts,
+} from './api';
 
 // The admin API (/api/admin/*). Same-origin calls carry the HttpOnly session cookie on their own.
 
@@ -62,6 +67,8 @@ export interface Device {
   lastUsedAt: string | null;
 }
 
+// "pickup" is the owner collecting the kit (Collection); "handoff_pickup" is the customer collecting it at the handoff
+// spot. See stock.Trip in the Go API.
 export type StopKind = 'dropoff' | 'handoff_pickup' | 'pickup' | 'self_return';
 
 export interface Stop {
@@ -73,7 +80,7 @@ export interface Stop {
   customerName: string;
   customerPhone: string;
   address?: { label: string; lat: number; lng: number };
-  packs: { bigTotes: number; smallTotes: number; dollies: number };
+  packs: ItemCounts;
   handoffLabel?: string;
 }
 
@@ -109,7 +116,7 @@ export interface BookingDetail {
   selfPickup: boolean;
   selfReturn: boolean;
   handoff?: { label: string; address: string; instructions: string };
-  packs: Stop['packs'];
+  packs: ItemCounts;
   quote: {
     lines: { code: string; label: string; amountCents: number; why: string }[];
     subtotalCents: number;
@@ -127,25 +134,21 @@ export interface BookingDetail {
   // countsOut, countsReturned and missingItems are set once the kit is collected.
   countsOut?: Counts;
   countsReturned?: Counts;
-  missingItems?: boolean;
+  missingItems: boolean;
   // Admin actions in chronological order.
-  history?: HistoryEntry[];
+  history: HistoryEntry[];
   // Payment state. Stripe ids are never returned directly; duplicate-payment history entries include the PaymentIntent id in details.reason.
-  depositPaid?: boolean;
+  depositPaid: boolean;
   depositPaidAt?: string;
   payLink?: string;
-  refunded?: boolean;
+  refunded: boolean;
   refundedAt?: string;
-  refundFailed?: boolean;
+  refundFailed: boolean;
   // The customer's manage link (/?manage=<token>), relative to the site.
   managePath?: string;
 }
 
-export interface Counts {
-  bigTotes: number;
-  smallTotes: number;
-  dollies: number;
-}
+export type Counts = ItemCounts;
 
 export interface TripDates {
   dropoffDate: string;

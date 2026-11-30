@@ -209,12 +209,18 @@ func TestAWSManageItemShapes(t *testing.T) {
 	if lookup == nil || s(lookup, "bookingId") != id || lookup["ttl"].(*types.AttributeValueMemberN).Value != itoa(wantTTL) {
 		t.Fatalf("lookup item = %+v", lookup)
 	}
+	if s(lookup, "recordType") != "manageLookup" {
+		t.Errorf("lookup recordType = %q", s(lookup, "recordType"))
+	}
 	if _, has := lookup["token"]; has {
 		t.Error("the lookup item holds the raw token")
 	}
 	plain := f.items["BOOKING#"+id+"|MANAGETOKEN"]
 	if plain == nil || s(plain, "token") != tok || plain["ttl"].(*types.AttributeValueMemberN).Value != itoa(wantTTL) {
 		t.Fatalf("token item = %+v", plain)
+	}
+	if s(plain, "recordType") != "manageToken" || s(plain, "bookingId") != id {
+		t.Errorf("token item recordType/bookingId = %q/%q", s(plain, "recordType"), s(plain, "bookingId"))
 	}
 	if got := s(f.items["BOOKING#"+id+"|BOOKING"], "manageTokenHash"); got != hash {
 		t.Errorf("booking hash = %q", got)

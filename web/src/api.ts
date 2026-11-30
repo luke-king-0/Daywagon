@@ -117,6 +117,14 @@ export interface LatLng {
   lng: number;
 }
 
+// How many of each rentable item. Under the API key "packs" it counts items, kit included; under "addOns" it counts
+// add-on packs only (Go: itemCountsJSON).
+export interface ItemCounts {
+  bigTotes: number;
+  smallTotes: number;
+  dollies: number;
+}
+
 export interface QuoteRequest {
   // Omitted with selfPickup: no delivery trip, so no drop-off address.
   dropoff?: LatLng;
@@ -124,7 +132,7 @@ export interface QuoteRequest {
   selfReturn: boolean;
   selfPickup?: boolean;
   plan: '1w' | '2w';
-  addOns: { bigTotes: number; smallTotes: number; dollies: number };
+  addOns: ItemCounts;
   source?: Source;
 }
 
@@ -221,14 +229,14 @@ export interface AvailabilityDay {
   available: boolean;
   fits: boolean;
   pickupFits: boolean;
-  // The owner closed this day. Older responses leave it out.
+  // The owner closed this day. The API always sends it; it stays optional only so test fixtures can omit it.
   blocked?: boolean;
 }
 
 export async function getAvailability(
   from: string,
   to: string,
-  addOns: QuoteRequest['addOns'],
+  addOns: ItemCounts,
   signal?: AbortSignal,
   // With selfPickup, each day's windows are the handoff appointment windows and deliveryWindows the normal ones.
   selfPickup = false,
@@ -248,6 +256,8 @@ export async function getAvailability(
   return body.days;
 }
 
+// dropoff/pickup are the original names for what customers see as Delivery and Collection. With selfPickup, dropoff*
+// is the handoff appointment. See stock.Trip in the Go API.
 export interface HoldRequest {
   dropoffDate: string;
   dropoffWindow: string;
@@ -257,7 +267,7 @@ export interface HoldRequest {
   selfReturn: boolean;
   // Sent only when true, so a doorstep request is unchanged. dropoffWindow is then a handoff window.
   selfPickup?: boolean;
-  addOns: QuoteRequest['addOns'];
+  addOns: ItemCounts;
 }
 
 export interface Hold {
@@ -289,7 +299,7 @@ export interface BookingRequest {
   plan: QuoteRequest['plan'];
   selfReturn: boolean;
   selfPickup?: boolean;
-  addOns: QuoteRequest['addOns'];
+  addOns: ItemCounts;
   // Absent with selfPickup.
   dropoff?: { placeId: string };
   pickup?: { placeId: string };
@@ -332,6 +342,7 @@ export type BookingStatus =
   | 'awaiting_payment'
   | 'cancelled';
 
+// dropoff/pickup are Delivery/Collection (see HoldRequest).
 export interface Booking {
   status: BookingStatus;
   dropoffDate: string;
@@ -373,9 +384,9 @@ export interface ManageBooking {
   pickupWindow: string;
   pickupWindowLabel: string;
   // Item counts the booking holds (the kit plus its add-on packs), not add-on pack counts.
-  packs: QuoteRequest['addOns'];
+  packs: ItemCounts;
   // The add-on pack counts, as availability and holds take them.
-  addOns: QuoteRequest['addOns'];
+  addOns: ItemCounts;
   // The days this booking's stock holds (buffer day included): open to the booking itself when it moves.
   heldDays: string[];
   dropoffLabel?: string;
@@ -499,6 +510,8 @@ export interface WaitlistRequest {
   product: 'seating';
   eventMonth?: string;
   guests?: number;
+  // Free text, up to 300 characters.
+  notes?: string;
 }
 
 // A failure rejects with a RequestError: 400 invalid_waitlist or 503 waitlist_unavailable.

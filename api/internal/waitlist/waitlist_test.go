@@ -51,7 +51,7 @@ func TestAWSItemShape(t *testing.T) {
 	if *fc.in.TableName != "tbl" || sv(t, it, "pk") != "WAITLIST#seating" || sv(t, it, "sk") != created+"#deadbeef" {
 		t.Fatalf("keys = %v %v", it["pk"], it["sk"])
 	}
-	for k, want := range map[string]string{"email": "pat@example.com", "eventMonth": "2027-06", "guests": "40", "notes": "Backyard", "product": "seating", "createdAt": created, "type": "waitlist"} {
+	for k, want := range map[string]string{"email": "pat@example.com", "eventMonth": "2027-06", "guests": "40", "notes": "Backyard", "product": "seating", "createdAt": created, "type": "waitlist", "recordType": "waitlistEntry"} {
 		if got := sv(t, it, k); got != want {
 			t.Errorf("%s = %q, want %q", k, got, want)
 		}

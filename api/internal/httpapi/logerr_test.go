@@ -23,9 +23,14 @@ func TestLogErrorKindStripeError(t *testing.T) {
 	})
 	logErrorKind(context.Background(), "checkout session failed", err)
 	log := buf.String()
-	for _, want := range []string{"kind=stripe_error", "code=parameter_invalid_empty", "type=invalid_request_error", "status=400"} {
+	for _, want := range []string{"kind=stripe_error", "stripe_code=parameter_invalid_empty", "stripe_type=invalid_request_error", "stripe_status=400"} {
 		if !strings.Contains(log, want) {
 			t.Errorf("log missing %q:\n%s", want, log)
+		}
+	}
+	for _, bad := range []string{" code=", " type=", " status="} {
+		if strings.Contains(log, bad) {
+			t.Errorf("log has the generic key %q:\n%s", bad, log)
 		}
 	}
 	if strings.Contains(log, "pat@example.com") {

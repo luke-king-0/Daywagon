@@ -145,8 +145,8 @@ func (a *AWS) List(ctx context.Context, from, to calendar.Date) ([]Block, error)
 // Put creates the block or changes the reason of an existing one, keeping its original createdAt. A single
 // UpdateItem does both, and returns the stored item.
 func (a *AWS) Put(ctx context.Context, b Block) (Block, error) {
-	expr := "SET createdAt = if_not_exists(createdAt, :now)"
-	vals := map[string]types.AttributeValue{":now": str(a.now().UTC().Format(time.RFC3339))}
+	expr := "SET createdAt = if_not_exists(createdAt, :now), recordType = :t"
+	vals := map[string]types.AttributeValue{":now": str(a.now().UTC().Format(time.RFC3339)), ":t": str("ownerBlock")}
 	if b.Reason != "" {
 		expr += ", reason = :r"
 		vals[":r"] = str(b.Reason)

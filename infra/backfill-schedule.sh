@@ -3,7 +3,11 @@
 # It scans the table with the operator's own AWS credentials (the Lambda role has no Scan) and prints counts only.
 # Usage: infra/backfill-schedule.sh dev [-apply]
 set -eu
-stage="$1"
+stage="${1:-}"
+if [ -z "$stage" ]; then
+  echo "backfill-schedule: usage: backfill-schedule.sh <stage> [-apply] (for example dev)" >&2
+  exit 1
+fi
 shift
 stack="ReadyBorrow-$stage"
 table=$(aws cloudformation describe-stack-resources --stack-name "$stack" \

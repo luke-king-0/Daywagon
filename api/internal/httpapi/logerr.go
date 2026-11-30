@@ -15,9 +15,25 @@ import (
 )
 
 // logErrorKind logs the error kind only: SDK and pricing errors can echo addresses, place IDs or coordinates. A
-// Stripe error also logs its code, type and HTTP status, never its message, which can echo request values.
+// Stripe error also logs stripe_code, stripe_type and stripe_status (Stripe's HTTP status, not ours: http.request owns
+// "status"), never its message, which can echo request values.
+//
+// Request-path logs never carry an "err" key; the kind attributes replace it. The operator CLIs (api/cmd) are
+// terminal tools, not CloudWatch sources, so they may print err.
 func logErrorKind(ctx context.Context, msg string, err error) {
 	RequestLogger(ctx).LogAttrs(ctx, slog.LevelError, msg, append(errorAttrs(err), slog.String("event", "dependency.error"))...)
+}
+
+// logWarnKind is logErrorKind for a failure the request survives (a fail-open limiter): Warn, not Error.
+func logWarnKind(ctx context.Context, msg string, err error) {
+	RequestLogger(ctx).LogAttrs(ctx, slog.LevelWarn, msg, append(errorAttrs(err), slog.String("event", "dependency.error"))...)
+}
+
+// logOperationWarn logs an expected business outcome that carries an error (a card decline, no route) at Warn, with
+// the same operation and outcome fields as logOperation, so it never reads as an outage.
+func logOperationWarn(ctx context.Context, event, operation, outcome, msg string, err error) {
+	attrs := append(errorAttrs(err), slog.String("event", event), slog.String("operation", operation), slog.String("outcome", outcome))
+	RequestLogger(ctx).LogAttrs(ctx, slog.LevelWarn, msg, attrs...)
 }
 
 func logOperationError(ctx context.Context, event, operation, msg string, err error) {
@@ -31,8 +47,8 @@ func errorAttrs(err error) []slog.Attr {
 	var se *stripe.Error
 	switch {
 	case errors.As(err, &se):
-		return []slog.Attr{slog.String("kind", "stripe_error"), slog.String("code", string(se.Code)),
-			slog.String("type", string(se.Type)), slog.Int("status", se.HTTPStatusCode)}
+		return []slog.Attr{slog.String("kind", "stripe_error"), slog.String("stripe_code", string(se.Code)),
+			slog.String("stripe_type", string(se.Type)), slog.Int("stripe_status", se.HTTPStatusCode)}
 	case errors.As(err, &ae):
 		kind = ae.ErrorCode()
 	case errors.Is(err, context.DeadlineExceeded):
