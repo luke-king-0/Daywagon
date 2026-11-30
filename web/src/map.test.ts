@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMap, type TripDraw, type TripsDraw } from './map';
+import {
+  createMap,
+  createStopsMap,
+  type StopPin,
+  type TripDraw,
+  type TripsDraw,
+} from './map';
 
 // A stand-in for maplibre-gl (which needs WebGL): it records handlers, markers and calls.
 const gl = vi.hoisted(() => {
@@ -13,6 +19,8 @@ const gl = vi.hoisted(() => {
     project: vi.fn(() => ({ x: 0, y: 0 })),
     addSource: vi.fn(),
     addLayer: vi.fn(),
+    markersRemoved: 0,
+    mapRemoved: 0,
   };
   class Map {
     on(name: string, cb: (e?: unknown) => void) {
@@ -30,7 +38,9 @@ const gl = vi.hoisted(() => {
     }
     easeTo = state.easeTo;
     fitBounds = state.fitBounds;
-    remove() {}
+    remove() {
+      state.mapRemoved++;
+    }
   }
   class Marker {
     constructor(public opts: { element: HTMLElement }) {
@@ -42,7 +52,9 @@ const gl = vi.hoisted(() => {
     addTo() {
       return this;
     }
-    remove() {}
+    remove() {
+      state.markersRemoved++;
+    }
     getElement() {
       return this.opts.element;
     }
@@ -103,6 +115,8 @@ const hasSplit = () =>
 beforeEach(() => {
   gl.state.handlers = {};
   gl.state.markers.length = 0;
+  gl.state.markersRemoved = 0;
+  gl.state.mapRemoved = 0;
 });
 
 afterEach(() => {
@@ -197,5 +211,76 @@ describe('createMap', () => {
     fire('load');
     fire('error', { error: new Error('late') });
     expect(onFail).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('createStopsMap', () => {
+  const pin = (n: number, over: Partial<StopPin> = {}): StopPin => ({
+    n,
+    at: { lat: 39 + n / 100, lng: -84 },
+    tone: 'drop',
+    label: `Drop-off, Ann ${n}`,
+    href: `#/admin/booking/b${n}`,
+    ...over,
+  });
+
+  it('holds the stops until the style loads, then draws numbered links', () => {
+    const handle = createStopsMap(
+      document.createElement('div'),
+      'https://style',
+      HUB,
+      () => {},
+    );
+    handle.setStops([pin(1), pin(2, { tone: 'pickup' })]);
+    expect(gl.state.markers).toHaveLength(0);
+    fire('load');
+    expect(gl.state.markers).toHaveLength(2);
+    const a = gl.state.markers[1].element as HTMLAnchorElement;
+    expect(a.textContent).toBe('2');
+    expect(a.getAttribute('href')).toBe('#/admin/booking/b2');
+    expect(a.getAttribute('aria-label')).toBe('Stop 2: Drop-off, Ann 2');
+    expect(gl.state.fitBounds).toHaveBeenCalledTimes(1);
+  });
+
+  it('replaces the markers when the stops change', () => {
+    const handle = createStopsMap(
+      document.createElement('div'),
+      'https://style',
+      HUB,
+      () => {},
+    );
+    fire('load');
+    handle.setStops([pin(1), pin(2)]);
+    handle.setStops([pin(3)]);
+    expect(gl.state.markersRemoved).toBe(2);
+    expect(gl.state.markers).toHaveLength(3);
+    handle.setStops([]);
+    expect(gl.state.markersRemoved).toBe(3);
+  });
+
+  it('fails on a style error but not on a tile error or after load', () => {
+    const onFail = vi.fn();
+    createStopsMap(document.createElement('div'), 'https://style', HUB, onFail);
+    fire('error', { tile: {} });
+    expect(onFail).not.toHaveBeenCalled();
+    fire('error', { error: new Error('style') });
+    expect(onFail).toHaveBeenCalledTimes(1);
+    fire('load');
+    fire('error', { error: new Error('later') });
+    expect(onFail).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes its markers and the map on destroy', () => {
+    const handle = createStopsMap(
+      document.createElement('div'),
+      'https://style',
+      HUB,
+      () => {},
+    );
+    fire('load');
+    handle.setStops([pin(1)]);
+    handle.destroy();
+    expect(gl.state.markersRemoved).toBe(1);
+    expect(gl.state.mapRemoved).toBe(1);
   });
 });

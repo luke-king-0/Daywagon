@@ -79,3 +79,15 @@ func TestNewPaymentsLogsFailureCause(t *testing.T) {
 		t.Errorf("log leaks a secret value:\n%s", log)
 	}
 }
+
+func TestNewAdminNeedsUsableOrigin(t *testing.T) {
+	if svc := newAdmin(config.Config{}, nil); svc != nil {
+		t.Error("admin enabled without ADMIN_ORIGIN")
+	}
+	if svc := newAdmin(config.Config{AdminOrigin: "not-an-origin"}, nil); svc != nil {
+		t.Error("admin enabled with a bad origin")
+	}
+	if svc := newAdmin(config.Config{AdminOrigin: "https://d123.cloudfront.net"}, nil); svc == nil {
+		t.Error("admin disabled with a good origin")
+	}
+}

@@ -30,6 +30,7 @@ type client interface {
 	PutItem(ctx context.Context, in *dynamodb.PutItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error)
 	GetItem(ctx context.Context, in *dynamodb.GetItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error)
 	UpdateItem(ctx context.Context, in *dynamodb.UpdateItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error)
+	Query(ctx context.Context, in *dynamodb.QueryInput, optFns ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error)
 	TransactWriteItems(ctx context.Context, in *dynamodb.TransactWriteItemsInput, optFns ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error)
 }
 
@@ -174,21 +175,151 @@ func (a *AWS) Get(ctx context.Context, id string) (Booking, error) {
 	return b, nil
 }
 
-// SetStatus updates the status only if the booking currently has status from.
+// SetStatus updates the status only if the booking currently has status from. When either status can carry schedule
+// items, the status update and the item writes are one TransactWriteItems, so the index never disagrees with the
+// status: the booking update (conditional on from) is joined by a Put of each stop's item when the new status is
+// indexed, or a Delete of it when not. Puts overwrite, so a repeat is harmless. The stops come from a read first;
+// they never change after creation, and the condition on from catches a status that moved in between.
 func (a *AWS) SetStatus(ctx context.Context, id, from, to string) error {
-	_, err := a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+	if !scheduleRelevant(from) && !scheduleRelevant(to) {
+		u := a.statusUpdate(id, from, to)
+		_, err := a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+			TableName: u.TableName, Key: u.Key, UpdateExpression: u.UpdateExpression,
+			ConditionExpression: u.ConditionExpression, ExpressionAttributeNames: u.ExpressionAttributeNames,
+			ExpressionAttributeValues: u.ExpressionAttributeValues,
+		})
+		return wrongStatus(err)
+	}
+	b, err := a.Get(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		return ErrWrongStatus
+	}
+	if err != nil {
+		return err
+	}
+	b.Status = to
+	items := []types.TransactWriteItem{{Update: a.statusUpdate(id, from, to)}}
+	items = append(items, a.scheduleWrites(b)...)
+	return wrongStatus(a.transact(ctx, items))
+}
+
+func (a *AWS) statusUpdate(id, from, to string) *types.Update {
+	return &types.Update{
 		TableName:                 &a.table,
 		Key:                       key(id),
 		UpdateExpression:          ptr("SET #s = :to"),
 		ConditionExpression:       ptr("#s = :from"),
 		ExpressionAttributeNames:  map[string]string{"#s": "status"},
 		ExpressionAttributeValues: map[string]types.AttributeValue{":from": str(from), ":to": str(to)},
-	})
+	}
+}
+
+// wrongStatus maps a failed condition on the booking update (item 0 of a transaction, or a plain update) to
+// ErrWrongStatus.
+func wrongStatus(err error) error {
 	var ccf *types.ConditionalCheckFailedException
 	if errors.As(err, &ccf) {
 		return ErrWrongStatus
 	}
+	var tc *types.TransactionCanceledException
+	if errors.As(err, &tc) && len(tc.CancellationReasons) > 0 {
+		if c := tc.CancellationReasons[0].Code; c != nil && *c == "ConditionalCheckFailed" {
+			return ErrWrongStatus
+		}
+	}
 	return err
+}
+
+func (a *AWS) transact(ctx context.Context, items []types.TransactWriteItem) error {
+	_, err := a.c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: items})
+	return err
+}
+
+// scheduleWrites is a Put per stop of b when b's status is indexed (with b.Status and b.CardSaved as given), or a
+// Delete per stop otherwise. A Delete of an absent item succeeds.
+func (a *AWS) scheduleWrites(b Booking) []types.TransactWriteItem {
+	indexed := Indexed(b.Status, b.CardSaved)
+	var out []types.TransactWriteItem
+	for _, st := range Stops(b) {
+		if indexed {
+			out = append(out, types.TransactWriteItem{Put: &types.Put{TableName: &a.table, Item: scheduleAttrs(st)}})
+		} else {
+			out = append(out, types.TransactWriteItem{Delete: &types.Delete{TableName: &a.table, Key: scheduleKey(st)}})
+		}
+	}
+	return out
+}
+
+func scheduleKey(s ScheduleItem) map[string]types.AttributeValue {
+	return map[string]types.AttributeValue{"pk": str(s.PK()), "sk": str(s.SK())}
+}
+
+func scheduleAttrs(s ScheduleItem) map[string]types.AttributeValue {
+	return map[string]types.AttributeValue{
+		"pk": str(s.PK()), "sk": str(s.SK()), "date": str(string(s.Date)), "leg": str(s.Leg), "kind": str(s.Kind),
+		"windowId": str(s.WindowID), "status": str(s.Status), "bookingId": str(s.BookingID),
+	}
+}
+
+// ScheduleAttrs is the stored shape of a schedule item, shared with the backfill command.
+func ScheduleAttrs(s ScheduleItem) map[string]types.AttributeValue { return scheduleAttrs(s) }
+
+// Schedule queries each month partition the range touches for the items dated from..to. sk starts with the date, so
+// BETWEEN from and to plus "~" (above every character that follows the date) takes whole days. It uses a strongly
+// consistent read and follows pagination.
+func (a *AWS) Schedule(ctx context.Context, from, to calendar.Date) ([]ScheduleItem, error) {
+	if !from.Valid() || !to.Valid() || to < from {
+		return nil, nil
+	}
+	var out []ScheduleItem
+	seen := map[string]bool{}
+	for d := from; d <= to; d = d.AddDays(1) {
+		pk := SchedulePK(d)
+		if seen[pk] {
+			continue
+		}
+		seen[pk] = true
+		var start map[string]types.AttributeValue
+		for {
+			res, err := a.c.Query(ctx, &dynamodb.QueryInput{
+				TableName:              &a.table,
+				KeyConditionExpression: ptr("pk = :pk AND sk BETWEEN :lo AND :hi"),
+				ExpressionAttributeValues: map[string]types.AttributeValue{
+					":pk": str(pk), ":lo": str(string(from)), ":hi": str(string(to) + "~"),
+				},
+				ConsistentRead:    ptr(true),
+				ExclusiveStartKey: start,
+			})
+			if err != nil {
+				return nil, err
+			}
+			for _, it := range res.Items {
+				if si, ok := decodeSchedule(it); ok {
+					out = append(out, si)
+				}
+			}
+			if len(res.LastEvaluatedKey) == 0 {
+				break
+			}
+			start = res.LastEvaluatedKey
+		}
+	}
+	return out, nil
+}
+
+func decodeSchedule(it map[string]types.AttributeValue) (ScheduleItem, bool) {
+	s := func(k string) string {
+		v, _ := it[k].(*types.AttributeValueMemberS)
+		if v == nil {
+			return ""
+		}
+		return v.Value
+	}
+	si := ScheduleItem{
+		Date: calendar.Date(s("date")), Leg: s("leg"), Kind: s("kind"), WindowID: s("windowId"),
+		Status: s("status"), BookingID: s("bookingId"),
+	}
+	return si, si.Date.Valid() && si.BookingID != "" && si.Kind != ""
 }
 
 // SetSession stores the Checkout session id, and the Checkout URL when given, on an existing booking.
@@ -213,22 +344,29 @@ func (a *AWS) SetSession(ctx context.Context, id, sessionID, checkoutURL string)
 	return err
 }
 
-// MarkCardSaved sets cardSaved on an existing booking.
+// MarkCardSaved sets cardSaved on an existing booking and writes its schedule items in the same transaction, so a
+// pending_review booking enters the index exactly when its card is saved. The update is conditional on the status
+// read, so a status that moved in between fails the call (the webhook then answers 500 and Stripe retries it).
 func (a *AWS) MarkCardSaved(ctx context.Context, id string) error {
-	_, err := a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName:           &a.table,
-		Key:                 key(id),
-		UpdateExpression:    ptr("SET cardSaved = :t"),
-		ConditionExpression: ptr("attribute_exists(pk)"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{
-			":t": &types.AttributeValueMemberBOOL{Value: true},
-		},
-	})
-	var ccf *types.ConditionalCheckFailedException
-	if errors.As(err, &ccf) {
-		return ErrNotFound
+	b, err := a.Get(ctx, id)
+	if err != nil {
+		return err
 	}
-	return err
+	b.CardSaved = true
+	items := []types.TransactWriteItem{{Update: &types.Update{
+		TableName:                 &a.table,
+		Key:                       key(id),
+		UpdateExpression:          ptr("SET cardSaved = :t"),
+		ConditionExpression:       ptr("attribute_exists(pk) AND #s = :cur"),
+		ExpressionAttributeNames:  map[string]string{"#s": "status"},
+		ExpressionAttributeValues: map[string]types.AttributeValue{":t": &types.AttributeValueMemberBOOL{Value: true}, ":cur": str(b.Status)},
+	}}}
+	for _, w := range a.scheduleWrites(b) {
+		if w.Put != nil { // never delete here: only an indexed status is written
+			items = append(items, w)
+		}
+	}
+	return wrongStatus(a.transact(ctx, items))
 }
 
 // MarkEvent writes pk=EVENT#<id>, sk=EVENT with a 30 day ttl, only if it does not exist.

@@ -38,7 +38,21 @@ type StackProps struct {
 	// WebACLArn is the web ACL already attached to the distribution, if any. The CloudFront Free plan attaches one
 	// and refuses its removal, so deploys pass it back in (the Makefile looks it up; empty on a first deploy).
 	WebACLArn string
+	// SiteOrigin is the existing site's origin (https://<distribution domain>), passed back in because putting the
+	// distribution's domain into the Lambda environment would make a CloudFormation cycle (the distribution depends
+	// on the API, which depends on the Lambda). The Makefile looks up the stack's SiteUrl output (site-origin.sh).
+	// The API takes it as ADMIN_ORIGIN, the WebAuthn origin; empty (a first deploy) leaves it unset, so /api/admin
+	// answers 503.
+	SiteOrigin string
 }
+
+// viewerIPFunctionCode is the viewer-request function on /api/*. event.viewer.ip is a bare IPv4 or IPv6 address.
+// Assigning the header replaces any value the client sent.
+const viewerIPFunctionCode = `function handler(event) {
+  var request = event.request;
+  request.headers['x-rb-viewer-ip'] = { value: event.viewer.ip };
+  return request;
+}`
 
 // ValidateStage returns an error unless stage is dev or prod.
 func ValidateStage(stage string) error {
@@ -110,6 +124,9 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 			"ORIGIN_VERIFY_PARAM": jsii.String(originParam),
 		},
 	})
+	if p.SiteOrigin != "" {
+		fn.AddEnvironment(jsii.String("ADMIN_ORIGIN"), jsii.String(p.SiteOrigin), nil)
+	}
 	// Scheduled kit pickup is exercised on dev only, using the API's fake dev handoff. Prod stays off until the
 	// founder confirms the real handoff values. This is an environment variable, not IAM.
 	if p.Stage == "dev" {
@@ -219,6 +236,19 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 		Function:  headers,
 	}}
 
+	// The API's per-visitor limits need the client IP. CloudFront doesn't forward CloudFront-Viewer-Address through
+	// ALL_VIEWER_EXCEPT_HOST_HEADER, but that policy forwards every other viewer header, so a viewer-request function
+	// on /api/* only sets x-rb-viewer-ip from event.viewer.ip, always overwriting a client-sent value.
+	viewerIP := awscloudfront.NewFunction(stack, jsii.String("ViewerIpFn"), &awscloudfront.FunctionProps{
+		Code:    awscloudfront.FunctionCode_FromInline(jsii.String(viewerIPFunctionCode)),
+		Runtime: awscloudfront.FunctionRuntime_JS_2_0(),
+		Comment: jsii.String("Sets x-rb-viewer-ip for the API"),
+	})
+	apiFns := &[]*awscloudfront.FunctionAssociation{
+		{EventType: awscloudfront.FunctionEventType_VIEWER_REQUEST, Function: viewerIP},
+		{EventType: awscloudfront.FunctionEventType_VIEWER_RESPONSE, Function: headers},
+	}
+
 	// No error-response mapping (no SPA fallback): API 403/404 must reach the client unchanged.
 	dist := awscloudfront.NewDistribution(stack, jsii.String("Distribution"), &awscloudfront.DistributionProps{
 		DefaultRootObject: jsii.String("index.html"),
@@ -235,7 +265,7 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 				AllowedMethods:       awscloudfront.AllowedMethods_ALLOW_ALL(),
 				CachePolicy:          awscloudfront.CachePolicy_CACHING_DISABLED(),
 				OriginRequestPolicy:  awscloudfront.OriginRequestPolicy_ALL_VIEWER_EXCEPT_HOST_HEADER(),
-				FunctionAssociations: headerFns,
+				FunctionAssociations: apiFns,
 			},
 		},
 	})

@@ -41,6 +41,18 @@ const todayFormat = new Intl.DateTimeFormat('en-US', {
   day: '2-digit',
 });
 
+const dateTimeFormat = new Intl.DateTimeFormat('en-US', {
+  timeZone: ZONE,
+  dateStyle: 'medium',
+  timeStyle: 'short',
+});
+
+// "Nov 28, 2026, 10:00 AM" in New York time; the input is returned as is when it isn't a date.
+export function formatDateTime(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : dateTimeFormat.format(d);
+}
+
 // "Sat Dec 5"
 export function formatDay(date: string): string {
   const p = Object.fromEntries(

@@ -73,6 +73,27 @@ changes, which CloudFormation detects for `{{resolve:ssm:...}}`. Running Lambdas
 start, so requests can get 403 between the CloudFront update and the Lambda refresh. The guard retries loading only
 while the secret is missing, not when the cached value is stale.
 
+### Admin sign-in (passkeys)
+
+The owner signs in at `/#/admin` with a WebAuthn passkey. The passkey is bound to the site origin, so the Lambda needs
+`ADMIN_ORIGIN` (the CloudFront URL). Putting the distribution domain in the stack would make a CloudFormation cycle, so
+`make deploy-dev` looks up the existing stack's `SiteUrl` output (`infra/site-origin.sh`) and passes
+`-c siteOrigin=...`. On a first deploy there is no stack yet, so `ADMIN_ORIGIN` is unset and every `/api/admin` route
+answers 503 `admin_unavailable` until the next deploy. A new domain means enrolling the passkeys again.
+
+`make admin-invite STAGE=dev` is founder-run. It creates a random token with `openssl`, writes only its SHA-256 to the
+table (`pk=ADMINENROL#<hash>`, `sk=ENROL`, TTL 1 hour) and prints the enrol link
+`<SiteUrl>/#/admin/enrol?token=<token>` once, on the last line, for you to open on your phone. The link works once. The
+token is not logged or stored anywhere else, so run the target again if you lose the link. The first enrolment shows 10
+recovery codes once: print them. "Regenerate recovery codes" (`POST /api/admin/recovery-codes/regenerate`) replaces the
+set. A viewer-request CloudFront Function on `/api/*` sets `x-rb-viewer-ip`, which the API uses for the per-visitor
+attempt limit (10 failures per 15 minutes, IPv6 grouped by /64). After signing in, "Add a backup phone" makes a 15-minute link for a second phone.
+
+`make backfill-schedule STAGE=dev` indexes bookings that confirmed before the schedule index existed
+(`pk=SCHEDULE#<yyyy-mm>`, one item per stop). It is founder-run, a dry run that prints counts only by default, and
+writes only with `make backfill-schedule STAGE=dev APPLY=-apply`. It scans the table with your own SSO credentials,
+since the Lambda role has no Scan. It is safe to repeat.
+
 `make destroy-dev` deletes the dev stack and its data. The account budget is managed by its own stack.
 
 ### Account budget and deployment lock

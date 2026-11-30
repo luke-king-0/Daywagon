@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/demand"
@@ -35,7 +36,13 @@ import (
 // notifier may be nil, in which case notify.Noop is used.
 // funnelCounter may be nil, in which case POST /api/events answers 503 events_unavailable.
 // waitlistStore may be nil, in which case POST /api/waitlist answers 503 waitlist_unavailable.
-func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes.Provider, keys mapkey.Source, demandLog demand.Recorder, holdStore stock.Store, pay payments.Checkout, bookingStore bookings.Store, notifier notify.Notifier, funnelCounter funnel.Counter, waitlistStore waitlist.Store) http.Handler {
+// Options come last so existing callers are unchanged. Without WithAdmin, every /api/admin route answers 503
+// admin_unavailable.
+func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes.Provider, keys mapkey.Source, demandLog demand.Recorder, holdStore stock.Store, pay payments.Checkout, bookingStore bookings.Store, notifier notify.Notifier, funnelCounter funnel.Counter, waitlistStore waitlist.Store, opts ...RouterOption) http.Handler {
+	var o routerOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	if notifier == nil {
 		notifier = notify.Noop{}
 	}
@@ -59,6 +66,7 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		r.Post("/waitlist", joinWaitlist(waitlistStore))
 		r.Post("/csp-report", cspReport())
 		r.Post("/stripe/webhook", stripeWebhook(pay, bookingStore, holdStore, notifier))
+		r.Route("/admin", adminRoutes(o.admin, cfg, bookingStore))
 	})
 
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
@@ -87,6 +95,14 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 	})
 	return r
 }
+
+// RouterOption adds an optional dependency to NewRouter.
+type RouterOption func(*routerOptions)
+
+type routerOptions struct{ admin *admin.Service }
+
+// WithAdmin turns on the passkey admin routes under /api/admin.
+func WithAdmin(svc *admin.Service) RouterOption { return func(o *routerOptions) { o.admin = svc } }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
