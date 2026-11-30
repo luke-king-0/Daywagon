@@ -192,17 +192,45 @@ func (a *AWS) SetStatus(ctx context.Context, id, from, to string) error {
 		})
 		return wrongStatus(err)
 	}
-	b, err := a.Get(ctx, id)
-	if errors.Is(err, ErrNotFound) {
-		return ErrWrongStatus
-	}
-	if err != nil {
+	// A booking that reaches a status wanting a manage token gets it in this same transaction. If another writer
+	// created the token first, the update's condition fails; one more pass reads the booking again and finds it.
+	for attempt := 0; ; attempt++ {
+		b, err := a.Get(ctx, id)
+		if errors.Is(err, ErrNotFound) {
+			return ErrWrongStatus
+		}
+		if err != nil {
+			return err
+		}
+		b.Status = to
+		u := a.statusUpdate(id, from, to)
+		extra, err := a.tokenWrites(b, u)
+		if err != nil {
+			return err
+		}
+		items := []types.TransactWriteItem{{Update: u}}
+		items = append(items, extra...)
+		items = append(items, a.scheduleWrites(b)...)
+		err = wrongStatus(a.transact(ctx, items))
+		if errors.Is(err, ErrWrongStatus) && len(extra) > 0 && attempt == 0 {
+			continue
+		}
 		return err
 	}
-	b.Status = to
-	items := []types.TransactWriteItem{{Update: a.statusUpdate(id, from, to)}}
-	items = append(items, a.scheduleWrites(b)...)
-	return wrongStatus(a.transact(ctx, items))
+}
+
+// tokenWrites makes a manage token for b when its status wants one and it has none: the Puts of its two items, and
+// the hash added to the booking update u. It returns nothing when no token is due. b carries the new status.
+func (a *AWS) tokenWrites(b Booking, u *types.Update) ([]types.TransactWriteItem, error) {
+	if b.ManageTokenHash != "" || !WantsToken(b.Status, b.CardSaved) {
+		return nil, nil
+	}
+	token, hash, err := NewManageToken(a.randRead)
+	if err != nil {
+		return nil, err
+	}
+	addTokenToUpdate(u, hash)
+	return tokenPuts(a.table, b, token, hash, ManageExpiry(b, a.now()), a.now()), nil
 }
 
 func (a *AWS) statusUpdate(id, from, to string) *types.Update {
@@ -328,20 +356,32 @@ func decodeSchedule(it map[string]types.AttributeValue) (ScheduleItem, bool) {
 // writes. The booking update is item 0 and conditional on the status read (plus attribute_not_exists(refundId) when
 // t.OnlyIfNoRefund is set), returning ErrWrongStatus or ErrRefundRecorded if a concurrent write moved it in between.
 func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
-	b, err := a.Get(ctx, id)
-	if errors.Is(err, ErrNotFound) {
-		return ErrWrongStatus
-	}
-	if err != nil {
+	for attempt := 0; ; attempt++ {
+		retry, err := a.applyOnce(ctx, id, t)
+		if retry && attempt == 0 {
+			continue
+		}
 		return err
 	}
+}
+
+// applyOnce is one read-and-write pass of Apply. retry is true when a transaction that carried a new manage token
+// failed its status condition, which a concurrent token creation can cause, so a second pass should read again.
+func (a *AWS) applyOnce(ctx context.Context, id string, t Transition) (retry bool, err error) {
+	b, err := a.Get(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		return false, ErrWrongStatus
+	}
+	if err != nil {
+		return false, err
+	}
 	if b.Status != t.From {
-		return ErrWrongStatus
+		return false, ErrWrongStatus
 	}
 	b.Status = t.To
 	entry, err := encodeHistory(t.Entry)
 	if err != nil {
-		return err
+		return false, err
 	}
 	u := a.statusUpdate(id, t.From, t.To)
 	expr := "SET #s = :to, #h = list_append(if_not_exists(#h, :empty), :entry)"
@@ -357,7 +397,7 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 		}
 		raw, err := json.Marshal(c.v)
 		if err != nil {
-			return err
+			return false, err
 		}
 		expr += ", " + c.attr + " = " + c.val
 		u.ExpressionAttributeValues[c.val] = str(string(raw))
@@ -377,19 +417,24 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 	u.UpdateExpression = &expr
 	if t.OnlyIfNoRefund {
 		if b.RefundID != "" {
-			return ErrRefundRecorded
+			return false, ErrRefundRecorded
 		}
 		cond := *u.ConditionExpression + " AND attribute_not_exists(refundId)"
 		u.ConditionExpression = &cond
 	}
+	extra, err := a.tokenWrites(b, u)
+	if err != nil {
+		return false, err
+	}
 	items := []types.TransactWriteItem{{Update: u}}
+	items = append(items, extra...)
 	items = append(items, a.scheduleWrites(b)...)
 	err = wrongStatus(a.transact(ctx, items))
 	if t.OnlyIfNoRefund && errors.Is(err, ErrWrongStatus) {
 		// The status was read a moment ago, so the likelier cause is a refund recorded in between.
-		return ErrRefundRecorded
+		return false, ErrRefundRecorded
 	}
-	return err
+	return errors.Is(err, ErrWrongStatus) && len(extra) > 0, err
 }
 
 // paymentSets builds the SET clauses (without the SET keyword) for the payment fields that are set.
@@ -510,25 +555,43 @@ func (a *AWS) SetSession(ctx context.Context, id, sessionID, checkoutURL string)
 // pending_review booking enters the index exactly when its card is saved. The update is conditional on the status
 // read, so a status that moved in between fails the call (the webhook then answers 500 and Stripe retries it).
 func (a *AWS) MarkCardSaved(ctx context.Context, id string) error {
-	b, err := a.Get(ctx, id)
-	if err != nil {
+	var firstStatus string
+	for attempt := 0; ; attempt++ {
+		b, err := a.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		if attempt == 0 {
+			firstStatus = b.Status
+		} else if b.Status != firstStatus {
+			return ErrWrongStatus // moved since the first read: the retry only covers a token made in between
+		}
+		b.CardSaved = true
+		u := &types.Update{
+			TableName:                 &a.table,
+			Key:                       key(id),
+			UpdateExpression:          ptr("SET cardSaved = :t"),
+			ConditionExpression:       ptr("attribute_exists(pk) AND #s = :cur"),
+			ExpressionAttributeNames:  map[string]string{"#s": "status"},
+			ExpressionAttributeValues: map[string]types.AttributeValue{":t": &types.AttributeValueMemberBOOL{Value: true}, ":cur": str(b.Status)},
+		}
+		extra, err := a.tokenWrites(b, u)
+		if err != nil {
+			return err
+		}
+		items := []types.TransactWriteItem{{Update: u}}
+		items = append(items, extra...)
+		for _, w := range a.scheduleWrites(b) {
+			if w.Put != nil { // never delete here: only an indexed status is written
+				items = append(items, w)
+			}
+		}
+		err = wrongStatus(a.transact(ctx, items))
+		if errors.Is(err, ErrWrongStatus) && len(extra) > 0 && attempt == 0 {
+			continue
+		}
 		return err
 	}
-	b.CardSaved = true
-	items := []types.TransactWriteItem{{Update: &types.Update{
-		TableName:                 &a.table,
-		Key:                       key(id),
-		UpdateExpression:          ptr("SET cardSaved = :t"),
-		ConditionExpression:       ptr("attribute_exists(pk) AND #s = :cur"),
-		ExpressionAttributeNames:  map[string]string{"#s": "status"},
-		ExpressionAttributeValues: map[string]types.AttributeValue{":t": &types.AttributeValueMemberBOOL{Value: true}, ":cur": str(b.Status)},
-	}}}
-	for _, w := range a.scheduleWrites(b) {
-		if w.Put != nil { // never delete here: only an indexed status is written
-			items = append(items, w)
-		}
-	}
-	return wrongStatus(a.transact(ctx, items))
 }
 
 // MarkEvent writes pk=EVENT#<id>, sk=EVENT with a 30 day ttl, only if it does not exist.
@@ -605,6 +668,7 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	b.RefundID, b.RefundedAt = s("refundId"), s("refundedAt")
 	b.PaySessionID, b.PayLinkAttempt, b.PayLinkExpiresAt = s("paySessionId"), s("payLinkAttempt"), s("payLinkExpiresAt")
 	b.RefundAttempt = s("refundAttempt")
+	b.ManageTokenHash = s("manageTokenHash")
 	if v, ok := it["refundFailed"].(*types.AttributeValueMemberBOOL); ok {
 		b.RefundFailed = v.Value
 	}

@@ -140,6 +140,9 @@ type Booking struct {
 	RefundAttempt    string
 	PayLinkAttempt   string
 	PayLinkExpiresAt string
+	// ManageTokenHash is the SHA-256 (hex) of the customer's manage token, empty until one is made. The token itself
+	// is never part of the booking; see ManageToken on the store.
+	ManageTokenHash string
 	// History is the admin actions on the booking, oldest first.
 	History []HistoryEntry
 }
@@ -218,6 +221,8 @@ type Store interface {
 	HoldOwner(ctx context.Context, holdID string) (string, error)
 	// Get returns ErrNotFound for an unknown id.
 	Get(ctx context.Context, id string) (Booking, error)
+	// A move into a status that wants a manage token (see WantsToken) by SetStatus, Apply or MarkCardSaved also
+	// creates the token in the same transaction, once: a booking that has one keeps it.
 	// SetStatus changes the status from one value to another, and returns ErrWrongStatus when the booking is not
 	// currently in from (or does not exist). It keeps the schedule index in step, in the same transaction: a move
 	// into an indexed status writes the booking's schedule items, a move to the same kind of status rewrites their
@@ -235,6 +240,13 @@ type Store interface {
 	// MarkCardSaved sets CardSaved on a setup-mode booking and, in the same transaction, writes its schedule items
 	// (a pending_review booking enters the index here). It is idempotent. An unknown id returns ErrNotFound.
 	MarkCardSaved(ctx context.Context, id string) error
+	// ManageToken returns the raw manage token kept for the booking and when it was issued, or ErrNotFound when it has
+	// none or it expired. It exists only so the public booking status (within ManagePublicWindow of issue) and the
+	// admin booking detail can show the link.
+	ManageToken(ctx context.Context, id string) (string, time.Time, error)
+	// LookupManage returns the id of the booking whose manage token has this SHA-256 hex hash, or ErrNotFound when it
+	// is unknown or past its expiry.
+	LookupManage(ctx context.Context, hash string) (string, error)
 	// Schedule lists the schedule items whose date is from..to inclusive, in any order.
 	Schedule(ctx context.Context, from, to calendar.Date) ([]ScheduleItem, error)
 	// HasEvent reports whether the webhook event id was marked.

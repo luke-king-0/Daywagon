@@ -63,6 +63,7 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		r.Delete("/holds/{id}", releaseHold(holdStore))
 		r.Post("/bookings", createBooking(cfg, provider, routeProvider, holdStore, pay, bookingStore, o.blocks, notifier))
 		r.Get("/bookings/{id}", getBooking(cfg, bookingStore))
+		r.Get("/manage/{token}", manageView(cfg, bookingStore, o.manageLimiter))
 		r.Post("/events", recordEvent(funnelCounter))
 		r.Post("/waitlist", joinWaitlist(waitlistStore))
 		r.Post("/csp-report", cspReport())
@@ -101,8 +102,9 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 type RouterOption func(*routerOptions)
 
 type routerOptions struct {
-	admin  *admin.Service
-	blocks blocks.Store
+	admin         *admin.Service
+	blocks        blocks.Store
+	manageLimiter AttemptLimiter
 }
 
 // WithBlocks turns on blocked dates: availability, holds and bookings respect them and the admin manages them. Without it

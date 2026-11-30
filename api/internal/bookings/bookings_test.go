@@ -286,8 +286,12 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 				_, has := cur["refundId"]
 				ok = !has
 			}
+			if exists && it.Update.ConditionExpression != nil && strings.Contains(*it.Update.ConditionExpression, "attribute_not_exists(manageTokenHash)") {
+				_, has := cur["manageTokenHash"]
+				ok = ok && !has
+			}
 			if exists {
-				for _, name := range []string{":from", ":cur"} {
+				for _, name := range []string{":from", ":cur", ":s"} {
 					if want, has := it.Update.ExpressionAttributeValues[name]; has {
 						ok = ok && cur["status"].(*types.AttributeValueMemberS).Value == want.(*types.AttributeValueMemberS).Value
 					}
@@ -322,6 +326,10 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 		case it.Update != nil:
 			cur := f.items[f.k(it.Update.Key)]
 			vals := it.Update.ExpressionAttributeValues
+			if h, has := vals[":mth"]; has {
+				cur["manageTokenHash"] = h
+			}
+			expr := strings.TrimSuffix(*it.Update.UpdateExpression, ", manageTokenHash = :mth")
 			if strings.HasPrefix(*it.Update.UpdateExpression, "SET #s = :to, #h = list_append") {
 				cur["status"] = vals[":to"]
 				hist, _ := cur["history"].(*types.AttributeValueMemberL)
@@ -338,7 +346,7 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 				}
 				continue
 			}
-			switch *it.Update.UpdateExpression {
+			switch expr {
 			case "SET #s = :to":
 				cur["status"] = it.Update.ExpressionAttributeValues[":to"]
 			case "SET cardSaved = :t":
@@ -480,13 +488,14 @@ func TestAWSShape(t *testing.T) {
 	if err := a.SetStatus(ctx, id, StatusPendingPayment, StatusConfirmed); err != nil {
 		t.Fatal(err)
 	}
-	// Becoming confirmed is one transaction: the conditional status update plus a Put per stop.
+	// Becoming confirmed is one transaction: the conditional status update (which also sets the manage token hash),
+	// the two manage token items, and a Put per stop.
 	last := f.txs[len(f.txs)-1].TransactItems
-	if len(f.ups) != 0 || len(last) != 3 || last[0].Update == nil || last[1].Put == nil || last[2].Put == nil {
+	if len(f.ups) != 0 || len(last) != 5 || last[0].Update == nil || last[1].Put == nil || last[2].Put == nil || last[3].Put == nil || last[4].Put == nil {
 		t.Fatalf("confirm wrote %d plain updates, transaction %+v", len(f.ups), last)
 	}
 	u := last[0].Update
-	if *u.ConditionExpression != "#s = :from" || u.ExpressionAttributeNames["#s"] != "status" {
+	if *u.ConditionExpression != "#s = :from AND attribute_not_exists(manageTokenHash)" || u.ExpressionAttributeNames["#s"] != "status" {
 		t.Errorf("update = %q %v", *u.ConditionExpression, u.ExpressionAttributeNames)
 	}
 }
