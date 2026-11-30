@@ -23,15 +23,17 @@ const quiet = 2
 // maxInput bounds what is read from stdin; an enrol link is about 150 bytes.
 const maxInput = 2048
 
+// The CLIs in api/cmd are terminal tools, not CloudWatch sources, so they may log the "err" key; request-path code
+// logs error kinds only (see logErrorKind in internal/httpapi).
 func main() {
 	text, err := readText(os.Stdin)
 	if err != nil {
-		slog.Error("qr: could not read the link from stdin", "err", err)
+		slog.Error("qr: could not read the link from stdin", "event", "cli.qr_failed", "err", err)
 		os.Exit(1)
 	}
 	if err := render(os.Stdout, text); err != nil {
 		// The error never includes the text.
-		slog.Error("qr: could not make the QR code", "err", err)
+		slog.Error("qr: could not make the QR code", "event", "cli.qr_failed", "err", err)
 		os.Exit(1)
 	}
 }

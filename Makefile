@@ -15,7 +15,7 @@ infra/node_modules: infra/package-lock.json
 	cd infra && npm ci
 	touch infra/node_modules
 
-# Only selects the synth stage; deploy-dev/destroy-dev are fixed to dev by name.
+# Selects the stage for synth, origin-secret, admin-invite and backfill-schedule; deploy-dev/destroy-dev are fixed to dev by name.
 STAGE ?= dev
 
 test-api:
@@ -86,7 +86,8 @@ deploy-dev: build infra/node_modules
 destroy-dev: build infra/node_modules
 	cd infra && npx cdk destroy ReadyBorrow-dev -c stage=dev
 
-# Founder-run only. Account-wide budget and cost guardrails; deploy once. Usage: make deploy-account ALERT_EMAIL=<address>
+# Founder-run only. Account-wide budget and cost guardrails; deploy once. The account stack ignores the stage; `-c stage=dev`
+# only satisfies the CDK app's required context. Usage: make deploy-account ALERT_EMAIL=<address>
 deploy-account: build infra/node_modules
 	@test -n "$(ALERT_EMAIL)" || { echo "deploy-account: ALERT_EMAIL is required, e.g. make deploy-account ALERT_EMAIL=<address>" >&2; exit 1; }
 	cd infra && npx cdk deploy ReadyBorrow-account -c stage=dev -c alertEmail=$(ALERT_EMAIL)

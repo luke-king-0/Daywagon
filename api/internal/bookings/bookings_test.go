@@ -588,6 +588,9 @@ func TestAWSEventShape(t *testing.T) {
 		p.Item["sk"].(*types.AttributeValueMemberS).Value != "EVENT" {
 		t.Errorf("put = %+v", p)
 	}
+	if rt, _ := p.Item["recordType"].(*types.AttributeValueMemberS); rt == nil || rt.Value != "webhookEvent" {
+		t.Errorf("recordType = %v, want webhookEvent", p.Item["recordType"])
+	}
 	want := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC).Add(30 * 24 * time.Hour).Unix()
 	if got := p.Item["ttl"].(*types.AttributeValueMemberN).Value; got != strconv.FormatInt(want, 10) {
 		t.Errorf("ttl = %s, want %d", got, want)
@@ -878,7 +881,7 @@ func TestAWSScheduleShapeAndGrantedActions(t *testing.T) {
 	it := f.items["SCHEDULE#2026-12|2026-12-05#dropoff#"+id]
 	for k, v := range map[string]string{
 		"recordType": "scheduleStop", "serviceDate": "2026-12-05", "date": "2026-12-05",
-		"kind": "dropoff", "windowId": "sat-am", "status": "confirmed", "bookingId": id,
+		"kind": "dropoff", "windowId": "sat-am", "serviceWindowId": "sat-am", "status": "confirmed", "bookingId": id,
 	} {
 		if got, ok := it[k].(*types.AttributeValueMemberS); !ok || got.Value != v {
 			t.Errorf("%s = %v, want %s", k, it[k], v)

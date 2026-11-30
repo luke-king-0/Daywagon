@@ -220,7 +220,7 @@ func refundLatePayment(ctx context.Context, ev payments.Event, b bookings.Bookin
 func applyWebhookTransition(ctx context.Context, store bookings.Store, id string, t bookings.Transition) error {
 	err := store.Apply(ctx, id, t)
 	if err == nil {
-		logOperation(ctx, "booking.transition", t.Entry.Action, "stored")
+		logTransition(ctx, t.Entry.Action)
 	}
 	return err
 }
@@ -316,7 +316,7 @@ func completed(ctx context.Context, ev payments.Event, b bookings.Booking, pay p
 		if err := store.MarkCardSaved(ctx, b.ID); err != nil {
 			return err
 		}
-		logOperation(ctx, "booking.transition", "card_saved", "stored")
+		logOperation(ctx, "booking.transition", "save_card", "card_saved")
 		return nil
 	}
 

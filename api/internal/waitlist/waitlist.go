@@ -56,12 +56,13 @@ func (a *AWS) Add(ctx context.Context, e Entry) error {
 	}
 	created := e.CreatedAt.UTC().Format(time.RFC3339Nano)
 	item := map[string]types.AttributeValue{
-		"pk":        str("WAITLIST#" + e.Product),
-		"sk":        str(created + "#" + hex.EncodeToString(suffix)),
-		"type":      str("waitlist"),
-		"email":     str(e.Email),
-		"product":   str(e.Product),
-		"createdAt": str(created),
+		"pk":         str("WAITLIST#" + e.Product),
+		"sk":         str(created + "#" + hex.EncodeToString(suffix)),
+		"type":       str("waitlist"), // legacy discriminator; nothing reads it
+		"recordType": str("waitlistEntry"),
+		"email":      str(e.Email),
+		"product":    str(e.Product),
+		"createdAt":  str(created),
 	}
 	if e.EventMonth != "" {
 		item["eventMonth"] = str(e.EventMonth)

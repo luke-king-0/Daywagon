@@ -37,28 +37,30 @@ func addressOf(a bookings.Address) *addressJSON {
 	return &addressJSON{Label: a.Label, Lat: a.Lat, Lng: a.Lng}
 }
 
-type packsJSON struct {
+// itemCountsJSON is a count of each rentable item. Under the JSON key "packs" it counts items, kit included; under
+// "addOns" (manage.go) it counts add-on packs only. pricing.AddOns and bookings.Counts hold the same three numbers.
+type itemCountsJSON struct {
 	BigTotes   int `json:"bigTotes"`
 	SmallTotes int `json:"smallTotes"`
 	Dollies    int `json:"dollies"`
 }
 
-func packsOf(b bookings.Booking) packsJSON {
+func packsOf(b bookings.Booking) itemCountsJSON {
 	n := stock.NeedFor(stock.DefaultConfig(), pricing.DefaultConfig(), b.AddOns)
-	return packsJSON{BigTotes: n[stock.BigTotes], SmallTotes: n[stock.SmallTotes], Dollies: n[stock.Dollies]}
+	return itemCountsJSON{BigTotes: n[stock.BigTotes], SmallTotes: n[stock.SmallTotes], Dollies: n[stock.Dollies]}
 }
 
 type stopJSON struct {
-	BookingID     string       `json:"bookingId"`
-	Kind          string       `json:"kind"`
-	WindowID      string       `json:"windowId"`
-	WindowLabel   string       `json:"windowLabel"`
-	Status        string       `json:"status"`
-	CustomerName  string       `json:"customerName"`
-	CustomerPhone string       `json:"customerPhone"`
-	Address       *addressJSON `json:"address,omitempty"`
-	Packs         packsJSON    `json:"packs"`
-	HandoffLabel  string       `json:"handoffLabel,omitempty"`
+	BookingID     string         `json:"bookingId"`
+	Kind          string         `json:"kind"`
+	WindowID      string         `json:"windowId"`
+	WindowLabel   string         `json:"windowLabel"`
+	Status        string         `json:"status"`
+	CustomerName  string         `json:"customerName"`
+	CustomerPhone string         `json:"customerPhone"`
+	Address       *addressJSON   `json:"address,omitempty"`
+	Packs         itemCountsJSON `json:"packs"`
+	HandoffLabel  string         `json:"handoffLabel,omitempty"`
 }
 
 // windowsFor is the window list a stop of this kind draws from: handoff appointments for a self-pickup, else the
@@ -302,7 +304,7 @@ type bookingDetailJSON struct {
 	SelfPickup         bool             `json:"selfPickup"`
 	SelfReturn         bool             `json:"selfReturn"`
 	Handoff            *handoffJSON     `json:"handoff,omitempty"`
-	Packs              packsJSON        `json:"packs"`
+	Packs              itemCountsJSON   `json:"packs"`
 	Quote              quoteJSON        `json:"quote"`
 	DepositCents       int64            `json:"depositCents"`
 	DueLaterCents      int64            `json:"dueLaterCents"`

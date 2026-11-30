@@ -166,3 +166,20 @@ func TestSuggestRejects101Runes(t *testing.T) {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body)
 	}
 }
+
+func TestResolveNotFoundLogsInfo(t *testing.T) {
+	buf := requestLogBuffer(t)
+	get(&fakeProvider{err: places.ErrNotFound}, "/api/places/p1")
+	found := false
+	for _, r := range readRequestLogs(t, buf) {
+		if r["event"] == "places.resolve" {
+			found = true
+			if r["level"] != "INFO" {
+				t.Errorf("places.resolve level = %v, want INFO (user input, not a fault)", r["level"])
+			}
+		}
+	}
+	if !found {
+		t.Error("no places.resolve log")
+	}
+}

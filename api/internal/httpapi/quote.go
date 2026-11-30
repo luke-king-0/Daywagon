@@ -209,11 +209,13 @@ func priceTrip(ctx context.Context, hub pricing.Point, rp routes.Provider, dropo
 func writePriceError(ctx context.Context, w http.ResponseWriter, err error) {
 	var re routeError
 	if errors.As(err, &re) {
-		logErrorKind(ctx, "route lookup failed", re.err)
 		if onlyNoRoute(re.err) {
+			// A customer's address with no drivable route: user input, answered 422, not an outage.
+			logOperationWarn(ctx, "quote.route", "lookup", "no_route", "route lookup found no route", re.err)
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "no_route"})
 			return
 		}
+		logErrorKind(ctx, "route lookup failed", re.err)
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "route_unavailable"})
 		return
 	}

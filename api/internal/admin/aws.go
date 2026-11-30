@@ -63,7 +63,8 @@ func credItem(c Credential) map[string]types.AttributeValue {
 	item["be"] = &types.AttributeValueMemberBOOL{Value: c.BackupEligible}
 	item["bs"] = &types.AttributeValueMemberBOOL{Value: c.BackupState}
 	item["createdAt"] = str(c.CreatedAt.UTC().Format(time.RFC3339))
-	item["type"] = str("admin_credential")
+	item["type"] = str("admin_credential") // legacy discriminator; nothing reads it
+	item["recordType"] = str("adminCredential")
 	if len(c.AAGUID) > 0 {
 		item["aaguid"] = &types.AttributeValueMemberB{Value: c.AAGUID}
 	}
@@ -143,9 +144,9 @@ func (a *AWS) ensureMeta(ctx context.Context) error {
 	}
 	_, err = a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName: &a.table, Key: key(adminPK, metaSK),
-		UpdateExpression:          ptr("SET credCount = :n"),
+		UpdateExpression:          ptr("SET credCount = :n, recordType = :t"),
 		ConditionExpression:       ptr("attribute_not_exists(credCount)"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{":n": num(int64(count))},
+		ExpressionAttributeValues: map[string]types.AttributeValue{":n": num(int64(count)), ":t": str("adminMeta")},
 	})
 	if isConditional(err) {
 		return nil
@@ -259,6 +260,7 @@ func (a *AWS) credCount(ctx context.Context, id string) (n int, found bool, err 
 // PutEnrolToken writes pk=ADMINENROL#<hash>, sk=ENROL with a ttl. infra/admin-invite.sh writes the same shape.
 func (a *AWS) PutEnrolToken(ctx context.Context, hash string, expires time.Time) error {
 	item := key(enrolPrefix+hash, enrolSK)
+	item["recordType"] = str("adminEnrolToken")
 	item["ttl"] = num(expires.Unix())
 	_, err := a.c.PutItem(ctx, &dynamodb.PutItemInput{TableName: &a.table, Item: item})
 	return err
@@ -318,7 +320,8 @@ func (a *AWS) ReplaceRecoveryCodes(ctx context.Context, hashes []string) error {
 	for _, h := range hashes {
 		item := key(adminPK, recoveryPrefix+h)
 		item["gen"] = str(gen)
-		item["type"] = str("admin_recovery")
+		item["type"] = str("admin_recovery") // legacy discriminator; nothing reads it
+		item["recordType"] = str("adminRecoveryCode")
 		if _, err := a.c.PutItem(ctx, &dynamodb.PutItemInput{TableName: &a.table, Item: item}); err != nil {
 			return err
 		}
@@ -408,6 +411,7 @@ func (a *AWS) CountRecoveryCodes(ctx context.Context) (int, error) {
 // PutSession writes pk=ADMINSESSION#<hash of id>, sk=SESSION with the method and a ttl.
 func (a *AWS) PutSession(ctx context.Context, hash string, sess Session) error {
 	item := key(sessionPrefix+hash, sessionSK)
+	item["recordType"] = str("adminSession")
 	item["method"] = str(sess.Method)
 	item["ttl"] = num(sess.Expires.Unix())
 	if sess.CredID != "" {
@@ -440,6 +444,7 @@ func (a *AWS) DeleteSession(ctx context.Context, hash string) error {
 // PutCeremony writes pk=ADMINCEREMONY#<hash of challenge id>, sk=CEREMONY with the session data and a ttl.
 func (a *AWS) PutCeremony(ctx context.Context, hash string, c Ceremony) error {
 	item := key(ceremonyPrefix+hash, ceremonySK)
+	item["recordType"] = str("adminCeremony")
 	item["kind"] = str(c.Kind)
 	item["data"] = &types.AttributeValueMemberB{Value: c.Data}
 	item["ttl"] = num(c.Expires.Unix())
@@ -493,14 +498,15 @@ func (a *AWS) RecordFailure(ctx context.Context, scope string, now time.Time, wi
 	res, err := a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName:                 &a.table,
 		Key:                       key(attemptPrefix+scope, attemptSK),
-		UpdateExpression:          ptr("ADD #n :one SET #ttl = if_not_exists(#ttl, :end)"),
+		UpdateExpression:          ptr("ADD #n :one SET #ttl = if_not_exists(#ttl, :end), recordType = :t"),
 		ConditionExpression:       ptr("attribute_not_exists(pk) OR #ttl > :now"),
 		ExpressionAttributeNames:  map[string]string{"#n": "count", "#ttl": "ttl"},
-		ExpressionAttributeValues: map[string]types.AttributeValue{":one": num(1), ":end": num(end), ":now": num(now.Unix())},
+		ExpressionAttributeValues: map[string]types.AttributeValue{":one": num(1), ":end": num(end), ":now": num(now.Unix()), ":t": str("adminLoginAttempts")},
 		ReturnValues:              types.ReturnValueAllNew,
 	})
 	if isConditional(err) {
 		item := key(attemptPrefix+scope, attemptSK)
+		item["recordType"] = str("adminLoginAttempts")
 		item["count"] = num(1)
 		item["ttl"] = num(end)
 		if _, err := a.c.PutItem(ctx, &dynamodb.PutItemInput{TableName: &a.table, Item: item}); err != nil {

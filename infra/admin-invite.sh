@@ -1,6 +1,6 @@
 #!/bin/sh
 # Writes a one-time admin enrol token for the given stage and prints the enrol link once, on the operator's terminal.
-# Only the token's SHA-256 is stored (pk=ADMINENROL#<hash>, sk=ENROL, ttl 1 hour); the raw token appears only in the
+# Only the token's SHA-256 is stored (pk=ADMINENROL#<hash>, sk=ENROL, recordType adminEnrolToken, ttl 1 hour); the raw token appears only in the
 # link line. The same link is then printed as a QR code (api/cmd/qr, which reads it from stdin so it never appears in
 # the process list) for the phone to scan. Nothing is logged by the API and the token is never written to a file.
 # Works for any stage whose stack is ReadyBorrow-<stage>. Usage: infra/admin-invite.sh dev
@@ -26,11 +26,11 @@ token=$(openssl rand -hex 32)
 hash=$(printf '%s' "$token" | openssl dgst -sha256 -hex | sed 's/^.*= *//')
 expires=$(($(date +%s) + 3600))
 aws dynamodb put-item --table-name "$table" --item \
-  "{\"pk\":{\"S\":\"ADMINENROL#$hash\"},\"sk\":{\"S\":\"ENROL\"},\"ttl\":{\"N\":\"$expires\"}}" >/dev/null
+  "{\"pk\":{\"S\":\"ADMINENROL#$hash\"},\"sk\":{\"S\":\"ENROL\"},\"recordType\":{\"S\":\"adminEnrolToken\"},\"ttl\":{\"N\":\"$expires\"}}" >/dev/null
 echo "admin-invite: valid for 1 hour, single use. Open on the phone:" >&2
 link="$site/#/admin/enrol?token=$token"
 printf '%s\n' "$link"
 # The QR is a convenience: the link is already printed, so a missing Go toolchain only skips it.
 echo "admin-invite: or scan this QR code with the phone camera:" >&2
 printf '%s\n' "$link" | (cd "$(dirname "$0")/../api" && go run ./cmd/qr) ||
-  echo "admin-invite: could not print the QR code (needs Go, and its modules: run `cd api && go mod download` once). Use the link above." >&2
+  echo "admin-invite: could not print the QR code (needs Go, and its modules: run: cd api && go mod download). Use the link above." >&2

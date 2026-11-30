@@ -152,7 +152,7 @@ func DefaultConfig() Config {
 var NewYork = sync.OnceValue(func() *time.Location {
 	loc, err := time.LoadLocation("America/New_York")
 	if err != nil {
-		slog.Warn("America/New_York not loaded, using UTC for calendar dates")
+		slog.Warn("America/New_York not loaded, using UTC for calendar dates", "event", "startup.timezone_unavailable")
 		return time.UTC
 	}
 	return loc
@@ -167,7 +167,8 @@ func (c Config) Today(now time.Time) Date {
 	return Date(now.In(loc).Format(dateLayout))
 }
 
-// WindowsOn lists the windows offered on d, in config order. An invalid date has none.
+// WindowsOn lists the delivery windows offered on d, in config order, used for both delivery and collection (see
+// DropoffWindowsOn for the handoff variant). An invalid date has none.
 func (c Config) WindowsOn(d Date) []Window {
 	if !d.Valid() {
 		return nil

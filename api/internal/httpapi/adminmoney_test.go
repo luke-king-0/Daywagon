@@ -713,8 +713,8 @@ func TestApproveRaceRefundsTheCharge(t *testing.T) {
 	if b.Status != bookings.StatusCancelled || b.DepositPaymentIntentID != "pi_fake_"+id || b.RefundID == "" || b.RefundFailed {
 		t.Errorf("booking = %+v", b)
 	}
-	if !strings.Contains(e.log.String(), "approve_race_refund") {
-		t.Error("the race was not logged")
+	if lg := e.log.String(); !strings.Contains(lg, "event=payment.refund") || !strings.Contains(lg, "operation=approve_race") || !strings.Contains(lg, "outcome=started") {
+		t.Errorf("the race was not logged: %s", lg)
 	}
 
 	t.Run("race read error returns 503 without refunding", func(t *testing.T) {
@@ -750,6 +750,11 @@ func TestApproveRaceRefundsTheCharge(t *testing.T) {
 		b2 := e2.booking(t, id2)
 		if b2.DepositPaymentIntentID != "pi_fake_"+id2 || !b2.RefundFailed || b2.RefundID != "" {
 			t.Errorf("booking = %+v", b2)
+		}
+		// The whole incident shares one event: the start line and the failure line.
+		lg := e2.log.String()
+		if !strings.Contains(lg, "operation=approve_race outcome=started") || !strings.Contains(lg, "event=payment.refund operation=approve_race outcome=failed") {
+			t.Errorf("race failure not logged under payment.refund: %s", lg)
 		}
 	})
 

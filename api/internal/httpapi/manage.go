@@ -62,18 +62,18 @@ func bookingManagePath(ctx context.Context, store bookings.Store, id string, pub
 
 // manageViewJSON is what the manage link shows. It carries no email, phone, coordinates, Stripe ids, history or hash.
 type manageViewJSON struct {
-	FirstName          string    `json:"firstName"`
-	Status             string    `json:"status"`
-	Plan               string    `json:"plan"`
-	DropoffDate        string    `json:"dropoffDate"`
-	DropoffWindow      string    `json:"dropoffWindow"`
-	DropoffWindowLabel string    `json:"dropoffWindowLabel"`
-	PickupDate         string    `json:"pickupDate"`
-	PickupWindow       string    `json:"pickupWindow"`
-	PickupWindowLabel  string    `json:"pickupWindowLabel"`
-	Packs              packsJSON `json:"packs"`
+	FirstName          string         `json:"firstName"`
+	Status             string         `json:"status"`
+	Plan               string         `json:"plan"`
+	DropoffDate        string         `json:"dropoffDate"`
+	DropoffWindow      string         `json:"dropoffWindow"`
+	DropoffWindowLabel string         `json:"dropoffWindowLabel"`
+	PickupDate         string         `json:"pickupDate"`
+	PickupWindow       string         `json:"pickupWindow"`
+	PickupWindowLabel  string         `json:"pickupWindowLabel"`
+	Packs              itemCountsJSON `json:"packs"`
 	// AddOns are the add-on pack counts as availability and holds take them (Packs is the items, kit included).
-	AddOns packsJSON `json:"addOns"`
+	AddOns itemCountsJSON `json:"addOns"`
 	// HeldDays are the calendar days this booking's stock holds, buffer day included, so a reschedule can offer them
 	// to the booking itself.
 	HeldDays          []string     `json:"heldDays"`
@@ -153,7 +153,7 @@ func manageBooking(w http.ResponseWriter, r *http.Request, store bookings.Store,
 	if limiter != nil {
 		n, err := limiter.Attempts(ctx, scope, now)
 		if err != nil {
-			logErrorKind(ctx, "manage limiter read failed", err) // fail open: 256-bit tokens cannot be guessed anyway
+			logWarnKind(ctx, "manage limiter read failed", err) // fail open: 256-bit tokens cannot be guessed anyway
 		} else if n >= manageMissLimit {
 			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too_many_attempts"})
 			return bookings.Booking{}, false
@@ -162,7 +162,7 @@ func manageBooking(w http.ResponseWriter, r *http.Request, store bookings.Store,
 	miss := func() (bookings.Booking, bool) {
 		if limiter != nil {
 			if _, err := limiter.RecordFailure(ctx, scope, now, manageMissWindow); err != nil {
-				logErrorKind(ctx, "manage limiter write failed", err)
+				logWarnKind(ctx, "manage limiter write failed", err)
 			}
 		}
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
@@ -215,7 +215,7 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 		DropoffWindowLabel: windowLabel(cal.DropoffWindows(b.SelfPickup), b.Trip.DropoffWindow),
 		PickupDate:         b.Trip.PickupDate.String(), PickupWindow: b.Trip.PickupWindow,
 		PickupWindowLabel: windowLabel(cal.Windows, b.Trip.PickupWindow),
-		Packs:             packsOf(b), AddOns: packsJSON{BigTotes: b.AddOns.BigTotePacks, SmallTotes: b.AddOns.SmallTotePacks, Dollies: b.AddOns.DollyPacks},
+		Packs:             packsOf(b), AddOns: itemCountsJSON{BigTotes: b.AddOns.BigTotePacks, SmallTotes: b.AddOns.SmallTotePacks, Dollies: b.AddOns.DollyPacks},
 		HeldDays: heldDayStrings(cal, b), SelfPickup: b.SelfPickup, SelfReturn: b.SelfReturn,
 		DepositCents: b.Quote.DepositCents, DepositPaid: b.DepositPaymentIntentID != "", DueLaterCents: b.Quote.DueLaterCents,
 		ReschedulesUsed: used, ReschedulesLeft: max(0, bookings.MaxReschedules-used),

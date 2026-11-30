@@ -4,7 +4,9 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 )
 
-// Schedule kinds: what the owner does at a stop.
+// Schedule kinds: what the owner does at a stop. See stock.Trip for the dropoff/pickup naming: KindDropoff is a
+// Delivery, KindPickup is the owner collecting the kit (Collection), and KindHandoffPickup is the customer collecting
+// it at the handoff spot (self pickup).
 const (
 	KindDropoff       = "dropoff"
 	KindHandoffPickup = "handoff_pickup"

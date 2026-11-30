@@ -63,7 +63,7 @@ func applyOrFail(ctx context.Context, w http.ResponseWriter, store bookings.Stor
 	if !applyResult(ctx, w, store.Apply(ctx, id, t), t.Entry.Action) {
 		return false
 	}
-	logOperation(ctx, "booking.transition", t.Entry.Action, "stored")
+	logTransition(ctx, t.Entry.Action)
 	return true
 }
 
@@ -74,7 +74,7 @@ func applyResult(ctx context.Context, w http.ResponseWriter, err error, action s
 		return false
 	}
 	if err != nil {
-		logOperationError(ctx, "booking.transition", action, "admin action failed", err)
+		logOperationError(ctx, "booking.transition", transitionOperation(action), "admin action failed", err)
 		storeUnavailable(w, "booking_unavailable")
 		return false
 	}

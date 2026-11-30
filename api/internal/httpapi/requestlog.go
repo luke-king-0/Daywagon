@@ -95,6 +95,38 @@ func logRequests(next http.Handler) http.Handler {
 	})
 }
 
+// logOperation logs one operation result. Rule for the operation and outcome fields, used by every event:
+// operation is an imperative verb for what was attempted (confirm, approve, refund, acquire), and outcome is the
+// past-tense result or the new state (confirmed, approved, held, needs_attention), or "failed" when logOperationError
+// logged it. The level is derived: needs_attention is Warn because it is the one outcome a person has to act on, and
+// everything else is Info.
 func logOperation(ctx context.Context, event, operation, outcome string) {
-	RequestLogger(ctx).InfoContext(ctx, event, "event", event, "operation", operation, "outcome", outcome)
+	level := slog.LevelInfo
+	if outcome == outcomeNeedsAttention {
+		level = slog.LevelWarn
+	}
+	RequestLogger(ctx).LogAttrs(ctx, level, event, slog.String("event", event), slog.String("operation", operation), slog.String("outcome", outcome))
+}
+
+const outcomeNeedsAttention = "needs_attention"
+
+// transitionOperations maps a booking history action (past tense, stored on the booking) to the imperative operation
+// logged with it. The history action itself is the outcome. An action not listed is its own operation.
+var transitionOperations = map[string]string{
+	"approved": "approve", "approved_pay_link": "approve_pay_link", "paid": "pay", "declined": "decline",
+	"delivered": "deliver", "collected": "collect", "cancelled": "cancel", "refunded": "refund",
+	"refund_failed": "refund", "refunded_late": "refund_late", "refunded_duplicate": "refund_duplicate",
+	"rescheduled_by_customer": "reschedule_by_customer", "cancelled_by_customer": "cancel_by_customer",
+}
+
+func transitionOperation(action string) string {
+	if op, ok := transitionOperations[action]; ok {
+		return op
+	}
+	return action
+}
+
+// logTransition logs a booking.transition that was stored. Its outcome is the history action.
+func logTransition(ctx context.Context, action string) {
+	logOperation(ctx, "booking.transition", transitionOperation(action), action)
 }

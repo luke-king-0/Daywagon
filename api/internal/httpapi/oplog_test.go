@@ -41,7 +41,7 @@ func TestAdminApproveOffSessionLogsBookingTransition(t *testing.T) {
 		wantStatus(t, w, http.StatusOK, "")
 		reqID := w.Header().Get("X-Request-Id")
 		records := readRequestLogs(t, buf)
-		if !hasOpLog(records, reqID, "booking.transition", "approved", "stored", "INFO") {
+		if !hasOpLog(records, reqID, "booking.transition", "approve", "approved", "INFO") {
 			t.Fatalf("missing booking.transition approved/stored in %v", records)
 		}
 		foundNotify := false
@@ -67,7 +67,7 @@ func TestAdminApproveOffSessionLogsBookingTransition(t *testing.T) {
 		wantStatus(t, w, http.StatusServiceUnavailable, "booking_unavailable")
 		reqID := w.Header().Get("X-Request-Id")
 		records := readRequestLogs(t, buf)
-		if !hasOpLog(records, reqID, "booking.transition", "approved", "failed", "ERROR") {
+		if !hasOpLog(records, reqID, "booking.transition", "approve", "failed", "ERROR") {
 			t.Fatalf("missing booking.transition approved/failed in %v", records)
 		}
 	})
@@ -84,7 +84,7 @@ func TestApplyOrFailLogsTransitionActionOnFailure(t *testing.T) {
 	wantStatus(t, w, http.StatusServiceUnavailable, "booking_unavailable")
 	reqID := w.Header().Get("X-Request-Id")
 	records := readRequestLogs(t, buf)
-	if !hasOpLog(records, reqID, "booking.transition", "delivered", "failed", "ERROR") {
+	if !hasOpLog(records, reqID, "booking.transition", "deliver", "failed", "ERROR") {
 		t.Fatalf("missing booking.transition delivered/failed in %v", records)
 	}
 }
@@ -99,7 +99,7 @@ func TestRefundDepositLogsBookingTransition(t *testing.T) {
 		wantStatus(t, w, http.StatusOK, "")
 		reqID := w.Header().Get("X-Request-Id")
 		records := readRequestLogs(t, buf)
-		if !hasOpLog(records, reqID, "booking.transition", "refunded", "stored", "INFO") {
+		if !hasOpLog(records, reqID, "booking.transition", "refund", "refunded", "INFO") {
 			t.Fatalf("missing booking.transition refunded/stored in %v", records)
 		}
 	})
@@ -117,7 +117,7 @@ func TestRefundDepositLogsBookingTransition(t *testing.T) {
 		wantStatus(t, w, http.StatusServiceUnavailable, "booking_unavailable")
 		reqID := w.Header().Get("X-Request-Id")
 		records := readRequestLogs(t, buf)
-		if !hasOpLog(records, reqID, "booking.transition", "refunded", "failed", "ERROR") {
+		if !hasOpLog(records, reqID, "booking.transition", "refund", "failed", "ERROR") {
 			t.Fatalf("missing booking.transition refunded/failed in %v", records)
 		}
 	})
@@ -135,7 +135,7 @@ func TestRefundDepositLogsBookingTransition(t *testing.T) {
 		wantStatus(t, w, http.StatusOK, "")
 		reqID := w.Header().Get("X-Request-Id")
 		records := readRequestLogs(t, buf)
-		if hasOpLog(records, reqID, "booking.transition", "refunded", "stored", "") || hasOpLog(records, reqID, "booking.transition", "refunded", "failed", "") {
+		if hasOpLog(records, reqID, "booking.transition", "refund", "refunded", "") || hasOpLog(records, reqID, "booking.transition", "refund", "failed", "") {
 			t.Fatalf("unexpected refunded transition log on ErrRefundRecorded: %v", records)
 		}
 	})
@@ -207,7 +207,7 @@ func TestManageRescheduleOperationLogs(t *testing.T) {
 		records := readRequestLogs(t, buf)
 		for _, want := range []struct{ event, op, out, lvl string }{
 			{"stock.hold", "reschedule", "moved", "INFO"},
-			{"booking.transition", actionRescheduledByCustomer, "stored", "INFO"},
+			{"booking.transition", "reschedule_by_customer", "rescheduled_by_customer", "INFO"},
 			{"stock.hold", "reschedule_release", "failed", "ERROR"},
 		} {
 			if !hasOpLog(records, reqID, want.event, want.op, want.out, want.lvl) {
@@ -278,7 +278,7 @@ func TestManageRescheduleOperationLogs(t *testing.T) {
 		wantStatus(t, w, http.StatusServiceUnavailable, "booking_unavailable")
 		reqID := w.Header().Get("X-Request-Id")
 		records := readRequestLogs(t, buf)
-		if !hasOpLog(records, reqID, "booking.transition", actionRescheduledByCustomer, "failed", "ERROR") {
+		if !hasOpLog(records, reqID, "booking.transition", "reschedule_by_customer", "failed", "ERROR") {
 			t.Errorf("missing booking.transition reschedule/failed in %v", records)
 		}
 	})
@@ -481,7 +481,7 @@ func TestWebhookDuplicatePaymentOperationLogs(t *testing.T) {
 		}
 		reqID := w.Header().Get("X-Request-Id")
 		records := readRequestLogs(t, buf)
-		if !hasOpLog(records, reqID, "booking.transition", "refunded_duplicate", "stored", "INFO") {
+		if !hasOpLog(records, reqID, "booking.transition", "refund_duplicate", "refunded_duplicate", "INFO") {
 			t.Fatalf("missing booking.transition refunded_duplicate/stored in %v", records)
 		}
 	})
@@ -508,7 +508,7 @@ func TestWebhookDuplicatePaymentOperationLogs(t *testing.T) {
 		if !hasOpLog(records, reqID, "payment.webhook", "refund", "failed", "ERROR") {
 			t.Errorf("missing payment.webhook refund/failed in %v", records)
 		}
-		if !hasOpLog(records, reqID, "booking.transition", "refund_failed", "stored", "INFO") {
+		if !hasOpLog(records, reqID, "booking.transition", "refund", "refund_failed", "INFO") {
 			t.Errorf("missing booking.transition refund_failed/stored in %v", records)
 		}
 	})
@@ -539,7 +539,7 @@ func TestWebhookLatePaymentOperationLogs(t *testing.T) {
 		}
 		reqID := w.Header().Get("X-Request-Id")
 		records := readRequestLogs(t, buf)
-		if !hasOpLog(records, reqID, "booking.transition", "refunded_late", "stored", "INFO") {
+		if !hasOpLog(records, reqID, "booking.transition", "refund_late", "refunded_late", "INFO") {
 			t.Fatalf("missing booking.transition refunded_late/stored in %v", records)
 		}
 	})
@@ -558,7 +558,7 @@ func TestWebhookLatePaymentOperationLogs(t *testing.T) {
 		if !hasOpLog(records, reqID, "payment.webhook", "refund", "failed", "ERROR") {
 			t.Errorf("missing payment.webhook refund/failed in %v", records)
 		}
-		if !hasOpLog(records, reqID, "booking.transition", "refund_failed", "stored", "INFO") {
+		if !hasOpLog(records, reqID, "booking.transition", "refund", "refund_failed", "INFO") {
 			t.Errorf("missing booking.transition refund_failed/stored in %v", records)
 		}
 	})
@@ -574,8 +574,8 @@ func TestWebhookLatePaymentOperationLogs(t *testing.T) {
 		}
 		reqID := w.Header().Get("X-Request-Id")
 		records := readRequestLogs(t, buf)
-		if hasOpLog(records, reqID, "booking.transition", "refunded_late", "stored", "") ||
-			hasOpLog(records, reqID, "booking.transition", "refunded_late", "failed", "") {
+		if hasOpLog(records, reqID, "booking.transition", "refund_late", "refunded_late", "") ||
+			hasOpLog(records, reqID, "booking.transition", "refund_late", "failed", "") {
 			t.Fatalf("unexpected refunded_late transition log on ErrRefundRecorded: %v", records)
 		}
 	})
@@ -596,7 +596,7 @@ func TestWebhookSetupCardSavedAndInvalidSignatureOperationLogs(t *testing.T) {
 		}
 		reqID := w.Header().Get("X-Request-Id")
 		records := readRequestLogs(t, buf)
-		if !hasOpLog(records, reqID, "booking.transition", "card_saved", "stored", "INFO") {
+		if !hasOpLog(records, reqID, "booking.transition", "save_card", "card_saved", "INFO") {
 			t.Fatalf("missing booking.transition card_saved/stored in %v", records)
 		}
 	})
@@ -616,4 +616,68 @@ func TestWebhookSetupCardSavedAndInvalidSignatureOperationLogs(t *testing.T) {
 			t.Fatalf("missing payment.webhook delivery/invalid_signature WARN in %v", records)
 		}
 	})
+}
+
+func TestLogOperationLevels(t *testing.T) {
+	buf := requestLogBuffer(t)
+	ctx := context.Background()
+	logOperation(ctx, "booking.transition", "confirm", "confirmed")
+	logOperation(ctx, "booking.transition", "confirm", "needs_attention")
+	records := readRequestLogs(t, buf)
+	if len(records) != 2 || records[0]["level"] != "INFO" || records[1]["level"] != "WARN" || records[1]["outcome"] != "needs_attention" {
+		t.Fatalf("records = %v", records)
+	}
+}
+
+func TestTransitionOperationIsImperative(t *testing.T) {
+	for action, want := range map[string]string{"approved": "approve", "refunded_late": "refund_late", "cancelled_by_customer": "cancel_by_customer", "confirm": "confirm"} {
+		if got := transitionOperation(action); got != want {
+			t.Errorf("transitionOperation(%q) = %q, want %q", action, got, want)
+		}
+	}
+}
+
+// An expected card decline is a business outcome, so it logs at Warn with its own event and never as dependency.error.
+func TestApproveDeclineLogsWarnNotError(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	e.pay.ChargeErr = payments.ErrCardDeclined
+	buf := requestLogBuffer(t)
+	id, _ := e.seedReview(t, true)
+	w := e.act(id, "approve", nil)
+	wantStatus(t, w, http.StatusOK, "")
+	records := readRequestLogs(t, buf)
+	if !hasOpLog(records, w.Header().Get("X-Request-Id"), "payment.charge", "approve", "needs_pay_link", "WARN") {
+		t.Errorf("missing payment.charge approve/needs_pay_link WARN in %v", records)
+	}
+	for _, r := range records {
+		if r["level"] == "ERROR" {
+			t.Errorf("unexpected ERROR record %v", r)
+		}
+	}
+}
+
+func TestQuoteNoRouteLogsWarn(t *testing.T) {
+	buf := requestLogBuffer(t)
+	w := postQuote(&fakeRecorder{}, `{"dropoff":{"lat":39.6,"lng":-84.2},"selfReturn":true}`)
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body)
+	}
+	records := readRequestLogs(t, buf)
+	if !hasOpLog(records, w.Header().Get("X-Request-Id"), "quote.route", "lookup", "no_route", "WARN") {
+		t.Errorf("missing quote.route lookup/no_route WARN in %v", records)
+	}
+	for _, r := range records {
+		if r["level"] == "ERROR" {
+			t.Errorf("unexpected ERROR record %v", r)
+		}
+	}
+}
+
+func TestLogWarnKindIsWarn(t *testing.T) {
+	buf := requestLogBuffer(t)
+	logWarnKind(context.Background(), "manage limiter read failed", errors.New("x"))
+	records := readRequestLogs(t, buf)
+	if len(records) != 1 || records[0]["level"] != "WARN" || records[0]["event"] != "dependency.error" {
+		t.Fatalf("records = %v", records)
+	}
 }

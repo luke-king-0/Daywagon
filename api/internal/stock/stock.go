@@ -95,6 +95,14 @@ type HoldReq struct {
 }
 
 // Trip is the drop-off and pickup a hold was made for, recorded so a later booking can check it matches.
+//
+// Naming: "dropoff" and "pickup" are the original names. Customers see them as Delivery and Collection. The Go fields,
+// JSON keys, item attributes and enum values all keep the old names. "Pickup" has four meanings in the code:
+//   - Trip.PickupDate and PickupWindow: the collection (return) date, when the owner takes the kit back.
+//   - bookings.KindPickup: the owner collecting the kit from the customer (a Collection stop).
+//   - bookings.SelfPickup (and Trip.SelfPickup): the customer collects the kit themselves at the handoff spot. Then
+//     DropoffDate and DropoffWindow are the handoff appointment instead of a delivery.
+//   - bookings.KindHandoffPickup: the schedule stop for that handoff appointment.
 type Trip struct {
 	DropoffDate   calendar.Date
 	DropoffWindow string

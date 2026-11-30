@@ -191,11 +191,11 @@ func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.S
 			return
 		case err != nil:
 			// The extra days stay held: a retry of this request finds them held, and a cancel frees them.
-			logOperationError(ctx, "booking.transition", actionRescheduledByCustomer, "reschedule booking write failed", err)
+			logOperationError(ctx, "booking.transition", transitionOperation(actionRescheduledByCustomer), "reschedule booking write failed", err)
 			storeUnavailable(w, "booking_unavailable")
 			return
 		}
-		logOperation(ctx, "booking.transition", actionRescheduledByCustomer, "stored")
+		logTransition(ctx, actionRescheduledByCustomer)
 		if err := settleHold(ctx, holdStore, b.HoldID, newDays); err != nil {
 			logOperationError(ctx, "stock.hold", "reschedule_release", "reschedule release failed", err)
 		}

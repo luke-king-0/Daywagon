@@ -26,7 +26,7 @@ func sk(it map[string]types.AttributeValue) string {
 	return it["sk"].(*types.AttributeValueMemberS).Value
 }
 
-// UpdateItem evaluates the one expression shape Put sends: createdAt if absent, reason set or removed.
+// UpdateItem evaluates the one expression shape Put sends: createdAt if absent, recordType, reason set or removed.
 func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
 	f.ops = append(f.ops, "UpdateItem")
 	f.ups = append(f.ups, in)
@@ -42,6 +42,7 @@ func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ 
 	if _, has := it["createdAt"]; !has {
 		it["createdAt"] = in.ExpressionAttributeValues[":now"]
 	}
+	it["recordType"] = in.ExpressionAttributeValues[":t"]
 	if r, has := in.ExpressionAttributeValues[":r"]; has {
 		it["reason"] = r
 	} else {
@@ -143,15 +144,18 @@ func TestAWS(t *testing.T) {
 	if _, has := it["reason"]; has {
 		t.Error("empty reason stored")
 	}
+	if rt, _ := it["recordType"].(*types.AttributeValueMemberS); rt == nil || rt.Value != "ownerBlock" {
+		t.Errorf("recordType = %v, want ownerBlock", it["recordType"])
+	}
 	if len(f.ups) < 5 {
 		t.Fatalf("updates = %d", len(f.ups))
 	}
 	withReason := f.ups[0]
 	clearedReason := f.ups[4]
-	if *withReason.UpdateExpression != "SET createdAt = if_not_exists(createdAt, :now), reason = :r" || withReason.ReturnValues != types.ReturnValueAllNew {
+	if *withReason.UpdateExpression != "SET createdAt = if_not_exists(createdAt, :now), recordType = :t, reason = :r" || withReason.ReturnValues != types.ReturnValueAllNew {
 		t.Errorf("withReason update = %q, return = %v", *withReason.UpdateExpression, withReason.ReturnValues)
 	}
-	if *clearedReason.UpdateExpression != "SET createdAt = if_not_exists(createdAt, :now) REMOVE reason" || clearedReason.ReturnValues != types.ReturnValueAllNew {
+	if *clearedReason.UpdateExpression != "SET createdAt = if_not_exists(createdAt, :now), recordType = :t REMOVE reason" || clearedReason.ReturnValues != types.ReturnValueAllNew {
 		t.Errorf("clearedReason update = %q, return = %v", *clearedReason.UpdateExpression, clearedReason.ReturnValues)
 	}
 	q := f.qrys[0]

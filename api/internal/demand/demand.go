@@ -72,7 +72,8 @@ func (a *AWS) Record(ctx context.Context, e Entry) error {
 	item := map[string]types.AttributeValue{
 		"pk":          str("DEMAND#" + t.In(a.loc).Format("2006-01")),
 		"sk":          str(t.Format(time.RFC3339Nano) + "#" + hex.EncodeToString(suffix)),
-		"type":        str("demand"),
+		"type":        str("demand"), // legacy discriminator; nothing reads it
+		"recordType":  str("demandQuote"),
 		"ttl":         num(strconv.FormatInt(t.AddDate(0, 0, ttlDays).Unix(), 10)),
 		"tripMiles":   miles(e.TripMiles),
 		"needsReview": &types.AttributeValueMemberBOOL{Value: e.NeedsReview},

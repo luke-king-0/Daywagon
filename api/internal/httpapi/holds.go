@@ -17,8 +17,12 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
+// Expiry rule for the *Lifetime constants here and in bookings.go and adminmoney.go: a Lifetime is how long something
+// lives, not the DynamoDB "ttl" attribute. For holds and Checkout sessions the logical expiry is the RFC3339
+// "expiresAt" attribute, and the epoch-seconds "ttl" is only a lazy cleanup deadline set later (stock.holdTTLDays).
+// For admin items (enrol, session, ceremony, attempt) "ttl" is both the expiry the reads check and the cleanup.
 const (
-	holdTTL       = 30 * time.Minute
+	holdLifetime  = 30 * time.Minute
 	sweepTimeout  = time.Second
 	sweepBatch    = 25
 	maxAvailRange = 62 // days, inclusive
@@ -321,7 +325,7 @@ func holds(cfg config.Config, store stock.Store, blk blocks.Store) http.HandlerF
 
 		sweepExpired(r.Context(), store, now)
 
-		expires := now.Add(holdTTL).UTC()
+		expires := now.Add(holdLifetime).UTC()
 		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
 		defer cancel()
 		id, err := store.Hold(ctx, stock.HoldReq{
