@@ -533,6 +533,25 @@ func TestSelfPickupEnvOnlyOnDev(t *testing.T) {
 	}
 }
 
+func TestFakePaymentsEnvOnlyOnDev(t *testing.T) {
+	dev := synth(t, "dev")
+	dev.HasResourceProperties(jsii.String("AWS::Lambda::Function"), m(map[string]any{
+		"Environment": map[string]any{
+			"Variables": map[string]any{"FAKE_PAYMENTS_ENABLED": "true"},
+		},
+	}))
+	prod := synth(t, "prod")
+	fns := prod.FindResources(jsii.String("AWS::Lambda::Function"), m(map[string]any{}))
+	for _, res := range *fns {
+		props := (*res)["Properties"].(map[string]any)
+		env, _ := props["Environment"].(map[string]any)
+		vars, _ := env["Variables"].(map[string]any)
+		if _, ok := vars["FAKE_PAYMENTS_ENABLED"]; ok {
+			t.Error("prod Lambda sets FAKE_PAYMENTS_ENABLED")
+		}
+	}
+}
+
 // The passkey origin can't come from the distribution (a dependency cycle), so deploys pass it back in.
 func TestAdminOriginEnv(t *testing.T) {
 	const origin = "https://d111111abcdef8.cloudfront.net"

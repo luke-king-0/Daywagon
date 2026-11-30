@@ -128,9 +128,11 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 		fn.AddEnvironment(jsii.String("ADMIN_ORIGIN"), jsii.String(p.SiteOrigin), nil)
 	}
 	// Scheduled kit pickup is exercised on dev only, using the API's fake dev handoff. Prod stays off until the
-	// founder confirms the real handoff values. This is an environment variable, not IAM.
+	// founder confirms the real handoff values. Fake payments are also dev-only until Stripe SSM params exist.
+	// Both are environment variables, not IAM.
 	if p.Stage == "dev" {
 		fn.AddEnvironment(jsii.String("SELF_PICKUP_ENABLED"), jsii.String("true"), nil)
+		fn.AddEnvironment(jsii.String("FAKE_PAYMENTS_ENABLED"), jsii.String("true"), nil)
 	}
 	// Not GrantReadWriteData: that also grants Scan, BatchGetItem, BatchWriteItem, DescribeTable and more.
 	// The API uses only these calls; TransactWriteItems is authorised per item action (Put, Update, Delete; no

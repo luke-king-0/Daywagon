@@ -11,6 +11,7 @@ import (
 	"github.com/aws/smithy-go"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
 )
 
 type fakeLoader struct {
@@ -52,6 +53,36 @@ func TestNewPayments(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNewPaymentsDevFakeGuards(t *testing.T) {
+	values := map[string]string{"/s": "sk_test_x", "/w": "whsec_x"}
+
+	t.Run("dev with FakePaymentsEnabled and no Stripe params uses DevFake", func(t *testing.T) {
+		got := newPayments(context.Background(), config.Config{Stage: "dev", FakePaymentsEnabled: true}, &fakeLoader{})
+		if _, ok := got.(*payments.DevFake); !ok {
+			t.Fatalf("got %T, want *payments.DevFake", got)
+		}
+	})
+
+	t.Run("prod ignores FakePaymentsEnabled even if forced true", func(t *testing.T) {
+		got := newPayments(context.Background(), config.Config{Stage: "prod", FakePaymentsEnabled: true}, &fakeLoader{})
+		if got != nil {
+			t.Fatalf("got %T, want nil in prod", got)
+		}
+	})
+
+	t.Run("Stripe params take precedence over FakePaymentsEnabled", func(t *testing.T) {
+		cfg := config.Config{Stage: "dev", FakePaymentsEnabled: true, StripeSecretParam: "/s", StripeWebhookParam: "/w"}
+		got := newPayments(context.Background(), cfg, &fakeLoader{values: values})
+		if _, ok := got.(*payments.Stripe); !ok {
+			t.Fatalf("got %T, want *payments.Stripe", got)
+		}
+		// Even if SSM fails, never fall back to DevFake when Stripe params are set.
+		if got := newPayments(context.Background(), cfg, &fakeLoader{err: errors.New("denied")}); got != nil {
+			t.Fatalf("got %T on SSM failure, want nil", got)
+		}
+	})
 }
 
 // A failed SSM read logs which parameter and what kind of failure, never a value.

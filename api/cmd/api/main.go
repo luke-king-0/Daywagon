@@ -196,10 +196,15 @@ func originGuardAt(ctx context.Context, param string, loader secrets.Loader, int
 	}
 }
 
-// newPayments reads the Stripe secrets once at cold start. It returns nil when either parameter name is unset
-// or a read fails, so payment endpoints answer 503. Only the failure kind is logged, never a value.
+// newPayments reads the Stripe secrets once at cold start. When Stripe parameter names are set, real Stripe
+// always takes precedence and a load failure fails closed (nil, answering 503). Only when Stripe parameter names
+// are unset, Stage is "dev" or "local", and FakePaymentsEnabled is true does it return payments.NewDevFake().
 func newPayments(ctx context.Context, cfg config.Config, loader secrets.Loader) payments.Checkout {
 	if cfg.StripeSecretParam == "" || cfg.StripeWebhookParam == "" {
+		if cfg.FakePaymentsEnabled && (cfg.Stage == "dev" || cfg.Stage == "local") {
+			slog.Warn("FAKE_PAYMENTS_ENABLED active, using dev fake payments", "stage", cfg.Stage)
+			return payments.NewDevFake()
+		}
 		return nil
 	}
 	secretKey, err := loader.Get(ctx, cfg.StripeSecretParam)
