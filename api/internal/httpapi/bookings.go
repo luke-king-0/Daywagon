@@ -540,6 +540,10 @@ type bookingStatusJSON struct {
 	// holder pay the deposit. Refunded is set on a cancelled booking whose deposit was refunded or is being refunded.
 	PayLink  string `json:"payLink,omitempty"`
 	Refunded bool   `json:"refunded,omitempty"`
+	// ManagePath is the customer's private manage link (/?manage=<token>), shown only within two hours of the token
+	// being issued, for the return page. The booking id must not stay a cancel or reschedule credential, so later the
+	// owner's admin detail is the only place that returns it.
+	ManagePath string `json:"managePath,omitempty"`
 }
 
 // windowLabel is the calendar's label for a window id, or the id itself when the calendar has no such window.
@@ -556,6 +560,8 @@ func windowLabel(ws []calendar.Window, id string) string {
 // details or addresses.
 func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		// The answer can carry the manage link, a credential: keep every answer out of caches.
+		w.Header().Set("Cache-Control", "no-store")
 		id := chi.URLParam(r, "id")
 		if !bookings.ValidID(id) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_booking"})
@@ -597,6 +603,9 @@ func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 		out.Refunded = b.Status == bookings.StatusCancelled && (b.RefundID != "" || b.RefundFailed)
 		if b.SelfPickup && b.Handoff != nil {
 			out.HandoffLabel, out.HandoffAddress, out.HandoffInstructions = b.Handoff.Label, b.Handoff.Address, b.Handoff.Instructions
+		}
+		if bookings.WantsToken(b.Status, b.CardSaved) {
+			out.ManagePath = bookingManagePath(ctx, store, id, true)
 		}
 		writeJSON(w, http.StatusOK, out)
 	}

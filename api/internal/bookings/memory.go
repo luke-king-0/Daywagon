@@ -15,12 +15,32 @@ type Memory struct {
 	events   map[string]struct{}
 	claims   map[string]string       // holdID to bookingID
 	schedule map[string]ScheduleItem // pk|sk to item
-	now      func() time.Time
+	// tokens maps a booking id to its raw manage token, and manage maps the token hash to its lookup record.
+	tokens map[string]memToken
+	manage map[string]manageRecord
+	now    func() time.Time
+}
+
+type memToken struct {
+	token  string
+	issued time.Time
+}
+
+type manageRecord struct {
+	bookingID string
+	expires   time.Time
 }
 
 // NewMemory returns an empty store.
 func NewMemory() *Memory {
-	return &Memory{bookings: map[string]Booking{}, events: map[string]struct{}{}, claims: map[string]string{}, schedule: map[string]ScheduleItem{}, now: time.Now}
+	return &Memory{bookings: map[string]Booking{}, events: map[string]struct{}{}, claims: map[string]string{}, schedule: map[string]ScheduleItem{}, tokens: map[string]memToken{}, manage: map[string]manageRecord{}, now: time.Now}
+}
+
+// SetNow replaces the clock the store uses to stamp bookings and to expire manage tokens. For tests.
+func (m *Memory) SetNow(now func() time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.now = now
 }
 
 // Create implements Store.
@@ -73,6 +93,7 @@ func (m *Memory) SetStatus(_ context.Context, id, from, to string) error {
 		return ErrWrongStatus
 	}
 	b.Status = to
+	m.ensureToken(&b)
 	m.bookings[id] = b
 	m.syncSchedule(b)
 	return nil
@@ -89,6 +110,13 @@ func (m *Memory) Apply(_ context.Context, id string, t Transition) error {
 	if t.OnlyIfNoRefund && b.RefundID != "" {
 		return ErrRefundRecorded
 	}
+	if t.From == StatusAwaitingPayment && t.To == StatusConfirmed {
+		// Paying the link starts the public manage window anew, as the AWS store does in its transaction.
+		if tok, ok := m.tokens[id]; ok {
+			tok.issued = m.now()
+			m.tokens[id] = tok
+		}
+	}
 	b.Status = t.To
 	b.History = append(append([]HistoryEntry(nil), b.History...), t.Entry)
 	if t.CountsOut != nil {
@@ -103,6 +131,7 @@ func (m *Memory) Apply(_ context.Context, id string, t Transition) error {
 	if t.Payment != nil {
 		applyPayment(&b, *t.Payment)
 	}
+	m.ensureToken(&b)
 	m.bookings[id] = b
 	m.syncSchedule(b)
 	return nil
@@ -191,6 +220,7 @@ func (m *Memory) MarkCardSaved(_ context.Context, id string) error {
 		return ErrNotFound
 	}
 	b.CardSaved = true
+	m.ensureToken(&b)
 	m.bookings[id] = b
 	m.syncSchedule(b)
 	return nil
@@ -213,4 +243,71 @@ func (m *Memory) HasEvent(_ context.Context, eventID string) (bool, error) {
 	defer m.mu.Unlock()
 	_, ok := m.events[eventID]
 	return ok, nil
+}
+
+// ensureToken gives b a manage token when its status wants one and it has none, as the AWS store does in its
+// transaction. Callers hold the lock.
+func (m *Memory) ensureToken(b *Booking) {
+	if b.ManageTokenHash != "" || !WantsToken(b.Status, b.CardSaved) {
+		return
+	}
+	token, hash, err := NewManageToken(defaultRand)
+	if err != nil {
+		return
+	}
+	b.ManageTokenHash = hash
+	m.tokens[b.ID] = memToken{token: token, issued: m.now()}
+	m.manage[hash] = manageRecord{bookingID: b.ID, expires: ManageExpiry(*b, m.now())}
+}
+
+// ManageToken implements Store.
+func (m *Memory) ManageToken(_ context.Context, id string) (string, time.Time, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.tokens[id]
+	if !ok {
+		return "", time.Time{}, ErrNotFound
+	}
+	if rec, ok := m.manage[HashManageToken(t.token)]; ok && !rec.expires.After(m.now()) {
+		return "", time.Time{}, ErrNotFound
+	}
+	return t.token, t.issued, nil
+}
+
+// LookupManage implements Store.
+func (m *Memory) LookupManage(_ context.Context, hash string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.manage[hash]
+	if !ok || !rec.expires.After(m.now()) {
+		return "", ErrNotFound
+	}
+	return rec.bookingID, nil
+}
+
+// Reschedule implements Store.
+func (m *Memory) Reschedule(_ context.Context, id string, r Reschedule) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.bookings[id]
+	if !ok || (b.Status != StatusConfirmed && b.Status != StatusAwaitingPayment) {
+		return ErrWrongStatus
+	}
+	if DatesOf(b.Trip) != r.From {
+		return ErrTripChanged
+	}
+	old := Stops(b)
+	b.Trip.DropoffDate, b.Trip.DropoffWindow = r.To.DropoffDate, r.To.DropoffWindow
+	b.Trip.PickupDate, b.Trip.PickupWindow = r.To.PickupDate, r.To.PickupWindow
+	b.History = append(append([]HistoryEntry(nil), b.History...), r.Entry)
+	for _, st := range old {
+		delete(m.schedule, st.PK()+"|"+st.SK())
+	}
+	m.bookings[id] = b
+	m.syncSchedule(b)
+	if rec, ok := m.manage[b.ManageTokenHash]; ok {
+		rec.expires = ManageExpiry(b, m.now())
+		m.manage[b.ManageTokenHash] = rec
+	}
+	return nil
 }

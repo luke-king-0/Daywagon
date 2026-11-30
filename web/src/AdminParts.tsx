@@ -1,6 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { AdminError } from './adminApi';
+import { CopyButton } from './CopyButton';
 import { formatDateTime } from './dates';
 import { qrPath } from './qr';
 
@@ -76,43 +77,6 @@ export function LoadState(props: {
       </div>
     );
   return <>{props.children}</>;
-}
-
-export async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function CopyButton(props: { text: string; label: string }) {
-  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
-  return (
-    <>
-      <button
-        type="button"
-        class="admin-btn"
-        onClick={async () =>
-          setState((await copyText(props.text)) ? 'copied' : 'failed')
-        }
-      >
-        {props.label}
-      </button>
-      <span class="sr-only" role="status">
-        {state === 'copied'
-          ? 'Copied'
-          : state === 'failed'
-            ? 'Copy failed'
-            : ''}
-      </span>
-      {state === 'copied' && <span class="admin-copied">Copied</span>}
-      {state === 'failed' && (
-        <span class="admin-copied">Press and hold to copy instead</span>
-      )}
-    </>
-  );
 }
 
 // The recovery codes, shown once.

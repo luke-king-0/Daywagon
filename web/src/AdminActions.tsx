@@ -7,7 +7,7 @@ import {
   type BookingDetail,
   type Counts,
 } from './adminApi';
-import { CopyButton } from './AdminParts';
+import { CopyButton } from './CopyButton';
 import { dollars } from './pricing';
 
 export function actionError(e: unknown): string {
@@ -340,7 +340,7 @@ function CancelForm(props: {
   );
 }
 
-function smsLink(phone: string, body: string): string {
+export function smsLink(phone: string, body: string): string {
   const n = phone.replace(/[^\d+]/g, '');
   return `sms:${n}?&body=${encodeURIComponent(body)}`;
 }

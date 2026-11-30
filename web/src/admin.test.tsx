@@ -11,7 +11,8 @@ import { App } from './App';
 import { ApiError, resetTracking } from './api';
 import { AdminError, tokenFromLink } from './adminApi';
 import { parseRoute } from './Admin';
-import { CopyButton, RecoveryCodes } from './AdminParts';
+import { RecoveryCodes } from './AdminParts';
+import { CopyButton } from './CopyButton';
 import { groupStops } from './AdminViews';
 
 const stops = vi.hoisted(() => ({

@@ -253,3 +253,58 @@ func (m *Memory) ReleaseConfirmed(_ context.Context, id string) error {
 	h.status = StatusReleased
 	return nil
 }
+
+// Reschedule implements Store.
+func (m *Memory) Reschedule(_ context.Context, id string, newDays []calendar.Date, trip Trip) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h := m.holds[id]
+	if h == nil {
+		return ErrNotFound
+	}
+	if h.status != StatusConfirmed {
+		return ErrNotConfirmed
+	}
+	if len(newDays) == 0 {
+		return ErrInvalid
+	}
+	seen := map[calendar.Date]bool{}
+	for _, d := range newDays {
+		if !d.Valid() || seen[d] {
+			return ErrInvalid
+		}
+		seen[d] = true
+	}
+	var freed []calendar.Date
+	for _, d := range h.days {
+		if h.freed[d] {
+			freed = append(freed, d)
+		}
+	}
+	all, stillFreed, extra := moveDays(h.days, freed, newDays)
+	if len(extra) > MaxFreeDaysPerTx {
+		return ErrInvalid
+	}
+	for _, d := range extra {
+		for t, q := range h.need {
+			if q > 0 && m.counters[d][t]+q > m.limits[t] {
+				return ErrSoldOut
+			}
+		}
+	}
+	for _, d := range extra {
+		if m.counters[d] == nil {
+			m.counters[d] = map[string]int{}
+		}
+		for t, q := range h.need {
+			m.counters[d][t] += q
+		}
+	}
+	h.days = all
+	h.trip = trip
+	h.freed = map[calendar.Date]bool{}
+	for _, d := range stillFreed {
+		h.freed[d] = true
+	}
+	return nil
+}

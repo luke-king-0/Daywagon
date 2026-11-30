@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -85,12 +86,14 @@ func (e *moneyEnv) detail(t *testing.T, id string) (map[string]any, string) {
 	return decode(t, w), w.Body.String()
 }
 
+// stripeIDPattern matches a Stripe object id prefix at the start of a token. The leading boundary excludes the
+// base64url alphabet, so a random manage token that happens to contain "pm_" doesn't count.
+var stripeIDPattern = regexp.MustCompile(`(^|[^A-Za-z0-9_-])(cus|pm|pi|re|seti)_[A-Za-z0-9]|cs_secret`)
+
 func noStripeIDs(t *testing.T, body string) {
 	t.Helper()
-	for _, id := range []string{"cus_", "pm_", "pi_", "re_", "seti_", "cs_secret"} {
-		if strings.Contains(body, id) {
-			t.Errorf("response exposes a Stripe id (%s): %s", id, body)
-		}
+	if m := stripeIDPattern.FindString(body); m != "" {
+		t.Errorf("response exposes a Stripe id (%s): %s", m, body)
 	}
 }
 

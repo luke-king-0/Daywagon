@@ -184,6 +184,10 @@ type fakeDDB struct {
 	pageSize int
 	// afterScan runs after a Scan page is read, to change the table mid-run.
 	afterScan func(f *fakeDDB)
+	// beforeTx runs once at the start of the next TransactWriteItems, to change the table as a racing writer would.
+	beforeTx func(f *fakeDDB)
+	// txErrs fail the next TransactWriteItems calls, one error each, before anything is evaluated.
+	txErrs []error
 	// txErr fails every TransactWriteItems that has a ConditionCheck with this error.
 	txErr error
 }
@@ -247,12 +251,23 @@ func applyPaymentVals(it map[string]types.AttributeValue, names map[string]strin
 	}
 }
 
-// TransactWriteItems is all or nothing. Put items carry the conditions Create uses; an Update carries the status
-// and optional attribute_not_exists(refundId) conditions SetStatus, MarkCardSaved and Apply use; a Delete is
-// unconditional. Every operation is recorded in ops.
+// TransactWriteItems is all or nothing. It evaluates only the conditions the store uses: a Put's attribute_not_exists
+// (and the hold claim's takeover by bookingId); on an Update the status (:from, :cur, :s or :confirmed/:awaiting),
+// attribute_not_exists(refundId) and (manageTokenHash), the dates pinned by Apply and SetStatus (:xd, :xp) and by
+// Reschedule (:od and the rest), and the item existing; a ConditionCheck's status and cardSaved. A Delete is
+// unconditional. beforeTx and txErrs inject a racing writer or a failure. Every operation is recorded in ops.
 func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
+	if h := f.beforeTx; h != nil {
+		f.beforeTx = nil
+		h(f)
+	}
 	f.txs = append(f.txs, in)
 	f.ops = append(f.ops, "TransactWriteItems")
+	if len(f.txErrs) > 0 {
+		err := f.txErrs[0]
+		f.txErrs = f.txErrs[1:]
+		return nil, err
+	}
 	if f.txErr != nil {
 		for _, it := range in.TransactItems {
 			if it.ConditionCheck != nil {
@@ -286,8 +301,27 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 				_, has := cur["refundId"]
 				ok = !has
 			}
+			if exists && it.Update.ConditionExpression != nil && strings.Contains(*it.Update.ConditionExpression, "attribute_not_exists(manageTokenHash)") {
+				_, has := cur["manageTokenHash"]
+				ok = ok && !has
+			}
+			if want, has := it.Update.ExpressionAttributeValues[":xd"]; has && exists {
+				// The dates the schedule writes were built from.
+				ok = ok && cur["dropoffDate"].(*types.AttributeValueMemberS).Value == want.(*types.AttributeValueMemberS).Value &&
+					cur["pickupDate"].(*types.AttributeValueMemberS).Value == it.Update.ExpressionAttributeValues[":xp"].(*types.AttributeValueMemberS).Value
+			}
+			if want, has := it.Update.ExpressionAttributeValues[":od"]; has && exists {
+				// Reschedule: the status is one of two and the dates are the ones read.
+				ev := it.Update.ExpressionAttributeValues
+				st := cur["status"].(*types.AttributeValueMemberS).Value
+				ok = (st == ev[":confirmed"].(*types.AttributeValueMemberS).Value || st == ev[":awaiting"].(*types.AttributeValueMemberS).Value) &&
+					cur["dropoffDate"].(*types.AttributeValueMemberS).Value == want.(*types.AttributeValueMemberS).Value &&
+					cur["dropoffWindow"].(*types.AttributeValueMemberS).Value == ev[":ow"].(*types.AttributeValueMemberS).Value &&
+					cur["pickupDate"].(*types.AttributeValueMemberS).Value == ev[":op"].(*types.AttributeValueMemberS).Value &&
+					cur["pickupWindow"].(*types.AttributeValueMemberS).Value == ev[":opw"].(*types.AttributeValueMemberS).Value
+			}
 			if exists {
-				for _, name := range []string{":from", ":cur"} {
+				for _, name := range []string{":from", ":cur", ":s"} {
 					if want, has := it.Update.ExpressionAttributeValues[name]; has {
 						ok = ok && cur["status"].(*types.AttributeValueMemberS).Value == want.(*types.AttributeValueMemberS).Value
 					}
@@ -322,6 +356,29 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 		case it.Update != nil:
 			cur := f.items[f.k(it.Update.Key)]
 			vals := it.Update.ExpressionAttributeValues
+			if *it.Update.UpdateExpression == "SET manageIssuedAt = :mia" {
+				cur["manageIssuedAt"] = vals[":mia"]
+				continue
+			}
+			if strings.HasPrefix(*it.Update.UpdateExpression, "SET dropoffDate = :nd") {
+				cur["dropoffDate"], cur["dropoffWindow"] = vals[":nd"], vals[":nw"]
+				cur["pickupDate"], cur["pickupWindow"] = vals[":np"], vals[":npw"]
+				hist, _ := cur["history"].(*types.AttributeValueMemberL)
+				var l []types.AttributeValue
+				if hist != nil {
+					l = hist.Value
+				}
+				cur["history"] = &types.AttributeValueMemberL{Value: append(append([]types.AttributeValue(nil), l...), vals[":entry"].(*types.AttributeValueMemberL).Value...)}
+				continue
+			}
+			if *it.Update.UpdateExpression == "SET #ttl = :ttl" {
+				cur["ttl"] = vals[":ttl"]
+				continue
+			}
+			if h, has := vals[":mth"]; has {
+				cur["manageTokenHash"] = h
+			}
+			expr := strings.TrimSuffix(*it.Update.UpdateExpression, ", manageTokenHash = :mth")
 			if strings.HasPrefix(*it.Update.UpdateExpression, "SET #s = :to, #h = list_append") {
 				cur["status"] = vals[":to"]
 				hist, _ := cur["history"].(*types.AttributeValueMemberL)
@@ -338,7 +395,7 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 				}
 				continue
 			}
-			switch *it.Update.UpdateExpression {
+			switch expr {
 			case "SET #s = :to":
 				cur["status"] = it.Update.ExpressionAttributeValues[":to"]
 			case "SET cardSaved = :t":
@@ -480,13 +537,14 @@ func TestAWSShape(t *testing.T) {
 	if err := a.SetStatus(ctx, id, StatusPendingPayment, StatusConfirmed); err != nil {
 		t.Fatal(err)
 	}
-	// Becoming confirmed is one transaction: the conditional status update plus a Put per stop.
+	// Becoming confirmed is one transaction: the conditional status update (which also sets the manage token hash),
+	// the two manage token items, and a Put per stop.
 	last := f.txs[len(f.txs)-1].TransactItems
-	if len(f.ups) != 0 || len(last) != 3 || last[0].Update == nil || last[1].Put == nil || last[2].Put == nil {
+	if len(f.ups) != 0 || len(last) != 5 || last[0].Update == nil || last[1].Put == nil || last[2].Put == nil || last[3].Put == nil || last[4].Put == nil {
 		t.Fatalf("confirm wrote %d plain updates, transaction %+v", len(f.ups), last)
 	}
 	u := last[0].Update
-	if *u.ConditionExpression != "#s = :from" || u.ExpressionAttributeNames["#s"] != "status" {
+	if *u.ConditionExpression != "#s = :from AND attribute_not_exists(manageTokenHash) AND dropoffDate = :xd AND pickupDate = :xp" || u.ExpressionAttributeNames["#s"] != "status" {
 		t.Errorf("update = %q %v", *u.ConditionExpression, u.ExpressionAttributeNames)
 	}
 }
@@ -1191,7 +1249,7 @@ func TestApplyTransactionShape(t *testing.T) {
 		t.Fatalf("items = %+v", items)
 	}
 	u := items[0].Update
-	if *u.ConditionExpression != "#s = :from" || !strings.Contains(*u.UpdateExpression, "list_append(if_not_exists(#h, :empty), :entry)") {
+	if *u.ConditionExpression != "#s = :from AND dropoffDate = :xd AND pickupDate = :xp" || !strings.Contains(*u.UpdateExpression, "list_append(if_not_exists(#h, :empty), :entry)") {
 		t.Errorf("update = %q / %q", *u.UpdateExpression, *u.ConditionExpression)
 	}
 }

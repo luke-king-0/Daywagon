@@ -1,4 +1,4 @@
-import { ApiError, withTimeout } from './api';
+import { ApiError, MONEY_TIMEOUT_MS, withTimeout } from './api';
 
 // The admin API (/api/admin/*). Same-origin calls carry the HttpOnly session cookie on their own.
 
@@ -137,12 +137,21 @@ export interface BookingDetail {
   refunded?: boolean;
   refundedAt?: string;
   refundFailed?: boolean;
+  // The customer's manage link (/?manage=<token>), relative to the site.
+  managePath?: string;
 }
 
 export interface Counts {
   bigTotes: number;
   smallTotes: number;
   dollies: number;
+}
+
+export interface TripDates {
+  dropoffDate: string;
+  dropoffWindow: string;
+  pickupDate: string;
+  pickupWindow: string;
 }
 
 export interface HistoryEntry {
@@ -154,6 +163,10 @@ export interface HistoryEntry {
     reason?: string;
     charged?: number;
     refunded?: number;
+    // A customer reschedule's old and new dates, and a customer cancel's refund.
+    from?: TripDates;
+    to?: TripDates;
+    refundCents?: number;
   };
 }
 
@@ -245,9 +258,8 @@ export const adminApi = {
     call<void>('DELETE', `/blocks/${encodeURIComponent(date)}`),
 };
 
-// The server gives money calls 20 s and the Lambda stops at 25 s, so the client waits past both and always sees
-// the server's answer (or its timeout) rather than aborting at the same moment.
-const MONEY_TIMEOUT_MS = 28_000;
+// The server gives money calls 20 s and the Lambda stops at 25 s, so the client waits past both (MONEY_TIMEOUT_MS)
+// and always sees the server's answer (or its timeout) rather than aborting at the same moment.
 const MONEY_VERBS = ['approve', 'cancel', 'refund'];
 
 function act(id: string, verb: string, body?: unknown) {

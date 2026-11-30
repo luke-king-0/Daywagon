@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { Admin } from './Admin';
 import { track } from './api';
+import { ManagePage } from './ManagePage';
 import { PrivacyPage, TermsPage } from './LegalPages';
 import { QuotePage } from './QuotePage';
 import { ReturnPage } from './ReturnPage';
@@ -12,6 +13,8 @@ function View() {
   const page = params.get('page');
   if (page === 'terms') return <TermsPage version={params.get('version')} />;
   if (page === 'privacy') return <PrivacyPage />;
+  const manage = params.get('manage');
+  if (manage) return <ManagePage token={manage} />;
   const booking = params.get('booking');
   const status = params.get('status');
   if (booking && (status === 'success' || status === 'cancel')) {
@@ -29,13 +32,15 @@ export function App() {
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
-  // Admin views (#/admin...) fire no funnel events.
+  // Admin views (#/admin...) and the manage link (?manage=<token>, a returning customer, not a visitor) fire no
+  // funnel events. track() posts only step names, so the token in the URL never leaves for analytics.
   const admin = hash.startsWith('#/admin');
+  const manage = new URLSearchParams(window.location.search).has('manage');
   useEffect(() => {
-    if (admin) return;
+    if (admin || manage) return;
     captureSource();
     track('page_view');
-  }, [admin]);
+  }, [admin, manage]);
   if (admin) return <Admin hash={hash} />;
   return (
     <>

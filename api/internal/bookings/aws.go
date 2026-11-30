@@ -192,17 +192,72 @@ func (a *AWS) SetStatus(ctx context.Context, id, from, to string) error {
 		})
 		return wrongStatus(err)
 	}
-	b, err := a.Get(ctx, id)
-	if errors.Is(err, ErrNotFound) {
-		return ErrWrongStatus
-	}
-	if err != nil {
+	// A booking that reaches a status wanting a manage token gets it in this same transaction. If another writer
+	// created the token first, the update's condition fails; one more pass reads the booking again and finds it.
+	for attempt := 0; ; attempt++ {
+		b, err := a.Get(ctx, id)
+		if errors.Is(err, ErrNotFound) {
+			return ErrWrongStatus
+		}
+		if err != nil {
+			return err
+		}
+		b.Status = to
+		u := a.statusUpdate(id, from, to)
+		extra, err := a.tokenWrites(b, u)
+		if err != nil {
+			return err
+		}
+		sched := a.scheduleWrites(b)
+		pinTrip(u, b)
+		items := []types.TransactWriteItem{{Update: u}}
+		items = append(items, extra...)
+		items = append(items, sched...)
+		err = wrongStatus(a.transact(ctx, items))
+		if errors.Is(err, ErrWrongStatus) && attempt == 0 {
+			continue
+		}
 		return err
 	}
-	b.Status = to
-	items := []types.TransactWriteItem{{Update: a.statusUpdate(id, from, to)}}
-	items = append(items, a.scheduleWrites(b)...)
-	return wrongStatus(a.transact(ctx, items))
+}
+
+// conditionFailedAfterFirst reports whether a cancelled transaction failed a condition on any item after the first
+// (the booking update): a token or schedule item changed under it, which one more pass over fresh reads can clear.
+func conditionFailedAfterFirst(err error) bool {
+	var tc *types.TransactionCanceledException
+	if !errors.As(err, &tc) {
+		return false
+	}
+	for i, r := range tc.CancellationReasons {
+		if i > 0 && r.Code != nil && *r.Code == "ConditionalCheckFailed" {
+			return true
+		}
+	}
+	return false
+}
+
+// pinTrip adds the dates the schedule writes were built from to a booking update's condition, so a reschedule that
+// moved the dates in between fails the write (ErrWrongStatus) instead of leaving schedule items for the old dates. The
+// caller reads again and retries once.
+func pinTrip(u *types.Update, b Booking) {
+	cond := *u.ConditionExpression + " AND dropoffDate = :xd AND pickupDate = :xp"
+	u.ConditionExpression = &cond
+	u.ExpressionAttributeValues[":xd"] = str(string(b.Trip.DropoffDate))
+	u.ExpressionAttributeValues[":xp"] = str(string(b.Trip.PickupDate))
+}
+
+// tokenWrites makes a manage token for b when its status wants one and it has none: the Puts of its two items, and
+// the hash added to the booking update u. It returns nothing when no token is due. b carries the new status.
+func (a *AWS) tokenWrites(b Booking, u *types.Update) ([]types.TransactWriteItem, error) {
+	if b.ManageTokenHash != "" || !WantsToken(b.Status, b.CardSaved) {
+		return nil, nil
+	}
+	token, hash, err := NewManageToken(a.randRead)
+	if err != nil {
+		return nil, err
+	}
+	addTokenToUpdate(u, hash)
+	return tokenPuts(a.table, b, token, hash, ManageExpiry(b, a.now()), a.now()), nil
 }
 
 func (a *AWS) statusUpdate(id, from, to string) *types.Update {
@@ -328,20 +383,32 @@ func decodeSchedule(it map[string]types.AttributeValue) (ScheduleItem, bool) {
 // writes. The booking update is item 0 and conditional on the status read (plus attribute_not_exists(refundId) when
 // t.OnlyIfNoRefund is set), returning ErrWrongStatus or ErrRefundRecorded if a concurrent write moved it in between.
 func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
-	b, err := a.Get(ctx, id)
-	if errors.Is(err, ErrNotFound) {
-		return ErrWrongStatus
-	}
-	if err != nil {
+	for attempt := 0; ; attempt++ {
+		retry, err := a.applyOnce(ctx, id, t)
+		if retry && attempt == 0 {
+			continue
+		}
 		return err
 	}
+}
+
+// applyOnce is one read-and-write pass of Apply. retry is true when a transaction that carried a new manage token
+// failed its status condition, which a concurrent token creation can cause, so a second pass should read again.
+func (a *AWS) applyOnce(ctx context.Context, id string, t Transition) (retry bool, err error) {
+	b, err := a.Get(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		return false, ErrWrongStatus
+	}
+	if err != nil {
+		return false, err
+	}
 	if b.Status != t.From {
-		return ErrWrongStatus
+		return false, ErrWrongStatus
 	}
 	b.Status = t.To
 	entry, err := encodeHistory(t.Entry)
 	if err != nil {
-		return err
+		return false, err
 	}
 	u := a.statusUpdate(id, t.From, t.To)
 	expr := "SET #s = :to, #h = list_append(if_not_exists(#h, :empty), :entry)"
@@ -357,7 +424,7 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 		}
 		raw, err := json.Marshal(c.v)
 		if err != nil {
-			return err
+			return false, err
 		}
 		expr += ", " + c.attr + " = " + c.val
 		u.ExpressionAttributeValues[c.val] = str(string(raw))
@@ -377,19 +444,44 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 	u.UpdateExpression = &expr
 	if t.OnlyIfNoRefund {
 		if b.RefundID != "" {
-			return ErrRefundRecorded
+			return false, ErrRefundRecorded
 		}
 		cond := *u.ConditionExpression + " AND attribute_not_exists(refundId)"
 		u.ConditionExpression = &cond
 	}
+	extra, err := a.tokenWrites(b, u)
+	if err != nil {
+		return false, err
+	}
+	sched := a.scheduleWrites(b)
+	pinTrip(u, b)
 	items := []types.TransactWriteItem{{Update: u}}
-	items = append(items, a.scheduleWrites(b)...)
+	items = append(items, extra...)
+	items = append(items, sched...)
+	// Paying a pay-now link confirms the booking long after the token was issued at approval: the public manage window
+	// (ManagePublicWindow, read from manageIssuedAt) starts again at payment, in the same transaction. An item that is
+	// gone is skipped, and one that vanishes before the write fails its condition and the second pass skips it.
+	refreshed := false
+	if t.From == StatusAwaitingPayment && t.To == StatusConfirmed && b.ManageTokenHash != "" {
+		res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{TableName: &a.table, Key: manageTokenKey(id), ConsistentRead: ptr(true)})
+		if err != nil {
+			return false, err
+		}
+		if len(res.Item) > 0 {
+			refreshed = true
+			items = append(items, types.TransactWriteItem{Update: &types.Update{
+				TableName: &a.table, Key: manageTokenKey(id), UpdateExpression: ptr("SET manageIssuedAt = :mia"),
+				ConditionExpression:       ptr("attribute_exists(pk)"),
+				ExpressionAttributeValues: map[string]types.AttributeValue{":mia": num(a.now().Unix())},
+			}})
+		}
+	}
 	err = wrongStatus(a.transact(ctx, items))
 	if t.OnlyIfNoRefund && errors.Is(err, ErrWrongStatus) {
 		// The status was read a moment ago, so the likelier cause is a refund recorded in between.
-		return ErrRefundRecorded
+		return false, ErrRefundRecorded
 	}
-	return err
+	return errors.Is(err, ErrWrongStatus) || (refreshed && conditionFailedAfterFirst(err)), err
 }
 
 // paymentSets builds the SET clauses (without the SET keyword) for the payment fields that are set.
@@ -510,25 +602,43 @@ func (a *AWS) SetSession(ctx context.Context, id, sessionID, checkoutURL string)
 // pending_review booking enters the index exactly when its card is saved. The update is conditional on the status
 // read, so a status that moved in between fails the call (the webhook then answers 500 and Stripe retries it).
 func (a *AWS) MarkCardSaved(ctx context.Context, id string) error {
-	b, err := a.Get(ctx, id)
-	if err != nil {
+	var firstStatus string
+	for attempt := 0; ; attempt++ {
+		b, err := a.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		if attempt == 0 {
+			firstStatus = b.Status
+		} else if b.Status != firstStatus {
+			return ErrWrongStatus // moved since the first read: the retry only covers a token made in between
+		}
+		b.CardSaved = true
+		u := &types.Update{
+			TableName:                 &a.table,
+			Key:                       key(id),
+			UpdateExpression:          ptr("SET cardSaved = :t"),
+			ConditionExpression:       ptr("attribute_exists(pk) AND #s = :cur"),
+			ExpressionAttributeNames:  map[string]string{"#s": "status"},
+			ExpressionAttributeValues: map[string]types.AttributeValue{":t": &types.AttributeValueMemberBOOL{Value: true}, ":cur": str(b.Status)},
+		}
+		extra, err := a.tokenWrites(b, u)
+		if err != nil {
+			return err
+		}
+		items := []types.TransactWriteItem{{Update: u}}
+		items = append(items, extra...)
+		for _, w := range a.scheduleWrites(b) {
+			if w.Put != nil { // never delete here: only an indexed status is written
+				items = append(items, w)
+			}
+		}
+		err = wrongStatus(a.transact(ctx, items))
+		if errors.Is(err, ErrWrongStatus) && len(extra) > 0 && attempt == 0 {
+			continue
+		}
 		return err
 	}
-	b.CardSaved = true
-	items := []types.TransactWriteItem{{Update: &types.Update{
-		TableName:                 &a.table,
-		Key:                       key(id),
-		UpdateExpression:          ptr("SET cardSaved = :t"),
-		ConditionExpression:       ptr("attribute_exists(pk) AND #s = :cur"),
-		ExpressionAttributeNames:  map[string]string{"#s": "status"},
-		ExpressionAttributeValues: map[string]types.AttributeValue{":t": &types.AttributeValueMemberBOOL{Value: true}, ":cur": str(b.Status)},
-	}}}
-	for _, w := range a.scheduleWrites(b) {
-		if w.Put != nil { // never delete here: only an indexed status is written
-			items = append(items, w)
-		}
-	}
-	return wrongStatus(a.transact(ctx, items))
 }
 
 // MarkEvent writes pk=EVENT#<id>, sk=EVENT with a 30 day ttl, only if it does not exist.
@@ -605,6 +715,7 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	b.RefundID, b.RefundedAt = s("refundId"), s("refundedAt")
 	b.PaySessionID, b.PayLinkAttempt, b.PayLinkExpiresAt = s("paySessionId"), s("payLinkAttempt"), s("payLinkExpiresAt")
 	b.RefundAttempt = s("refundAttempt")
+	b.ManageTokenHash = s("manageTokenHash")
 	if v, ok := it["refundFailed"].(*types.AttributeValueMemberBOOL); ok {
 		b.RefundFailed = v.Value
 	}
@@ -658,3 +769,133 @@ func num(n int64) types.AttributeValue {
 	return &types.AttributeValueMemberN{Value: strconv.FormatInt(n, 10)}
 }
 func ptr[T any](v T) *T { return &v }
+
+// Reschedule moves the booking's dates in one transaction. Item 0 is the booking update, conditioned on the status
+// and on the dates and windows read, so two reschedules that race cannot both apply. Then come a Delete for each old
+// schedule item the new stops do not reuse (a Put and a Delete of one key cannot share a transaction), a Put for each
+// new stop, and an Update of each manage token item's ttl (conditioned on the item existing, so a missing one is not
+// created as a stub). At most 7 items.
+func (a *AWS) Reschedule(ctx context.Context, id string, r Reschedule) error {
+	// A token item that vanished between its read and the write fails its condition at an index after the first. One
+	// more pass reads again and leaves it out.
+	err := a.rescheduleOnce(ctx, id, r)
+	if errors.Is(err, errTokenItemMoved) {
+		err = a.rescheduleOnce(ctx, id, r)
+		if errors.Is(err, errTokenItemMoved) {
+			return errors.New("bookings: manage token items kept changing during a reschedule")
+		}
+	}
+	return err
+}
+
+// errTokenItemMoved means a token item's attribute_exists condition failed: the item went away after it was read.
+var errTokenItemMoved = errors.New("manage token item changed")
+
+func (a *AWS) rescheduleOnce(ctx context.Context, id string, r Reschedule) error {
+	b, err := a.Get(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		return ErrWrongStatus
+	}
+	if err != nil {
+		return err
+	}
+	if b.Status != StatusConfirmed && b.Status != StatusAwaitingPayment {
+		return ErrWrongStatus
+	}
+	if DatesOf(b.Trip) != r.From {
+		return ErrTripChanged
+	}
+	entry, err := encodeHistory(r.Entry)
+	if err != nil {
+		return err
+	}
+	old := Stops(b)
+	b.Trip.DropoffDate, b.Trip.DropoffWindow = r.To.DropoffDate, r.To.DropoffWindow
+	b.Trip.PickupDate, b.Trip.PickupWindow = r.To.PickupDate, r.To.PickupWindow
+	update := &types.Update{
+		TableName: &a.table, Key: key(id),
+		UpdateExpression:         ptr("SET dropoffDate = :nd, dropoffWindow = :nw, pickupDate = :np, pickupWindow = :npw, #h = list_append(if_not_exists(#h, :empty), :entry)"),
+		ConditionExpression:      ptr("(#s = :confirmed OR #s = :awaiting) AND dropoffDate = :od AND dropoffWindow = :ow AND pickupDate = :op AND pickupWindow = :opw"),
+		ExpressionAttributeNames: map[string]string{"#s": "status", "#h": "history"},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":nd": str(string(r.To.DropoffDate)), ":nw": str(r.To.DropoffWindow), ":np": str(string(r.To.PickupDate)), ":npw": str(r.To.PickupWindow),
+			":od": str(string(r.From.DropoffDate)), ":ow": str(r.From.DropoffWindow), ":op": str(string(r.From.PickupDate)), ":opw": str(r.From.PickupWindow),
+			":confirmed": str(StatusConfirmed), ":awaiting": str(StatusAwaitingPayment),
+			":empty": &types.AttributeValueMemberL{Value: []types.AttributeValue{}},
+			":entry": &types.AttributeValueMemberL{Value: []types.AttributeValue{entry}},
+		},
+	}
+	items := []types.TransactWriteItem{{Update: update}}
+	fresh := map[string]bool{}
+	next := Stops(b)
+	for _, st := range next {
+		fresh[st.PK()+"|"+st.SK()] = true
+	}
+	for _, st := range old {
+		if !fresh[st.PK()+"|"+st.SK()] {
+			items = append(items, types.TransactWriteItem{Delete: &types.Delete{TableName: &a.table, Key: scheduleKey(st)}})
+		}
+	}
+	for _, st := range next {
+		items = append(items, types.TransactWriteItem{Put: &types.Put{TableName: &a.table, Item: scheduleAttrs(st)}})
+	}
+	// The token items' expiry follows the new pickup date. An item that is gone (expired and swept, or never written for
+	// an old booking) is skipped, so it can never block the move. Each update requires its item to exist, so a stub is
+	// never created; one that vanishes after the read fails that condition and Reschedule reads again once.
+	if b.ManageTokenHash != "" {
+		ttl := num(ManageExpiry(b, a.now()).Unix())
+		for _, k := range []map[string]types.AttributeValue{manageLookupKey(b.ManageTokenHash), manageTokenKey(id)} {
+			res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{TableName: &a.table, Key: k, ConsistentRead: ptr(true)})
+			if err != nil {
+				return err
+			}
+			if len(res.Item) == 0 {
+				continue
+			}
+			items = append(items, types.TransactWriteItem{Update: &types.Update{
+				TableName: &a.table, Key: k, UpdateExpression: ptr("SET #ttl = :ttl"),
+				ConditionExpression:       ptr("attribute_exists(pk)"),
+				ExpressionAttributeNames:  map[string]string{"#ttl": "ttl"},
+				ExpressionAttributeValues: map[string]types.AttributeValue{":ttl": ttl},
+			}})
+		}
+	}
+	for attempt := 0; ; attempt++ {
+		err = a.transact(ctx, items)
+		if err == nil || attempt == 2 || !onlyConflicts(err) {
+			break
+		}
+	}
+	if conditionFailedAfterFirst(err) {
+		return errTokenItemMoved
+	}
+	err = wrongStatus(err)
+	if errors.Is(err, ErrWrongStatus) {
+		// The booking was read a moment ago, so say which condition moved: its status, or its dates.
+		cur, gerr := a.Get(ctx, id)
+		if gerr == nil && (cur.Status == StatusConfirmed || cur.Status == StatusAwaitingPayment) {
+			return ErrTripChanged
+		}
+	}
+	return err
+}
+
+// onlyConflicts is true when a cancelled transaction has no failed condition, only TransactionConflict reasons (another
+// transaction touching the same items), which a retry can clear.
+func onlyConflicts(err error) bool {
+	var tc *types.TransactionCanceledException
+	if !errors.As(err, &tc) {
+		return false
+	}
+	found := false
+	for _, r := range tc.CancellationReasons {
+		switch {
+		case r.Code == nil || *r.Code == "None":
+		case *r.Code == "TransactionConflict":
+			found = true
+		default:
+			return false
+		}
+	}
+	return found
+}

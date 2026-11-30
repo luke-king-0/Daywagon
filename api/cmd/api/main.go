@@ -80,6 +80,7 @@ func newAPIHandler(cfg config.Config) http.Handler {
 	var waitlistStore waitlist.Store
 	var adminSvc *admin.Service
 	var blockStore blocks.Store
+	var manageLimiter httpapi.AttemptLimiter
 	if cfg.TableName != "" {
 		ddb := dynamodb.NewFromConfig(awsCfg)
 		rec = demand.NewAWS(ddb, cfg.TableName)
@@ -88,7 +89,9 @@ func newAPIHandler(cfg config.Config) http.Handler {
 		counter = funnel.NewAWS(ddb, cfg.TableName)
 		waitlistStore = waitlist.NewAWS(ddb, cfg.TableName)
 		blockStore = blocks.NewAWS(ddb, cfg.TableName)
-		adminSvc = newAdmin(cfg, admin.NewAWS(ddb, cfg.TableName))
+		adminStore := admin.NewAWS(ddb, cfg.TableName)
+		adminSvc = newAdmin(cfg, adminStore)
+		manageLimiter = adminStore
 	} else if cfg.Stage != "local" {
 		slog.Warn("TABLE_NAME unset, demand logging, holds, bookings, funnel counts, waitlist, blocks and admin disabled")
 	}
@@ -98,7 +101,7 @@ func newAPIHandler(cfg config.Config) http.Handler {
 	routeProvider := routes.NewCached(routes.NewAWS(georoutes.NewFromConfig(awsCfg)), routeCacheTTL, routeCacheMax)
 	keys := mapkey.NewAWS(location.NewFromConfig(awsCfg))
 	pay := newPayments(ctx, cfg, loader)
-	handler := httpapi.NewRouter(cfg, provider, routeProvider, keys, rec, holdStore, pay, bookingStore, notify.Noop{}, counter, waitlistStore, httpapi.WithAdmin(adminSvc), httpapi.WithBlocks(blockStore))
+	handler := httpapi.NewRouter(cfg, provider, routeProvider, keys, rec, holdStore, pay, bookingStore, notify.Noop{}, counter, waitlistStore, httpapi.WithAdmin(adminSvc), httpapi.WithBlocks(blockStore), httpapi.WithManageLimiter(manageLimiter))
 	return verifyOrigin(handler)
 }
 

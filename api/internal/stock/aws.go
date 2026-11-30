@@ -547,6 +547,114 @@ func (a *AWS) freeTx(ctx context.Context, id string, need Need, release bool, ch
 	return a.transact(ctx, items)
 }
 
+// rescheduleAttempts is how often Reschedule re-reads a hold that another writer changed between its read and write.
+const rescheduleAttempts = 3
+
+// Reschedule takes the new trip's extra days and rewrites the hold's trip and day list in one transaction: an ADD
+// per extra day and type, conditioned on capacity like Hold, and the hold update last, conditioned on the hold being
+// confirmed with the day list and freed list that were read. A failed capacity condition is ErrSoldOut and nothing
+// is written. A failed hold condition means another writer changed the hold, so Reschedule re-reads and tries again.
+// The hold's days become the old days plus the new ones; the old days outside the new trip stay held and are given
+// back by FreeDays (see Leftover), so the days between the two steps are over-held, never under-held.
+func (a *AWS) Reschedule(ctx context.Context, id string, newDays []calendar.Date, trip Trip) error {
+	if len(newDays) == 0 {
+		return ErrInvalid
+	}
+	for _, d := range newDays {
+		if !d.Valid() {
+			return ErrInvalid
+		}
+	}
+	for range rescheduleAttempts {
+		h, err := a.get(ctx, id)
+		if err != nil {
+			return err
+		}
+		if h == nil {
+			return ErrNotFound
+		}
+		if h.status != StatusConfirmed {
+			return ErrNotConfirmed
+		}
+		if overLimit(a.limits, h.need) {
+			return ErrSoldOut
+		}
+		all, stillFreed, extra := moveDays(h.days, h.freed, newDays)
+		if len(extra) > MaxFreeDaysPerTx {
+			return ErrInvalid
+		}
+		var items []types.TransactWriteItem
+		for _, d := range extra {
+			for _, t := range sortedKeys(h.need) {
+				q := h.need[t]
+				if q <= 0 {
+					continue
+				}
+				items = append(items, types.TransactWriteItem{Update: &types.Update{
+					TableName:                 &a.table,
+					Key:                       dayKey(t, d),
+					UpdateExpression:          ptr("ADD #h :q"),
+					ConditionExpression:       ptr("attribute_not_exists(#h) OR #h <= :lim"),
+					ExpressionAttributeNames:  map[string]string{"#h": "held"},
+					ExpressionAttributeValues: map[string]types.AttributeValue{":q": numInt(q), ":lim": numInt(a.limits[t] - q)},
+				}})
+			}
+		}
+		counters := len(items)
+		names := map[string]string{"#s": "status", "#i": "items", "#t": "trip", "#f": "freed"}
+		vals := map[string]types.AttributeValue{
+			":confirmed": str(StatusConfirmed), ":items": encodeItems(all, h.need), ":trip": encodeTrip(trip),
+			":olditems": encodeItems(h.days, h.need),
+		}
+		expr := "SET #i = :items, #t = :trip"
+		cond := "#s = :confirmed AND #i = :olditems"
+		if len(stillFreed) > 0 {
+			vals[":freed"] = encodeDays(stillFreed)
+			expr += ", #f = :freed"
+		} else {
+			expr += " REMOVE #f"
+		}
+		if len(h.freed) > 0 {
+			vals[":oldfreed"] = encodeDays(h.freed)
+			cond += " AND #f = :oldfreed"
+		} else {
+			cond += " AND attribute_not_exists(#f)"
+		}
+		items = append(items, types.TransactWriteItem{Update: &types.Update{
+			TableName:                 &a.table,
+			Key:                       holdKey(id),
+			UpdateExpression:          &expr,
+			ConditionExpression:       &cond,
+			ExpressionAttributeNames:  names,
+			ExpressionAttributeValues: vals,
+		}})
+		err = a.transact(ctx, items)
+		if err == nil {
+			return nil
+		}
+		var tc *types.TransactionCanceledException
+		if errors.As(err, &tc) {
+			for i, r := range tc.CancellationReasons {
+				if i < counters && r.Code != nil && *r.Code == condFailed {
+					return ErrSoldOut
+				}
+			}
+		}
+		if !conditionFailed(err) {
+			return err
+		}
+	}
+	return ErrConflict
+}
+
+func encodeDays(days []calendar.Date) types.AttributeValue {
+	ds := make([]types.AttributeValue, len(days))
+	for i, d := range days {
+		ds[i] = str(string(d))
+	}
+	return &types.AttributeValueMemberL{Value: ds}
+}
+
 func (a *AWS) deleteIndex(expiresAt, id string) types.TransactWriteItem {
 	return types.TransactWriteItem{Delete: &types.Delete{
 		TableName: &a.table,
