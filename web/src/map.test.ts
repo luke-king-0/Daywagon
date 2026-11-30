@@ -11,6 +11,7 @@ import {
 const gl = vi.hoisted(() => {
   const state = {
     handlers: {} as Record<string, ((e?: unknown) => void)[]>,
+    styles: [] as string[],
     markers: [] as { element: HTMLElement }[],
     setData: vi.fn(),
     easeTo: vi.fn(),
@@ -23,6 +24,9 @@ const gl = vi.hoisted(() => {
     mapRemoved: 0,
   };
   class Map {
+    constructor(options: { style: string }) {
+      state.styles.push(options.style);
+    }
     on(name: string, cb: (e?: unknown) => void) {
       (state.handlers[name] ??= []).push(cb);
     }
@@ -114,6 +118,7 @@ const hasSplit = () =>
 
 beforeEach(() => {
   gl.state.handlers = {};
+  gl.state.styles.length = 0;
   gl.state.markers.length = 0;
   gl.state.markersRemoved = 0;
   gl.state.mapRemoved = 0;
@@ -126,6 +131,22 @@ afterEach(() => {
 });
 
 describe('createMap', () => {
+  it('selects the dark quote map while preserving the key and the admin style', () => {
+    const baseStyle = 'https://maps.example.test/v2/styles/Standard/descriptor';
+    const configured = `${baseStyle}?key=test%2Bkey&poi-density=Low`;
+    createMap(document.createElement('div'), configured, HUB, vi.fn());
+    createStopsMap(document.createElement('div'), configured, HUB, vi.fn());
+
+    const quoteStyle = new URL(gl.state.styles[0]);
+    expect(`${quoteStyle.origin}${quoteStyle.pathname}`).toBe(baseStyle);
+    expect(Object.fromEntries(quoteStyle.searchParams)).toEqual({
+      key: 'test+key',
+      'poi-density': 'Low',
+      'color-scheme': 'Dark',
+    });
+    expect(gl.state.styles[1]).toBe(configured);
+  });
+
   it('queues setTrips before load and applies it on load', () => {
     const map = createMap(document.createElement('div'), 'style', HUB, vi.fn());
     map.setTrips(draw());

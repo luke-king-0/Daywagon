@@ -44,7 +44,7 @@ const quote = {
     },
     {
       code: 'pickup',
-      label: 'Pickup mileage',
+      label: 'Collection mileage',
       amountCents: 2800,
       why: '14 paid road miles',
     },
@@ -104,18 +104,13 @@ const types = {
   '.mjs': 'text/javascript',
   '.css': 'text/css',
   '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2',
 };
 
 async function mock(route) {
   const request = route.request();
   const url = new URL(request.url());
   if (url.origin !== origin) {
-    if (
-      url.hostname === 'fonts.googleapis.com' &&
-      request.resourceType() === 'stylesheet'
-    ) {
-      return route.fulfill({ contentType: 'text/css', body: '' });
-    }
     throw new Error(`Unexpected external request to ${url.origin}`);
   }
   switch (url.pathname) {
@@ -163,6 +158,7 @@ async function mock(route) {
         json: { stage: 'local', hub, styleUrl: origin + '/mock-map.json' },
       });
     case '/mock-map.json':
+      assert.equal(url.searchParams.get('color-scheme'), 'Dark');
       return route.fulfill({
         json: {
           version: 8,
@@ -171,7 +167,7 @@ async function mock(route) {
             {
               id: 'background',
               type: 'background',
-              paint: { 'background-color': '#e8eee6' },
+              paint: { 'background-color': '#17221e' },
             },
           ],
         },
@@ -180,7 +176,8 @@ async function mock(route) {
       const staticPath =
         url.pathname === '/' ||
         url.pathname === '/favicon.svg' ||
-        /^\/assets\/[\w.-]+$/.test(url.pathname);
+        /^\/assets\/[\w.-]+$/.test(url.pathname) ||
+        /^\/fonts\/[\w-]+\.woff2$/.test(url.pathname);
       if (request.method() !== 'GET' || !staticPath) {
         throw new Error(
           `Unexpected request ${request.method()} ${url.pathname}`,
@@ -201,7 +198,7 @@ async function mock(route) {
 }
 
 async function assertFeeLabelsFit(map, bounds, mode) {
-  for (const stop of ['Drop-off', 'Pickup']) {
+  for (const stop of ['Delivery', 'Collection']) {
     const pill = map.locator('.map-pill').filter({ hasText: stop });
     await pill.waitFor();
     const label = await pill.boundingBox();
@@ -241,8 +238,9 @@ async function inspect(browser, width) {
       }
     });
     await page.goto(origin);
-    const entry = page.getByRole('combobox', { name: /drop-off address/i });
-    const pickup = page.getByRole('combobox', { name: /pickup address/i });
+    await page.evaluate(() => document.fonts.ready);
+    const entry = page.getByRole('combobox', { name: /delivery address/i });
+    const pickup = page.getByRole('combobox', { name: /collection address/i });
     for (const input of [entry, pickup]) {
       assert.ok(
         await input.evaluate(
@@ -306,7 +304,7 @@ async function inspect(browser, width) {
     const savings = page.getByRole('switch', { name: /return it myself/i });
     assert.match(
       await savings.innerText(),
-      /Save \$48 before tax.*\$28 in pickup mileage/s,
+      /Save \$48 before tax.*\$28 in collection mileage/s,
     );
     await savings.click();
     await page.getByText('$127.03', { exact: true }).first().waitFor();
