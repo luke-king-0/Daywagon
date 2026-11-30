@@ -1,11 +1,23 @@
 import type { ComponentChildren } from 'preact';
-import { useMemo } from 'preact/hooks';
+import { useMemo, useState } from 'preact/hooks';
 import {
+  AdminError,
   adminApi,
+  type ActionResult,
   type BookingDetail,
   type DayCounts,
+  type HistoryEntry,
   type Stop,
 } from './adminApi';
+import {
+  BookingActions,
+  shortfalls,
+  NoticeBar,
+  QuickAction,
+  dollars,
+  useAction,
+  type Notice,
+} from './AdminActions';
 import { LoadState, Title, formatWhen, useAdminData } from './AdminParts';
 import { AdminMap } from './AdminMap';
 import { addDays, formatDay, formatLongDay } from './dates';
@@ -24,6 +36,11 @@ const STATUS_LABEL: Record<string, string> = {
   pending_review: 'Pending review',
   needs_attention: 'Needs attention',
   pending_payment: 'Pending payment',
+  awaiting_payment: 'Awaiting payment',
+  delivered: 'Delivered',
+  collected: 'Collected',
+  declined: 'Declined',
+  cancelled: 'Cancelled',
 };
 
 export function statusLabel(s: string): string {
@@ -31,7 +48,7 @@ export function statusLabel(s: string): string {
 }
 
 function StatusBadge(props: { status: string }) {
-  const calm = props.status === 'confirmed';
+  const calm = ['confirmed', 'delivered', 'collected'].includes(props.status);
   return (
     <span class={calm ? 'admin-status admin-status--ok' : 'admin-status'}>
       {statusLabel(props.status)}
@@ -69,20 +86,35 @@ function countsText(d: DayCounts): string {
 }
 
 export function AdminHome(props: { onExpired: () => void }) {
-  const state = useAdminData(() => adminApi.upcoming(14), [], props.onExpired);
+  const state = useAdminData(
+    async () => {
+      const up = await adminApi.upcoming(14);
+      // Blocked days are a bonus on this screen: a failed read leaves the rows unmarked.
+      const blocked = new Set<string>();
+      try {
+        for (const b of (await adminApi.blocks(up.from, up.to)).blocks)
+          blocked.add(b.date);
+      } catch (e) {
+        if (e instanceof AdminError && e.status === 401) throw e;
+      }
+      return { up, blocked };
+    },
+    [],
+    props.onExpired,
+  );
   return (
     <div class="step-panel">
       <Title>Next 14 days</Title>
       <LoadState state={state}>
         <ul class="admin-list">
-          {state.data?.days.map((d) => (
+          {state.data?.up.days.map((d) => (
             <li key={d.date}>
               <a
                 class={
                   d.total === 0 ? 'admin-row admin-row--empty' : 'admin-row'
                 }
                 href={`#/admin/day/${d.date}`}
-                aria-label={`${formatLongDay(d.date)}: ${countsText(d) || 'nothing scheduled'}${d.needsAttention ? ', needs attention' : ''}`}
+                aria-label={`${formatLongDay(d.date)}: ${countsText(d) || 'nothing scheduled'}${d.needsAttention ? ', needs attention' : ''}${state.data?.blocked.has(d.date) ? ', blocked' : ''}`}
               >
                 <span class="admin-row-day">{formatDay(d.date)}</span>
                 <span class="admin-row-counts">
@@ -90,12 +122,18 @@ export function AdminHome(props: { onExpired: () => void }) {
                   {d.needsAttention > 0 && (
                     <span class="badge">Needs attention</span>
                   )}
+                  {state.data?.blocked.has(d.date) && (
+                    <span class="badge">Blocked</span>
+                  )}
                 </span>
               </a>
             </li>
           ))}
         </ul>
       </LoadState>
+      <a class="admin-link" href="#/admin/blocks">
+        Blocked dates
+      </a>
       <a class="admin-link" href="#/admin/devices">
         Devices &amp; recovery
       </a>
@@ -131,7 +169,15 @@ function packsText(p: Stop['packs']): string {
   return parts.join(', ') || 'No packs';
 }
 
-function StopCard(props: { stop: Stop; n: number | null }) {
+function StopCard(props: {
+  stop: Stop;
+  n: number | null;
+  busy: boolean;
+  run: (
+    call: () => Promise<ActionResult>,
+    message: (r: ActionResult) => string,
+  ) => void;
+}) {
   const { stop, n } = props;
   return (
     <li class="admin-stop">
@@ -164,6 +210,15 @@ function StopCard(props: { stop: Stop; n: number | null }) {
         <p class="admin-addr">Handoff: {stop.handoffLabel}</p>
       )}
       <p class="admin-packs">{packsText(stop.packs)}</p>
+      <QuickAction
+        bookingId={stop.bookingId}
+        kind={stop.kind}
+        status={stop.status}
+        name={stop.customerName}
+        packs={stop.packs}
+        busy={props.busy}
+        run={props.run}
+      />
     </li>
   );
 }
@@ -177,6 +232,8 @@ export function AdminDay(props: { date: string; onExpired: () => void }) {
     [props.date],
     props.onExpired,
   );
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const { busy, run } = useAction(props.onExpired, state.reload, setNotice);
   const groups = useMemo(
     () => groupStops(state.data?.stops ?? []),
     [state.data],
@@ -219,6 +276,7 @@ export function AdminDay(props: { date: string; onExpired: () => void }) {
         </a>
       </div>
       <Title>{formatLongDay(props.date)}</Title>
+      <NoticeBar notice={notice} />
       <LoadState state={state}>
         {groups.length === 0 ? (
           <p class="due">No stops this day.</p>
@@ -234,6 +292,8 @@ export function AdminDay(props: { date: string; onExpired: () => void }) {
                       key={`${stop.bookingId}-${stop.kind}`}
                       stop={stop}
                       n={n}
+                      busy={busy}
+                      run={run}
                     />
                   ))}
                 </ul>
@@ -276,7 +336,61 @@ function PlaceRow(props: {
   );
 }
 
-function Detail(props: { b: BookingDetail }) {
+const HISTORY_LABEL: Record<string, string> = {
+  delivered: 'Marked delivered',
+  collected: 'Marked collected',
+  declined: 'Declined',
+  approved: 'Approved and charged',
+  approved_pay_link: 'Approved, pay link made',
+  cancelled: 'Cancelled',
+  refunded: 'Refund sent',
+  refund_failed: 'Refund failed',
+};
+
+export function historyText(h: HistoryEntry): string {
+  const d = h.details ?? {};
+  const parts = [HISTORY_LABEL[h.action] ?? statusLabel(h.action)];
+  if (d.charged !== undefined) parts.push(dollars(d.charged));
+  if (d.refunded !== undefined) parts.push(dollars(d.refunded));
+  if (d.counts) parts.push(`${packsText(d.counts)} back`);
+  if (d.refund !== undefined)
+    parts.push(d.refund ? 'deposit refunded' : 'deposit kept');
+  return parts.join(' · ');
+}
+
+function History(props: { history: HistoryEntry[] }) {
+  // The server lists oldest first.
+  const items = [...props.history].reverse();
+  return (
+    <section class="admin-card">
+      <h2 class="admin-window">History</h2>
+      {items.length === 0 ? (
+        <p class="due">Nothing yet.</p>
+      ) : (
+        <ol class="admin-history">
+          {items.map((h, i) => (
+            <li key={`${h.at}-${i}`}>
+              <span>{historyText(h)}</span>
+              {h.details?.reason && (
+                <span class="admin-reason">“{h.details.reason}”</span>
+              )}
+              <span class="admin-when">{formatWhen(h.at)}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+function Detail(props: {
+  b: BookingDetail;
+  busy: boolean;
+  run: (
+    call: () => Promise<ActionResult>,
+    message: (r: ActionResult) => string,
+  ) => void;
+}) {
   const { b } = props;
   const q = b.quote;
   return (
@@ -284,7 +398,26 @@ function Detail(props: { b: BookingDetail }) {
       <p>
         <StatusBadge status={b.status} />
         {q.needsReview && <span class="badge">Price needs review</span>}
+        {b.missingItems && <span class="badge">Items missing</span>}
+        {b.refundFailed && <span class="badge">Refund failed</span>}
       </p>
+      <BookingActions b={b} busy={props.busy} run={props.run} />
+      {b.countsReturned && (
+        <section class="admin-card">
+          <h2 class="admin-window">Collection</h2>
+          <dl>
+            <Row label="Went out">{packsText(b.countsOut ?? b.packs)}</Row>
+            <Row label="Came back">{packsText(b.countsReturned)}</Row>
+          </dl>
+          {b.missingItems && (
+            <p class="admin-warn">
+              <strong>Items are missing.</strong>{' '}
+              {b.countsOut &&
+                shortfalls(b.countsOut, b.countsReturned).join('; ')}
+            </p>
+          )}
+        </section>
+      )}
       <section class="admin-card">
         <h2 class="admin-window">Trip</h2>
         <dl>
@@ -350,8 +483,18 @@ function Detail(props: { b: BookingDetail }) {
           </Row>
           <Row label="Due later">{formatMoney(b.dueLaterCents)}</Row>
           <Row label="Card saved">{b.cardSaved ? 'Yes' : 'No'}</Row>
+          <Row label="Deposit paid">
+            {b.depositPaid ? formatWhen(b.depositPaidAt) : 'Not paid'}
+          </Row>
+          {(b.refunded || b.refundFailed) && (
+            <Row label="Refunded">
+              {b.refunded ? formatWhen(b.refundedAt) : 'No'}
+            </Row>
+          )}
+          {b.refundFailed && <Row label="Refund failed">Yes</Row>}
         </dl>
       </section>
+      <History history={b.history ?? []} />
       <section class="admin-card">
         <h2 class="admin-window">Notes</h2>
         <p class="admin-notes">{b.notes || 'None'}</p>
@@ -367,6 +510,8 @@ export function AdminBooking(props: { id: string; onExpired: () => void }) {
     [props.id],
     props.onExpired,
   );
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const { busy, run } = useAction(props.onExpired, state.reload, setNotice);
   return (
     <div class="step-panel">
       <div class="step-nav">
@@ -384,8 +529,9 @@ export function AdminBooking(props: { id: string; onExpired: () => void }) {
         </a>
       </div>
       <Title>Booking</Title>
+      <NoticeBar notice={notice} />
       <LoadState state={state}>
-        {state.data && <Detail b={state.data} />}
+        {state.data && <Detail b={state.data} busy={busy} run={run} />}
       </LoadState>
     </div>
   );

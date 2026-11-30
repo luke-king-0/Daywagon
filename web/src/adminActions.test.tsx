@@ -1,0 +1,754 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/preact';
+import { App } from './App';
+import { resetTracking } from './api';
+import { historyText } from './AdminViews';
+
+vi.mock('./map', () => ({
+  createMap: () => ({ setTrips() {}, fitToContent() {}, destroy() {} }),
+  createStopsMap: () => ({ setStops() {}, destroy() {} }),
+}));
+
+type Handler = (body: Record<string, unknown>) => Response;
+const json =
+  (body: unknown, status = 200): Handler =>
+  () =>
+    new Response(JSON.stringify(body), { status });
+
+interface Call {
+  key: string;
+  body: Record<string, unknown>;
+  headers: Record<string, string>;
+}
+
+function stub(routes: Record<string, Handler>) {
+  const calls: Call[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost');
+      const key = `${init?.method ?? 'GET'} ${url.pathname}`;
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      calls.push({
+        key: key + url.search,
+        body,
+        headers: (init?.headers ?? {}) as Record<string, string>,
+      });
+      if (key === 'DELETE /api/admin/blocks/2026-12-08' && !routes[key])
+        return new Response(null, { status: 204 });
+      return (routes[key] ?? json({ error: 'unstubbed' }, 503))(body);
+    }),
+  );
+  return calls;
+}
+
+const ME = {
+  method: 'passkey',
+  expiresAt: '2026-12-05T00:00:00Z',
+  devices: 1,
+  recoveryCodesRemaining: 10,
+};
+
+const DAYS = Array.from({ length: 14 }, (_, i) => ({
+  date: `2026-12-${String(5 + i).padStart(2, '0')}`,
+  dropoff: 0,
+  handoffPickup: 0,
+  pickup: 0,
+  selfReturn: 0,
+  total: 0,
+  needsAttention: 0,
+}));
+
+const base = (extra: Record<string, Handler> = {}) => ({
+  'GET /api/admin/me': json(ME),
+  'GET /api/admin/upcoming': json({
+    from: '2026-12-05',
+    to: '2026-12-18',
+    days: DAYS,
+  }),
+  ...extra,
+});
+
+const BOOKING = {
+  id: 'abc',
+  status: 'confirmed',
+  mode: 'live',
+  plan: 'standard',
+  dropoffDate: '2026-12-05',
+  dropoffWindow: 'sat-am',
+  dropoffWindowLabel: 'Sat 8–11 AM',
+  pickupDate: '2026-12-12',
+  pickupWindow: 'sat-pm',
+  pickupWindowLabel: 'Sat 1–4 PM',
+  contact: { name: 'Ann Lee', phone: '(513) 555-0101', email: 'a@example.com' },
+  notes: '',
+  dropoff: { label: '10 Drop St', lat: 39.07, lng: -84.17 },
+  pickup: { label: '20 Pick Rd', lat: 39.02, lng: -83.92 },
+  selfPickup: false,
+  selfReturn: false,
+  packs: { bigTotes: 2, smallTotes: 1, dollies: 1 },
+  quote: {
+    lines: [],
+    subtotalCents: 11500,
+    taxCents: 0,
+    totalCents: 11500,
+    depositCents: 2500,
+    dueLaterCents: 9000,
+    needsReview: false,
+  },
+  depositCents: 2500,
+  dueLaterCents: 9000,
+  cardSaved: true,
+  hasSession: true,
+  createdAt: '2026-11-28T15:00:00Z',
+  missingItems: false,
+  history: [],
+  depositPaid: true,
+  depositPaidAt: '2026-11-28T16:00:00Z',
+  refunded: false,
+  refundFailed: false,
+};
+
+function openBooking(b: object, routes: Record<string, Handler> = {}) {
+  let current = b;
+  const calls = stub(
+    base({ 'GET /api/admin/bookings/abc': () => json(current)({}), ...routes }),
+  );
+  window.history.replaceState(null, '', '/#/admin/booking/abc');
+  render(<App />);
+  return { calls, set: (n: object) => (current = n) };
+}
+
+const click = (target: string | RegExp | HTMLElement) =>
+  fireEvent.click(
+    typeof target === 'string' || target instanceof RegExp
+      ? screen.getByRole('button', { name: target })
+      : target,
+  );
+const find = (name: string | RegExp) => screen.findByRole('button', { name });
+const post = (calls: Call[], path: string) =>
+  calls.find((c) => c.key === `POST /api/admin/bookings/abc/${path}`);
+
+beforeEach(() => {
+  resetTracking();
+  Object.defineProperty(navigator, 'clipboard', {
+    value: { writeText: vi.fn().mockResolvedValue(undefined) },
+    configurable: true,
+  });
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  window.history.replaceState(null, '', '/');
+});
+
+describe('confirmed and delivered actions', () => {
+  it('marks delivered after a confirm and refreshes', async () => {
+    const { calls, set } = openBooking(BOOKING, {
+      'POST /api/admin/bookings/abc/delivered': json({
+        id: 'abc',
+        status: 'delivered',
+      }),
+    });
+    click(await find('Mark delivered'));
+    expect(post(calls, 'delivered')).toBeUndefined();
+    set({ ...BOOKING, status: 'delivered' });
+    click(screen.getByRole('button', { name: 'Yes, mark delivered' }));
+    expect(await screen.findByText('Marked delivered.')).toBeTruthy();
+    expect(post(calls, 'delivered')?.headers['Content-Type']).toBe(
+      'application/json',
+    );
+    expect(await find('Mark collected')).toBeTruthy();
+    expect(
+      calls.filter((c) => c.key === 'GET /api/admin/bookings/abc'),
+    ).toHaveLength(2);
+  });
+
+  it('labels a self-pickup booking "handed over" and a self-return "returned"', async () => {
+    openBooking({ ...BOOKING, selfPickup: true });
+    expect(await find('Mark handed over')).toBeTruthy();
+    cleanup();
+    openBooking({ ...BOOKING, status: 'delivered', selfReturn: true });
+    expect(await find('Mark returned')).toBeTruthy();
+  });
+
+  it('collects with counts, warning live when one is short', async () => {
+    const { calls } = openBooking(
+      { ...BOOKING, status: 'delivered' },
+      {
+        'POST /api/admin/bookings/abc/collected': json({
+          id: 'abc',
+          status: 'collected',
+          missingItems: true,
+        }),
+      },
+    );
+    click(await find('Mark collected'));
+    expect(screen.getByText('2 went out')).toBeTruthy();
+    expect(screen.queryByText('Something is short')).toBeNull();
+    click('Fewer big totes back');
+    expect(screen.getByText('Something is short')).toBeTruthy();
+    expect(screen.getByText('Big totes: 1 back of 2, 1 short')).toBeTruthy();
+    click('More big totes back');
+    expect(screen.queryByText('Something is short')).toBeNull();
+    click('Fewer dollies back');
+    click('Fewer small totes back');
+    expect(screen.getByText('Dollies: 0 back of 1, 1 short')).toBeTruthy();
+    click(screen.getByRole('button', { name: 'Yes, mark collected' }));
+    expect(
+      await screen.findByText(
+        'Marked collected. Something is short: see the booking.',
+      ),
+    ).toBeTruthy();
+    expect(post(calls, 'collected')?.body).toEqual({
+      bigTotes: 2,
+      smallTotes: 0,
+      dollies: 0,
+    });
+  });
+
+  it('shows counts, missing items and the went-out numbers once collected', async () => {
+    openBooking({
+      ...BOOKING,
+      status: 'collected',
+      missingItems: true,
+      countsOut: { bigTotes: 2, smallTotes: 1, dollies: 1 },
+      countsReturned: { bigTotes: 1, smallTotes: 1, dollies: 1 },
+    });
+    expect(await screen.findByText('Items missing')).toBeTruthy();
+    expect(screen.getByText(/Big totes: 1 back of 2, 1 short/)).toBeTruthy();
+  });
+});
+
+describe('review, decline and approve', () => {
+  const review = { ...BOOKING, status: 'pending_review', depositPaid: false };
+
+  it('approve charges and says so', async () => {
+    const { calls } = openBooking(review, {
+      'POST /api/admin/bookings/abc/approve': json({
+        id: 'abc',
+        status: 'confirmed',
+        charged: 2500,
+      }),
+    });
+    click(await find('Approve and charge $25'));
+    click(screen.getByRole('button', { name: 'Yes, charge $25' }));
+    expect(await screen.findByText('Charged $25')).toBeTruthy();
+    expect(post(calls, 'approve')?.body).toEqual({});
+  });
+
+  it('approve with no card shows no approve button', async () => {
+    openBooking({ ...review, cardSaved: false });
+    await find('Decline');
+    expect(screen.queryByRole('button', { name: /Approve/ })).toBeNull();
+  });
+
+  it('approve that needs the customer says to text the pay link', async () => {
+    openBooking(review, {
+      'POST /api/admin/bookings/abc/approve': json({
+        id: 'abc',
+        status: 'awaiting_payment',
+        payLink: 'https://pay.example/x',
+      }),
+    });
+    click(await find('Approve and charge $25'));
+    click(screen.getByRole('button', { name: 'Yes, charge $25' }));
+    expect(
+      await screen.findByText(
+        'Card needs the customer: text them the pay link',
+      ),
+    ).toBeTruthy();
+  });
+
+  it('declines with a reason', async () => {
+    const { calls } = openBooking(review, {
+      'POST /api/admin/bookings/abc/decline': json({
+        id: 'abc',
+        status: 'declined',
+      }),
+    });
+    click(await find('Decline'));
+    fireEvent.input(screen.getByLabelText(/Reason/), {
+      target: { value: ' too far ' },
+    });
+    click(screen.getByRole('button', { name: 'Yes, decline' }));
+    expect(await screen.findByText('Declined.')).toBeTruthy();
+    expect(post(calls, 'decline')?.body).toEqual({ reason: 'too far' });
+  });
+
+  it('declines with no reason sending an empty object', async () => {
+    const { calls } = openBooking(review, {
+      'POST /api/admin/bookings/abc/decline': json({ id: 'abc' }),
+    });
+    click(await find('Decline'));
+    click(screen.getByRole('button', { name: 'Yes, decline' }));
+    await screen.findByText('Declined.');
+    expect(post(calls, 'decline')?.body).toEqual({});
+  });
+});
+
+describe('awaiting payment', () => {
+  const waiting = {
+    ...BOOKING,
+    status: 'awaiting_payment',
+    depositPaid: false,
+    payLink: 'https://pay.example/abc',
+  };
+
+  it('shows the pay link with Copy and a text link', async () => {
+    openBooking(waiting);
+    expect(await screen.findByText('https://pay.example/abc')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy pay link' }));
+    await waitFor(() =>
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+        'https://pay.example/abc',
+      ),
+    );
+    const sms = screen
+      .getByRole('link', { name: 'Text the pay link' })
+      .getAttribute('href') as string;
+    expect(sms.startsWith('sms:5135550101?&body=')).toBe(true);
+    const text = decodeURIComponent(sms.split('body=')[1]);
+    expect(text).toContain('https://pay.example/abc');
+    expect(text).toContain('$25');
+    expect(text).toContain('Ann');
+  });
+
+  it('makes a new pay link through approve', async () => {
+    const { calls } = openBooking(waiting, {
+      'POST /api/admin/bookings/abc/approve': json({
+        id: 'abc',
+        status: 'awaiting_payment',
+        payLink: 'https://pay.example/new',
+      }),
+    });
+    click(await find('Make a new pay link'));
+    click(screen.getByRole('button', { name: 'Yes, make a new link' }));
+    expect(await screen.findByText(/Card needs the customer/)).toBeTruthy();
+    expect(post(calls, 'approve')).toBeTruthy();
+  });
+});
+
+describe('cancel', () => {
+  const cancelRoute = (out: object) => ({
+    'POST /api/admin/bookings/abc/cancel': json({
+      id: 'abc',
+      status: 'cancelled',
+      ...out,
+    }),
+  });
+
+  it('is disabled until a choice is made, and neither is preselected', async () => {
+    openBooking(BOOKING);
+    click(await find('Cancel booking'));
+    const submit = screen.getByRole('button', {
+      name: 'Yes, cancel booking',
+    }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    const radios = screen.getAllByRole('radio') as HTMLInputElement[];
+    expect(radios.map((r) => r.checked)).toEqual([false, false]);
+    expect(
+      screen.getByText(
+        "Our terms: full deposit back if cancelled 72+ hours before drop-off, or if we can't serve the booking.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('Keep the deposit'));
+    expect(submit.disabled).toBe(false);
+  });
+
+  it('refund choice sends refund true and the reason', async () => {
+    const { calls } = openBooking(BOOKING, cancelRoute({ refunded: true }));
+    click(await find('Cancel booking'));
+    fireEvent.click(screen.getByLabelText('Refund the $25 deposit'));
+    fireEvent.input(screen.getByLabelText(/Reason/), {
+      target: { value: 'sick' },
+    });
+    click('Yes, cancel booking');
+    expect(await screen.findByText('Cancelled. Refund sent.')).toBeTruthy();
+    expect(post(calls, 'cancel')?.body).toEqual({
+      refund: true,
+      reason: 'sick',
+    });
+  });
+
+  it('keep choice sends refund false', async () => {
+    const { calls } = openBooking(
+      { ...BOOKING, status: 'delivered' },
+      cancelRoute({ refunded: false }),
+    );
+    click(await find('Cancel booking'));
+    fireEvent.click(screen.getByLabelText('Keep the deposit'));
+    click('Yes, cancel booking');
+    expect(await screen.findByText('Cancelled. Deposit kept.')).toBeTruthy();
+    expect(post(calls, 'cancel')?.body).toEqual({ refund: false });
+  });
+
+  it('a failed refund says to retry below', async () => {
+    openBooking(BOOKING, cancelRoute({ refunded: false, refundFailed: true }));
+    click(await find('Cancel booking'));
+    fireEvent.click(screen.getByLabelText('Refund the $25 deposit'));
+    click('Yes, cancel booking');
+    expect(
+      await screen.findByText('Cancelled, but the refund failed. Retry below.'),
+    ).toBeTruthy();
+  });
+
+  it('with nothing paid, hides the refund option and sends refund false', async () => {
+    const { calls } = openBooking(
+      { ...BOOKING, status: 'awaiting_payment', depositPaid: false },
+      cancelRoute({ refunded: false }),
+    );
+    click(await find('Cancel booking'));
+    expect(screen.queryAllByRole('radio')).toHaveLength(0);
+    expect(screen.getByText(/No deposit was paid/)).toBeTruthy();
+    click('Yes, cancel booking');
+    await screen.findByText('Cancelled. Nothing was charged.');
+    expect(post(calls, 'cancel')?.body).toEqual({ refund: false });
+  });
+
+  it('retries a failed refund', async () => {
+    const failed = { ...BOOKING, status: 'cancelled', refundFailed: true };
+    const { calls, set } = openBooking(failed, {
+      'POST /api/admin/bookings/abc/refund': json({
+        id: 'abc',
+        status: 'cancelled',
+        refunded: true,
+      }),
+    });
+    expect(
+      await screen.findByText('Refund failed', { selector: '.badge' }),
+    ).toBeTruthy();
+    click('Retry refund');
+    set({ ...failed, refundFailed: false, refunded: true });
+    click(screen.getByRole('button', { name: 'Yes, retry the refund' }));
+    expect(await screen.findByText('Refund sent.')).toBeTruthy();
+    expect(post(calls, 'refund')?.body).toEqual({});
+  });
+});
+
+describe('action errors', () => {
+  it.each([
+    [409, 'wrong_status', 'This booking changed. Refresh.'],
+    [
+      409,
+      'no_deposit_on_record',
+      "No deposit payment is on record for this booking, so there's nothing to refund.",
+    ],
+    [503, 'payments_unavailable', "Payments aren't set up yet."],
+    [502, 'stripe_unavailable', "Stripe didn't respond. Try again."],
+    [500, 'oops', "Couldn't reach the server. Try again."],
+  ])('%i %s', async (status, code, text) => {
+    openBooking(BOOKING, {
+      'POST /api/admin/bookings/abc/delivered': json({ error: code }, status),
+    });
+    click(await find('Mark delivered'));
+    click(screen.getByRole('button', { name: 'Yes, mark delivered' }));
+    expect((await screen.findByRole('alert')).textContent).toBe(text);
+  });
+
+  it('a 401 returns to sign-in', async () => {
+    openBooking(BOOKING, {
+      'POST /api/admin/bookings/abc/delivered': json(
+        { error: 'unauthorized' },
+        401,
+      ),
+    });
+    click(await find('Mark delivered'));
+    click(screen.getByRole('button', { name: 'Yes, mark delivered' }));
+    expect(await find('Sign in with passkey')).toBeTruthy();
+  });
+});
+
+describe('history and payment fields', () => {
+  it('shows history newest first with readable labels', async () => {
+    openBooking({
+      ...BOOKING,
+      status: 'cancelled',
+      refunded: true,
+      refundedAt: '2026-12-02T15:00:00Z',
+      history: [
+        {
+          at: '2026-12-01T15:00:00Z',
+          action: 'approved',
+          details: { charged: 2500 },
+        },
+        {
+          at: '2026-12-02T14:00:00Z',
+          action: 'cancelled',
+          details: { refund: true, reason: 'sick' },
+        },
+        {
+          at: '2026-12-02T15:00:00Z',
+          action: 'refunded',
+          details: { refunded: 2500 },
+        },
+      ],
+    });
+    await screen.findByText('Deposit paid');
+    const items = within(document.body)
+      .getAllByRole('listitem')
+      .map((li) => li.textContent as string)
+      .filter((t) => /Approved|Cancelled|Refund sent/.test(t));
+    expect(items[0]).toContain('Refund sent · $25');
+    expect(items[1]).toContain('Cancelled · deposit refunded');
+    expect(items[1]).toContain('“sick”');
+    expect(items[2]).toContain('Approved and charged · $25');
+    expect(screen.getByText('Deposit paid')).toBeTruthy();
+    expect(screen.getByText('Refunded')).toBeTruthy();
+  });
+
+  it('describes collected counts', () => {
+    expect(
+      historyText({
+        at: '',
+        action: 'collected',
+        details: { counts: { bigTotes: 1, smallTotes: 0, dollies: 2 } },
+      }),
+    ).toBe('Marked collected · 1 big tote, 2 dollies back');
+    expect(historyText({ at: '', action: 'odd_thing', details: {} })).toBe(
+      'odd thing',
+    );
+  });
+});
+
+const STOP = {
+  bookingId: 'abc',
+  windowId: 'am',
+  windowLabel: 'Sat 8–11 AM',
+  customerName: 'Ann Lee',
+  customerPhone: '(513) 555-0101',
+  address: { label: '10 Drop St', lat: 39.07, lng: -84.17 },
+  packs: { bigTotes: 2, smallTotes: 1, dollies: 0 },
+};
+
+function openDay(stops: object[], routes: Record<string, Handler> = {}) {
+  const calls = stub(
+    base({
+      'GET /api/admin/day': json({ date: '2026-12-05', stops }),
+      ...routes,
+    }),
+  );
+  window.history.replaceState(null, '', '/#/admin/day/2026-12-05');
+  render(<App />);
+  return calls;
+}
+
+describe('day view quick actions', () => {
+  it('shows the status badge and a Delivered button on a confirmed drop-off', async () => {
+    const calls = openDay(
+      [
+        { ...STOP, kind: 'dropoff', status: 'confirmed' },
+        { ...STOP, bookingId: 'z', kind: 'pickup', status: 'confirmed' },
+      ],
+      {
+        'POST /api/admin/bookings/abc/delivered': json({ id: 'abc' }),
+      },
+    );
+    expect(await screen.findAllByText('Confirmed')).toHaveLength(2);
+    // The pickup stop of a confirmed booking has no button.
+    expect(
+      screen.getAllByRole('button', { name: /Delivered|Collected/ }),
+    ).toHaveLength(1);
+    click(await find('Delivered for Ann Lee'));
+    click(screen.getByRole('button', { name: 'Yes, mark delivered' }));
+    expect(await screen.findByText('Ann Lee: Marked delivered.')).toBeTruthy();
+    expect(post(calls, 'delivered')).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.key.startsWith('GET /api/admin/day')),
+      ).toHaveLength(2),
+    );
+  });
+
+  it('Collected opens the steppers prefilled with the packs', async () => {
+    const calls = openDay([{ ...STOP, kind: 'pickup', status: 'delivered' }], {
+      'POST /api/admin/bookings/abc/collected': json({
+        id: 'abc',
+        missingItems: false,
+      }),
+    });
+    expect(await screen.findByText('Delivered')).toBeTruthy();
+    click(await find('Collected for Ann Lee'));
+    click('Fewer big totes back');
+    expect(screen.getByText('Big totes: 1 back of 2, 1 short')).toBeTruthy();
+    click('Yes, mark collected');
+    expect(await screen.findByText('Ann Lee: Marked collected.')).toBeTruthy();
+    expect(post(calls, 'collected')?.body).toEqual({
+      bigTotes: 1,
+      smallTotes: 1,
+      dollies: 0,
+    });
+  });
+
+  it('a self-return stop says Returned; a handoff says Handed over', async () => {
+    openDay([
+      { ...STOP, kind: 'self_return', status: 'delivered' },
+      { ...STOP, bookingId: 'h', kind: 'handoff_pickup', status: 'confirmed' },
+    ]);
+    expect(await find(/Returned/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Handed over/ })).toBeTruthy();
+  });
+});
+
+describe('blocked dates', () => {
+  const blocks = (list: object[]) =>
+    json({ from: '2026-12-05', to: '2027-03-04', blocks: list });
+
+  it('marks blocked days on the dashboard and links to the screen', async () => {
+    const calls = stub(
+      base({
+        'GET /api/admin/blocks': blocks([
+          { date: '2026-12-07', reason: 'Truck', createdAt: '' },
+        ]),
+      }),
+    );
+    window.history.replaceState(null, '', '/#/admin');
+    render(<App />);
+    const row = await screen.findByRole('link', {
+      name: /Monday, December 7.*blocked/,
+    });
+    expect(within(row).getByText('Blocked')).toBeTruthy();
+    expect(
+      calls.some(
+        (c) => c.key === 'GET /api/admin/blocks?from=2026-12-05&to=2026-12-18',
+      ),
+    ).toBe(true);
+    expect(
+      screen.getByRole('link', { name: 'Blocked dates' }).getAttribute('href'),
+    ).toBe('#/admin/blocks');
+  });
+
+  it('lists blocks, and removes one after a confirm (204)', async () => {
+    let list = [
+      { date: '2026-12-08', reason: 'Truck in the shop', createdAt: '' },
+      { date: '2026-12-20', reason: '', createdAt: '' },
+    ];
+    const calls = stub(
+      base({
+        'GET /api/admin/blocks': () => blocks(list)({}),
+      }),
+    );
+    window.history.replaceState(null, '', '/#/admin/blocks');
+    render(<App />);
+    expect(await screen.findByText('Truck in the shop')).toBeTruthy();
+    click(await find(/Remove block on Tuesday, Dec/));
+    expect(calls.some((c) => c.key.startsWith('DELETE'))).toBe(false);
+    list = [list[1]];
+    click('Yes, remove block');
+    await waitFor(() =>
+      expect(screen.queryByText('Truck in the shop')).toBeNull(),
+    );
+    expect(
+      calls.some((c) => c.key === 'DELETE /api/admin/blocks/2026-12-08'),
+    ).toBe(true);
+  });
+
+  it('adds a block and warns about existing stops with links', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-05T15:00:00Z'));
+    const calls = stub(
+      base({
+        'GET /api/admin/blocks': blocks([]),
+        'POST /api/admin/blocks': json(
+          {
+            block: { date: '2026-12-09', reason: 'Wedding', createdAt: '' },
+            existingStops: [
+              { ...STOP, kind: 'dropoff', status: 'confirmed' },
+              {
+                ...STOP,
+                bookingId: 'q',
+                kind: 'pickup',
+                status: 'confirmed',
+                customerName: 'Bo Chen',
+              },
+            ],
+          },
+          201,
+        ),
+      }),
+    );
+    window.history.replaceState(null, '', '/#/admin/blocks');
+    render(<App />);
+    expect(await screen.findByText('No blocked dates.')).toBeTruthy();
+    const input = screen.getByLabelText('Date') as HTMLInputElement;
+    expect(input.min).toBe('2026-12-05');
+    fireEvent.input(input, { target: { value: '2026-12-09' } });
+    fireEvent.input(screen.getByLabelText(/Reason/), {
+      target: { value: 'Wedding' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add block' }));
+    const warn = await screen.findByText(
+      "You have 2 stops that day. They're still booked. Cancel them from the booking if needed.",
+    );
+    expect(warn).toBeTruthy();
+    expect(
+      screen.getByRole('link', { name: /Bo Chen/ }).getAttribute('href'),
+    ).toBe('#/admin/booking/q');
+    expect(calls.find((c) => c.key === 'POST /api/admin/blocks')?.body).toEqual(
+      {
+        date: '2026-12-09',
+        reason: 'Wedding',
+      },
+    );
+    vi.useRealTimers();
+  });
+
+  it('says so when the stops could not be loaded', async () => {
+    stub(
+      base({
+        'GET /api/admin/blocks': blocks([]),
+        'POST /api/admin/blocks': json(
+          {
+            block: { date: '2099-01-02', reason: '', createdAt: '' },
+            existingStops: null,
+            stopsUnavailable: true,
+          },
+          201,
+        ),
+      }),
+    );
+    window.history.replaceState(null, '', '/#/admin/blocks');
+    render(<App />);
+    await screen.findByText('No blocked dates.');
+    fireEvent.input(screen.getByLabelText('Date'), {
+      target: { value: '2099-01-02' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add block' }));
+    expect(
+      await screen.findByText(
+        /Couldn't load that day's stops; check the day view\./,
+      ),
+    ).toBeTruthy();
+  });
+
+  it('a 401 on add returns to sign-in, and a past date is refused locally', async () => {
+    stub(
+      base({
+        'GET /api/admin/blocks': blocks([]),
+        'POST /api/admin/blocks': json({ error: 'unauthorized' }, 401),
+      }),
+    );
+    window.history.replaceState(null, '', '/#/admin/blocks');
+    render(<App />);
+    await screen.findByText('No blocked dates.');
+    fireEvent.input(screen.getByLabelText('Date'), {
+      target: { value: '2020-01-01' },
+    });
+    fireEvent.submit(screen.getByRole('form', { name: 'Add a block' }));
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Pick today or a later date.',
+    );
+    fireEvent.input(screen.getByLabelText('Date'), {
+      target: { value: '2099-01-02' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add block' }));
+    expect(await find('Sign in with passkey')).toBeTruthy();
+  });
+});

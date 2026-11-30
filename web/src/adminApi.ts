@@ -39,6 +39,7 @@ async function call<T>(
     }
     throw new AdminError(res.status, code, `${method} ${path.split('?')[0]}`);
   }
+  if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
 
@@ -122,6 +123,58 @@ export interface BookingDetail {
   cardSaved: boolean;
   hasSession: boolean;
   createdAt: string;
+  // Set once the kit is collected.
+  countsOut?: Counts;
+  countsReturned?: Counts;
+  missingItems?: boolean;
+  history?: HistoryEntry[];
+  // Payment state. Stripe ids never reach the browser.
+  depositPaid?: boolean;
+  depositPaidAt?: string;
+  payLink?: string;
+  refunded?: boolean;
+  refundedAt?: string;
+  refundFailed?: boolean;
+}
+
+export interface Counts {
+  bigTotes: number;
+  smallTotes: number;
+  dollies: number;
+}
+
+export interface HistoryEntry {
+  action: string;
+  at: string;
+  details: {
+    counts?: Counts;
+    refund?: boolean;
+    reason?: string;
+    charged?: number;
+    refunded?: number;
+  };
+}
+
+export interface Block {
+  date: string;
+  reason: string;
+  createdAt: string;
+}
+
+export interface BlockAdded {
+  block: Block;
+  existingStops: Stop[] | null;
+  stopsUnavailable?: boolean;
+}
+
+export interface ActionResult {
+  id: string;
+  status: string;
+  charged?: number;
+  payLink?: string;
+  refunded?: boolean;
+  refundFailed?: boolean;
+  missingItems?: boolean;
 }
 
 export const adminApi = {
@@ -166,7 +219,37 @@ export const adminApi = {
     ),
   booking: (id: string) =>
     call<BookingDetail>('GET', `/bookings/${encodeURIComponent(id)}`),
+  delivered: (id: string) => act(id, 'delivered'),
+  collected: (id: string, counts: Counts) => act(id, 'collected', counts),
+  decline: (id: string, reason?: string) =>
+    act(id, 'decline', reason ? { reason } : {}),
+  approve: (id: string) => act(id, 'approve'),
+  cancel: (id: string, refund: boolean, reason?: string) =>
+    act(id, 'cancel', reason ? { refund, reason } : { refund }),
+  refund: (id: string) => act(id, 'refund'),
+  blocks: (from?: string, to?: string) => {
+    const q = new URLSearchParams();
+    if (from) q.set('from', from);
+    if (to) q.set('to', to);
+    const qs = q.toString();
+    return call<{ from: string; to: string; blocks: Block[] }>(
+      'GET',
+      `/blocks${qs ? `?${qs}` : ''}`,
+    );
+  },
+  addBlock: (date: string, reason?: string) =>
+    call<BlockAdded>('POST', '/blocks', reason ? { date, reason } : { date }),
+  removeBlock: (date: string) =>
+    call<void>('DELETE', `/blocks/${encodeURIComponent(date)}`),
 };
+
+function act(id: string, verb: string, body?: unknown) {
+  return call<ActionResult>(
+    'POST',
+    `/bookings/${encodeURIComponent(id)}/${verb}`,
+    body,
+  );
+}
 
 // The enrol token inside an invite link ("<origin>/#/admin/enrol?token=…").
 export function tokenFromLink(link: string): string {
