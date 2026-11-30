@@ -50,7 +50,7 @@ export interface Choice {
   label: string;
 }
 
-interface DayOption {
+export interface DayOption {
   day: AvailabilityDay;
   enabled: boolean;
 }
@@ -74,9 +74,25 @@ export function pickupOptions(
   return out;
 }
 
+// The drop-off days with windows. One is enabled when the server allows it and a pickup fits within the plan.
+export function dropoffOptions(
+  days: AvailabilityDay[],
+  pickDays: AvailabilityDay[],
+  planDays: number,
+): DayOption[] {
+  return days
+    .filter((d) => d.windows.length > 0)
+    .map((day) => ({
+      day,
+      enabled:
+        day.available &&
+        pickupOptions(pickDays, day.date, planDays).some((o) => o.enabled),
+    }));
+}
+
 // The days as a horizontally scrollable strip of chips, grouped by weekend. The chips are plain buttons, so touch
 // scrolling and Tab both work.
-function DayStrip(props: {
+export function DayStrip(props: {
   id: string;
   label: string;
   options: DayOption[];
@@ -299,17 +315,7 @@ export function useDateSelection({
   // A drop-off day needs the server's go-ahead and a feasible pickup within the plan: a Sunday drop's first pickup
   // window is the next Saturday, which may not fit or may be past the plan.
   const dropOptions = useMemo<DayOption[]>(
-    () =>
-      (days ?? [])
-        .filter((d) => d.windows.length > 0)
-        .map((day) => ({
-          day,
-          enabled:
-            day.available &&
-            pickupOptions(pickDays ?? days ?? [], day.date, planDays).some(
-              (o) => o.enabled,
-            ),
-        })),
+    () => dropoffOptions(days ?? [], pickDays ?? days ?? [], planDays),
     [days, pickDays, planDays],
   );
   const pickOptions = useMemo(
@@ -461,7 +467,26 @@ export function HeldSummary({ sel }: { sel: DateSelection }) {
 
 // The steps' day pickers. Which day's windows are showing is local, and this only renders while the days are loaded
 // and no hold is shown, so any restart (reload, hold lost) remounts it fresh.
-function DayChoices({ sel }: { sel: DateSelection }) {
+// What the day pickers need from a selection: the hold-making hook gives it all, and so does the manage page's
+// reschedule, which has no hold.
+export type DayChoicesSel = Pick<
+  DateSelection,
+  | 'drop'
+  | 'pick'
+  | 'summary'
+  | 'selfReturn'
+  | 'selfPickup'
+  | 'handoffLabel'
+  | 'dropOptions'
+  | 'pickOptions'
+  | 'anyPickup'
+  | 'chooseDrop'
+  | 'choosePick'
+  | 'clearPick'
+  | 'changeDrop'
+>;
+
+export function DayChoices({ sel }: { sel: DayChoicesSel }) {
   const { drop, pick, selfReturn, selfPickup } = sel;
   const [dropDay, setDropDay] = useState<string | null>(drop?.date ?? null);
   const [pickDay, setPickDay] = useState<string | null>(pick?.date ?? null);

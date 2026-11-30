@@ -183,12 +183,13 @@ async function postJSON<T>(
   url: string,
   body: unknown,
   signal?: AbortSignal,
+  timeoutMs = REQUEST_TIMEOUT_MS,
 ): Promise<T> {
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-    signal: withTimeout(signal),
+    signal: withTimeout(signal, timeoutMs),
   });
   if (!res.ok) throw await failure(res);
   return (await res.json()) as T;
@@ -347,10 +348,109 @@ export interface Booking {
   payLink?: string;
   // Cancelled only: the deposit was refunded or is being refunded.
   refunded?: boolean;
+  // The customer's manage link (/?manage=<token>), sent only for a short while after the booking is confirmed.
+  managePath?: string;
 }
 
 export function getBooking(id: string, signal?: AbortSignal): Promise<Booking> {
   return getJSON<Booking>(`/api/bookings/${encodeURIComponent(id)}`, signal);
+}
+
+// What the customer's manage link shows. The server sends no email, phone, coordinates or Stripe ids.
+export interface ManageBooking {
+  firstName: string;
+  status: BookingStatus;
+  plan: string;
+  dropoffDate: string;
+  dropoffWindow: string;
+  dropoffWindowLabel: string;
+  pickupDate: string;
+  pickupWindow: string;
+  pickupWindowLabel: string;
+  // Item counts the booking holds (the kit plus its add-on packs), not add-on pack counts.
+  packs: QuoteRequest['addOns'];
+  // The add-on pack counts, as availability and holds take them.
+  addOns: QuoteRequest['addOns'];
+  // The days this booking's stock holds (buffer day included): open to the booking itself when it moves.
+  heldDays: string[];
+  dropoffLabel?: string;
+  pickupLabel?: string;
+  selfPickup: boolean;
+  selfReturn: boolean;
+  handoff?: { label: string; address: string; instructions: string };
+  depositCents: number;
+  depositPaid: boolean;
+  dueLaterCents: number;
+  reschedulesUsed: number;
+  reschedulesLeft: number;
+  canReschedule: boolean;
+  canCancel: boolean;
+  // What a cancel right now refunds, and the policy in words.
+  cancelRefundCents: number;
+  cancelPolicyText: string;
+}
+
+export interface RescheduleRequest {
+  dropoffDate: string;
+  dropoffWindow: string;
+  pickupDate: string;
+  pickupWindow: string;
+}
+
+export interface ManageCancelled {
+  status: 'cancelled';
+  refundCents: number;
+  message: string;
+  refundFailed?: boolean;
+}
+
+// The full manage link the customer saves or the owner texts: this site's origin plus the server's relative path.
+export const absoluteManageUrl = (path: string) =>
+  window.location.origin + path;
+
+const manageUrl = (token: string) => `/api/manage/${encodeURIComponent(token)}`;
+
+// The manage link's token is a credential: it goes only to /api/manage, never to events. A failure rejects with a
+// RequestError: 404 not_found (unknown or expired), 429 too_many_attempts, 503 booking_unavailable.
+export async function getManage(
+  token: string,
+  signal?: AbortSignal,
+): Promise<ManageBooking> {
+  const res = await fetch(manageUrl(token), { signal: withTimeout(signal) });
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as ManageBooking;
+}
+
+// The server moves stock in steps, so it gets the money-call wait (its own limit is 20 s, the Lambda's 25 s).
+const MONEY_TIMEOUT_MS = 28_000;
+
+// Moves the booking's dates; answers the refreshed view. 409 sold_out, date_blocked, too_late, too_many_changes,
+// wrong_status or trip_changed, 400 no_change, plus the hold validation codes.
+export function rescheduleManage(
+  token: string,
+  trip: RescheduleRequest,
+  signal?: AbortSignal,
+): Promise<ManageBooking> {
+  return postJSON<ManageBooking>(
+    `${manageUrl(token)}/reschedule`,
+    trip,
+    signal,
+    MONEY_TIMEOUT_MS,
+  );
+}
+
+// Cancels under the refund rule, which can refund the deposit, so it waits like the admin money calls. 503
+// payments_unavailable changes nothing; 409 wrong_status.
+export function cancelManage(
+  token: string,
+  signal?: AbortSignal,
+): Promise<ManageCancelled> {
+  return postJSON<ManageCancelled>(
+    `${manageUrl(token)}/cancel`,
+    { confirm: true },
+    signal,
+    MONEY_TIMEOUT_MS,
+  );
 }
 
 export type FunnelEvent =

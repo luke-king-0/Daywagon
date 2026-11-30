@@ -1,6 +1,13 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { ApiError, getBooking, track, type Booking } from './api';
+import {
+  absoluteManageUrl,
+  ApiError,
+  getBooking,
+  track,
+  type Booking,
+} from './api';
+import { CopyButton } from './AdminParts';
 import { formatDay, shortLabel } from './dates';
 
 const POLL_MS = 2000;
@@ -64,6 +71,28 @@ function Trip({ b }: { b: Booking }) {
       </li>
       <LastStop b={b} />
     </ul>
+  );
+}
+
+// The private link back to this booking, shown while the server still hands it out on the booking id.
+function ManageCard({ path }: { path: string }) {
+  const url = absoluteManageUrl(path);
+  return (
+    <section class="rp-manage" aria-labelledby="rp-manage-h">
+      <h2 id="rp-manage-h">Manage your booking</h2>
+      <p>Save this link to change dates or cancel later.</p>
+      <p class="rp-manage-url">{url}</p>
+      <div class="rp-manage-actions">
+        <CopyButton text={url} label="Copy" />
+        <a class="admin-btn admin-btn--link" href={path}>
+          Open
+        </a>
+      </div>
+      <p class="rp-manage-hint">
+        Bookmark it or text it to yourself. Anyone with this link can manage
+        your booking, so keep it private.
+      </p>
+    </section>
   );
 }
 
@@ -216,6 +245,7 @@ export function ReturnPage(props: {
       return (
         <Shell title="Booking confirmed">
           <Trip b={b} />
+          {b.managePath && <ManageCard path={b.managePath} />}
           <Home />
         </Shell>
       );
@@ -252,6 +282,7 @@ export function ReturnPage(props: {
         <Shell title="Card saved">
           <p>Card saved. We'll confirm your trip within a day.</p>
           <Trip b={b} />
+          {b.managePath && <ManageCard path={b.managePath} />}
           <Home />
         </Shell>
       );

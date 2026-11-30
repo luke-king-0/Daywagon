@@ -11,6 +11,7 @@ import (
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 )
 
@@ -63,30 +64,35 @@ func bookingManagePath(ctx context.Context, store bookings.Store, id string, pub
 
 // manageViewJSON is what the manage link shows. It carries no email, phone, coordinates, Stripe ids, history or hash.
 type manageViewJSON struct {
-	FirstName          string       `json:"firstName"`
-	Status             string       `json:"status"`
-	Plan               string       `json:"plan"`
-	DropoffDate        string       `json:"dropoffDate"`
-	DropoffWindow      string       `json:"dropoffWindow"`
-	DropoffWindowLabel string       `json:"dropoffWindowLabel"`
-	PickupDate         string       `json:"pickupDate"`
-	PickupWindow       string       `json:"pickupWindow"`
-	PickupWindowLabel  string       `json:"pickupWindowLabel"`
-	Packs              packsJSON    `json:"packs"`
-	DropoffLabel       string       `json:"dropoffLabel,omitempty"`
-	PickupLabel        string       `json:"pickupLabel,omitempty"`
-	SelfPickup         bool         `json:"selfPickup"`
-	SelfReturn         bool         `json:"selfReturn"`
-	Handoff            *handoffJSON `json:"handoff,omitempty"`
-	DepositCents       int64        `json:"depositCents"`
-	DepositPaid        bool         `json:"depositPaid"`
-	DueLaterCents      int64        `json:"dueLaterCents"`
-	ReschedulesUsed    int          `json:"reschedulesUsed"`
-	ReschedulesLeft    int          `json:"reschedulesLeft"`
-	CanReschedule      bool         `json:"canReschedule"`
-	CanCancel          bool         `json:"canCancel"`
-	CancelRefundCents  int64        `json:"cancelRefundCents"`
-	CancelPolicyText   string       `json:"cancelPolicyText"`
+	FirstName          string    `json:"firstName"`
+	Status             string    `json:"status"`
+	Plan               string    `json:"plan"`
+	DropoffDate        string    `json:"dropoffDate"`
+	DropoffWindow      string    `json:"dropoffWindow"`
+	DropoffWindowLabel string    `json:"dropoffWindowLabel"`
+	PickupDate         string    `json:"pickupDate"`
+	PickupWindow       string    `json:"pickupWindow"`
+	PickupWindowLabel  string    `json:"pickupWindowLabel"`
+	Packs              packsJSON `json:"packs"`
+	// AddOns are the add-on pack counts as availability and holds take them (Packs is the items, kit included).
+	AddOns packsJSON `json:"addOns"`
+	// HeldDays are the calendar days this booking's stock holds, buffer day included, so a reschedule can offer them
+	// to the booking itself.
+	HeldDays          []string     `json:"heldDays"`
+	DropoffLabel      string       `json:"dropoffLabel,omitempty"`
+	PickupLabel       string       `json:"pickupLabel,omitempty"`
+	SelfPickup        bool         `json:"selfPickup"`
+	SelfReturn        bool         `json:"selfReturn"`
+	Handoff           *handoffJSON `json:"handoff,omitempty"`
+	DepositCents      int64        `json:"depositCents"`
+	DepositPaid       bool         `json:"depositPaid"`
+	DueLaterCents     int64        `json:"dueLaterCents"`
+	ReschedulesUsed   int          `json:"reschedulesUsed"`
+	ReschedulesLeft   int          `json:"reschedulesLeft"`
+	CanReschedule     bool         `json:"canReschedule"`
+	CanCancel         bool         `json:"canCancel"`
+	CancelRefundCents int64        `json:"cancelRefundCents"`
+	CancelPolicyText  string       `json:"cancelPolicyText"`
 }
 
 // firstName is the first word of a name.
@@ -96,6 +102,16 @@ func firstName(name string) string {
 		return ""
 	}
 	return f[0]
+}
+
+// heldDayStrings is the booking's held days as plain dates: drop-off through pickup plus the buffer days.
+func heldDayStrings(cal calendar.Config, b bookings.Booking) []string {
+	days := calendar.HeldDays(b.Trip.DropoffDate, b.Trip.PickupDate, cal.BufferDays)
+	out := make([]string, 0, len(days))
+	for _, d := range days {
+		out = append(out, d.String())
+	}
+	return out
 }
 
 func reschedulesUsed(b bookings.Booking) int {
@@ -198,7 +214,8 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 		DropoffWindowLabel: windowLabel(cal.DropoffWindows(b.SelfPickup), b.Trip.DropoffWindow),
 		PickupDate:         b.Trip.PickupDate.String(), PickupWindow: b.Trip.PickupWindow,
 		PickupWindowLabel: windowLabel(cal.Windows, b.Trip.PickupWindow),
-		Packs:             packsOf(b), SelfPickup: b.SelfPickup, SelfReturn: b.SelfReturn,
+		Packs:             packsOf(b), AddOns: packsJSON{BigTotes: b.AddOns.BigTotePacks, SmallTotes: b.AddOns.SmallTotePacks, Dollies: b.AddOns.DollyPacks},
+		HeldDays: heldDayStrings(cal, b), SelfPickup: b.SelfPickup, SelfReturn: b.SelfReturn,
 		DepositCents: b.Quote.DepositCents, DepositPaid: b.DepositPaymentIntentID != "", DueLaterCents: b.Quote.DueLaterCents,
 		ReschedulesUsed: used, ReschedulesLeft: max(0, bookings.MaxReschedules-used),
 		CanCancel:        canCancelStatus(b.Status),

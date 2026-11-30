@@ -340,7 +340,7 @@ function CancelForm(props: {
   );
 }
 
-function smsLink(phone: string, body: string): string {
+export function smsLink(phone: string, body: string): string {
   const n = phone.replace(/[^\d+]/g, '');
   return `sms:${n}?&body=${encodeURIComponent(body)}`;
 }

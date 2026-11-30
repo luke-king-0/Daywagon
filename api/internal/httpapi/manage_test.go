@@ -134,10 +134,11 @@ func TestManageViewFieldsAndNoPII(t *testing.T) {
 		"depositCents": float64(2500), "depositPaid": true, "dueLaterCents": float64(7400),
 		"reschedulesUsed": float64(0), "reschedulesLeft": float64(2), "canReschedule": true, "canCancel": true,
 		"cancelRefundCents": float64(2500),
-		"cancelPolicyText":  "Cancel 72+ hours before drop-off for a full $25 refund. Inside 72 hours the deposit is kept.",
+		"addOns":            nil, "heldDays": nil, // checked below
+		"cancelPolicyText": "Cancel 72+ hours before drop-off for a full $25 refund. Inside 72 hours the deposit is kept.",
 	}
 	for k, v := range want {
-		if k == "packs" {
+		if k == "packs" || k == "addOns" || k == "heldDays" {
 			continue // the unit counts depend on pack sizing; checked below for presence
 		}
 		if got[k] != v {
@@ -146,6 +147,20 @@ func TestManageViewFieldsAndNoPII(t *testing.T) {
 	}
 	if _, ok := got["packs"].(map[string]any); !ok {
 		t.Errorf("packs = %v", got["packs"])
+	}
+	// addOns are the pack counts as stored (not the kit items in packs); heldDays run drop-off to pickup plus the buffer.
+	if a, _ := got["addOns"].(map[string]any); a["bigTotes"] != float64(1) || a["smallTotes"] != float64(0) || a["dollies"] != float64(1) || len(a) != 3 {
+		t.Errorf("addOns = %v, want 1 big pack, 0 small, 1 dolly", got["addOns"])
+	}
+	held, _ := got["heldDays"].([]any)
+	wantHeld := calendar.HeldDays(b.Trip.DropoffDate, b.Trip.PickupDate, calendarFor(config.Config{}).BufferDays)
+	if len(held) != len(wantHeld) || len(held) < 9 {
+		t.Fatalf("heldDays = %v, want %v", held, wantHeld)
+	}
+	for i, d := range wantHeld {
+		if held[i] != d.String() {
+			t.Errorf("heldDays[%d] = %v, want %s", i, held[i], d)
+		}
 	}
 	if len(got) != len(want) {
 		t.Errorf("fields = %v, want exactly the keys of %v", got, want)

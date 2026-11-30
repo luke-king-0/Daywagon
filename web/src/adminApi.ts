@@ -137,12 +137,21 @@ export interface BookingDetail {
   refunded?: boolean;
   refundedAt?: string;
   refundFailed?: boolean;
+  // The customer's manage link (/?manage=<token>), relative to the site.
+  managePath?: string;
 }
 
 export interface Counts {
   bigTotes: number;
   smallTotes: number;
   dollies: number;
+}
+
+export interface TripDates {
+  dropoffDate: string;
+  dropoffWindow: string;
+  pickupDate: string;
+  pickupWindow: string;
 }
 
 export interface HistoryEntry {
@@ -154,6 +163,10 @@ export interface HistoryEntry {
     reason?: string;
     charged?: number;
     refunded?: number;
+    // A customer reschedule's old and new dates, and a customer cancel's refund.
+    from?: TripDates;
+    to?: TripDates;
+    refundCents?: number;
   };
 }
 

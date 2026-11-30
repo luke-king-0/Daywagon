@@ -8,17 +8,26 @@ import {
   type DayCounts,
   type HistoryEntry,
   type Stop,
+  type TripDates,
 } from './adminApi';
 import {
   BookingActions,
   shortfalls,
   NoticeBar,
   QuickAction,
+  smsLink,
   useAction,
   type Notice,
 } from './AdminActions';
-import { LoadState, Title, formatWhen, useAdminData } from './AdminParts';
+import {
+  CopyButton,
+  LoadState,
+  Title,
+  formatWhen,
+  useAdminData,
+} from './AdminParts';
 import { AdminMap } from './AdminMap';
+import { absoluteManageUrl } from './api';
 import { addDays, formatDay, formatLongDay } from './dates';
 import { formatMoney } from './money';
 import { dollars } from './pricing';
@@ -356,14 +365,26 @@ const HISTORY_LABEL: Record<string, string> = {
   cancelled: 'Cancelled',
   refunded: 'Refund sent',
   refund_failed: 'Refund failed',
+  rescheduled_by_customer: 'Customer changed dates',
+  cancelled_by_customer: 'Customer cancelled',
   paid: 'Deposit paid',
   refunded_late: 'Late payment refunded',
   refunded_duplicate: 'Duplicate payment refunded',
 };
 
+// "Sat Dec 5, 8–11 AM" style is not available (the history keeps window ids), so a trip reads as its two days.
+function tripDays(t: TripDates): string {
+  return `${formatDay(t.dropoffDate)} to ${formatDay(t.pickupDate)}`;
+}
+
 export function historyText(h: HistoryEntry): string {
   const d = h.details ?? {};
   const parts = [HISTORY_LABEL[h.action] ?? statusLabel(h.action)];
+  if (d.from && d.to) parts.push(`${tripDays(d.from)} → ${tripDays(d.to)}`);
+  if (d.refundCents !== undefined)
+    parts.push(
+      d.refundCents > 0 ? `${dollars(d.refundCents)} refunded` : 'deposit kept',
+    );
   if (d.charged !== undefined) parts.push(dollars(d.charged));
   if (d.refunded !== undefined) parts.push(dollars(d.refunded));
   if (d.counts) parts.push(`${packsText(d.counts)} back`);
@@ -393,6 +414,32 @@ function History(props: { history: HistoryEntry[] }) {
           ))}
         </ol>
       )}
+    </section>
+  );
+}
+
+function ManageLink(props: { b: BookingDetail; path: string }) {
+  const url = absoluteManageUrl(props.path);
+  const first = props.b.contact.name.split(' ')[0] || 'there';
+  return (
+    <section class="admin-card">
+      <h2 class="admin-window">Customer manage link</h2>
+      <p class="admin-notes admin-url">{url}</p>
+      <div class="admin-actions">
+        <CopyButton text={url} label="Copy link" />
+        <a
+          class="admin-btn admin-btn--link"
+          href={smsLink(
+            props.b.contact.phone,
+            `Here's your ReadyBorrow booking link: ${url}`,
+          )}
+        >
+          Text it to the customer
+        </a>
+      </div>
+      <p class="due">
+        Lets {first} change dates or cancel. Anyone with the link can.
+      </p>
     </section>
   );
 }
@@ -459,6 +506,7 @@ function Detail(props: {
           </Row>
         </dl>
       </section>
+      {b.managePath && <ManageLink b={b} path={b.managePath} />}
       <section class="admin-card">
         <h2 class="admin-window">Addresses</h2>
         <dl>

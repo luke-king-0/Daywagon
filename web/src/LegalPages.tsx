@@ -89,10 +89,37 @@ export function TermsPage({ version }: { version: string | null }) {
         <p>{TBC}</p>
       </Section>
       <Section title="Cancellation">
+        <ul>
+          <li>
+            Cancel at least 72 hours before drop-off and your full deposit is
+            refunded.
+          </li>
+          <li>
+            Change your dates free up to 72 hours before drop-off, up to 2
+            times. Your deposit moves with you.
+          </li>
+          <li>
+            Inside 72 hours of drop-off the deposit is kept, because we have
+            already reserved your kit and cleaning time.
+          </li>
+          <li>
+            If ReadyBorrow can&apos;t serve your booking, your full deposit is
+            refunded.
+          </li>
+          <li>
+            Refunds go back to your original card within 5–10 business days.
+          </li>
+          <li>
+            If nobody is there at your window, or we can&apos;t reach the
+            address, we may charge {TBC}.
+          </li>
+          <li>
+            Please contact us before disputing a charge with your bank, so we
+            can fix it quickly.
+          </li>
+        </ul>
         <p>
-          Cancel at least 72 hours before drop-off and your full deposit is
-          refunded. If ReadyBorrow can&apos;t serve your booking, your full
-          deposit is refunded. Cancellation inside 72 hours: {TBC}.
+          Use the private link from your confirmation to change dates or cancel.
         </p>
       </Section>
       <Section title="Liability">
