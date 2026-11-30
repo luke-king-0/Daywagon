@@ -277,3 +277,30 @@ func (m *Memory) LookupManage(_ context.Context, hash string) (string, error) {
 	}
 	return rec.bookingID, nil
 }
+
+// Reschedule implements Store.
+func (m *Memory) Reschedule(_ context.Context, id string, r Reschedule) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.bookings[id]
+	if !ok || (b.Status != StatusConfirmed && b.Status != StatusAwaitingPayment) {
+		return ErrWrongStatus
+	}
+	if DatesOf(b.Trip) != r.From {
+		return ErrTripChanged
+	}
+	old := Stops(b)
+	b.Trip.DropoffDate, b.Trip.DropoffWindow = r.To.DropoffDate, r.To.DropoffWindow
+	b.Trip.PickupDate, b.Trip.PickupWindow = r.To.PickupDate, r.To.PickupWindow
+	b.History = append(append([]HistoryEntry(nil), b.History...), r.Entry)
+	for _, st := range old {
+		delete(m.schedule, st.PK()+"|"+st.SK())
+	}
+	m.bookings[id] = b
+	m.syncSchedule(b)
+	if rec, ok := m.manage[b.ManageTokenHash]; ok {
+		rec.expires = ManageExpiry(b, m.now())
+		m.manage[b.ManageTokenHash] = rec
+	}
+	return nil
+}

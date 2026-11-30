@@ -327,3 +327,149 @@ func TestMemoryFreeDaysAndReleaseConfirmed(t *testing.T) {
 		t.Errorf("unknown = %v", err)
 	}
 }
+
+func counters(t *testing.T, m *Memory, from, to calendar.Date) map[calendar.Date]int {
+	t.Helper()
+	u, err := m.Used(ctx, from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[calendar.Date]int{}
+	for d, c := range u {
+		if c[BigTotes] != 0 {
+			out[d] = c[BigTotes]
+		}
+	}
+	return out
+}
+
+func confirmedHold(t *testing.T, m *Memory, need Need, days ...calendar.Date) string {
+	t.Helper()
+	id, err := m.Hold(ctx, HoldReq{Days: days, Need: need, ExpiresAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Confirm(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestMemoryRescheduleTakesOnlyNewDaysAndLeavesTheRestToFreeDays(t *testing.T) {
+	m := NewMemory(DefaultConfig().Limits)
+	kit := Need{BigTotes: 20, SmallTotes: 5, Dollies: 1}
+	id := confirmedHold(t, m, kit, "2026-12-05", "2026-12-06", "2026-12-07")
+	trip := Trip{DropoffDate: "2026-12-06", PickupDate: "2026-12-09", Plan: "1w"}
+	// Overlap on 06 and 07: only 08 and 09 are taken (a second full take on 06 would be sold out at 30 big totes).
+	if err := m.Reschedule(ctx, id, []calendar.Date{"2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09"}, trip); err != nil {
+		t.Fatal(err)
+	}
+	want := map[calendar.Date]int{"2026-12-05": 20, "2026-12-06": 20, "2026-12-07": 20, "2026-12-08": 20, "2026-12-09": 20}
+	if got := counters(t, m, "2026-12-01", "2026-12-31"); !sameCounters(got, want) {
+		t.Fatalf("counters = %v, want %v", got, want)
+	}
+	info, _ := m.Get(ctx, id)
+	if info.Trip != trip || info.Status != StatusConfirmed {
+		t.Errorf("info = %+v", info)
+	}
+	left := Leftover(info, []calendar.Date{"2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09"})
+	if len(left) != 1 || left[0] != "2026-12-05" {
+		t.Fatalf("leftover = %v", left)
+	}
+	if err := m.FreeDays(ctx, id, left); err != nil {
+		t.Fatal(err)
+	}
+	delete(want, "2026-12-05")
+	if got := counters(t, m, "2026-12-01", "2026-12-31"); !sameCounters(got, want) {
+		t.Fatalf("counters after free = %v, want %v", got, want)
+	}
+	// Settled: nothing left over, and a repeat of the move changes nothing.
+	info, _ = m.Get(ctx, id)
+	if l := Leftover(info, []calendar.Date{"2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09"}); len(l) != 0 {
+		t.Errorf("leftover = %v", l)
+	}
+	if err := m.Reschedule(ctx, id, []calendar.Date{"2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09"}, trip); err != nil {
+		t.Fatal(err)
+	}
+	if got := counters(t, m, "2026-12-01", "2026-12-31"); !sameCounters(got, want) {
+		t.Errorf("counters after repeat = %v", got)
+	}
+	// Moving back onto a day that was freed takes it again, and it can be freed again.
+	if err := m.Reschedule(ctx, id, []calendar.Date{"2026-12-05", "2026-12-06"}, trip); err != nil {
+		t.Fatal(err)
+	}
+	if got := counters(t, m, "2026-12-05", "2026-12-05"); got["2026-12-05"] != 20 {
+		t.Errorf("re-taken day = %v", got)
+	}
+	info, _ = m.Get(ctx, id)
+	if err := m.FreeDays(ctx, id, Leftover(info, []calendar.Date{"2026-12-05", "2026-12-06"})); err != nil {
+		t.Fatal(err)
+	}
+	if got := counters(t, m, "2026-12-01", "2026-12-31"); !sameCounters(got, map[calendar.Date]int{"2026-12-05": 20, "2026-12-06": 20}) {
+		t.Errorf("counters = %v", got)
+	}
+	// ReleaseConfirmed frees everything still held, nothing twice.
+	if err := m.ReleaseConfirmed(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if got := counters(t, m, "2026-12-01", "2026-12-31"); len(got) != 0 {
+		t.Errorf("counters after release = %v", got)
+	}
+}
+
+func sameCounters(a, b map[calendar.Date]int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for d, n := range a {
+		if b[d] != n {
+			return false
+		}
+	}
+	return true
+}
+
+func TestMemoryRescheduleSoldOutChangesNothing(t *testing.T) {
+	m := NewMemory(DefaultConfig().Limits)
+	kit := Need{BigTotes: 20, SmallTotes: 5, Dollies: 1}
+	id := confirmedHold(t, m, kit, "2026-12-05", "2026-12-06")
+	confirmedHold(t, m, Need{BigTotes: 20}, "2026-12-08") // 20 of 30 taken on 12-08, so 20 more does not fit
+	trip := Trip{DropoffDate: "2026-12-07", PickupDate: "2026-12-09"}
+	err := m.Reschedule(ctx, id, []calendar.Date{"2026-12-07", "2026-12-08", "2026-12-09"}, trip)
+	if !errors.Is(err, ErrSoldOut) {
+		t.Fatalf("err = %v", err)
+	}
+	want := map[calendar.Date]int{"2026-12-05": 20, "2026-12-06": 20, "2026-12-08": 20}
+	if got := counters(t, m, "2026-12-01", "2026-12-31"); !sameCounters(got, want) {
+		t.Errorf("counters = %v, want %v", got, want)
+	}
+	if info, _ := m.Get(ctx, id); info.Trip != (Trip{}) || len(info.Days) != 2 {
+		t.Errorf("hold changed: %+v", info)
+	}
+}
+
+func TestMemoryRescheduleStatesAndInvalid(t *testing.T) {
+	m := NewMemory(DefaultConfig().Limits)
+	kit := Need{BigTotes: 20, SmallTotes: 5, Dollies: 1}
+	day := []calendar.Date{"2026-12-05"}
+	if err := m.Reschedule(ctx, "00000000000000000000000000000001", day, Trip{}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown = %v", err)
+	}
+	pending, _ := m.Hold(ctx, HoldReq{Days: day, Need: kit, ExpiresAt: time.Now().Add(time.Hour)})
+	if err := m.Reschedule(ctx, pending, day, Trip{}); !errors.Is(err, ErrNotConfirmed) {
+		t.Errorf("pending = %v", err)
+	}
+	id := confirmedHold(t, m, kit, "2026-12-10")
+	if err := m.Reschedule(ctx, id, nil, Trip{}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("no days = %v", err)
+	}
+	if err := m.Reschedule(ctx, id, calendar.HeldDays("2026-12-20", "2027-02-20", 0), Trip{}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("too many new days = %v", err)
+	}
+	if err := m.ReleaseConfirmed(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Reschedule(ctx, id, day, Trip{}); !errors.Is(err, ErrNotConfirmed) {
+		t.Errorf("released = %v", err)
+	}
+}

@@ -140,6 +140,14 @@ type Store interface {
 	// ReleaseConfirmed gives a confirmed hold's remaining units back (every day not yet freed) and marks the hold
 	// released. A released hold is a no-op; a pending one returns ErrNotConfirmed and an unknown one ErrNotFound.
 	ReleaseConfirmed(ctx context.Context, id string) error
+	// Reschedule moves a confirmed hold to a new trip. newDays is every day the new trip occupies. The days of newDays
+	// that the hold does not hold now (not held, or already freed) are taken in ONE transaction, all or nothing, and
+	// the hold's trip and day list are updated in the same transaction: ErrSoldOut if any of them lacks capacity, and
+	// then nothing changed. Days held both before and after are not counted twice. Days the hold holds that are not in
+	// newDays stay held until FreeDays gives them back (see Leftover), so a failure between the two steps can only
+	// over-hold, never under-hold. More than MaxFreeDaysPerTx new days returns ErrInvalid; a hold that is not
+	// confirmed returns ErrNotConfirmed and an unknown one ErrNotFound. A repeat with the same arguments is a no-op.
+	Reschedule(ctx context.Context, id string, newDays []calendar.Date, trip Trip) error
 	// Sweep releases up to limit pending holds whose expiresAt is at or before now.
 	Sweep(ctx context.Context, now time.Time, limit int) (released int, err error)
 }
@@ -193,4 +201,59 @@ func overLimit(limits map[string]int, need Need) bool {
 		}
 	}
 	return false
+}
+
+// Leftover lists the days a hold still holds (not freed) that are not in keep: after Reschedule, the days to give
+// back with FreeDays. It is empty once the move is settled, so calling FreeDays with it is idempotent.
+func Leftover(info Info, keep []calendar.Date) []calendar.Date {
+	want := make(map[calendar.Date]bool, len(keep))
+	for _, d := range keep {
+		want[d] = true
+	}
+	freed := make(map[calendar.Date]bool, len(info.Freed))
+	for _, d := range info.Freed {
+		freed[d] = true
+	}
+	var out []calendar.Date
+	seen := map[calendar.Date]bool{}
+	for _, d := range info.Days {
+		if !want[d] && !freed[d] && !seen[d] {
+			seen[d] = true
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// moveDays is the new day list of a rescheduled hold: the old list plus the new days not in it, and the freed list
+// without the days that are held again. extra is the new days that need capacity now.
+func moveDays(days, freed, newDays []calendar.Date) (all, stillFreed, extra []calendar.Date) {
+	have := make(map[calendar.Date]bool, len(days))
+	for _, d := range days {
+		have[d] = true
+	}
+	isFreed := make(map[calendar.Date]bool, len(freed))
+	for _, d := range freed {
+		isFreed[d] = true
+	}
+	all = append(all, days...)
+	seen := map[calendar.Date]bool{}
+	for _, d := range newDays {
+		if seen[d] {
+			continue
+		}
+		seen[d] = true
+		if !have[d] {
+			all = append(all, d)
+			extra = append(extra, d)
+		} else if isFreed[d] {
+			extra = append(extra, d)
+		}
+	}
+	for _, d := range freed {
+		if !seen[d] {
+			stillFreed = append(stillFreed, d)
+		}
+	}
+	return all, stillFreed, extra
 }

@@ -215,11 +215,14 @@ type cancelRequest struct {
 // refundId and refundedAt with a "refunded" entry, or refundFailed with a "refund_failed" entry. The key is
 // "refund:<id>:<attempt>". The attempt moves on only after Stripe definitely refused, so a retry after a timeout
 // replays the same refund. The success write fails with ErrRefundRecorded when a concurrent request recorded the
-// refund first, which counts as refunded. It returns refunded, and ok=false only after writing an error response.
-func refundDeposit(ctx context.Context, w http.ResponseWriter, store bookings.Store, pay payments.Checkout, b bookings.Booking) (refunded, ok bool) {
+// refund first, which counts as refunded. amount is the cents to refund, or 0 for the whole deposit (the admin cancel;
+// a customer cancel may refund less under its policy). It returns refunded, and ok=false only after writing an error
+// response.
+func refundDeposit(ctx context.Context, w http.ResponseWriter, store bookings.Store, pay payments.Checkout, b bookings.Booking, amount int64) (refunded, ok bool) {
 	attempt, _ := strconv.Atoi(b.RefundAttempt)
 	res, err := pay.Refund(ctx, payments.RefundInput{
 		PaymentIntentID: b.DepositPaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":" + strconv.Itoa(attempt),
+		AmountCents: partialAmount(amount, b.Quote.DepositCents),
 	})
 	yes, no := true, false
 	if err != nil {
@@ -234,7 +237,9 @@ func refundDeposit(ctx context.Context, w http.ResponseWriter, store bookings.St
 		}
 		return false, applyOrFail(ctx, w, store, b.ID, t)
 	}
-	amount := b.Quote.DepositCents
+	if amount <= 0 {
+		amount = b.Quote.DepositCents
+	}
 	t := bookings.Transition{
 		From: bookings.StatusCancelled, To: bookings.StatusCancelled, OnlyIfNoRefund: true,
 		Entry: nowEntry("refunded", bookings.HistoryDetails{Refunded: &amount}),
@@ -247,6 +252,15 @@ func refundDeposit(ctx context.Context, w http.ResponseWriter, store bookings.St
 		return true, true
 	}
 	return true, applyResult(w, err)
+}
+
+// partialAmount is the Refund AmountCents for refunding amount of a deposit: zero (the whole payment) unless it is
+// a positive part of the deposit.
+func partialAmount(amount, deposit int64) int64 {
+	if amount <= 0 || amount >= deposit {
+		return 0
+	}
+	return amount
 }
 
 // adminCancel cancels a booking and, if the owner chose to, refunds the deposit.
@@ -310,25 +324,45 @@ func adminCancel(store bookings.Store, holdStore stock.Store, pay payments.Check
 				return
 			}
 		}
-		if !repeat && pay != nil && b.Status == bookings.StatusAwaitingPayment && b.PaySessionID != "" {
-			expireSession(ctx, pay, b.PaySessionID) // the link must not be payable now; a late payment is refunded by the webhook
-		}
-		if !releaseBookingStock(ctx, w, holdStore, b.HoldID, "admin cancel stock release failed") {
+		res, ok := finishCancel(ctx, w, store, holdStore, pay, b, repeat, refundNeeded, 0, "admin cancel stock release failed")
+		if !ok {
 			return
 		}
-		out := map[string]any{"id": b.ID, "status": bookings.StatusCancelled, "refunded": b.RefundID != ""}
-		if refundNeeded {
-			refunded, ok := refundDeposit(ctx, w, store, pay, b)
-			if !ok {
-				return
-			}
-			out["refunded"] = refunded
-			out["refundFailed"] = !refunded
-		} else if b.RefundFailed {
+		out := map[string]any{"id": b.ID, "status": bookings.StatusCancelled, "refunded": res.refunded}
+		if res.refundFailed {
 			out["refundFailed"] = true
 		}
 		writeJSON(w, http.StatusOK, out)
 	}
+}
+
+// cancelResult is how the money side of a cancel ended: refunded is true when a refund is recorded (now or before),
+// and refundFailed when one was asked for and Stripe did not take it.
+type cancelResult struct{ refunded, refundFailed bool }
+
+// finishCancel is the part of a cancel that follows the booking's move to cancelled, shared by the admin and the
+// customer cancel: it expires an open pay-now session (first cancel only, so the link is not payable and a late
+// payment is refunded by the webhook), gives the stock back (idempotent, so a repeat finishes a failed release), and
+// refunds the deposit when refundNeeded (amount is cents, 0 for the whole deposit). It writes the 503 itself when the
+// stock release or a booking write fails, and ok=false then.
+func finishCancel(ctx context.Context, w http.ResponseWriter, store bookings.Store, holdStore stock.Store, pay payments.Checkout, b bookings.Booking, repeat, refundNeeded bool, amount int64, releaseMsg string) (cancelResult, bool) {
+	if !repeat && pay != nil && b.Status == bookings.StatusAwaitingPayment && b.PaySessionID != "" {
+		expireSession(ctx, pay, b.PaySessionID)
+	}
+	if !releaseBookingStock(ctx, w, holdStore, b.HoldID, releaseMsg) {
+		return cancelResult{}, false
+	}
+	res := cancelResult{refunded: b.RefundID != ""}
+	if refundNeeded {
+		refunded, ok := refundDeposit(ctx, w, store, pay, b, amount)
+		if !ok {
+			return cancelResult{}, false
+		}
+		res = cancelResult{refunded: refunded, refundFailed: !refunded}
+	} else if b.RefundFailed {
+		res.refundFailed = true
+	}
+	return res, true
 }
 
 // releaseBookingStock gives a booking's stock back after it is declined or cancelled, writing the 503 itself on
@@ -364,7 +398,7 @@ func adminRefund(store bookings.Store, pay payments.Checkout) http.HandlerFunc {
 			unavailable(w, http.StatusServiceUnavailable)
 			return
 		}
-		refunded, ok := refundDeposit(ctx, w, store, pay, b)
+		refunded, ok := refundDeposit(ctx, w, store, pay, b, customerRefundCents(b))
 		if !ok {
 			return
 		}

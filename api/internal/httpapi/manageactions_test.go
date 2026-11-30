@@ -1,0 +1,929 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/blocks"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
+)
+
+// actEnv is the manage router over memory stores with a fake payments client, a flaky stock and captured logs.
+type actEnv struct {
+	*manageEnv
+	stock  *stock.Memory
+	flaky  *flakyStock
+	blocks *blocks.Memory
+	pay    *payments.Fake
+	log    *bytes.Buffer
+}
+
+func newActEnv(t *testing.T, withPay bool) *actEnv {
+	t.Helper()
+	store := bookings.NewMemory()
+	m := newMem()
+	e := &actEnv{
+		manageEnv: &manageEnv{t: t, store: store}, stock: m, flaky: &flakyStock{Store: m},
+		blocks: blocks.NewMemory(), pay: &payments.Fake{}, log: &bytes.Buffer{},
+	}
+	var pay payments.Checkout
+	if withPay {
+		pay = e.pay
+	}
+	e.h = NewRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil, e.flaky, pay, store, nil, nil, nil,
+		WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(e.log, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return e
+}
+
+// seedTrip makes a booking with a confirmed hold over drop..pick plus the buffer day. The drop-off window is sat-am
+// and the pickup window sat-pm, so both must be Saturdays to be valid targets later.
+func (e *actEnv) seedTrip(status string, drop, pick calendar.Date, win string, paid bool) (id, holdID string) {
+	e.t.Helper()
+	ctx := context.Background()
+	hid, err := e.stock.Hold(ctx, stock.HoldReq{Days: calendar.HeldDays(drop, pick, 1), Need: opsNeed(), ExpiresAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.stock.Confirm(ctx, hid); err != nil {
+		e.t.Fatal(err)
+	}
+	id = e.seed(status, 30, func(b *bookings.Booking) {
+		b.HoldID = hid
+		b.Trip = stock.Trip{DropoffDate: drop, DropoffWindow: win, PickupDate: pick, PickupWindow: "sat-pm", Plan: "1w"}
+		b.AddOns = opsAddOns
+	})
+	if paid {
+		e.paid(id)
+	}
+	return id, hid
+}
+
+func (e *actEnv) post(token, action string, body any) *httptest.ResponseRecorder {
+	e.t.Helper()
+	raw, _ := json.Marshal(body)
+	r := httptest.NewRequest(http.MethodPost, "/api/manage/"+token+"/"+action, bytes.NewReader(raw))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	e.h.ServeHTTP(w, r)
+	if w.Header().Get("Cache-Control") != "no-store" {
+		e.t.Errorf("%s cache-control = %q", action, w.Header().Get("Cache-Control"))
+	}
+	return w
+}
+
+func (e *actEnv) reschedule(id string, drop calendar.Date, dropWin string, pick calendar.Date, pickWin string) *httptest.ResponseRecorder {
+	e.t.Helper()
+	return e.post(e.token(id), "reschedule", map[string]string{
+		"dropoffDate": drop.String(), "dropoffWindow": dropWin, "pickupDate": pick.String(), "pickupWindow": pickWin,
+	})
+}
+
+func (e *actEnv) booking(id string) bookings.Booking {
+	e.t.Helper()
+	b, err := e.store.Get(context.Background(), id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return b
+}
+
+// heldOn is the booking's stock need on each day from..to, as the counters show it (all three types the same way:
+// a day is "held" when every type equals the need, "free" when all are zero, otherwise the test fails).
+func (e *actEnv) heldDays(from, to calendar.Date) map[calendar.Date]bool {
+	e.t.Helper()
+	used, err := e.stock.Used(context.Background(), from, to)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	need := opsNeed()
+	out := map[calendar.Date]bool{}
+	for d := from; d <= to; d = d.AddDays(1) {
+		held, free := true, true
+		for _, ty := range stock.Types {
+			n := used[d][ty]
+			if n != need[ty] {
+				held = false
+			}
+			if n != 0 {
+				free = false
+			}
+		}
+		if !held && !free {
+			e.t.Fatalf("day %s counters = %v, want need %v or zero", d, used[d], need)
+		}
+		out[d] = held
+	}
+	return out
+}
+
+func (e *actEnv) expectHeld(from, to calendar.Date, held ...calendar.Date) {
+	e.t.Helper()
+	want := map[calendar.Date]bool{}
+	for _, d := range held {
+		want[d] = true
+	}
+	for d, got := range e.heldDays(from, to) {
+		if got != want[d] {
+			e.t.Errorf("day %s held = %v, want %v", d, got, want[d])
+		}
+	}
+}
+
+func (e *actEnv) actionsOf(id string) []string {
+	var out []string
+	for _, h := range e.booking(id).History {
+		out = append(out, h.Action)
+	}
+	return out
+}
+
+func TestRescheduleMovesTheStock(t *testing.T) {
+	s := nextSaturday(10)
+	for _, c := range []struct {
+		name       string
+		drop, pick calendar.Date
+		dropWin    string
+		pickWin    string
+	}{
+		{"all days shared", s.AddDays(7), s.AddDays(8), "sat-am", "sun-pm"},
+		{"partial overlap", s.AddDays(7), s.AddDays(14), "sat-am", "sat-pm"},
+		{"no overlap", s.AddDays(14), s.AddDays(21), "sat-pm", "sat-pm"},
+		{"same days, other windows", s, s.AddDays(7), "sat-pm", "sat-am"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newActEnv(t, true)
+			id, hold := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+			w := e.reschedule(id, c.drop, c.dropWin, c.pick, c.pickWin)
+			wantStatus(t, w, http.StatusOK, "")
+			got := decode(t, w)
+			if got["dropoffDate"] != c.drop.String() || got["pickupDate"] != c.pick.String() || got["reschedulesUsed"] != float64(1) || got["reschedulesLeft"] != float64(1) {
+				t.Errorf("view = %v", got)
+			}
+			// Exactly the new trip's days (plus the buffer day) are held, once each, and the old ones are free.
+			e.expectHeld(s.AddDays(-1), s.AddDays(30), calendar.HeldDays(c.drop, c.pick, 1)...)
+			info, err := e.stock.Get(context.Background(), hold)
+			if err != nil || info.Trip.DropoffDate != c.drop || info.Trip.PickupWindow != c.pickWin || info.Status != stock.StatusConfirmed {
+				t.Errorf("hold = %+v, %v", info, err)
+			}
+			b := e.booking(id)
+			if b.Trip.DropoffDate != c.drop || b.Trip.DropoffWindow != c.dropWin || b.Trip.PickupDate != c.pick || b.Trip.PickupWindow != c.pickWin || b.Trip.Plan != "1w" {
+				t.Errorf("trip = %+v", b.Trip)
+			}
+			// History records old to new.
+			h := b.History[len(b.History)-1]
+			if h.Action != "rescheduled_by_customer" || h.Details.From == nil || h.Details.To == nil ||
+				h.Details.From.DropoffDate != s || h.Details.From.PickupWindow != "sat-pm" || h.Details.To.DropoffDate != c.drop || h.Details.To.PickupWindow != c.pickWin {
+				t.Errorf("history = %+v", h)
+			}
+			// The schedule index follows: the new stops are there and the old ones are gone.
+			items, _ := e.store.Schedule(context.Background(), s, s.AddDays(40))
+			var seen []string
+			for _, it := range items {
+				if it.BookingID == id {
+					seen = append(seen, it.Date.String()+it.Leg+it.WindowID+it.Status)
+				}
+			}
+			want := []string{c.drop.String() + "dropoff" + c.dropWin + "confirmed", c.pick.String() + "pickup" + c.pickWin + "confirmed"}
+			if len(seen) != 2 || !strings.Contains(strings.Join(seen, "|"), want[0]) || !strings.Contains(strings.Join(seen, "|"), want[1]) {
+				t.Errorf("schedule = %v, want %v", seen, want)
+			}
+			// The token works until 30 days after the NEW pickup date, not the old one.
+			tok := e.token(id)
+			pickT, _ := time.ParseInLocation("2006-01-02", c.pick.String(), calendar.NewYork())
+			e.store.SetNow(func() time.Time { return pickT.AddDate(0, 0, 30).Add(23*time.Hour + 59*time.Minute) })
+			wantStatus(t, e.get(tok), http.StatusOK, "")
+			e.store.SetNow(func() time.Time { return pickT.AddDate(0, 0, 31) })
+			wantStatus(t, e.get(tok), http.StatusNotFound, "not_found")
+		})
+	}
+}
+
+func TestRescheduleExtendsTokenPastTheOldExpiry(t *testing.T) {
+	e := newActEnv(t, true)
+	s := nextSaturday(10)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	tok := e.token(id)
+	wantStatus(t, e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusOK, "")
+	oldPick, _ := time.ParseInLocation("2006-01-02", s.AddDays(7).String(), calendar.NewYork())
+	e.store.SetNow(func() time.Time { return oldPick.AddDate(0, 0, 40) })
+	wantStatus(t, e.get(tok), http.StatusOK, "")
+}
+
+func TestRescheduleIsIdempotentOnTheTarget(t *testing.T) {
+	e := newActEnv(t, true)
+	s := nextSaturday(10)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	for i := range 3 {
+		w := e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm")
+		wantStatus(t, w, http.StatusOK, "")
+		if got := decode(t, w); got["reschedulesUsed"] != float64(1) || got["dropoffDate"] != s.AddDays(14).String() {
+			t.Errorf("repeat %d view = %v", i, got)
+		}
+	}
+	if a := e.actionsOf(id); len(a) != 1 || a[0] != "rescheduled_by_customer" {
+		t.Errorf("history = %v", a)
+	}
+	e.expectHeld(s.AddDays(-1), s.AddDays(30), calendar.HeldDays(s.AddDays(14), s.AddDays(21), 1)...)
+	// Posting today's dates when nothing was moved is not a move.
+	e2 := newActEnv(t, true)
+	id2, _ := e2.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	wantStatus(t, e2.reschedule(id2, s, "sat-am", s.AddDays(7), "sat-pm"), http.StatusBadRequest, "no_change")
+}
+
+func TestRescheduleLimitIsTwoChanges(t *testing.T) {
+	e := newActEnv(t, true)
+	s := nextSaturday(10)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	wantStatus(t, e.reschedule(id, s.AddDays(7), "sat-am", s.AddDays(14), "sat-pm"), http.StatusOK, "")
+	wantStatus(t, e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusOK, "")
+	w := e.reschedule(id, s.AddDays(21), "sat-am", s.AddDays(28), "sat-pm")
+	wantStatus(t, w, http.StatusConflict, "too_many_changes")
+	if v := e.view(id); v["canReschedule"] != false || v["reschedulesUsed"] != float64(2) || v["reschedulesLeft"] != float64(0) {
+		t.Errorf("view = %v", v)
+	}
+	e.expectHeld(s.AddDays(-1), s.AddDays(40), calendar.HeldDays(s.AddDays(14), s.AddDays(21), 1)...)
+	// The second change's own repeat still answers 200: the target is idempotent even at the limit.
+	wantStatus(t, e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusOK, "")
+	if len(e.actionsOf(id)) != 2 {
+		t.Errorf("history = %v", e.actionsOf(id))
+	}
+}
+
+func TestRescheduleWrongStatus(t *testing.T) {
+	s := nextSaturday(10)
+	for _, st := range []string{bookings.StatusPendingReview, bookings.StatusDelivered, bookings.StatusCancelled} {
+		t.Run(st, func(t *testing.T) {
+			e := newActEnv(t, true)
+			id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+			if st != bookings.StatusConfirmed {
+				if err := e.store.Apply(context.Background(), id, bookings.Transition{From: bookings.StatusConfirmed, To: st}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wantStatus(t, e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusConflict, "wrong_status")
+		})
+	}
+	// awaiting_payment can move, and keeps its status.
+	e := newActEnv(t, true)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", false)
+	if err := e.store.Apply(context.Background(), id, bookings.Transition{From: bookings.StatusConfirmed, To: bookings.StatusAwaitingPayment}); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusOK, "")
+	if b := e.booking(id); b.Status != bookings.StatusAwaitingPayment {
+		t.Errorf("status = %s", b.Status)
+	}
+	items, _ := e.store.Schedule(context.Background(), s.AddDays(14), s.AddDays(21))
+	if len(items) != 2 || items[0].Status != bookings.StatusAwaitingPayment {
+		t.Errorf("schedule = %+v", items)
+	}
+}
+
+// edgeCalendar adds a drop-off window on the New York day of start whose window starts at start (truncated to the
+// minute), so a test can put "now" an exact distance before the drop-off.
+func edgeCalendar(t *testing.T, start time.Time) (calendar.Date, string) {
+	t.Helper()
+	loc := calendar.NewYork()
+	start = start.In(loc).Truncate(time.Minute)
+	d := calendar.Date(start.Format("2006-01-02"))
+	orig := defaultCalendar
+	defaultCalendar = func() calendar.Config {
+		c := calendar.DefaultConfig()
+		c.Windows = append(c.Windows, calendar.Window{Weekday: start.Weekday(), ID: "edge", Label: "Edge", StartMinute: start.Hour()*60 + start.Minute()})
+		return c
+	}
+	t.Cleanup(func() { defaultCalendar = orig })
+	return d, "edge"
+}
+
+func TestRescheduleAndCancelCutoffIs72HoursPlusOrMinusAMinute(t *testing.T) {
+	s := nextSaturday(10)
+	for _, c := range []struct {
+		name  string
+		delta time.Duration
+		ok    bool
+	}{
+		{"72h and 90s ahead", 72*time.Hour + 90*time.Second, true},
+		{"72h less 90s ahead", 72*time.Hour - 90*time.Second, false},
+	} {
+		t.Run(c.name+" reschedule", func(t *testing.T) {
+			e := newActEnv(t, true)
+			d, win := edgeCalendar(t, time.Now().Add(c.delta))
+			id, _ := e.seedTrip(bookings.StatusConfirmed, d, d.AddDays(7), win, true)
+			w := e.reschedule(id, s, "sat-am", s.AddDays(7), "sat-pm")
+			if c.ok {
+				wantStatus(t, w, http.StatusOK, "")
+			} else {
+				wantStatus(t, w, http.StatusConflict, "too_late")
+				if len(e.actionsOf(id)) != 0 {
+					t.Error("a refused reschedule wrote history")
+				}
+			}
+			if v := e.view(id); v["canReschedule"] != false && !c.ok {
+				t.Errorf("view = %v", v)
+			}
+		})
+		t.Run(c.name+" cancel", func(t *testing.T) {
+			e := newActEnv(t, true)
+			d, win := edgeCalendar(t, time.Now().Add(c.delta))
+			id, _ := e.seedTrip(bookings.StatusConfirmed, d, d.AddDays(7), win, true)
+			w := e.post(e.token(id), "cancel", map[string]bool{"confirm": true})
+			wantStatus(t, w, http.StatusOK, "")
+			got := decode(t, w)
+			want := float64(0)
+			if c.ok {
+				want = 2500
+			}
+			if got["refundCents"] != want {
+				t.Errorf("refundCents = %v, want %v", got["refundCents"], want)
+			}
+		})
+	}
+}
+
+func TestRescheduleBlockedSoldOutAndInvalidTrips(t *testing.T) {
+	s := nextSaturday(10)
+	e := newActEnv(t, true)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	tok := e.token(id)
+	unchanged := func(t *testing.T) {
+		t.Helper()
+		e.expectHeld(s.AddDays(-1), s.AddDays(60), calendar.HeldDays(s, s.AddDays(7), 1)...)
+		if b := e.booking(id); b.Trip.DropoffDate != s || len(b.History) != 0 {
+			t.Fatalf("booking changed: %+v", b)
+		}
+	}
+
+	// A blocked drop-off or pickup day.
+	if _, err := e.blocks.Put(context.Background(), blocks.Block{Date: s.AddDays(21), Reason: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, e.reschedule(id, s.AddDays(21), "sat-am", s.AddDays(28), "sat-pm"), http.StatusConflict, "date_blocked")
+	wantStatus(t, e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusConflict, "date_blocked")
+	unchanged(t)
+
+	// Sold out on one of the new days: another booking holds the same stock on S+14.
+	other, err := e.stock.Hold(context.Background(), stock.HoldReq{Days: []calendar.Date{s.AddDays(14)}, Need: opsNeed(), ExpiresAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(15), "sun-pm"), http.StatusConflict, "sold_out")
+	if err := e.stock.Release(context.Background(), other); err != nil {
+		t.Fatal(err)
+	}
+	unchanged(t)
+
+	// Invalid trips use the hold codes; nothing changes.
+	for _, c := range []struct {
+		code                  string
+		drop, dwin, pick, pwi string
+	}{
+		{"invalid_date", "nope", "sat-am", s.AddDays(7).String(), "sat-pm"},
+		{"invalid_window", s.AddDays(14).String(), "sun-pm", s.AddDays(21).String(), "sat-pm"},
+		{"invalid_window", s.AddDays(14).String(), "pickup-sat-am", s.AddDays(21).String(), "sat-pm"},
+		{"too_far", nextSaturday(80).String(), "sat-am", nextSaturday(80).AddDays(7).String(), "sat-pm"},
+		{"invalid_range", s.AddDays(14).String(), "sat-am", s.AddDays(14).String(), "sat-pm"},
+		{"invalid_range", s.AddDays(14).String(), "sat-am", s.AddDays(35).String(), "sat-pm"},
+	} {
+		w := e.post(tok, "reschedule", map[string]string{"dropoffDate": c.drop, "dropoffWindow": c.dwin, "pickupDate": c.pick, "pickupWindow": c.pwi})
+		wantStatus(t, w, http.StatusBadRequest, c.code)
+	}
+	unchanged(t)
+
+	// Malformed bodies and wrong content types.
+	r := httptest.NewRequest(http.MethodPost, "/api/manage/"+tok+"/reschedule", strings.NewReader(`{"dropoffDate":"x","extra":1}`))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	e.h.ServeHTTP(w, r)
+	wantStatus(t, w, http.StatusBadRequest, "invalid_json")
+	r = httptest.NewRequest(http.MethodPost, "/api/manage/"+tok+"/reschedule", strings.NewReader(`{}`))
+	w = httptest.NewRecorder()
+	e.h.ServeHTTP(w, r)
+	wantStatus(t, w, http.StatusUnsupportedMediaType, "unsupported_media_type")
+	unchanged(t)
+
+	// Unknown tokens look like the view's 404.
+	wantStatus(t, e.post(strings.Repeat("A", 43), "reschedule", map[string]string{}), http.StatusNotFound, "not_found")
+	wantStatus(t, e.post(strings.Repeat("A", 43), "cancel", map[string]bool{"confirm": true}), http.StatusNotFound, "not_found")
+}
+
+func TestRescheduleLeadTime(t *testing.T) {
+	orig := defaultCalendar
+	defaultCalendar = func() calendar.Config {
+		c := calendar.DefaultConfig()
+		c.LeadDays = 40
+		return c
+	}
+	t.Cleanup(func() { defaultCalendar = orig })
+	e := newActEnv(t, true)
+	s := nextSaturday(10)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	wantStatus(t, e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusBadRequest, "too_soon")
+}
+
+func TestRescheduleSelfPickupUsesHandoffWindows(t *testing.T) {
+	confirmedCalendar(t)
+	s := nextSaturday(10)
+	e := newActEnv(t, true)
+	router := func(enabled bool) http.Handler {
+		return NewRouter(config.Config{SelfPickupEnabled: enabled}, nil, nil, nil, nil, e.flaky, e.pay, e.store, nil, nil, nil,
+			WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
+	}
+	e.h = router(true)
+	hid, err := e.stock.Hold(context.Background(), stock.HoldReq{Days: calendar.HeldDays(s, s.AddDays(7), 1), Need: opsNeed(), ExpiresAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.stock.Confirm(context.Background(), hid); err != nil {
+		t.Fatal(err)
+	}
+	id := e.seed(bookings.StatusConfirmed, 30, func(b *bookings.Booking) {
+		b.HoldID, b.AddOns = hid, opsAddOns
+		b.SelfPickup, b.Dropoff = true, bookings.Address{}
+		b.Handoff = &bookings.Handoff{Label: "Porch", Address: "9 Hub Rd", Instructions: "Ring"}
+		b.Trip = stock.Trip{DropoffDate: s, DropoffWindow: "pickup-sat-am", PickupDate: s.AddDays(7), PickupWindow: "sat-pm", Plan: "1w", SelfPickup: true}
+	})
+	// A delivery window is not a handoff window; a handoff window is.
+	wantStatus(t, e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusBadRequest, "invalid_window")
+	// With the handoff off, a hold is refused the same way.
+	e.h = router(false)
+	wantStatus(t, e.reschedule(id, s.AddDays(14), "pickup-sat-am", s.AddDays(21), "sat-pm"), http.StatusBadRequest, "self_pickup_unavailable")
+	e.h = router(true)
+	w := e.reschedule(id, s.AddDays(14), "pickup-sat-am", s.AddDays(21), "sat-pm")
+	wantStatus(t, w, http.StatusOK, "")
+	if got := decode(t, w); got["selfPickup"] != true || got["dropoffWindowLabel"] != "Sat 9–10 AM" || got["pickupDate"] != s.AddDays(21).String() {
+		t.Errorf("view = %v", got)
+	}
+	items, _ := e.store.Schedule(context.Background(), s.AddDays(14), s.AddDays(14))
+	if len(items) != 1 || items[0].Kind != bookings.KindHandoffPickup {
+		t.Errorf("schedule = %+v", items)
+	}
+	if b := e.booking(id); !b.SelfPickup || b.Trip.DropoffWindow != "pickup-sat-am" {
+		t.Errorf("booking = %+v", b)
+	}
+	e.expectHeld(s.AddDays(-1), s.AddDays(40), calendar.HeldDays(s.AddDays(14), s.AddDays(21), 1)...)
+}
+
+func TestRescheduleReleaseRetryFinishesOnRepeat(t *testing.T) {
+	e := newActEnv(t, true)
+	s := nextSaturday(10)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	tok := e.token(id)
+	e.flaky.failFree = true
+	// The move stands (200) although the old days could not be given back yet; they stay over-held, never under-held.
+	wantStatus(t, e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusOK, "")
+	want := append(calendar.HeldDays(s, s.AddDays(7), 1), calendar.HeldDays(s.AddDays(14), s.AddDays(21), 1)...)
+	e.expectHeld(s.AddDays(-1), s.AddDays(30), want...)
+	if !strings.Contains(e.log.String(), "reschedule release failed") {
+		t.Errorf("no release failure was logged: %s", e.log)
+	}
+	// The same request again finishes the release, with no second history entry or second take.
+	wantStatus(t, e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusOK, "")
+	e.expectHeld(s.AddDays(-1), s.AddDays(30), calendar.HeldDays(s.AddDays(14), s.AddDays(21), 1)...)
+	if len(e.actionsOf(id)) != 1 {
+		t.Errorf("history = %v", e.actionsOf(id))
+	}
+	if strings.Contains(e.log.String(), tok) {
+		t.Error("the log has the manage token")
+	}
+}
+
+func TestCancelAfterAFailedRescheduleReleaseFreesEverything(t *testing.T) {
+	e := newActEnv(t, true)
+	s := nextSaturday(10)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	e.flaky.failFree = true
+	wantStatus(t, e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusOK, "")
+	wantStatus(t, e.post(e.token(id), "cancel", map[string]bool{"confirm": true}), http.StatusOK, "")
+	e.expectHeld(s.AddDays(-1), s.AddDays(30))
+}
+
+func TestRescheduleStockOutageChangesNothing(t *testing.T) {
+	e := newActEnv(t, true)
+	s := nextSaturday(10)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, nil, e.pay, e.store, nil, nil, nil, WithManageLimiter(admin.NewMemory()))
+	wantStatus(t, e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusServiceUnavailable, "hold_unavailable")
+	if len(e.actionsOf(id)) != 0 {
+		t.Error("history changed")
+	}
+}
+
+func TestRescheduleResponseHasNoPII(t *testing.T) {
+	e := newActEnv(t, true)
+	s := nextSaturday(10)
+	id, hold := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	e.flaky.failFree = true
+	w := e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm")
+	wantStatus(t, w, http.StatusOK, "")
+	b := e.booking(id)
+	for _, leak := range []string{"pat@example.com", "5135550100", "Doe", "Gate code", "pi_secret", "cus_secret", "pm_secret", "cs_secret", "39.03", "-84.22", "history", b.ManageTokenHash, hold, id, e.token(id)} {
+		if strings.Contains(w.Body.String(), leak) || strings.Contains(e.log.String(), leak) {
+			t.Errorf("response or log leaks %q", leak)
+		}
+	}
+}
+
+// --- cancel ---
+
+func TestCancelFullRefundAtLeast72HoursOut(t *testing.T) {
+	e := newActEnv(t, true)
+	s := nextSaturday(10)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	tok := e.token(id)
+	w := e.post(tok, "cancel", map[string]bool{"confirm": true})
+	wantStatus(t, w, http.StatusOK, "")
+	got := decode(t, w)
+	if got["status"] != "cancelled" || got["refundCents"] != float64(2500) || got["message"] != "Your $25 deposit is being refunded to your card (5–10 business days)." {
+		t.Errorf("response = %v", got)
+	}
+	if _, ok := got["refundFailed"]; ok {
+		t.Error("refundFailed set")
+	}
+	b := e.booking(id)
+	if b.Status != bookings.StatusCancelled || b.RefundID == "" || b.RefundFailed {
+		t.Errorf("booking = %+v", b)
+	}
+	if rs := e.pay.Refunds(); len(rs) != 1 || rs[0].PaymentIntentID != "pi_secret" || rs[0].AmountCents != 0 || rs[0].IdempotencyKey != "refund:"+id+":0" {
+		t.Errorf("refunds = %+v", rs)
+	}
+	e.expectHeld(s.AddDays(-1), s.AddDays(30))
+	if items, _ := e.store.Schedule(context.Background(), s, s.AddDays(10)); len(items) != 0 {
+		t.Errorf("schedule = %+v", items)
+	}
+	h := b.History[0]
+	if h.Action != "cancelled_by_customer" || h.Details.RefundCents == nil || *h.Details.RefundCents != 2500 || h.Details.Reason != "full_refund" {
+		t.Errorf("history = %+v", b.History)
+	}
+	if a := e.actionsOf(id); len(a) != 2 || a[1] != "refunded" {
+		t.Errorf("history = %v", a)
+	}
+	// The view still opens on the cancelled booking, with nothing left to do.
+	if v := e.view(id); v["status"] != "cancelled" || v["canCancel"] != false || v["canReschedule"] != false {
+		t.Errorf("view = %v", v)
+	}
+	// A reschedule on it is refused.
+	wantStatus(t, e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusConflict, "wrong_status")
+}
+
+func TestCancelRepeatRefundsOnce(t *testing.T) {
+	e := newActEnv(t, true)
+	s := nextSaturday(10)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	tok := e.token(id)
+	first := decode(t, e.post(tok, "cancel", map[string]bool{"confirm": true}))
+	for range 2 {
+		w := e.post(tok, "cancel", map[string]bool{"confirm": true})
+		wantStatus(t, w, http.StatusOK, "")
+		again := decode(t, w)
+		if again["refundCents"] != first["refundCents"] || again["message"] != first["message"] || again["status"] != "cancelled" {
+			t.Errorf("repeat = %v, first = %v", again, first)
+		}
+	}
+	if e.pay.CreatedRefunds() != 1 || len(e.pay.Refunds()) != 1 {
+		t.Errorf("refunds = %v", e.pay.Refunds())
+	}
+	if n := len(e.actionsOf(id)); n != 2 {
+		t.Errorf("history = %v", e.actionsOf(id))
+	}
+}
+
+func TestCancelInsideTheWindowKeepsTheDeposit(t *testing.T) {
+	e := newActEnv(t, true)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, today().AddDays(1), today().AddDays(8), "sat-am", true)
+	w := e.post(e.token(id), "cancel", map[string]bool{"confirm": true})
+	wantStatus(t, w, http.StatusOK, "")
+	got := decode(t, w)
+	if got["refundCents"] != float64(0) || got["message"] != "Your booking is cancelled. The $25 deposit is kept per our 72-hour policy." {
+		t.Errorf("response = %v", got)
+	}
+	if len(e.pay.Refunds()) != 0 {
+		t.Error("a refund was made")
+	}
+	if b := e.booking(id); b.Status != bookings.StatusCancelled || b.History[0].Details.Reason != "late_cancel" {
+		t.Errorf("booking = %+v", b)
+	}
+	// A repeat says the same and still moves no money.
+	again := decode(t, e.post(e.token(id), "cancel", map[string]bool{"confirm": true}))
+	if again["message"] != got["message"] || len(e.pay.Refunds()) != 0 {
+		t.Errorf("repeat = %v", again)
+	}
+}
+
+func TestCancelPendingReviewChargesNothing(t *testing.T) {
+	e := newActEnv(t, false) // no payments needed: nothing to refund
+	s := nextSaturday(10)
+	id, _ := e.seedTrip(bookings.StatusPendingReview, s, s.AddDays(7), "sat-am", false)
+	w := e.post(e.token(id), "cancel", map[string]bool{"confirm": true})
+	wantStatus(t, w, http.StatusOK, "")
+	got := decode(t, w)
+	if got["refundCents"] != float64(0) || got["message"] != "Your booking is cancelled. Nothing was charged." {
+		t.Errorf("response = %v", got)
+	}
+	if b := e.booking(id); b.Status != bookings.StatusCancelled || b.History[0].Details.Reason != "no_deposit_paid" {
+		t.Errorf("booking = %+v", b)
+	}
+	e.expectHeld(s.AddDays(-1), s.AddDays(30))
+}
+
+func TestCancelAwaitingPaymentExpiresThePayLink(t *testing.T) {
+	e := newActEnv(t, true)
+	s := nextSaturday(10)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", false)
+	if err := e.store.Apply(context.Background(), id, bookings.Transition{
+		From: bookings.StatusConfirmed, To: bookings.StatusAwaitingPayment, Payment: &bookings.PaymentFields{PaySessionID: "cs_pay_1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := e.post(e.token(id), "cancel", map[string]bool{"confirm": true})
+	wantStatus(t, w, http.StatusOK, "")
+	if got := decode(t, w); got["refundCents"] != float64(0) || got["message"] != "Your booking is cancelled. Nothing was charged." {
+		t.Errorf("response = %v", got)
+	}
+	if ex := e.pay.ExpiredSessions(); len(ex) != 1 || ex[0] != "cs_pay_1" {
+		t.Errorf("expired = %v", ex)
+	}
+	e.expectHeld(s.AddDays(-1), s.AddDays(30))
+}
+
+func TestCancelNeedsConfirmAndAStatus(t *testing.T) {
+	e := newActEnv(t, true)
+	s := nextSaturday(10)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	tok := e.token(id)
+	for _, body := range []any{map[string]bool{"confirm": false}, map[string]bool{}} {
+		wantStatus(t, e.post(tok, "cancel", body), http.StatusBadRequest, "confirm_required")
+	}
+	if e.booking(id).Status != bookings.StatusConfirmed {
+		t.Fatal("booking changed")
+	}
+	if err := e.store.Apply(context.Background(), id, bookings.Transition{From: bookings.StatusConfirmed, To: bookings.StatusDelivered}); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, e.post(tok, "cancel", map[string]bool{"confirm": true}), http.StatusConflict, "wrong_status")
+	if len(e.pay.Refunds()) != 0 {
+		t.Error("refunded a delivered booking")
+	}
+}
+
+func TestCancelNeedsPaymentsWhenARefundIsDue(t *testing.T) {
+	e := newActEnv(t, false)
+	s := nextSaturday(10)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	wantStatus(t, e.post(e.token(id), "cancel", map[string]bool{"confirm": true}), http.StatusServiceUnavailable, "payments_unavailable")
+	if b := e.booking(id); b.Status != bookings.StatusConfirmed || len(b.History) != 0 {
+		t.Errorf("booking changed: %+v", b)
+	}
+	e.expectHeld(s.AddDays(-1), s.AddDays(30), calendar.HeldDays(s, s.AddDays(7), 1)...)
+	// Inside the window no refund is due, so payments are not needed.
+	late, _ := e.seedTrip(bookings.StatusConfirmed, today().AddDays(1), today().AddDays(8), "sat-am", true)
+	wantStatus(t, e.post(e.token(late), "cancel", map[string]bool{"confirm": true}), http.StatusOK, "")
+}
+
+func TestCancelWorksWithDevFakePayments(t *testing.T) {
+	e := newActEnv(t, true)
+	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, e.flaky, &payments.DevFake{}, e.store, nil, nil, nil, WithManageLimiter(admin.NewMemory()))
+	s := nextSaturday(10)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	w := e.post(e.token(id), "cancel", map[string]bool{"confirm": true})
+	wantStatus(t, w, http.StatusOK, "")
+	if b := e.booking(id); b.RefundID == "" || b.Status != bookings.StatusCancelled {
+		t.Errorf("booking = %+v", b)
+	}
+}
+
+func TestCancelRefundFailureSetsTheFlagAndAdminRetryRefundsThePolicyAmount(t *testing.T) {
+	e := newActEnv(t, true)
+	e.pay.RefundErr = errors.New("pi_secret cus_secret down")
+	s := nextSaturday(10)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	tok := e.token(id)
+	w := e.post(tok, "cancel", map[string]bool{"confirm": true})
+	wantStatus(t, w, http.StatusOK, "")
+	got := decode(t, w)
+	if got["refundFailed"] != true || got["status"] != "cancelled" || got["refundCents"] != float64(2500) ||
+		!strings.Contains(got["message"].(string), "couldn't send your refund automatically") {
+		t.Errorf("response = %v", got)
+	}
+	if b := e.booking(id); !b.RefundFailed || b.RefundID != "" || b.Status != bookings.StatusCancelled {
+		t.Errorf("booking = %+v", b)
+	}
+	for _, leak := range []string{"pi_secret", "cus_secret", tok, "pat@example.com", "Pat Doe"} {
+		if strings.Contains(e.log.String(), leak) || strings.Contains(w.Body.String(), leak) {
+			t.Errorf("leaks %q", leak)
+		}
+	}
+	// The stock is back even though the refund failed, and a repeat once Stripe works finishes the refund once.
+	e.expectHeld(s.AddDays(-1), s.AddDays(30))
+	e.pay.RefundErr = nil
+	again := decode(t, e.post(tok, "cancel", map[string]bool{"confirm": true}))
+	if again["refundFailed"] == true || again["message"] != "Your $25 deposit is being refunded to your card (5–10 business days)." {
+		t.Errorf("repeat = %v", again)
+	}
+	if b := e.booking(id); b.RefundID == "" || b.RefundFailed {
+		t.Errorf("booking = %+v", b)
+	}
+	if e.pay.CreatedRefunds() != 1 {
+		t.Errorf("refunds = %d", e.pay.CreatedRefunds())
+	}
+}
+
+func TestCustomerCancelStockReleaseFailureThenRepeat(t *testing.T) {
+	e := newActEnv(t, true)
+	s := nextSaturday(10)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	tok := e.token(id)
+	e.flaky.failRelease = true
+	wantStatus(t, e.post(tok, "cancel", map[string]bool{"confirm": true}), http.StatusServiceUnavailable, "hold_unavailable")
+	if len(e.pay.Refunds()) != 0 || e.booking(id).Status != bookings.StatusCancelled {
+		t.Fatal("expected a cancelled booking and no refund yet")
+	}
+	wantStatus(t, e.post(tok, "cancel", map[string]bool{"confirm": true}), http.StatusOK, "")
+	e.expectHeld(s.AddDays(-1), s.AddDays(30))
+	if e.pay.CreatedRefunds() != 1 {
+		t.Errorf("refunds = %d", e.pay.CreatedRefunds())
+	}
+}
+
+func TestCancelOfAnAdminCancelledBookingRepeatsItsOutcome(t *testing.T) {
+	e := newActEnv(t, true)
+	s := nextSaturday(10)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	if err := e.store.Apply(context.Background(), id, bookings.Transition{
+		From: bookings.StatusConfirmed, To: bookings.StatusCancelled, Payment: &bookings.PaymentFields{RefundID: "re_1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := e.post(e.token(id), "cancel", map[string]bool{"confirm": true})
+	wantStatus(t, w, http.StatusOK, "")
+	if got := decode(t, w); got["refundCents"] != float64(2500) || len(e.pay.Refunds()) != 0 {
+		t.Errorf("response = %v, refunds %v", got, e.pay.Refunds())
+	}
+}
+
+func TestManageActionsShareTheViewRateLimit(t *testing.T) {
+	e := newActEnv(t, true)
+	ip := []string{viewerIPHeader, "203.0.113.9"}
+	for range manageMissLimit {
+		r := httptest.NewRequest(http.MethodPost, "/api/manage/"+strings.Repeat("B", 43)+"/cancel", strings.NewReader(`{"confirm":true}`))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set(ip[0], ip[1])
+		w := httptest.NewRecorder()
+		e.h.ServeHTTP(w, r)
+		wantStatus(t, w, http.StatusNotFound, "not_found")
+	}
+	r := httptest.NewRequest(http.MethodPost, "/api/manage/"+strings.Repeat("B", 43)+"/reschedule", strings.NewReader(`{}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set(ip[0], ip[1])
+	w := httptest.NewRecorder()
+	e.h.ServeHTTP(w, r)
+	wantStatus(t, w, http.StatusTooManyRequests, "too_many_attempts")
+}
+
+// raceStore lets another reschedule (the winner) commit, stock and booking both, just before the loser's booking write.
+type raceStore struct {
+	bookings.Store
+	stock  stock.Store
+	winner func() // runs once, before the first Reschedule call
+}
+
+func (r *raceStore) Reschedule(ctx context.Context, id string, rs bookings.Reschedule) error {
+	if w := r.winner; w != nil {
+		r.winner = nil
+		w()
+	}
+	return r.Store.Reschedule(ctx, id, rs)
+}
+
+func TestRescheduleLosingTheBookingRaceLeavesTheStockExact(t *testing.T) {
+	s := nextSaturday(10)
+	oldDrop, oldPick := s, s.AddDays(7)
+	winDrop, winPick := s.AddDays(14), s.AddDays(21)  // the winner's target
+	loseDrop, losePick := s.AddDays(7), s.AddDays(14) // the loser's target overlaps both
+	for _, status := range []string{"trip changed", "cancelled"} {
+		t.Run(status, func(t *testing.T) {
+			e := newActEnv(t, true)
+			id, hold := e.seedTrip(bookings.StatusConfirmed, oldDrop, oldPick, "sat-am", true)
+			rs := &raceStore{Store: e.store, stock: e.stock}
+			rs.winner = func() {
+				ctx := context.Background()
+				if status == "cancelled" {
+					if err := e.store.Apply(ctx, id, bookings.Transition{From: bookings.StatusConfirmed, To: bookings.StatusCancelled}); err != nil {
+						t.Error(err)
+					}
+					return
+				}
+				trip := e.booking(id).Trip
+				trip.DropoffDate, trip.PickupDate = winDrop, winPick
+				if err := e.stock.Reschedule(ctx, hold, calendar.HeldDays(winDrop, winPick, 1), trip); err != nil {
+					t.Error(err)
+				}
+				from := bookings.DatesOf(e.booking(id).Trip)
+				to := bookings.TripDates{DropoffDate: winDrop, DropoffWindow: "sat-am", PickupDate: winPick, PickupWindow: "sat-pm"}
+				if err := e.store.Reschedule(ctx, id, bookings.Reschedule{From: from, To: to, Entry: nowEntry(actionRescheduledByCustomer, bookings.HistoryDetails{From: &from, To: &to})}); err != nil {
+					t.Error(err)
+				}
+			}
+			e.h = NewRouter(config.Config{}, nil, nil, nil, nil, e.flaky, e.pay, rs, nil, nil, nil, WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
+			w := e.reschedule(id, loseDrop, "sat-am", losePick, "sat-pm")
+			if status == "cancelled" {
+				wantStatus(t, w, http.StatusConflict, "wrong_status")
+				// The cancel frees what the hold holds; here only the loser's extra days could remain, and realign skips them.
+				if err := e.stock.ReleaseConfirmed(context.Background(), hold); err != nil {
+					t.Fatal(err)
+				}
+				e.expectHeld(s.AddDays(-1), s.AddDays(40))
+				return
+			}
+			wantStatus(t, w, http.StatusConflict, "trip_changed")
+			// Exactly the winner's days are held, and the hold's trip is the booking's.
+			e.expectHeld(s.AddDays(-1), s.AddDays(40), calendar.HeldDays(winDrop, winPick, 1)...)
+			b := e.booking(id)
+			info, _ := e.stock.Get(context.Background(), hold)
+			if b.Trip.DropoffDate != winDrop || info.Trip != b.Trip {
+				t.Errorf("booking trip %+v, hold trip %+v", b.Trip, info.Trip)
+			}
+			if l := stock.Leftover(info, calendar.HeldDays(winDrop, winPick, 1)); len(l) != 0 {
+				t.Errorf("leftover = %v", l)
+			}
+			if a := e.actionsOf(id); len(a) != 1 {
+				t.Errorf("history = %v", a)
+			}
+		})
+	}
+}
+
+func TestRescheduleWithAMissingOrUnconfirmedHold(t *testing.T) {
+	s := nextSaturday(10)
+	e := newActEnv(t, true)
+	// A hold that does not exist.
+	id := e.seed(bookings.StatusConfirmed, 30, func(b *bookings.Booking) {
+		b.HoldID = strings.Repeat("f", 32)
+		b.Trip = stock.Trip{DropoffDate: s, DropoffWindow: "sat-am", PickupDate: s.AddDays(7), PickupWindow: "sat-pm", Plan: "1w"}
+	})
+	wantStatus(t, e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusServiceUnavailable, "hold_unavailable")
+	// A hold that is still pending (not confirmed): the booking is not in a state to move.
+	hid, err := e.stock.Hold(context.Background(), stock.HoldReq{Days: calendar.HeldDays(s, s.AddDays(7), 1), Need: opsNeed(), ExpiresAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2 := e.seed(bookings.StatusConfirmed, 30, func(b *bookings.Booking) {
+		b.HoldID = hid
+		b.Trip = stock.Trip{DropoffDate: s, DropoffWindow: "sat-am", PickupDate: s.AddDays(7), PickupWindow: "sat-pm", Plan: "1w"}
+	})
+	wantStatus(t, e.reschedule(id2, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusConflict, "wrong_status")
+	for _, i := range []string{id, id2} {
+		if len(e.actionsOf(i)) != 0 || e.booking(i).Trip.DropoffDate != s {
+			t.Error("booking changed")
+		}
+	}
+}
+
+func TestRepeatCancelMessages(t *testing.T) {
+	s := nextSaturday(10)
+	cancel := func(e *actEnv, id string) map[string]any {
+		return decode(t, e.post(e.token(id), "cancel", map[string]bool{"confirm": true}))
+	}
+	// An owner cancel that kept the paid deposit is not the customer's policy outcome.
+	e := newActEnv(t, true)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	if err := e.store.Apply(context.Background(), id, bookings.Transition{From: bookings.StatusConfirmed, To: bookings.StatusCancelled, Entry: bookings.HistoryEntry{Action: "cancelled"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := cancel(e, id); got["message"] != "Your booking is cancelled." || got["refundCents"] != float64(0) {
+		t.Errorf("owner kept = %v", got)
+	}
+	// An owner cancel that refunded.
+	id2, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	if err := e.store.Apply(context.Background(), id2, bookings.Transition{From: bookings.StatusConfirmed, To: bookings.StatusCancelled, Payment: &bookings.PaymentFields{RefundID: "re_1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := cancel(e, id2); got["message"] != "Your $25 deposit is being refunded to your card (5–10 business days)." {
+		t.Errorf("owner refunded = %v", got)
+	}
+	// An owner cancel whose refund failed: the failed wording.
+	id3, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	yes := true
+	if err := e.store.Apply(context.Background(), id3, bookings.Transition{From: bookings.StatusConfirmed, To: bookings.StatusCancelled, Payment: &bookings.PaymentFields{RefundFailed: &yes}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := cancel(e, id3); got["refundFailed"] != true || !strings.Contains(got["message"].(string), "couldn't send your refund") {
+		t.Errorf("owner failed = %v", got)
+	}
+}

@@ -55,6 +55,9 @@ var (
 	ErrWrongStatus = errors.New("booking is not in the expected status")
 	// ErrRefundRecorded means Apply with OnlyIfNoRefund found a refund already recorded, and wrote nothing.
 	ErrRefundRecorded = errors.New("refund already recorded")
+	// ErrTripChanged means Reschedule found the booking's dates or windows different from the ones the caller read, so
+	// another reschedule won, and wrote nothing.
+	ErrTripChanged = errors.New("booking dates changed")
 	// ErrHoldClaimed means another booking already owns the hold, so Create wrote nothing.
 	ErrHoldClaimed = errors.New("hold already has a booking")
 )
@@ -175,6 +178,34 @@ type HistoryDetails struct {
 	// Charged is the deposit charged to the saved card at approval, and Refunded the amount refunded, both in cents.
 	Charged  *int64 `json:"charged,omitempty"`
 	Refunded *int64 `json:"refunded,omitempty"`
+	// RefundCents is what a customer cancel refunds (zero when the deposit is kept or none was paid); Reason then
+	// holds why (full_refund, late_cancel or no_deposit_paid).
+	RefundCents *int64 `json:"refundCents,omitempty"`
+	// From and To are a customer reschedule's old and new dates and windows.
+	From *TripDates `json:"from,omitempty"`
+	To   *TripDates `json:"to,omitempty"`
+}
+
+// TripDates are a booking's dates and windows, as a reschedule records them.
+type TripDates struct {
+	DropoffDate   calendar.Date `json:"dropoffDate"`
+	DropoffWindow string        `json:"dropoffWindow"`
+	PickupDate    calendar.Date `json:"pickupDate"`
+	PickupWindow  string        `json:"pickupWindow"`
+}
+
+// DatesOf is the dates and windows of a trip.
+func DatesOf(t stock.Trip) TripDates {
+	return TripDates{DropoffDate: t.DropoffDate, DropoffWindow: t.DropoffWindow, PickupDate: t.PickupDate, PickupWindow: t.PickupWindow}
+}
+
+// Reschedule is a customer's move of a booking's dates. Entry is the history entry written with it.
+type Reschedule struct {
+	// From is the dates the caller read; the write fails with ErrTripChanged if the booking no longer has them.
+	From TripDates
+	To   TripDates
+	// Entry is appended to the history.
+	Entry HistoryEntry
 }
 
 // Transition is a status change made by an admin action. The status, the history entry, the counts and the
@@ -240,6 +271,11 @@ type Store interface {
 	// MarkCardSaved sets CardSaved on a setup-mode booking and, in the same transaction, writes its schedule items
 	// (a pending_review booking enters the index here). It is idempotent. An unknown id returns ErrNotFound.
 	MarkCardSaved(ctx context.Context, id string) error
+	// Reschedule moves a confirmed or awaiting_payment booking to r.To in one transaction: the dates and windows, the
+	// history entry, the schedule items (old stops deleted, new ones put) and the expiry of both manage token items,
+	// which follows the new pickup date. ErrWrongStatus when the booking is in another status or missing, and
+	// ErrTripChanged when its dates are not r.From.
+	Reschedule(ctx context.Context, id string, r Reschedule) error
 	// ManageToken returns the raw manage token kept for the booking and when it was issued, or ErrNotFound when it has
 	// none or it expired. It exists only so the public booking status (within ManagePublicWindow of issue) and the
 	// admin booking detail can show the link.

@@ -862,3 +862,110 @@ func TestAWSFreeAndReleaseRaceRecovery(t *testing.T) {
 		})
 	}
 }
+
+func confirmedHoldItem(days ...calendar.Date) map[string]types.AttributeValue {
+	it := holdItem("confirmed")
+	it["items"] = encodeItems(days, Need{BigTotes: 20, Dollies: 1})
+	return it
+}
+
+func TestAWSRescheduleShape(t *testing.T) {
+	// Held 12-05 and 12-06; the new trip is 12-06 to 12-08, so only 12-07 and 12-08 are taken.
+	f := &fakeDDB{getItem: confirmedHoldItem("2026-12-05", "2026-12-06")}
+	trip := Trip{DropoffDate: "2026-12-06", DropoffWindow: "sat-am", PickupDate: "2026-12-08", PickupWindow: "sun-pm", Plan: "1w"}
+	if err := newTestAWS(f).Reschedule(ctx, testID, []calendar.Date{"2026-12-06", "2026-12-07", "2026-12-08"}, trip); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.transacts) != 1 {
+		t.Fatalf("transactions = %d", len(f.transacts))
+	}
+	items := f.transacts[0].TransactItems
+	// 2 extra days x 2 types, then the hold update last.
+	if len(items) != 5 {
+		t.Fatalf("items = %d", len(items))
+	}
+	for i, d := range []string{"DAY#2026-12-07", "DAY#2026-12-07", "DAY#2026-12-08", "DAY#2026-12-08"} {
+		u := items[i].Update
+		if sv(t, u.Key, "sk") != d || *u.UpdateExpression != "ADD #h :q" || *u.ConditionExpression != "attribute_not_exists(#h) OR #h <= :lim" {
+			t.Errorf("counter %d = %v / %v", i, u.Key, *u.ConditionExpression)
+		}
+	}
+	h := items[4].Update
+	if sv(t, h.Key, "pk") != "HOLD#"+testID ||
+		*h.UpdateExpression != "SET #i = :items, #t = :trip REMOVE #f" ||
+		*h.ConditionExpression != "#s = :confirmed AND #i = :olditems AND attribute_not_exists(#f)" {
+		t.Errorf("hold update = %q / %q", *h.UpdateExpression, *h.ConditionExpression)
+	}
+	days, _, err := decodeItems(h.ExpressionAttributeValues[":items"])
+	if err != nil || len(days) != 4 || days[0] != "2026-12-05" || days[3] != "2026-12-08" {
+		t.Errorf("days = %v, %v", days, err)
+	}
+	if got := decodeTrip(h.ExpressionAttributeValues[":trip"]); got != trip {
+		t.Errorf("trip = %+v", got)
+	}
+}
+
+func TestAWSRescheduleKeepsFreedListAndRetakesFreedDays(t *testing.T) {
+	it := confirmedHoldItem("2026-12-05", "2026-12-06", "2026-12-07")
+	it["freed"] = &types.AttributeValueMemberL{Value: []types.AttributeValue{str("2026-12-05"), str("2026-12-06")}}
+	f := &fakeDDB{getItem: it}
+	// 12-06 was freed and is wanted again: it is taken, and leaves the freed list. 12-05 stays freed.
+	if err := newTestAWS(f).Reschedule(ctx, testID, []calendar.Date{"2026-12-06", "2026-12-07"}, Trip{}); err != nil {
+		t.Fatal(err)
+	}
+	items := f.transacts[0].TransactItems
+	if len(items) != 3 || sv(t, items[0].Update.Key, "sk") != "DAY#2026-12-06" {
+		t.Fatalf("items = %v", items)
+	}
+	h := items[2].Update
+	if *h.UpdateExpression != "SET #i = :items, #t = :trip, #f = :freed" || *h.ConditionExpression != "#s = :confirmed AND #i = :olditems AND #f = :oldfreed" {
+		t.Errorf("hold update = %q / %q", *h.UpdateExpression, *h.ConditionExpression)
+	}
+	if l := h.ExpressionAttributeValues[":freed"].(*types.AttributeValueMemberL).Value; len(l) != 1 || l[0].(*types.AttributeValueMemberS).Value != "2026-12-05" {
+		t.Errorf("freed = %v", l)
+	}
+}
+
+func TestAWSRescheduleErrors(t *testing.T) {
+	days := []calendar.Date{"2026-12-07"}
+	// A capacity condition failing on a counter (any item before the hold update) is sold out.
+	f := &fakeDDB{getItem: confirmedHoldItem("2026-12-05"), transactErrs: []error{canceled(condFailed, "None", "None")}}
+	if err := newTestAWS(f).Reschedule(ctx, testID, days, Trip{}); !errors.Is(err, ErrSoldOut) || len(f.transacts) != 1 {
+		t.Errorf("sold out = %v, tx %d", err, len(f.transacts))
+	}
+	// Only the hold update failing means another writer changed the hold: re-read and try again, then give up.
+	f = &fakeDDB{getItem: confirmedHoldItem("2026-12-05"), transactErrs: []error{canceled("None", "None", condFailed), nil}}
+	if err := newTestAWS(f).Reschedule(ctx, testID, days, Trip{}); err != nil || len(f.transacts) != 2 {
+		t.Errorf("retry = %v, tx %d", err, len(f.transacts))
+	}
+	f = &fakeDDB{getItem: confirmedHoldItem("2026-12-05"), transactErrs: []error{
+		canceled("None", "None", condFailed), canceled("None", "None", condFailed), canceled("None", "None", condFailed),
+	}}
+	if err := newTestAWS(f).Reschedule(ctx, testID, days, Trip{}); !errors.Is(err, ErrConflict) {
+		t.Errorf("persistent = %v", err)
+	}
+	// Other states and arguments write nothing.
+	for name, tc := range map[string]struct {
+		f    *fakeDDB
+		days []calendar.Date
+		want error
+	}{
+		"pending":  {&fakeDDB{getItem: holdItem("pending")}, days, ErrNotConfirmed},
+		"released": {&fakeDDB{getItem: holdItem("released")}, days, ErrNotConfirmed},
+		"unknown":  {&fakeDDB{}, days, ErrNotFound},
+		"no days":  {&fakeDDB{getItem: holdItem("confirmed")}, nil, ErrInvalid},
+		"bad day":  {&fakeDDB{getItem: holdItem("confirmed")}, []calendar.Date{"nope"}, ErrInvalid},
+		"too many": {&fakeDDB{getItem: holdItem("confirmed")}, calendar.HeldDays("2026-12-20", "2027-02-20", 0), ErrInvalid},
+	} {
+		if err := newTestAWS(tc.f).Reschedule(ctx, testID, tc.days, Trip{}); !errors.Is(err, tc.want) || len(tc.f.transacts) != 0 {
+			t.Errorf("%s: err %v, tx %d", name, err, len(tc.f.transacts))
+		}
+	}
+	// The biggest allowed move stays under the 100 item limit: 30 days x 3 types would be 90, plus the hold update.
+	it := holdItem("confirmed")
+	it["items"] = encodeItems([]calendar.Date{"2026-11-01"}, Need{BigTotes: 20, SmallTotes: 5, Dollies: 1})
+	f = &fakeDDB{getItem: it}
+	if err := newTestAWS(f).Reschedule(ctx, testID, calendar.HeldDays("2026-12-01", "2026-12-30", 0), Trip{}); err != nil || len(f.transacts[0].TransactItems) != 91 {
+		t.Errorf("max move: %v", err)
+	}
+}

@@ -117,64 +117,71 @@ func canRescheduleStatus(status string) bool {
 	return status == bookings.StatusConfirmed || status == bookings.StatusAwaitingPayment
 }
 
+// manageBooking finds the booking behind the request's manage token, with the per-IP limit on misses, or writes the
+// answer (404, 429 or 503) and returns ok=false. Every answer is no-store: the token is a credential.
+func manageBooking(w http.ResponseWriter, r *http.Request, store bookings.Store, limiter AttemptLimiter, now time.Time) (bookings.Booking, bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	if store == nil {
+		storeUnavailable(w, "booking_unavailable")
+		return bookings.Booking{}, false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
+	defer cancel()
+	// With no viewer IP (CloudFront always sets it and the origin guard blocks direct calls) there is nothing fair to
+	// count against, so a shared bucket is not used and the limiter is skipped.
+	if clientIP(r) == "" {
+		limiter = nil
+	}
+	scope := manageScope(r)
+	if limiter != nil {
+		n, err := limiter.Attempts(ctx, scope, now)
+		if err != nil {
+			logErrorKind("manage limiter read failed", err) // fail open: 256-bit tokens cannot be guessed anyway
+		} else if n >= manageMissLimit {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too_many_attempts"})
+			return bookings.Booking{}, false
+		}
+	}
+	miss := func() (bookings.Booking, bool) {
+		if limiter != nil {
+			if _, err := limiter.RecordFailure(ctx, scope, now, manageMissWindow); err != nil {
+				logErrorKind("manage limiter write failed", err)
+			}
+		}
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+		return bookings.Booking{}, false
+	}
+	token := chi.URLParam(r, "token")
+	if !bookings.ValidManageToken(token) {
+		return miss()
+	}
+	hash := bookings.HashManageToken(token)
+	id, err := store.LookupManage(ctx, hash)
+	if errors.Is(err, bookings.ErrNotFound) {
+		return miss()
+	}
+	if err != nil {
+		logErrorKind("manage lookup failed", err)
+		storeUnavailable(w, "booking_unavailable")
+		return bookings.Booking{}, false
+	}
+	b, err := store.Get(ctx, id)
+	if errors.Is(err, bookings.ErrNotFound) || (err == nil && b.ManageTokenHash != hash) {
+		return miss()
+	}
+	if err != nil {
+		logErrorKind("manage booking read failed", err)
+		storeUnavailable(w, "booking_unavailable")
+		return bookings.Booking{}, false
+	}
+	return b, true
+}
+
 func manageView(cfg config.Config, store bookings.Store, limiter AttemptLimiter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// The token is a credential: keep every answer, including a 404, out of caches.
-		w.Header().Set("Cache-Control", "no-store")
-		if store == nil {
-			storeUnavailable(w, "booking_unavailable")
-			return
-		}
 		now := time.Now()
-		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
-		defer cancel()
-		// With no viewer IP (CloudFront always sets it and the origin guard blocks direct calls) there is nothing fair to
-		// count against, so a shared bucket is not used and the limiter is skipped.
-		if clientIP(r) == "" {
-			limiter = nil
-		}
-		scope := manageScope(r)
-		if limiter != nil {
-			n, err := limiter.Attempts(ctx, scope, now)
-			if err != nil {
-				logErrorKind("manage limiter read failed", err) // fail open: 256-bit tokens cannot be guessed anyway
-			} else if n >= manageMissLimit {
-				writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too_many_attempts"})
-				return
-			}
-		}
-		miss := func() {
-			if limiter != nil {
-				if _, err := limiter.RecordFailure(ctx, scope, now, manageMissWindow); err != nil {
-					logErrorKind("manage limiter write failed", err)
-				}
-			}
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
-		}
-		token := chi.URLParam(r, "token")
-		if !bookings.ValidManageToken(token) {
-			miss()
-			return
-		}
-		hash := bookings.HashManageToken(token)
-		id, err := store.LookupManage(ctx, hash)
-		if errors.Is(err, bookings.ErrNotFound) {
-			miss()
-			return
-		}
-		if err != nil {
-			logErrorKind("manage lookup failed", err)
-			storeUnavailable(w, "booking_unavailable")
-			return
-		}
-		b, err := store.Get(ctx, id)
-		if errors.Is(err, bookings.ErrNotFound) || (err == nil && b.ManageTokenHash != hash) {
-			miss()
-			return
-		}
-		if err != nil {
-			logErrorKind("manage booking read failed", err)
-			storeUnavailable(w, "booking_unavailable")
+		b, ok := manageBooking(w, r, store, limiter, now)
+		if !ok {
 			return
 		}
 		writeJSON(w, http.StatusOK, buildManageView(cfg, b, now))

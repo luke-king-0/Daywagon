@@ -474,3 +474,225 @@ func TestManageTokenIssuedAt(t *testing.T) {
 		})
 	}
 }
+
+func TestStoreReschedule(t *testing.T) {
+	for name, mk := range bothStores() {
+		t.Run(name, func(t *testing.T) {
+			s := mk()
+			setNow := func(now time.Time) {
+				switch v := s.(type) {
+				case *Memory:
+					v.SetNow(func() time.Time { return now })
+				case *AWS:
+					v.now = func() time.Time { return now }
+				}
+			}
+			setNow(time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC))
+			id := newBooking(t, s, "a0000000000000000000000000000002", nil) // 2026-12-05 sat-am to 2026-12-12 sat-pm
+			from := DatesOf(sample().Trip)
+			to := TripDates{DropoffDate: "2026-12-12", DropoffWindow: "sat-pm", PickupDate: "2026-12-19", PickupWindow: "sat-am"}
+			entry := HistoryEntry{Action: "rescheduled_by_customer", At: "2026-12-01T10:00:00Z", Details: HistoryDetails{From: &from, To: &to}}
+
+			// Not allowed from a status that is not confirmed or awaiting payment.
+			if err := s.Reschedule(ctx, id, Reschedule{From: from, To: to, Entry: entry}); err != ErrWrongStatus {
+				t.Fatalf("pending_payment = %v", err)
+			}
+			if err := s.SetStatus(ctx, id, StatusPendingPayment, StatusConfirmed); err != nil {
+				t.Fatal(err)
+			}
+			tok := mustToken(t, s, id)
+			hash := HashManageToken(tok)
+			// Dates that are not the ones read: another reschedule won.
+			if err := s.Reschedule(ctx, id, Reschedule{From: to, To: from, Entry: entry}); err != ErrTripChanged {
+				t.Fatalf("stale dates = %v", err)
+			}
+			if err := s.Reschedule(ctx, "ffffffffffffffffffffffffffffffff", Reschedule{From: from, To: to, Entry: entry}); err != ErrWrongStatus {
+				t.Fatalf("missing = %v", err)
+			}
+			if err := s.Reschedule(ctx, id, Reschedule{From: from, To: to, Entry: entry}); err != nil {
+				t.Fatal(err)
+			}
+			b, err := s.Get(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := DatesOf(b.Trip); got != to || b.Status != StatusConfirmed || len(b.History) != 1 || b.History[0].Details.To == nil || *b.History[0].Details.To != to || *b.History[0].Details.From != from {
+				t.Errorf("booking = %+v", b)
+			}
+			// The old stops (12-05 drop-off, 12-12 pickup) are gone and the new ones are indexed; a stop's key includes
+			// its leg, so the new drop-off on 12-12 does not collide with the old pickup there.
+			items, _ := s.Schedule(ctx, "2026-12-01", "2026-12-31")
+			got := map[string]bool{}
+			for _, it := range items {
+				got[string(it.Date)+it.Leg+it.WindowID] = true
+			}
+			want := map[string]bool{"2026-12-12dropoffsat-pm": true, "2026-12-19pickupsat-am": true}
+			if len(got) != 2 || !got["2026-12-12dropoffsat-pm"] || !got["2026-12-19pickupsat-am"] {
+				t.Errorf("schedule = %v, want %v", got, want)
+			}
+			// The same stop keeps its item when only the other leg moves.
+			to2 := TripDates{DropoffDate: "2026-12-12", DropoffWindow: "sat-pm", PickupDate: "2026-12-20", PickupWindow: "sun-pm"}
+			if err := s.Reschedule(ctx, id, Reschedule{From: to, To: to2, Entry: entry}); err != nil {
+				t.Fatal(err)
+			}
+			items, _ = s.Schedule(ctx, "2026-12-01", "2026-12-31")
+			if len(items) != 2 {
+				t.Errorf("schedule = %+v", items)
+			}
+			// Both token items now expire 30 days after the new pickup date (2027-01-19 end of day, EST).
+			setNow(time.Date(2027, 1, 12, 5, 0, 1, 0, time.UTC)) // past the old expiry
+			if got, err := s.LookupManage(ctx, hash); err != nil || got != id {
+				t.Errorf("lookup after old expiry = %q %v", got, err)
+			}
+			if got, _, err := s.ManageToken(ctx, id); err != nil || got != tok {
+				t.Errorf("token after old expiry = %q %v", got, err)
+			}
+			setNow(time.Date(2027, 1, 20, 5, 0, 1, 0, time.UTC))
+			if _, err := s.LookupManage(ctx, hash); err != ErrNotFound {
+				t.Errorf("lookup after new expiry = %v", err)
+			}
+			// Cancelled bookings cannot be moved.
+			setNow(time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC))
+			if err := s.Apply(ctx, id, Transition{From: StatusConfirmed, To: StatusCancelled}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Reschedule(ctx, id, Reschedule{From: to2, To: from, Entry: entry}); err != ErrWrongStatus {
+				t.Errorf("cancelled = %v", err)
+			}
+		})
+	}
+}
+
+func TestAWSRescheduleShape(t *testing.T) {
+	f := &fakeDDB{}
+	a := newTestAWS(f)
+	id := newBooking(t, a, "a0000000000000000000000000000003", nil)
+	if err := a.SetStatus(ctx, id, StatusPendingPayment, StatusConfirmed); err != nil {
+		t.Fatal(err)
+	}
+	from := DatesOf(sample().Trip)
+	// Only the pickup moves: the drop-off stop keeps its item, so it is Put but never Deleted in the same transaction.
+	to := from
+	to.PickupDate = "2026-12-19"
+	f.txs = nil
+	if err := a.Reschedule(ctx, id, Reschedule{From: from, To: to, Entry: HistoryEntry{Action: "rescheduled_by_customer"}}); err != nil {
+		t.Fatal(err)
+	}
+	items := f.txs[0].TransactItems
+	// booking update, one Delete (old pickup), two Puts, two token ttl Updates.
+	var kinds []string
+	for _, it := range items {
+		switch {
+		case it.Update != nil:
+			kinds = append(kinds, "update")
+		case it.Delete != nil:
+			kinds = append(kinds, "delete")
+		case it.Put != nil:
+			kinds = append(kinds, "put")
+		default:
+			t.Errorf("unexpected item %+v", it)
+		}
+	}
+	if strings.Join(kinds, ",") != "update,delete,put,put,update,update" {
+		t.Errorf("items = %v", kinds)
+	}
+	if len(items) > 100 {
+		t.Errorf("%d items", len(items))
+	}
+	u := items[0].Update
+	if !strings.Contains(*u.ConditionExpression, "dropoffDate = :od") || !strings.Contains(*u.ConditionExpression, "#s = :confirmed OR #s = :awaiting") {
+		t.Errorf("condition = %q", *u.ConditionExpression)
+	}
+	for _, it := range items[4:] {
+		if it.Update.ConditionExpression != nil || *it.Update.UpdateExpression != "SET #ttl = :ttl" {
+			t.Errorf("token update = %q", *it.Update.UpdateExpression)
+		}
+	}
+	// No ConditionCheck anywhere: the Lambda role has no such action.
+	for _, tx := range f.txs {
+		for _, it := range tx.TransactItems {
+			if it.ConditionCheck != nil {
+				t.Error("ConditionCheck used")
+			}
+		}
+	}
+}
+
+// A booking whose token items are gone (expired and swept, or never written) still moves: their ttl updates are skipped.
+func TestAWSRescheduleSkipsMissingTokenItems(t *testing.T) {
+	f := &fakeDDB{}
+	a := newTestAWS(f)
+	id := newBooking(t, a, "a0000000000000000000000000000004", nil)
+	if err := a.SetStatus(ctx, id, StatusPendingPayment, StatusConfirmed); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := a.Get(ctx, id)
+	delete(f.items, f.k(manageLookupKey(b.ManageTokenHash)))
+	delete(f.items, f.k(manageTokenKey(id)))
+	from := DatesOf(b.Trip)
+	to := TripDates{DropoffDate: "2026-12-12", DropoffWindow: "sat-pm", PickupDate: "2026-12-19", PickupWindow: "sat-am"}
+	f.txs = nil
+	if err := a.Reschedule(ctx, id, Reschedule{From: from, To: to, Entry: HistoryEntry{Action: "rescheduled_by_customer"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := a.Get(ctx, id); DatesOf(got.Trip) != to {
+		t.Errorf("trip = %+v", got.Trip)
+	}
+	// No stub token items were created.
+	if _, ok := f.items[f.k(manageTokenKey(id))]; ok {
+		t.Error("a token stub was created")
+	}
+	for _, it := range f.txs[0].TransactItems {
+		if it.Update != nil && *it.Update.UpdateExpression == "SET #ttl = :ttl" {
+			t.Error("ttl update for a missing item")
+		}
+	}
+}
+
+func TestAWSRescheduleRetriesTransactionConflict(t *testing.T) {
+	f := &fakeDDB{}
+	a := newTestAWS(f)
+	id := newBooking(t, a, "a0000000000000000000000000000005", nil)
+	if err := a.SetStatus(ctx, id, StatusPendingPayment, StatusConfirmed); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := a.Get(ctx, id)
+	to := TripDates{DropoffDate: "2026-12-12", DropoffWindow: "sat-pm", PickupDate: "2026-12-19", PickupWindow: "sat-am"}
+	f.txErrs = []error{&types.TransactionCanceledException{CancellationReasons: []types.CancellationReason{{Code: ptr("None")}, {Code: ptr("TransactionConflict")}}}}
+	if err := a.Reschedule(ctx, id, Reschedule{From: DatesOf(b.Trip), To: to, Entry: HistoryEntry{Action: "x"}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Apply writes the schedule from the dates it read. If a reschedule moved them in between, the write fails and Apply
+// reads again, so the delete hits the NEW stops and no schedule item is left behind.
+func TestAWSApplyRetriesWhenDatesMoved(t *testing.T) {
+	f := &fakeDDB{}
+	a := newTestAWS(f)
+	id := newBooking(t, a, "a0000000000000000000000000000006", nil)
+	if err := a.SetStatus(ctx, id, StatusPendingPayment, StatusConfirmed); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := a.Get(ctx, id)
+	to := TripDates{DropoffDate: "2026-12-12", DropoffWindow: "sat-pm", PickupDate: "2026-12-19", PickupWindow: "sat-am"}
+	f.beforeTx = func(*fakeDDB) {
+		// A reschedule wins the race: it commits (through the same fake) before Apply's first transaction runs.
+		if err := a.Reschedule(ctx, id, Reschedule{From: DatesOf(b.Trip), To: to, Entry: HistoryEntry{Action: "r"}}); err != nil {
+			t.Error(err)
+		}
+	}
+	// Reschedule's own transaction would run the hook again, so it was cleared above; run Apply now.
+	if err := a.Apply(ctx, id, Transition{From: StatusConfirmed, To: StatusCancelled, Entry: HistoryEntry{Action: "cancelled"}}); err != nil {
+		t.Fatal(err)
+	}
+	left, _ := a.Schedule(ctx, "2026-12-01", "2026-12-31")
+	if len(left) != 0 {
+		t.Errorf("schedule items left behind: %+v", left)
+	}
+	if got, _ := a.Get(ctx, id); got.Status != StatusCancelled || DatesOf(got.Trip) != to {
+		t.Errorf("booking = %+v", got)
+	}
+	if n := len(f.txs); n < 3 {
+		t.Errorf("transactions = %d, want the failed Apply, the retry and the reschedule", n)
+	}
+}

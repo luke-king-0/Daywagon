@@ -94,3 +94,6 @@ func dollars(cents int64) string {
 	}
 	return fmt.Sprintf("$%d.%02d", cents/100, cents%100)
 }
+
+// Dollars formats cents as "$25" or "$25.50".
+func Dollars(cents int64) string { return dollars(cents) }
