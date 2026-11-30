@@ -258,15 +258,7 @@ func adminDecline(store bookings.Store, holdStore stock.Store) http.HandlerFunc 
 			wrongStatus(w)
 			return
 		}
-		err := holdStore.ReleaseConfirmed(ctx, b.HoldID)
-		if errors.Is(err, stock.ErrNotPending) {
-			// The card is saved but the hold was never confirmed (a setup session that has not completed): give
-			// the pending hold back instead. Release is a no-op on a hold that is no longer pending.
-			err = holdStore.Release(ctx, b.HoldID)
-		}
-		if err != nil && !errors.Is(err, stock.ErrNotFound) {
-			logErrorKind("admin decline stock release failed", err)
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_unavailable"})
+		if !releaseBookingStock(ctx, w, holdStore, b.HoldID, "admin decline stock release failed") {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"id": b.ID, "status": bookings.StatusDeclined})

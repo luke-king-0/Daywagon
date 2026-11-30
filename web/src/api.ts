@@ -319,7 +319,9 @@ export type BookingStatus =
   | 'needs_attention'
   | 'delivered'
   | 'collected'
-  | 'declined';
+  | 'declined'
+  | 'awaiting_payment'
+  | 'cancelled';
 
 export interface Booking {
   status: BookingStatus;
@@ -338,6 +340,10 @@ export interface Booking {
   handoffLabel?: string;
   handoffAddress?: string;
   handoffInstructions?: string;
+  // Awaiting payment only: the Checkout page for the deposit.
+  payLink?: string;
+  // Cancelled only: the deposit was refunded or is being refunded.
+  refunded?: boolean;
 }
 
 export function getBooking(id: string, signal?: AbortSignal): Promise<Booking> {

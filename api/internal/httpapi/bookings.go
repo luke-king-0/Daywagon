@@ -475,6 +475,10 @@ type bookingStatusJSON struct {
 	HandoffLabel        string `json:"handoffLabel,omitempty"`
 	HandoffAddress      string `json:"handoffAddress,omitempty"`
 	HandoffInstructions string `json:"handoffInstructions,omitempty"`
+	// PayLink is the Checkout page for a booking that is awaiting payment. Like the booking id, it only lets the
+	// holder pay the deposit. Refunded is set on a cancelled booking whose deposit was refunded or is being refunded.
+	PayLink  string `json:"payLink,omitempty"`
+	Refunded bool   `json:"refunded,omitempty"`
 }
 
 // windowLabel is the calendar's label for a window id, or the id itself when the calendar has no such window.
@@ -526,6 +530,10 @@ func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			SelfPickup:         b.SelfPickup,
 			SelfReturn:         b.SelfReturn,
 		}
+		if b.Status == bookings.StatusAwaitingPayment {
+			out.PayLink = b.CheckoutURL
+		}
+		out.Refunded = b.Status == bookings.StatusCancelled && (b.RefundID != "" || b.RefundFailed)
 		if b.SelfPickup && b.Handoff != nil {
 			out.HandoffLabel, out.HandoffAddress, out.HandoffInstructions = b.Handoff.Label, b.Handoff.Address, b.Handoff.Instructions
 		}

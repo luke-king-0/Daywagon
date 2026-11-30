@@ -318,6 +318,14 @@ type bookingDetailJSON struct {
 	CountsReturned *packsJSON    `json:"countsReturned,omitempty"`
 	MissingItems   bool          `json:"missingItems"`
 	History        []historyJSON `json:"history"`
+	// Payment state. Stripe ids are never returned: only whether a deposit was paid and refunded, and the pay link
+	// of a booking that is awaiting payment.
+	DepositPaid   bool   `json:"depositPaid"`
+	DepositPaidAt string `json:"depositPaidAt,omitempty"`
+	PayLink       string `json:"payLink,omitempty"`
+	Refunded      bool   `json:"refunded"`
+	RefundedAt    string `json:"refundedAt,omitempty"`
+	RefundFailed  bool   `json:"refundFailed"`
 }
 
 type historyJSON struct {
@@ -374,6 +382,11 @@ func adminBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			HasSession: b.SessionID != "", CreatedAt: b.CreatedAt,
 		}
 		out.CountsOut, out.CountsReturned, out.MissingItems = packsFrom(b.CountsOut), packsFrom(b.CountsReturned), b.MissingItems
+		out.DepositPaid, out.DepositPaidAt = b.DepositPaymentIntentID != "", b.DepositPaidAt
+		out.Refunded, out.RefundedAt, out.RefundFailed = b.RefundID != "", b.RefundedAt, b.RefundFailed
+		if b.Status == bookings.StatusAwaitingPayment {
+			out.PayLink = b.CheckoutURL
+		}
 		out.History = make([]historyJSON, len(b.History))
 		for i, h := range b.History {
 			out.History[i] = historyJSON{Action: h.Action, At: h.At, Details: h.Details}

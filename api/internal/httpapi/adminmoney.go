@@ -1,0 +1,326 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
+)
+
+const (
+	// moneyTimeout bounds an admin action that calls Stripe (a charge or session, then a store write).
+	moneyTimeout = 20 * time.Second
+	// payLinkTTL is how long the pay-now Checkout link lives. Stripe allows at most 24 hours, so stay a little under.
+	// The booking's hold is already confirmed, so nothing about it expires with the link.
+	payLinkTTL = 24*time.Hour - 5*time.Minute
+)
+
+// countActions counts the history entries with the action.
+func countActions(b bookings.Booking, action string) int {
+	n := 0
+	for _, h := range b.History {
+		if h.Action == action {
+			n++
+		}
+	}
+	return n
+}
+
+// adminApprove approves a booking in review: it charges the deposit to the saved card off-session. If the card needs
+// authentication or is declined, or no card ids were saved, it makes a pay-now Checkout link instead and moves the
+// booking to awaiting_payment, and the webhook confirms it when the link is paid. On an awaiting_payment booking
+// (a link that expired or was lost) it makes a fresh link without charging.
+//
+// The charge's idempotency key is "approve:<id>", so a repeat after a failed booking write replays the same charge
+// and never takes a second one. The pay link's key is "pay-<id>-<n>", n the count of earlier links, and its expiry is
+// written to the booking before the Stripe call, so a retry sends identical parameters under the same key. Other
+// Stripe failures change nothing (502).
+func adminApprove(cfg config.Config, store bookings.Store, pay payments.Checkout, notifier notify.Notifier) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), moneyTimeout)
+		defer cancel()
+		b, ok := bookingForAction(ctx, w, r, store)
+		if !ok {
+			return
+		}
+		review := b.Status == bookings.StatusPendingReview && b.CardSaved
+		if !review && b.Status != bookings.StatusAwaitingPayment {
+			wrongStatus(w)
+			return
+		}
+		if pay == nil {
+			unavailable(w, http.StatusServiceUnavailable)
+			return
+		}
+		deposit := b.Quote.DepositCents
+		if review && b.StripeCustomerID != "" && b.PaymentMethodID != "" {
+			charge, err := pay.ChargeOffSession(ctx, payments.ChargeInput{
+				BookingID: b.ID, CustomerID: b.StripeCustomerID, PaymentMethodID: b.PaymentMethodID,
+				AmountCents: deposit, IdempotencyKey: "approve:" + b.ID,
+			})
+			switch {
+			case err == nil:
+				paidAt := time.Now().UTC().Format(time.RFC3339)
+				err := store.Apply(ctx, b.ID, bookings.Transition{
+					From: bookings.StatusPendingReview, To: bookings.StatusConfirmed,
+					Entry:   nowEntry("approved", bookings.HistoryDetails{Charged: &deposit}),
+					Payment: &bookings.PaymentFields{DepositPaymentIntentID: charge.PaymentIntentID, DepositPaidAt: paidAt},
+				})
+				if errors.Is(err, bookings.ErrWrongStatus) {
+					// The booking moved (cancelled, say) while the card was charged: give the money back.
+					refundApproveRace(ctx, store, pay, b, charge.PaymentIntentID, paidAt)
+					wrongStatus(w)
+					return
+				}
+				if err != nil {
+					logErrorKind("admin action failed", err)
+					storeUnavailable(w, "booking_unavailable")
+					return
+				}
+				b.Status = bookings.StatusConfirmed
+				notifier.BookingConfirmed(ctx, b)
+				writeJSON(w, http.StatusOK, map[string]any{"id": b.ID, "status": bookings.StatusConfirmed, "charged": deposit})
+				return
+			case errors.Is(err, payments.ErrAuthenticationRequired), errors.Is(err, payments.ErrCardDeclined):
+				logErrorKind("admin approve charge needs a pay link", err)
+			default:
+				logErrorKind("admin approve charge failed", err)
+				unavailable(w, http.StatusBadGateway)
+				return
+			}
+		}
+		// No card to charge (ids missing), or the card needs the customer: send them a Checkout page.
+		base, ok := checkoutBase(cfg, r)
+		if !ok {
+			unavailable(w, http.StatusServiceUnavailable)
+			return
+		}
+		attempt := strconv.Itoa(countActions(b, "approved_pay_link"))
+		expires := time.Now().Add(payLinkTTL).UTC().Truncate(time.Second)
+		if t, err := time.Parse(time.RFC3339, b.PayLinkExpiresAt); err == nil && b.PayLinkAttempt == attempt {
+			expires = t // a retry of the same attempt: the same parameters, or Stripe rejects the repeated key
+		} else if err := store.SetPayment(ctx, b.ID, bookings.PaymentFields{PayLinkAttempt: attempt, PayLinkExpiresAt: expires.Format(time.RFC3339)}); err != nil {
+			logErrorKind("admin approve pay link plan failed", err)
+			storeUnavailable(w, "booking_unavailable")
+			return
+		}
+		sess, err := pay.CreateSession(ctx, payments.SessionInput{
+			BookingID: b.ID, Mode: payments.ModePayment, AmountCents: deposit, Email: b.Contact.Email,
+			ExpiresAt:      expires,
+			SuccessURL:     base + "/?booking=" + b.ID + "&status=success",
+			CancelURL:      base + "/?booking=" + b.ID + "&status=cancel",
+			IdempotencyKey: "pay-" + b.ID + "-" + attempt, // not "checkout-<id>": the setup session used that with other parameters
+		})
+		if err != nil {
+			logErrorKind("admin approve pay link failed", err)
+			unavailable(w, http.StatusBadGateway)
+			return
+		}
+		t := bookings.Transition{
+			From: b.Status, To: bookings.StatusAwaitingPayment,
+			Entry:   nowEntry("approved_pay_link", bookings.HistoryDetails{}),
+			Payment: &bookings.PaymentFields{CheckoutURL: sess.URL, PaySessionID: sess.ID},
+		}
+		if !applyOrFail(ctx, w, store, b.ID, t) {
+			return
+		}
+		if b.Status == bookings.StatusAwaitingPayment && b.PaySessionID != "" {
+			expireSession(ctx, pay, b.PaySessionID) // the old link must not be payable beside the new one
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"id": b.ID, "status": bookings.StatusAwaitingPayment, "payLink": sess.URL})
+	}
+}
+
+// expireSession expires a Checkout session, logging the kind of a failure. A session that is already complete or
+// expired fails here, which is fine.
+func expireSession(ctx context.Context, pay payments.Checkout, sessionID string) {
+	if err := pay.ExpireSession(ctx, sessionID); err != nil {
+		logErrorKind("expire checkout session failed", err)
+	}
+}
+
+// refundApproveRace refunds a deposit that was charged for an approve whose booking write lost a race, and records
+// the ids on the booking.
+func refundApproveRace(ctx context.Context, store bookings.Store, pay payments.Checkout, b bookings.Booking, paymentIntentID, paidAt string) {
+	slog.ErrorContext(ctx, "approve lost a race after the charge", "kind", "approve_race_refund")
+	p := bookings.PaymentFields{DepositPaymentIntentID: paymentIntentID, DepositPaidAt: paidAt}
+	failed := true
+	res, err := pay.Refund(ctx, payments.RefundInput{PaymentIntentID: paymentIntentID, IdempotencyKey: "refund:" + b.ID + ":approve-race"})
+	if err != nil {
+		logErrorKind("approve race refund failed", err)
+	} else {
+		failed = false
+		p.RefundID, p.RefundedAt = res.RefundID, time.Now().UTC().Format(time.RFC3339)
+	}
+	p.RefundFailed = &failed
+	if err := store.SetPayment(ctx, b.ID, p); err != nil {
+		logErrorKind("approve race save failed", err)
+	}
+}
+
+type cancelRequest struct {
+	Refund *bool  `json:"refund"`
+	Reason string `json:"reason"`
+}
+
+// refundDeposit refunds the booking's deposit PaymentIntent (key "refund:<id>") and records the result on the
+// cancelled booking: refundId and refundedAt with a "refunded" entry, or refundFailed with a "refund_failed" entry.
+// It returns refunded, and ok=false only after writing an error response (a failed booking write).
+func refundDeposit(ctx context.Context, w http.ResponseWriter, store bookings.Store, pay payments.Checkout, b bookings.Booking) (refunded, ok bool) {
+	res, err := pay.Refund(ctx, payments.RefundInput{
+		PaymentIntentID: b.DepositPaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":" + strconv.Itoa(countActions(b, "refund_failed")),
+	})
+	yes, no := true, false
+	if err != nil {
+		logErrorKind("admin refund failed", err)
+		t := bookings.Transition{
+			From: bookings.StatusCancelled, To: bookings.StatusCancelled,
+			Entry: nowEntry("refund_failed", bookings.HistoryDetails{}), Payment: &bookings.PaymentFields{RefundFailed: &yes},
+		}
+		return false, applyOrFail(ctx, w, store, b.ID, t)
+	}
+	amount := b.Quote.DepositCents
+	t := bookings.Transition{
+		From: bookings.StatusCancelled, To: bookings.StatusCancelled,
+		Entry: nowEntry("refunded", bookings.HistoryDetails{Refunded: &amount}),
+		Payment: &bookings.PaymentFields{
+			RefundID: res.RefundID, RefundedAt: time.Now().UTC().Format(time.RFC3339), RefundFailed: &no,
+		},
+	}
+	return true, applyOrFail(ctx, w, store, b.ID, t)
+}
+
+// adminCancel cancels a booking and, if the owner chose to, refunds the deposit.
+//
+// The refund choice is required: the owner is always asked. With a refund chosen and a deposit paid, payments must be
+// configured, or the answer is 503 before anything changes. The booking write (status, history, schedule delete) is
+// one transaction; the stock release follows; the refund is last. A failed refund leaves the booking cancelled with
+// refundFailed set, and the answer is still 200. Repeating a cancel with a refund on a cancelled booking retries the release and,
+// if a deposit is recorded and no refund is, the refund (this also returns a payment that arrived after the cancel). The key "refund:<id>" and the stored
+// refundId stop a second refund.
+func adminCancel(store bookings.Store, holdStore stock.Store, pay payments.Checkout) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req cancelRequest
+		if !decodeOptionalJSON(w, r, &req) {
+			return
+		}
+		if req.Refund == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "refund_required"})
+			return
+		}
+		reason, ok := cleanReason(req.Reason)
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_reason"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), moneyTimeout)
+		defer cancel()
+		b, ok := bookingForAction(ctx, w, r, store)
+		if !ok {
+			return
+		}
+		if holdStore == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_unavailable"})
+			return
+		}
+		wantRefund := *req.Refund
+		repeat := b.Status == bookings.StatusCancelled
+		switch b.Status {
+		case bookings.StatusConfirmed, bookings.StatusDelivered:
+			if wantRefund && b.DepositPaymentIntentID == "" {
+				// A deposit that was never recorded (a booking from before ids were stored) cannot be refunded here.
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "no_deposit_on_record"})
+				return
+			}
+		case bookings.StatusPendingReview, bookings.StatusAwaitingPayment, bookings.StatusCancelled:
+		default:
+			wrongStatus(w)
+			return
+		}
+		refundNeeded := wantRefund && b.DepositPaymentIntentID != "" && b.RefundID == ""
+		if refundNeeded && pay == nil {
+			unavailable(w, http.StatusServiceUnavailable)
+			return
+		}
+		if !repeat {
+			t := bookings.Transition{
+				From: b.Status, To: bookings.StatusCancelled,
+				Entry: nowEntry("cancelled", bookings.HistoryDetails{Refund: req.Refund, Reason: reason}),
+			}
+			if !applyOrFail(ctx, w, store, b.ID, t) {
+				return
+			}
+		}
+		if !repeat && pay != nil && b.Status == bookings.StatusAwaitingPayment && b.PaySessionID != "" {
+			expireSession(ctx, pay, b.PaySessionID) // the link must not be payable now; a late payment is refunded by the webhook
+		}
+		if !releaseBookingStock(ctx, w, holdStore, b.HoldID, "admin cancel stock release failed") {
+			return
+		}
+		out := map[string]any{"id": b.ID, "status": bookings.StatusCancelled, "refunded": b.RefundID != ""}
+		if refundNeeded {
+			refunded, ok := refundDeposit(ctx, w, store, pay, b)
+			if !ok {
+				return
+			}
+			out["refunded"] = refunded
+			out["refundFailed"] = !refunded
+		} else if b.RefundFailed {
+			out["refundFailed"] = true
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
+}
+
+// releaseBookingStock gives a booking's stock back after it is declined or cancelled, writing the 503 itself on
+// failure. A confirmed hold is released with ReleaseConfirmed. One that is still pending (a setup session that never
+// completed) is released with Release. A hold that is gone is fine.
+func releaseBookingStock(ctx context.Context, w http.ResponseWriter, holdStore stock.Store, holdID, msg string) bool {
+	err := holdStore.ReleaseConfirmed(ctx, holdID)
+	if errors.Is(err, stock.ErrNotPending) {
+		err = holdStore.Release(ctx, holdID)
+	}
+	if err != nil && !errors.Is(err, stock.ErrNotFound) {
+		logErrorKind(msg, err)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_unavailable"})
+		return false
+	}
+	return true
+}
+
+// adminRefund retries a deposit refund that failed on a cancelled booking.
+func adminRefund(store bookings.Store, pay payments.Checkout) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), moneyTimeout)
+		defer cancel()
+		b, ok := bookingForAction(ctx, w, r, store)
+		if !ok {
+			return
+		}
+		if b.Status != bookings.StatusCancelled || !b.RefundFailed || b.DepositPaymentIntentID == "" || b.RefundID != "" {
+			wrongStatus(w)
+			return
+		}
+		if pay == nil {
+			unavailable(w, http.StatusServiceUnavailable)
+			return
+		}
+		refunded, ok := refundDeposit(ctx, w, store, pay, b)
+		if !ok {
+			return
+		}
+		out := map[string]any{"id": b.ID, "status": bookings.StatusCancelled, "refunded": refunded}
+		if !refunded {
+			out["refundFailed"] = true
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
+}

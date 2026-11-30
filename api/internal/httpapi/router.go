@@ -67,7 +67,7 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		r.Post("/waitlist", joinWaitlist(waitlistStore))
 		r.Post("/csp-report", cspReport())
 		r.Post("/stripe/webhook", stripeWebhook(pay, bookingStore, holdStore, notifier))
-		r.Route("/admin", adminRoutes(o.admin, cfg, bookingStore, holdStore, o.blocks))
+		r.Route("/admin", adminRoutes(o.admin, cfg, bookingStore, holdStore, o.blocks, pay, notifier))
 	})
 
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {

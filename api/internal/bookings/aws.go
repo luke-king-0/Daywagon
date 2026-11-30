@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -363,10 +365,70 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 		expr += ", missingItems = :mi"
 		u.ExpressionAttributeValues[":mi"] = &types.AttributeValueMemberBOOL{Value: t.MissingItems}
 	}
+	if t.Payment != nil {
+		pe, pn, pv := paymentSets(*t.Payment)
+		if pe != "" {
+			expr += ", " + pe
+			maps.Copy(u.ExpressionAttributeNames, pn)
+			maps.Copy(u.ExpressionAttributeValues, pv)
+		}
+	}
 	u.UpdateExpression = &expr
 	items := []types.TransactWriteItem{{Update: u}}
 	items = append(items, a.scheduleWrites(b)...)
 	return wrongStatus(a.transact(ctx, items))
+}
+
+// paymentSets builds the SET clauses (without the SET keyword) for the payment fields that are set.
+func paymentSets(p PaymentFields) (expr string, names map[string]string, vals map[string]types.AttributeValue) {
+	names, vals = map[string]string{}, map[string]types.AttributeValue{}
+	var parts []string
+	add := func(attr, v string) {
+		if v == "" {
+			return
+		}
+		parts = append(parts, "#p_"+attr+" = :p_"+attr)
+		names["#p_"+attr] = attr
+		vals[":p_"+attr] = str(v)
+	}
+	add("stripeCustomerId", p.StripeCustomerID)
+	add("paymentMethodId", p.PaymentMethodID)
+	add("depositPaymentIntentId", p.DepositPaymentIntentID)
+	add("depositPaidAt", p.DepositPaidAt)
+	add("checkoutUrl", p.CheckoutURL)
+	add("refundId", p.RefundID)
+	add("refundedAt", p.RefundedAt)
+	add("paySessionId", p.PaySessionID)
+	add("payLinkAttempt", p.PayLinkAttempt)
+	add("payLinkExpiresAt", p.PayLinkExpiresAt)
+	if p.RefundFailed != nil {
+		parts = append(parts, "#p_refundFailed = :p_refundFailed")
+		names["#p_refundFailed"] = "refundFailed"
+		vals[":p_refundFailed"] = &types.AttributeValueMemberBOOL{Value: *p.RefundFailed}
+	}
+	return strings.Join(parts, ", "), names, vals
+}
+
+// SetPayment stores the payment fields on an existing booking.
+func (a *AWS) SetPayment(ctx context.Context, id string, p PaymentFields) error {
+	expr, names, vals := paymentSets(p)
+	if expr == "" {
+		return nil
+	}
+	names["#pk"] = "pk"
+	_, err := a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:                 &a.table,
+		Key:                       key(id),
+		UpdateExpression:          ptr("SET " + expr),
+		ConditionExpression:       ptr("attribute_exists(#pk)"),
+		ExpressionAttributeNames:  names,
+		ExpressionAttributeValues: vals,
+	})
+	var ccf *types.ConditionalCheckFailedException
+	if errors.As(err, &ccf) {
+		return ErrNotFound
+	}
+	return err
 }
 
 func encodeHistory(e HistoryEntry) (types.AttributeValue, error) {
@@ -523,6 +585,13 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	}
 	if v, ok := it["missingItems"].(*types.AttributeValueMemberBOOL); ok {
 		b.MissingItems = v.Value
+	}
+	b.StripeCustomerID, b.PaymentMethodID = s("stripeCustomerId"), s("paymentMethodId")
+	b.DepositPaymentIntentID, b.DepositPaidAt = s("depositPaymentIntentId"), s("depositPaidAt")
+	b.RefundID, b.RefundedAt = s("refundId"), s("refundedAt")
+	b.PaySessionID, b.PayLinkAttempt, b.PayLinkExpiresAt = s("paySessionId"), s("payLinkAttempt"), s("payLinkExpiresAt")
+	if v, ok := it["refundFailed"].(*types.AttributeValueMemberBOOL); ok {
+		b.RefundFailed = v.Value
 	}
 	hist, err := decodeHistory(it["history"])
 	if err != nil {

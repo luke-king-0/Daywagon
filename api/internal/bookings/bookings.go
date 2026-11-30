@@ -29,12 +29,17 @@ const (
 	StatusCollected = "collected"
 	// StatusDeclined: the owner declined a booking in review.
 	StatusDeclined = "declined"
+	// StatusAwaitingPayment: the owner approved a booking in review, but the saved card could not be charged. The
+	// customer pays the deposit through a Checkout link, and the webhook then confirms the booking.
+	StatusAwaitingPayment = "awaiting_payment"
+	// StatusCancelled: the owner cancelled the booking.
+	StatusCancelled = "cancelled"
 )
 
 // Settled is true for statuses the owner moves a booking to after it was confirmed or reviewed. A late payment
 // event never changes a booking in one of them.
 func Settled(status string) bool {
-	return status == StatusDelivered || status == StatusCollected || status == StatusDeclined
+	return status == StatusDelivered || status == StatusCollected || status == StatusDeclined || status == StatusCancelled
 }
 
 // Checkout modes, as recorded on the booking.
@@ -111,6 +116,24 @@ type Booking struct {
 	CountsOut      *Counts
 	CountsReturned *Counts
 	MissingItems   bool
+	// Stripe ids and payment times. These are ids, never card data. The API never returns the ids to a client.
+	// StripeCustomerID and PaymentMethodID come from the Checkout session (the method from its SetupIntent in setup
+	// mode, and are empty in payment mode before the owner's charge). DepositPaymentIntentID is the paid deposit.
+	StripeCustomerID       string
+	PaymentMethodID        string
+	DepositPaymentIntentID string
+	DepositPaidAt          string
+	// RefundID and RefundedAt record the deposit refund. RefundFailed is true when a refund was asked for and
+	// Stripe did not take it, until a retry succeeds.
+	RefundID     string
+	RefundedAt   string
+	RefundFailed bool
+	// PaySessionID is the pay-now Checkout session of an awaiting_payment booking, kept so a cancel can expire it.
+	// PayLinkAttempt and PayLinkExpiresAt are the parameters of the pay-link attempt in progress, written before the
+	// Stripe call so a retry sends identical parameters under the same idempotency key.
+	PaySessionID     string
+	PayLinkAttempt   string
+	PayLinkExpiresAt string
 	// History is the admin actions on the booking, oldest first.
 	History []HistoryEntry
 }
@@ -134,11 +157,14 @@ type HistoryEntry struct {
 	Details HistoryDetails `json:"details"`
 }
 
-// HistoryDetails holds only counts, the refund choice and the owner's reason text. No other personal data.
+// HistoryDetails holds only counts, amounts, the refund choice and the owner's reason text. No other personal data.
 type HistoryDetails struct {
 	Counts *Counts `json:"counts,omitempty"`
 	Refund *bool   `json:"refund,omitempty"`
 	Reason string  `json:"reason,omitempty"`
+	// Charged is the deposit charged to the saved card at approval, and Refunded the amount refunded, both in cents.
+	Charged  *int64 `json:"charged,omitempty"`
+	Refunded *int64 `json:"refunded,omitempty"`
 }
 
 // Transition is a status change made by an admin action. The status, the history entry, the counts and the
@@ -150,6 +176,24 @@ type Transition struct {
 	CountsOut      *Counts
 	CountsReturned *Counts
 	MissingItems   bool
+	// Payment is stored with the transition when set.
+	Payment *PaymentFields
+}
+
+// PaymentFields are payment attributes to store. An empty string leaves the attribute as it is. RefundFailed is
+// stored when not nil.
+type PaymentFields struct {
+	StripeCustomerID       string
+	PaymentMethodID        string
+	DepositPaymentIntentID string
+	DepositPaidAt          string
+	CheckoutURL            string
+	RefundID               string
+	RefundedAt             string
+	RefundFailed           *bool
+	PaySessionID           string
+	PayLinkAttempt         string
+	PayLinkExpiresAt       string
 }
 
 // Store persists bookings.
@@ -171,6 +215,8 @@ type Store interface {
 	// Apply moves the booking from t.From to t.To like SetStatus (ErrWrongStatus when it is not in From, or missing)
 	// and in the same transaction appends t.Entry to its history and stores any counts.
 	Apply(ctx context.Context, id string, t Transition) error
+	// SetPayment stores the payment fields without a status change. It is idempotent. An unknown id returns ErrNotFound.
+	SetPayment(ctx context.Context, id string, p PaymentFields) error
 	// SetSession records the Checkout session id, and the Checkout URL unless it is empty. An unknown id returns
 	// ErrNotFound.
 	SetSession(ctx context.Context, id, sessionID, checkoutURL string) error

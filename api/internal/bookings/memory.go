@@ -97,8 +97,45 @@ func (m *Memory) Apply(_ context.Context, id string, t Transition) error {
 		b.CountsReturned = &c
 		b.MissingItems = t.MissingItems
 	}
+	if t.Payment != nil {
+		applyPayment(&b, *t.Payment)
+	}
 	m.bookings[id] = b
 	m.syncSchedule(b)
+	return nil
+}
+
+func applyPayment(b *Booking, p PaymentFields) {
+	set := func(dst *string, v string) {
+		if v != "" {
+			*dst = v
+		}
+	}
+	set(&b.StripeCustomerID, p.StripeCustomerID)
+	set(&b.PaymentMethodID, p.PaymentMethodID)
+	set(&b.DepositPaymentIntentID, p.DepositPaymentIntentID)
+	set(&b.DepositPaidAt, p.DepositPaidAt)
+	set(&b.CheckoutURL, p.CheckoutURL)
+	set(&b.RefundID, p.RefundID)
+	set(&b.RefundedAt, p.RefundedAt)
+	set(&b.PaySessionID, p.PaySessionID)
+	set(&b.PayLinkAttempt, p.PayLinkAttempt)
+	set(&b.PayLinkExpiresAt, p.PayLinkExpiresAt)
+	if p.RefundFailed != nil {
+		b.RefundFailed = *p.RefundFailed
+	}
+}
+
+// SetPayment implements Store.
+func (m *Memory) SetPayment(_ context.Context, id string, p PaymentFields) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.bookings[id]
+	if !ok {
+		return ErrNotFound
+	}
+	applyPayment(&b, p)
+	m.bookings[id] = b
 	return nil
 }
 

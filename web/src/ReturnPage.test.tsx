@@ -60,6 +60,37 @@ afterEach(() => {
 });
 
 describe('return page', () => {
+  it('shows a cancelled booking, and the refund only when there is one', async () => {
+    vi.useFakeTimers();
+    visit('?booking=b1&status=success', [
+      () => json(booking({ status: 'cancelled', refunded: true })),
+    ]);
+    await flush();
+    expect(screen.getByText('This booking was cancelled.')).toBeTruthy();
+    expect(screen.getByText('Your deposit is being refunded.')).toBeTruthy();
+    cleanup();
+    vi.unstubAllGlobals();
+    visit('?booking=b1&status=success', [
+      () => json(booking({ status: 'cancelled' })),
+    ]);
+    await flush();
+    expect(screen.getByText('This booking was cancelled.')).toBeTruthy();
+    expect(screen.queryByText('Your deposit is being refunded.')).toBeNull();
+  });
+
+  it('says payment is received while a pay-link booking awaits confirmation, then confirms', async () => {
+    vi.useFakeTimers();
+    visit('?booking=b1&status=success', [
+      () => json(booking({ status: 'awaiting_payment' })),
+      () => json(booking({ status: 'confirmed' })),
+    ]);
+    await flush();
+    expect(screen.getByText(/Payment received, confirming…/)).toBeTruthy();
+    expect(screen.queryByText('Booking confirmed')).toBeNull();
+    await advance(2000);
+    expect(screen.getByText('Booking confirmed')).toBeTruthy();
+  });
+
   it('shows delivered, collected and declined bookings', async () => {
     for (const [status, text] of [
       ['delivered', 'Delivered'],

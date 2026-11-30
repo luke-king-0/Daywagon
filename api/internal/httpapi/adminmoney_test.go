@@ -1,0 +1,735 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
+)
+
+type moneyEnv struct {
+	*opsEnv
+	pay *payments.Fake
+}
+
+// newMoneyEnv is the ops env with the fake payments client wired in, or with no payments at all.
+func newMoneyEnv(t *testing.T, configured bool) *moneyEnv {
+	t.Helper()
+	e := &moneyEnv{opsEnv: newOpsEnv(t), pay: &payments.Fake{}}
+	var pay payments.Checkout
+	if configured {
+		pay = e.pay
+	}
+	e.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, pay, e.store, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	return e
+}
+
+var (
+	moneyDrop = func() calendar.Date { return today().AddDays(3) }
+	moneyPick = func() calendar.Date { return today().AddDays(10) }
+)
+
+// seedPaid seeds a confirmed booking whose deposit was paid by Checkout.
+func (e *moneyEnv) seedPaid(t *testing.T) (id, hold string) {
+	t.Helper()
+	id, hold = e.seedOps(t, moneyDrop(), moneyPick(), bookings.StatusConfirmed)
+	err := e.store.SetPayment(context.Background(), id, bookings.PaymentFields{
+		StripeCustomerID: "cus_secret", DepositPaymentIntentID: "pi_secret", DepositPaidAt: "2026-11-01T10:00:00Z",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id, hold
+}
+
+// seedReview seeds a booking in review whose card was saved with the given Stripe ids.
+func (e *moneyEnv) seedReview(t *testing.T, ids bool) (id, hold string) {
+	t.Helper()
+	id, hold = e.seedOps(t, moneyDrop(), moneyPick(), bookings.StatusPendingReview)
+	if ids {
+		if err := e.store.SetPayment(context.Background(), id, bookings.PaymentFields{StripeCustomerID: "cus_secret", PaymentMethodID: "pm_secret"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return id, hold
+}
+
+func (e *moneyEnv) stockFree(t *testing.T) bool {
+	t.Helper()
+	for _, perDay := range e.used(t, moneyDrop().AddDays(-1), moneyPick().AddDays(2)) {
+		for _, n := range perDay {
+			if n != 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (e *moneyEnv) detail(t *testing.T, id string) (map[string]any, string) {
+	t.Helper()
+	w := e.do(adminReq{method: http.MethodGet, path: "/bookings/" + id, cookie: e.cookie})
+	wantStatus(t, w, http.StatusOK, "")
+	return decode(t, w), w.Body.String()
+}
+
+func noStripeIDs(t *testing.T, body string) {
+	t.Helper()
+	for _, id := range []string{"cus_", "pm_", "pi_", "re_", "seti_", "cs_secret"} {
+		if strings.Contains(body, id) {
+			t.Errorf("response exposes a Stripe id (%s): %s", id, body)
+		}
+	}
+}
+
+func actions(b bookings.Booking) []string {
+	var out []string
+	for _, h := range b.History {
+		out = append(out, h.Action)
+	}
+	return out
+}
+
+func sameStrings(a, b []string) bool { return strings.Join(a, ",") == strings.Join(b, ",") }
+
+func TestMoneyActionsNeedASession(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	id, _ := e.seedReview(t, true)
+	for _, action := range []string{"approve", "cancel", "refund"} {
+		wantStatus(t, e.do(adminReq{method: http.MethodPost, path: "/bookings/" + id + "/" + action, body: map[string]any{"refund": true}}), http.StatusUnauthorized, "unauthorized")
+	}
+	if e.booking(t, id).Status != bookings.StatusPendingReview || len(e.pay.Charges()) != 0 {
+		t.Error("an unauthenticated call changed the booking")
+	}
+}
+
+func TestApproveChargesTheSavedCard(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	id, _ := e.seedReview(t, true)
+
+	w := e.act(id, "approve", nil)
+	wantStatus(t, w, http.StatusOK, "")
+	got := decode(t, w)
+	if got["status"] != "confirmed" || got["charged"] != float64(2500) || got["id"] != id {
+		t.Errorf("body = %v", got)
+	}
+	noStripeIDs(t, w.Body.String())
+	charges := e.pay.Charges()
+	if len(charges) != 1 || charges[0] != (payments.ChargeInput{
+		BookingID: id, CustomerID: "cus_secret", PaymentMethodID: "pm_secret", AmountCents: 2500, IdempotencyKey: "approve:" + id,
+	}) {
+		t.Fatalf("charges = %+v", charges)
+	}
+	b := e.booking(t, id)
+	if b.Status != bookings.StatusConfirmed || b.DepositPaymentIntentID != "pi_fake_"+id || b.DepositPaidAt == "" {
+		t.Errorf("booking = %+v", b)
+	}
+	if len(b.History) != 1 || b.History[0].Action != "approved" || b.History[0].Details.Charged == nil || *b.History[0].Details.Charged != 2500 {
+		t.Errorf("history = %+v", b.History)
+	}
+	if items := scheduleFor(t, e.store, id); len(items) != 2 || items[0].Status != bookings.StatusConfirmed {
+		t.Errorf("schedule = %+v", items)
+	}
+	d, body := e.detail(t, id)
+	noStripeIDs(t, body)
+	if d["depositPaid"] != true || d["depositPaidAt"] == "" || d["refunded"] != false || d["refundFailed"] != false {
+		t.Errorf("detail = %v", d)
+	}
+	if _, has := d["payLink"]; has {
+		t.Error("a confirmed booking has no pay link")
+	}
+	// A second approve is refused and charges nothing more.
+	wantStatus(t, e.act(id, "approve", nil), http.StatusConflict, "wrong_status")
+	if len(e.pay.Charges()) != 1 {
+		t.Error("a refused approve charged")
+	}
+}
+
+func TestApproveFallsBackToAPayLink(t *testing.T) {
+	for name, chargeErr := range map[string]error{
+		"authentication required": payments.ErrAuthenticationRequired,
+		"declined":                payments.ErrCardDeclined,
+		"wrapped decline":         errors.Join(payments.ErrCardDeclined, errors.New("stripe says no")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newMoneyEnv(t, true)
+			e.pay.ChargeErr = chargeErr
+			id, _ := e.seedReview(t, true)
+
+			w := e.act(id, "approve", nil)
+			wantStatus(t, w, http.StatusOK, "")
+			got := decode(t, w)
+			link := "https://checkout.example.test/cs_fake_" + id
+			if got["status"] != "awaiting_payment" || got["payLink"] != link {
+				t.Fatalf("body = %v", got)
+			}
+			ins := e.pay.Inputs()
+			if len(ins) != 1 {
+				t.Fatalf("sessions = %+v", ins)
+			}
+			in := ins[0]
+			if in.Mode != payments.ModePayment || in.AmountCents != 2500 || in.BookingID != id || in.Email != "pat@example.com" ||
+				in.IdempotencyKey != "pay-"+id+"-0" || in.SuccessURL != "https://rb.test/?booking="+id+"&status=success" ||
+				in.CancelURL != "https://rb.test/?booking="+id+"&status=cancel" {
+				t.Errorf("session input = %+v", in)
+			}
+			if d := time.Until(in.ExpiresAt); d > 24*time.Hour || d < 23*time.Hour {
+				t.Errorf("link expires in %v, want just under Stripe's 24 hour max", d)
+			}
+			b := e.booking(t, id)
+			if b.Status != bookings.StatusAwaitingPayment || b.CheckoutURL != link || b.DepositPaymentIntentID != "" {
+				t.Errorf("booking = %+v", b)
+			}
+			if !sameStrings(actions(b), []string{"approved_pay_link"}) {
+				t.Errorf("history = %v", actions(b))
+			}
+			// It stays on the day view, and the hold stays confirmed.
+			if items := scheduleFor(t, e.store, id); len(items) != 2 || items[0].Status != bookings.StatusAwaitingPayment {
+				t.Errorf("schedule = %+v", items)
+			}
+			d, body := e.detail(t, id)
+			noStripeIDs(t, body)
+			if d["payLink"] != link || d["depositPaid"] != false {
+				t.Errorf("detail = %v", d)
+			}
+			// The customer's return page can show it too.
+			pub := httptest.NewRecorder()
+			e.h.ServeHTTP(pub, httptest.NewRequest(http.MethodGet, "/api/bookings/"+id, nil))
+			if got := decode(t, pub); got["status"] != "awaiting_payment" || got["payLink"] != link {
+				t.Errorf("public = %v", got)
+			}
+			noStripeIDs(t, pub.Body.String())
+		})
+	}
+}
+
+func TestApproveWithoutSavedIdsGoesStraightToAPayLink(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	id, _ := e.seedReview(t, false)
+	w := e.act(id, "approve", nil)
+	wantStatus(t, w, http.StatusOK, "")
+	if decode(t, w)["status"] != "awaiting_payment" || len(e.pay.Charges()) != 0 {
+		t.Errorf("body = %s, charges = %v", w.Body, e.pay.Charges())
+	}
+}
+
+func TestApproveFailures(t *testing.T) {
+	t.Run("other Stripe error", func(t *testing.T) {
+		e := newMoneyEnv(t, true)
+		e.pay.ChargeErr = errors.New("stripe is down")
+		id, _ := e.seedReview(t, true)
+		wantStatus(t, e.act(id, "approve", nil), http.StatusBadGateway, "payments_unavailable")
+		if b := e.booking(t, id); b.Status != bookings.StatusPendingReview || len(b.History) != 0 || len(e.pay.Inputs()) != 0 {
+			t.Errorf("a failed approve changed things: %+v, sessions %v", b, e.pay.Inputs())
+		}
+	})
+	t.Run("pay link fails", func(t *testing.T) {
+		e := newMoneyEnv(t, true)
+		e.pay.ChargeErr = payments.ErrCardDeclined
+		e.pay.CreateErr = errors.New("stripe is down")
+		id, _ := e.seedReview(t, true)
+		wantStatus(t, e.act(id, "approve", nil), http.StatusBadGateway, "payments_unavailable")
+		if b := e.booking(t, id); b.Status != bookings.StatusPendingReview || len(b.History) != 0 {
+			t.Errorf("booking = %+v", b)
+		}
+	})
+	t.Run("unconfigured", func(t *testing.T) {
+		e := newMoneyEnv(t, false)
+		id, _ := e.seedReview(t, true)
+		wantStatus(t, e.act(id, "approve", nil), http.StatusServiceUnavailable, "payments_unavailable")
+		if b := e.booking(t, id); b.Status != bookings.StatusPendingReview || len(b.History) != 0 {
+			t.Errorf("booking = %+v", b)
+		}
+	})
+	t.Run("wrong status", func(t *testing.T) {
+		e := newMoneyEnv(t, true)
+		for i, st := range []string{bookings.StatusConfirmed, bookings.StatusDelivered, bookings.StatusDeclined} {
+			off := 30 * (i + 1) // apart, so the three holds never compete for stock
+			id, _ := e.seedOps(t, moneyDrop().AddDays(off), moneyPick().AddDays(off), st)
+			wantStatus(t, e.act(id, "approve", nil), http.StatusConflict, "wrong_status")
+		}
+		// In review but the card is not saved yet.
+		id := e.seed("a0000000000000000000000000000abc", bookings.StatusPendingPayment, func(b *bookings.Booking) {
+			b.Status, b.Mode = bookings.StatusPendingReview, bookings.ModeSetup
+		})
+		wantStatus(t, e.act(id, "approve", nil), http.StatusConflict, "wrong_status")
+		wantStatus(t, e.act("a0000000000000000000000000000fff", "approve", nil), http.StatusNotFound, "not_found")
+		if len(e.pay.Charges()) != 0 {
+			t.Error("a refused approve charged")
+		}
+	})
+	t.Run("no checkout base", func(t *testing.T) {
+		e := newMoneyEnv(t, true)
+		e.pay.ChargeErr = payments.ErrCardDeclined
+		e.h = NewRouter(config.Config{Stage: "prod"}, nil, nil, nil, nil, e.flaky, e.pay, e.store, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+		id, _ := e.seedReview(t, true)
+		wantStatus(t, e.act(id, "approve", nil), http.StatusServiceUnavailable, "payments_unavailable")
+		if e.booking(t, id).Status != bookings.StatusPendingReview {
+			t.Error("booking changed")
+		}
+	})
+}
+
+func TestCancelWithRefund(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	id, hold := e.seedPaid(t)
+
+	w := e.act(id, "cancel", map[string]any{"refund": true, "reason": "  Customer asked  "})
+	wantStatus(t, w, http.StatusOK, "")
+	got := decode(t, w)
+	if got["status"] != "cancelled" || got["refunded"] != true || got["id"] != id {
+		t.Errorf("body = %v", got)
+	}
+	if _, has := got["refundFailed"]; has && got["refundFailed"] != false {
+		t.Errorf("body = %v", got)
+	}
+	noStripeIDs(t, w.Body.String())
+	if rs := e.pay.Refunds(); len(rs) != 1 || rs[0] != (payments.RefundInput{PaymentIntentID: "pi_secret", IdempotencyKey: "refund:" + id + ":0"}) {
+		t.Fatalf("refunds = %+v", rs)
+	}
+	b := e.booking(t, id)
+	if b.Status != bookings.StatusCancelled || b.RefundID != "re_fake_pi_secret" || b.RefundedAt == "" || b.RefundFailed {
+		t.Errorf("booking = %+v", b)
+	}
+	if !sameStrings(actions(b), []string{"cancelled", "refunded"}) {
+		t.Fatalf("history = %v", actions(b))
+	}
+	c := b.History[0].Details
+	if c.Refund == nil || !*c.Refund || c.Reason != "Customer asked" {
+		t.Errorf("cancel details = %+v", c)
+	}
+	if r := b.History[1].Details.Refunded; r == nil || *r != 2500 {
+		t.Errorf("refunded details = %+v", b.History[1].Details)
+	}
+	if items := scheduleFor(t, e.store, id); len(items) != 0 {
+		t.Errorf("schedule = %+v", items)
+	}
+	if !e.stockFree(t) {
+		t.Errorf("stock still held: %v", e.used(t, moneyDrop().AddDays(-1), moneyPick().AddDays(2)))
+	}
+	if info, _ := e.stock.Get(context.Background(), hold); info.Status != stock.StatusReleased {
+		t.Errorf("hold = %+v", info)
+	}
+	d, body := e.detail(t, id)
+	noStripeIDs(t, body)
+	if d["status"] != "cancelled" || d["refunded"] != true || d["refundedAt"] == "" || d["refundFailed"] != false || d["depositPaid"] != true {
+		t.Errorf("detail = %v", d)
+	}
+	// The customer's return page learns the deposit is coming back.
+	pub := httptest.NewRecorder()
+	e.h.ServeHTTP(pub, httptest.NewRequest(http.MethodGet, "/api/bookings/"+id, nil))
+	if got := decode(t, pub); got["status"] != "cancelled" || got["refunded"] != true {
+		t.Errorf("public = %v", got)
+	}
+	// The day view no longer lists it.
+	if day := e.get("/day?date=" + moneyDrop().String())["stops"].([]any); len(day) != 0 {
+		t.Errorf("day = %v", day)
+	}
+}
+
+func TestCancelKeepingTheDepositMovesNoMoney(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	id, _ := e.seedPaid(t)
+	w := e.act(id, "cancel", map[string]any{"refund": false})
+	wantStatus(t, w, http.StatusOK, "")
+	if got := decode(t, w); got["refunded"] != false {
+		t.Errorf("body = %v", got)
+	}
+	if len(e.pay.Refunds()) != 0 {
+		t.Error("a refund was made")
+	}
+	b := e.booking(t, id)
+	if b.Status != bookings.StatusCancelled || b.RefundID != "" || !sameStrings(actions(b), []string{"cancelled"}) ||
+		b.History[0].Details.Refund == nil || *b.History[0].Details.Refund {
+		t.Errorf("booking = %+v", b)
+	}
+	if !e.stockFree(t) || len(scheduleFor(t, e.store, id)) != 0 {
+		t.Error("stock or schedule not released")
+	}
+	pub := httptest.NewRecorder()
+	e.h.ServeHTTP(pub, httptest.NewRequest(http.MethodGet, "/api/bookings/"+id, nil))
+	if got := decode(t, pub); got["status"] != "cancelled" || got["refunded"] != nil {
+		t.Errorf("public = %v", got)
+	}
+}
+
+func TestCancelWithNothingPaidMovesNoMoney(t *testing.T) {
+	for _, st := range []string{bookings.StatusPendingReview, bookings.StatusAwaitingPayment} {
+		e := newMoneyEnv(t, true)
+		id, _ := e.seedOps(t, moneyDrop(), moneyPick(), st)
+		wantStatus(t, e.act(id, "cancel", map[string]any{"refund": true}), http.StatusOK, "")
+		if len(e.pay.Refunds()) != 0 || e.booking(t, id).Status != bookings.StatusCancelled || !e.stockFree(t) || len(scheduleFor(t, e.store, id)) != 0 {
+			t.Errorf("%s: refunds %v, booking %+v", st, e.pay.Refunds(), e.booking(t, id))
+		}
+	}
+	// Even without payments configured: nothing was paid, so nothing needs Stripe.
+	e := newMoneyEnv(t, false)
+	id, _ := e.seedOps(t, moneyDrop(), moneyPick(), bookings.StatusPendingReview)
+	wantStatus(t, e.act(id, "cancel", map[string]any{"refund": true}), http.StatusOK, "")
+}
+
+func TestCancelFromEveryAllowedStatusAndRefusedFromTheRest(t *testing.T) {
+	for _, st := range []string{bookings.StatusConfirmed, bookings.StatusPendingReview, bookings.StatusAwaitingPayment, bookings.StatusDelivered} {
+		e := newMoneyEnv(t, true)
+		id, _ := e.seedOps(t, moneyDrop(), moneyPick(), st)
+		wantStatus(t, e.act(id, "cancel", map[string]any{"refund": false}), http.StatusOK, "")
+		if got := e.booking(t, id).Status; got != bookings.StatusCancelled {
+			t.Errorf("%s: status = %q", st, got)
+		}
+	}
+	for _, st := range []string{bookings.StatusCollected, bookings.StatusDeclined, bookings.StatusExpired, bookings.StatusFailed, bookings.StatusNeedsAttention} {
+		e := newMoneyEnv(t, true)
+		id, _ := e.seedOps(t, moneyDrop(), moneyPick(), st)
+		wantStatus(t, e.act(id, "cancel", map[string]any{"refund": true}), http.StatusConflict, "wrong_status")
+		if b := e.booking(t, id); b.Status != st || len(b.History) != 0 {
+			t.Errorf("%s: booking = %+v", st, b)
+		}
+		if e.stockFree(t) {
+			t.Errorf("%s: a refused cancel released stock", st)
+		}
+	}
+}
+
+func TestCancelRequestValidation(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	id, _ := e.seedPaid(t)
+	wantStatus(t, e.act(id, "cancel", map[string]any{"reason": "x"}), http.StatusBadRequest, "refund_required")
+	wantStatus(t, e.act(id, "cancel", map[string]any{"refund": true, "reason": strings.Repeat("x", 501)}), http.StatusBadRequest, "invalid_reason")
+	wantStatus(t, e.act(id, "cancel", map[string]any{"refund": true, "extra": 1}), http.StatusBadRequest, "")
+	if e.booking(t, id).Status != bookings.StatusConfirmed || len(e.pay.Refunds()) != 0 {
+		t.Error("a bad request changed things")
+	}
+}
+
+func TestCancelWithRefundNeedsPaymentsBeforeAnyChange(t *testing.T) {
+	e := newMoneyEnv(t, false)
+	id, _ := e.seedPaid(t)
+	wantStatus(t, e.act(id, "cancel", map[string]any{"refund": true}), http.StatusServiceUnavailable, "payments_unavailable")
+	if b := e.booking(t, id); b.Status != bookings.StatusConfirmed || len(b.History) != 0 {
+		t.Errorf("booking = %+v", b)
+	}
+	if e.stockFree(t) || len(scheduleFor(t, e.store, id)) != 2 {
+		t.Error("stock or schedule changed")
+	}
+	// Keeping the deposit needs no Stripe.
+	wantStatus(t, e.act(id, "cancel", map[string]any{"refund": false}), http.StatusOK, "")
+}
+
+func TestRefundFailureThenRetry(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	e.pay.RefundErr = errors.New("stripe is down")
+	id, _ := e.seedPaid(t)
+
+	w := e.act(id, "cancel", map[string]any{"refund": true})
+	wantStatus(t, w, http.StatusOK, "")
+	if got := decode(t, w); got["status"] != "cancelled" || got["refundFailed"] != true || got["refunded"] != false {
+		t.Errorf("body = %v", got)
+	}
+	b := e.booking(t, id)
+	if b.Status != bookings.StatusCancelled || !b.RefundFailed || b.RefundID != "" || !sameStrings(actions(b), []string{"cancelled", "refund_failed"}) {
+		t.Fatalf("booking = %+v", b)
+	}
+	if !e.stockFree(t) || len(scheduleFor(t, e.store, id)) != 0 {
+		t.Error("the cancel did not complete around the failed refund")
+	}
+	if d, _ := e.detail(t, id); d["refundFailed"] != true || d["refunded"] != false {
+		t.Errorf("detail = %v", d)
+	}
+
+	// Still failing: the flag stays.
+	w = e.act(id, "refund", nil)
+	wantStatus(t, w, http.StatusOK, "")
+	if got := decode(t, w); got["refundFailed"] != true || got["refunded"] != false {
+		t.Errorf("body = %v", got)
+	}
+	// Stripe is back.
+	e.pay.RefundErr = nil
+	w = e.act(id, "refund", nil)
+	wantStatus(t, w, http.StatusOK, "")
+	if got := decode(t, w); got["refunded"] != true || got["status"] != "cancelled" {
+		t.Errorf("body = %v", got)
+	}
+	b = e.booking(t, id)
+	if b.RefundFailed || b.RefundID == "" || b.RefundedAt == "" || b.Status != bookings.StatusCancelled {
+		t.Errorf("booking = %+v", b)
+	}
+	if !sameStrings(actions(b), []string{"cancelled", "refund_failed", "refund_failed", "refunded"}) {
+		t.Errorf("history = %v", actions(b))
+	}
+	// Each retry uses the next key (the count of failures so far), and only the last one made a refund.
+	for i, r := range e.pay.Refunds() {
+		if r.IdempotencyKey != "refund:"+id+":"+strconv.Itoa(i) || r.PaymentIntentID != "pi_secret" {
+			t.Errorf("refund %d = %+v", i, r)
+		}
+	}
+	if e.pay.CreatedRefunds() != 1 {
+		t.Errorf("refunds created = %d", e.pay.CreatedRefunds())
+	}
+	// Nothing left to retry.
+	wantStatus(t, e.act(id, "refund", nil), http.StatusConflict, "wrong_status")
+	if len(e.pay.Refunds()) != 3 {
+		t.Errorf("a refused retry called Stripe: %d calls", len(e.pay.Refunds()))
+	}
+}
+
+func TestRefundRetryRefusals(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	paid, _ := e.seedPaid(t)
+	wantStatus(t, e.act(paid, "refund", nil), http.StatusConflict, "wrong_status") // not cancelled
+	wantStatus(t, e.act(paid, "cancel", map[string]any{"refund": false}), http.StatusOK, "")
+	wantStatus(t, e.act(paid, "refund", nil), http.StatusConflict, "wrong_status") // cancelled, but no failed refund
+
+	e2 := newMoneyEnv(t, true)
+	e2.pay.RefundErr = errors.New("down")
+	id, _ := e2.seedPaid(t)
+	wantStatus(t, e2.act(id, "cancel", map[string]any{"refund": true}), http.StatusOK, "")
+	e2.h = NewRouter(config.Config{}, nil, nil, nil, nil, e2.flaky, nil, e2.store, nil, nil, nil, WithAdmin(e2.svc), WithBlocks(e2.blocks))
+	wantStatus(t, e2.act(id, "refund", nil), http.StatusServiceUnavailable, "payments_unavailable")
+	if !e2.booking(t, id).RefundFailed {
+		t.Error("the flag was cleared without a refund")
+	}
+}
+
+func TestRepeatedCancelNeverRefundsTwice(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	id, _ := e.seedPaid(t)
+	body := map[string]any{"refund": true}
+	wantStatus(t, e.act(id, "cancel", body), http.StatusOK, "")
+	for range 2 {
+		w := e.act(id, "cancel", body)
+		wantStatus(t, w, http.StatusOK, "")
+		if got := decode(t, w); got["status"] != "cancelled" || got["refunded"] != true {
+			t.Errorf("body = %v", got)
+		}
+	}
+	if len(e.pay.Refunds()) != 1 || e.pay.CreatedRefunds() != 1 {
+		t.Errorf("refund calls = %d, created = %d", len(e.pay.Refunds()), e.pay.CreatedRefunds())
+	}
+	if b := e.booking(t, id); !sameStrings(actions(b), []string{"cancelled", "refunded"}) {
+		t.Errorf("a repeat added history: %v", actions(b))
+	}
+}
+
+// A release that fails leaves the booking cancelled and refunds nothing yet. The repeat finishes the release, then
+// refunds once.
+func TestCancelStockReleaseFailureThenRepeat(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	id, _ := e.seedPaid(t)
+	e.flaky.failRelease = true
+	body := map[string]any{"refund": true, "reason": "r"}
+	wantStatus(t, e.act(id, "cancel", body), http.StatusServiceUnavailable, "hold_unavailable")
+	if b := e.booking(t, id); b.Status != bookings.StatusCancelled || len(e.pay.Refunds()) != 0 || len(scheduleFor(t, e.store, id)) != 0 {
+		t.Fatalf("booking = %+v, refunds %v", b, e.pay.Refunds())
+	}
+	if e.stockFree(t) {
+		t.Fatal("stock should still be held after the failed release")
+	}
+	wantStatus(t, e.act(id, "cancel", body), http.StatusOK, "")
+	if !e.stockFree(t) || len(e.pay.Refunds()) != 1 || e.booking(t, id).RefundID == "" {
+		t.Errorf("repeat: stock free %v, refunds %v", e.stockFree(t), e.pay.Refunds())
+	}
+	if b := e.booking(t, id); !sameStrings(actions(b), []string{"cancelled", "refunded"}) {
+		t.Errorf("history = %v", actions(b))
+	}
+}
+
+// A repeat with refund=false changes nothing; a repeat with refund=true refunds a recorded deposit once.
+func TestRepeatedCancelCanStillRefundARecordedDeposit(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	id, _ := e.seedPaid(t)
+	wantStatus(t, e.act(id, "cancel", map[string]any{"refund": false}), http.StatusOK, "")
+	wantStatus(t, e.act(id, "cancel", map[string]any{"refund": false}), http.StatusOK, "")
+	if len(e.pay.Refunds()) != 0 {
+		t.Fatal("refund=false refunded")
+	}
+	for range 2 {
+		wantStatus(t, e.act(id, "cancel", map[string]any{"refund": true}), http.StatusOK, "")
+	}
+	if len(e.pay.Refunds()) != 1 || e.booking(t, id).RefundID == "" {
+		t.Errorf("refunds = %v", e.pay.Refunds())
+	}
+}
+
+// The pay link was paid after the owner cancelled: the webhook keeps the PaymentIntent, and repeating the cancel with
+// a refund (the first cancel chose one) returns the money.
+func TestCancelRepeatRefundsALatePayment(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	id, _ := e.seedOps(t, moneyDrop(), moneyPick(), bookings.StatusAwaitingPayment)
+	body := map[string]any{"refund": true}
+	wantStatus(t, e.act(id, "cancel", body), http.StatusOK, "")
+	if len(e.pay.Refunds()) != 0 {
+		t.Fatal("nothing was paid yet")
+	}
+	if err := e.store.SetPayment(context.Background(), id, bookings.PaymentFields{DepositPaymentIntentID: "pi_late"}); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, e.act(id, "cancel", body), http.StatusOK, "")
+	if rs := e.pay.Refunds(); len(rs) != 1 || rs[0].PaymentIntentID != "pi_late" {
+		t.Errorf("refunds = %+v", rs)
+	}
+}
+
+func TestCancelHoldStoreMissing(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	id, _ := e.seedPaid(t)
+	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, nil, e.pay, e.store, nil, nil, nil, WithAdmin(e.svc))
+	wantStatus(t, e.act(id, "cancel", map[string]any{"refund": true}), http.StatusServiceUnavailable, "hold_unavailable")
+	if e.booking(t, id).Status != bookings.StatusConfirmed {
+		t.Error("booking changed")
+	}
+}
+
+func TestMoneyActionsDoNotLogStripeIdsOrReasons(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	e.pay.RefundErr = errors.New("cus_secret pi_secret")
+	id, _ := e.seedPaid(t)
+	e.act(id, "cancel", map[string]any{"refund": true, "reason": "private reason"})
+	log := e.log.String()
+	for _, s := range []string{"cus_secret", "pi_secret", "private reason", "pat@example.com", "Pat Doe"} {
+		if strings.Contains(log, s) {
+			t.Errorf("log contains %q:\n%s", s, log)
+		}
+	}
+}
+
+func TestCancelRefundWithNoDepositOnRecord(t *testing.T) {
+	for _, st := range []string{bookings.StatusConfirmed, bookings.StatusDelivered} {
+		e := newMoneyEnv(t, true)
+		id, _ := e.seedOps(t, moneyDrop(), moneyPick(), st) // no PaymentIntent id stored
+		wantStatus(t, e.act(id, "cancel", map[string]any{"refund": true}), http.StatusConflict, "no_deposit_on_record")
+		if b := e.booking(t, id); b.Status != st || len(b.History) != 0 || e.stockFree(t) || len(scheduleFor(t, e.store, id)) != 2 {
+			t.Errorf("%s: a refused cancel changed things: %+v", st, b)
+		}
+		// Keeping the deposit is fine.
+		wantStatus(t, e.act(id, "cancel", map[string]any{"refund": false}), http.StatusOK, "")
+	}
+}
+
+func TestApproveAgainMintsAFreshPayLink(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	e.pay.ChargeErr = payments.ErrCardDeclined
+	id, _ := e.seedReview(t, true)
+	wantStatus(t, e.act(id, "approve", nil), http.StatusOK, "")
+	first := e.pay.Inputs()[0]
+	if first.IdempotencyKey != "pay-"+id+"-0" {
+		t.Errorf("key = %q", first.IdempotencyKey)
+	}
+	e.pay.ChargeErr = errors.New("must not charge again")
+	w := e.act(id, "approve", nil)
+	wantStatus(t, w, http.StatusOK, "")
+	if decode(t, w)["status"] != "awaiting_payment" || len(e.pay.Charges()) != 1 {
+		t.Errorf("body = %s, charges %v", w.Body, e.pay.Charges())
+	}
+	ins := e.pay.Inputs()
+	if len(ins) != 2 || ins[1].IdempotencyKey != "pay-"+id+"-1" || !ins[1].ExpiresAt.After(first.ExpiresAt.Add(-time.Second)) {
+		t.Fatalf("sessions = %+v", ins)
+	}
+	b := e.booking(t, id)
+	if !sameStrings(actions(b), []string{"approved_pay_link", "approved_pay_link"}) || b.Status != bookings.StatusAwaitingPayment {
+		t.Errorf("booking = %+v", b)
+	}
+	if len(e.pay.ExpiredSessions()) != 1 {
+		t.Errorf("the old link was not expired: %v", e.pay.ExpiredSessions())
+	}
+}
+
+// A retry of the same attempt (the booking write failed after Stripe made the session) sends the same parameters.
+func TestApprovePayLinkRetrySendsIdenticalParameters(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	e.pay.ChargeErr = payments.ErrAuthenticationRequired
+	id, _ := e.seedReview(t, true)
+	fb := &failApply{Store: e.store, fail: true}
+	e.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, fb, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	wantStatus(t, e.act(id, "approve", nil), http.StatusServiceUnavailable, "booking_unavailable")
+	time.Sleep(1100 * time.Millisecond) // a clock-derived expiry would differ now
+	fb.fail = false
+	wantStatus(t, e.act(id, "approve", nil), http.StatusOK, "")
+	ins := e.pay.Inputs()
+	if len(ins) != 2 || ins[0] != ins[1] {
+		t.Errorf("retry parameters differ: %+v", ins)
+	}
+}
+
+// failApply fails Apply once with a store error, or loses a race by cancelling the booking first.
+type failApply struct {
+	bookings.Store
+	fail bool
+	race bool
+}
+
+func (f *failApply) Apply(ctx context.Context, id string, t bookings.Transition) error {
+	if f.fail {
+		return errors.New("write failed")
+	}
+	if f.race {
+		f.race = false
+		if err := f.Store.Apply(ctx, id, bookings.Transition{From: t.From, To: bookings.StatusCancelled, Entry: bookings.HistoryEntry{Action: "cancelled"}}); err != nil {
+			return err
+		}
+	}
+	return f.Store.Apply(ctx, id, t)
+}
+
+func TestApproveRaceRefundsTheCharge(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	id, _ := e.seedReview(t, true)
+	fb := &failApply{Store: e.store, race: true}
+	e.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, fb, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	wantStatus(t, e.act(id, "approve", nil), http.StatusConflict, "wrong_status")
+	rs := e.pay.Refunds()
+	if len(rs) != 1 || rs[0].IdempotencyKey != "refund:"+id+":approve-race" || rs[0].PaymentIntentID != "pi_fake_"+id {
+		t.Fatalf("refunds = %+v", rs)
+	}
+	b := e.booking(t, id)
+	if b.Status != bookings.StatusCancelled || b.DepositPaymentIntentID != "pi_fake_"+id || b.RefundID == "" || b.RefundFailed {
+		t.Errorf("booking = %+v", b)
+	}
+	if !strings.Contains(e.log.String(), "approve_race_refund") {
+		t.Error("the race was not logged")
+	}
+}
+
+func TestApproveNotifiesLikeTheWebhook(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	n := &recordingNotifier{}
+	e.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, e.store, n, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	id, _ := e.seedReview(t, true)
+	wantStatus(t, e.act(id, "approve", nil), http.StatusOK, "")
+	if n.n != 1 {
+		t.Errorf("notifications = %d", n.n)
+	}
+}
+
+func TestCancelAwaitingPaymentExpiresTheLink(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	e.pay.ChargeErr = payments.ErrCardDeclined
+	id, _ := e.seedReview(t, true)
+	wantStatus(t, e.act(id, "approve", nil), http.StatusOK, "")
+	wantStatus(t, e.act(id, "cancel", map[string]any{"refund": false}), http.StatusOK, "")
+	if got := e.pay.ExpiredSessions(); len(got) != 1 || got[0] != "cs_fake_"+id {
+		t.Errorf("expired = %v", got)
+	}
+	// If expiring fails the booking is cancelled anyway, and the failure is logged by kind.
+	e2 := newMoneyEnv(t, true)
+	e2.pay.ChargeErr = payments.ErrCardDeclined
+	e2.pay.ExpireErr = errors.New("cs_secret nope")
+	id2, _ := e2.seedReview(t, true)
+	wantStatus(t, e2.act(id2, "approve", nil), http.StatusOK, "")
+	wantStatus(t, e2.act(id2, "cancel", map[string]any{"refund": false}), http.StatusOK, "")
+	if e2.booking(t, id2).Status != bookings.StatusCancelled || !e2.stockFree(t) {
+		t.Error("the cancel did not complete")
+	}
+	if strings.Contains(e2.log.String(), "cs_secret") || !strings.Contains(e2.log.String(), "expire checkout session failed") {
+		t.Errorf("log = %s", e2.log)
+	}
+}
