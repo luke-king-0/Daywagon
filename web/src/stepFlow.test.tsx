@@ -169,6 +169,30 @@ const step = () => new URLSearchParams(window.location.search).get('step');
 const heading = (name: string | RegExp) =>
   screen.getByRole('heading', { name });
 
+function nativeSteps() {
+  const calls: {
+    update: ViewTransitionUpdateCallback;
+    finish: () => void;
+    skip: () => void;
+  }[] = [];
+  const start = vi.fn((update: ViewTransitionUpdateCallback) => {
+    const finished = gate();
+    const skip = vi.fn();
+    calls.push({ update, finish: finished.open, skip });
+    return {
+      ready: Promise.resolve(),
+      updateCallbackDone: Promise.resolve(),
+      finished: finished.wait,
+      skipTransition: skip,
+    };
+  });
+  Object.defineProperty(document, 'startViewTransition', {
+    configurable: true,
+    value: start,
+  });
+  return { start, calls };
+}
+
 async function toDates() {
   await pick(DROP, 'drop st');
   await pick(PICK, 'pick rd');
@@ -223,6 +247,7 @@ afterEach(async () => {
   // unmount releases run on a later tick; let them land on this test's stub, not the next one's
   await new Promise((r) => setTimeout(r, 20));
   vi.unstubAllGlobals();
+  Reflect.deleteProperty(document, 'startViewTransition');
   window.history.replaceState(null, '', '/');
 });
 
@@ -241,6 +266,131 @@ function fillContact() {
 }
 
 describe('step flow', () => {
+  it('commits the new heading and history in the native snapshot callback once', async () => {
+    const animation = nativeSteps();
+    stub();
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    const cta = await screen.findByRole('button', {
+      name: 'Pick delivery dates',
+    });
+    fireEvent.click(cta);
+    fireEvent.click(cta);
+    expect(animation.start).toHaveBeenCalledTimes(1);
+    expect(step()).toBeNull();
+    expect(document.documentElement.dataset.bookingDirection).toBe('forward');
+
+    act(() => {
+      void animation.calls[0].update();
+      expect(document.activeElement).toBe(heading('Pick your dates'));
+      expect(step()).toBe('dates');
+      animation.calls[0].finish();
+    });
+    await waitFor(() =>
+      expect(document.documentElement.dataset.bookingDirection).toBeUndefined(),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Back/ }));
+    await waitFor(() => expect(animation.start).toHaveBeenCalledTimes(2));
+    expect(document.documentElement.dataset.bookingDirection).toBe('back');
+    act(() => {
+      void animation.calls[1].update();
+      expect(document.activeElement).toBe(heading('Your price'));
+      animation.calls[1].finish();
+    });
+    expect(step()).toBeNull();
+  });
+
+  it('keeps browser Forward on dates when an earlier Back snapshot is still pending', async () => {
+    stub();
+    render(<App />);
+    await toDates();
+    const animation = nativeSteps();
+    fireEvent.click(screen.getByRole('button', { name: /Back/ }));
+    await waitFor(() => expect(animation.start).toHaveBeenCalledTimes(1));
+    window.history.forward();
+    await waitFor(() => expect(animation.calls[0].skip).toHaveBeenCalledOnce());
+    act(() => {
+      void animation.calls[0].update();
+      animation.calls[0].finish();
+    });
+    expect(step()).toBe('dates');
+    expect(heading('Pick your dates')).toBeTruthy();
+  });
+
+  it('does not redirect from details after browser Back requests an unfinished snapshot', async () => {
+    const booking = gate();
+    stub({ gates: { booking } });
+    render(<App />);
+    await toDetails();
+    fillContact();
+    fireEvent.click(screen.getByRole('button', { name: 'Pay $25 deposit' }));
+    await screen.findByRole('button', { name: 'Starting checkout…' });
+    const animation = nativeSteps();
+    window.history.back();
+    await waitFor(() => expect(animation.start).toHaveBeenCalledOnce());
+    expect(screen.getByRole('form', { name: 'Booking details' })).toBeTruthy();
+    await act(async () => booking.open());
+    expect(assign).not.toHaveBeenCalled();
+    act(() => {
+      void animation.calls[0].update();
+      animation.calls[0].finish();
+    });
+    expect(heading('Pick your dates')).toBeTruthy();
+  });
+
+  it('commits held details before the native snapshot callback returns', async () => {
+    stub();
+    render(<App />);
+    await toDates();
+    chooseDates();
+    const animation = nativeSteps();
+    fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
+    await waitFor(() => expect(animation.start).toHaveBeenCalledOnce());
+    expect(step()).toBe('dates');
+    act(() => {
+      void animation.calls[0].update();
+      expect(
+        screen.getByRole('form', { name: 'Booking details' }),
+      ).toBeTruthy();
+      expect(document.activeElement).toBe(heading('Your details'));
+      expect(step()).toBe('details');
+      animation.calls[0].finish();
+    });
+  });
+
+  it('releases a hold that finishes during an unfinished Back snapshot', async () => {
+    const hold = gate();
+    const { calls } = stub({ gates: { hold } });
+    render(<App />);
+    await toDates();
+    chooseDates();
+    fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
+    await screen.findByRole('button', { name: 'Holding…' });
+    const animation = nativeSteps();
+    window.history.back();
+    await waitFor(() => expect(animation.start).toHaveBeenCalledOnce());
+    await act(async () => hold.open());
+    await waitFor(() => expect(releases(calls)).toHaveLength(1));
+    act(() => {
+      void animation.calls[0].update();
+      animation.calls[0].finish();
+    });
+    expect(step()).toBeNull();
+    expect(heading('Your price')).toBeTruthy();
+  });
+
+  it('opens the dates immediately with reduced motion even when native transitions exist', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    const animation = nativeSteps();
+    stub();
+    render(<App />);
+    await toDates();
+    expect(animation.start).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(heading('Pick your dates'));
+  });
+
   it('shows the landing sections and one primary button on step 1', async () => {
     stub();
     render(<App />);

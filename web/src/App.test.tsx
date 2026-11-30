@@ -237,9 +237,8 @@ describe('quote page', () => {
       'Amelia → Collection21 road mi · first 12 free + 9 × $2 · +$18.00',
     );
     expect(c.textContent).toContain('Collection distance');
-    expect(c.textContent).toContain(
-      '$25 deposit today · $142.60 charged on delivery day',
-    );
+    expect(c.textContent).toContain('$25 deposit today');
+    expect(c.textContent).toContain('$142.60 charged on delivery day');
     expect(c.textContent).not.toContain('Booking opens soon');
     // the sticky bar holds the step's one action; the price card has none of its own
     expect(
@@ -691,11 +690,11 @@ describe('quote errors', () => {
     stubFetch();
     render(<App />);
     await fillBoth();
-    expect(
-      await within(await findCard()).findByText(
-        '$25 deposit today · $142.60 charged on delivery day',
-      ),
-    ).toBeTruthy();
+    const price = await findCard();
+    expect(within(price).getByText('$25 deposit today')).toBeTruthy();
+    expect(price.querySelector('.price-payment')?.textContent).toContain(
+      '$142.60 charged on delivery day',
+    );
   });
 });
 

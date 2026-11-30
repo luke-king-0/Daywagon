@@ -83,6 +83,8 @@ interface Props {
   depositCents: number;
   // Called just before the browser leaves for checkout, so the hold is kept for the booking.
   onRedirect: () => void;
+  // A native view transition can defer unmounting this form after navigation starts.
+  isCurrentStep?: () => boolean;
   // The form has no button of its own: a BookingSubmit elsewhere (the sticky bar) submits it by this id.
   formId: string;
   // The typed values and the terms tick live in the parent, so they survive leaving this step and coming back.
@@ -190,6 +192,8 @@ export function BookingForm(props: Props) {
   const agreed = !termsUnavailable && agreedVersion === TERMS_VERSION;
   const message = termsUnavailable ? TERMS_CHANGED : failure;
   const disabled = sending || termsUnavailable;
+  const stillOnForm = () =>
+    mounted.current && (props.isCurrentStep?.() ?? true);
   const { onSubmitState } = props;
   useEffect(
     () => onSubmitState({ disabled, sending }),
@@ -208,7 +212,7 @@ export function BookingForm(props: Props) {
 
   const submit = async (e: Event) => {
     e.preventDefault();
-    if (sending || termsUnavailable) return;
+    if (sending || termsUnavailable || !stillOnForm()) return;
     setShown(true);
     setFailure('');
     setTickError(!agreed);
@@ -228,13 +232,13 @@ export function BookingForm(props: Props) {
         termsVersion: agreedVersion,
       });
       // The customer left this step while the request was out: don't send them to Stripe from a page they left.
-      if (!mounted.current) return;
+      if (!stillOnForm()) return;
       // Stay disabled: the page is on its way to Stripe.
       props.onRedirect();
       track('checkout_started');
       window.location.assign(checkoutUrl);
     } catch (err) {
-      if (!mounted.current) return;
+      if (!stillOnForm()) return;
       setSending(false);
       const code = err instanceof RequestError ? err.code : '';
       if (code === 'hold_expired') props.onHoldLost(HOLD_EXPIRED);
