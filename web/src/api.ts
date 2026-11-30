@@ -26,16 +26,19 @@ export interface Place extends Suggestion {
 const REQUEST_TIMEOUT_MS = 10_000;
 
 // The caller's signal plus a timeout, so a hung request ends in the caller's error state.
-export function withTimeout(signal?: AbortSignal): AbortSignal {
+export function withTimeout(
+  signal?: AbortSignal,
+  ms = REQUEST_TIMEOUT_MS,
+): AbortSignal {
   if (
     typeof AbortSignal.any === 'function' &&
     typeof AbortSignal.timeout === 'function'
   ) {
-    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(ms);
     return signal ? AbortSignal.any([signal, timeout]) : timeout;
   }
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => ctrl.abort(), ms);
   const stop = () => {
     clearTimeout(timer);
     ctrl.abort();
@@ -267,7 +270,7 @@ export async function releaseHold(id: string): Promise<void> {
   if (!res.ok) throw await failure(res);
 }
 
-// A 409 (sold_out) or 503 (hold_busy, hold_unavailable) rejects with a RequestError carrying that status and code.
+// A 409 (sold_out, date_blocked) or 503 (hold_busy, hold_unavailable) rejects with a RequestError carrying that status and code.
 export function createHold(
   req: HoldRequest,
   signal?: AbortSignal,
@@ -301,7 +304,7 @@ export interface BookingCreated {
 }
 
 // A failure rejects with a RequestError: 400 invalid_contact, invalid_hold, invalid_location or terms_not_accepted,
-// 409 hold_expired, hold_mismatch or terms_changed, 502 or 503 payments_unavailable, 503 hold_unavailable or
+// 409 hold_expired, hold_mismatch, date_blocked or terms_changed, 502 or 503 payments_unavailable, 503 hold_unavailable or
 // booking_unavailable, plus the quote error codes. A repeat request for a booking already waiting on payment returns 200 with the same body.
 export function createBooking(
   req: BookingRequest,
@@ -316,7 +319,12 @@ export type BookingStatus =
   | 'confirmed'
   | 'expired'
   | 'failed'
-  | 'needs_attention';
+  | 'needs_attention'
+  | 'delivered'
+  | 'collected'
+  | 'declined'
+  | 'awaiting_payment'
+  | 'cancelled';
 
 export interface Booking {
   status: BookingStatus;
@@ -335,6 +343,10 @@ export interface Booking {
   handoffLabel?: string;
   handoffAddress?: string;
   handoffInstructions?: string;
+  // Awaiting payment only: the Checkout page for the deposit.
+  payLink?: string;
+  // Cancelled only: the deposit was refunded or is being refunded.
+  refunded?: boolean;
 }
 
 export function getBooking(id: string, signal?: AbortSignal): Promise<Booking> {

@@ -30,8 +30,8 @@ type BackfillResult struct {
 }
 
 // Backfill scans the table for booking items and writes schedule items for those that belong in the index
-// (confirmed, needs_attention, and pending_review with a saved card). It writes only with apply; otherwise it just
-// counts. Puts overwrite with the same keys, so running it twice is harmless.
+// (see Indexed: confirmed, delivered, collected, needs_attention, awaiting_payment, and pending_review with a saved card).
+// It writes only with apply; otherwise it just counts. Puts overwrite with the same keys, so running it twice is harmless.
 func Backfill(ctx context.Context, c BackfillClient, table string, apply bool) (BackfillResult, error) {
 	var res BackfillResult
 	var start map[string]types.AttributeValue

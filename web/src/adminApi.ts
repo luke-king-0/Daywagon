@@ -18,11 +18,12 @@ async function call<T>(
   method: string,
   path: string,
   body?: unknown,
+  timeoutMs?: number,
 ): Promise<T> {
   const init: RequestInit = {
     method,
     credentials: 'same-origin',
-    signal: withTimeout(),
+    signal: withTimeout(undefined, timeoutMs),
   };
   if (method !== 'GET') {
     // The server only takes JSON on state-changing calls, even when there is nothing to send.
@@ -39,6 +40,7 @@ async function call<T>(
     }
     throw new AdminError(res.status, code, `${method} ${path.split('?')[0]}`);
   }
+  if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
 
@@ -122,6 +124,59 @@ export interface BookingDetail {
   cardSaved: boolean;
   hasSession: boolean;
   createdAt: string;
+  // countsOut, countsReturned and missingItems are set once the kit is collected.
+  countsOut?: Counts;
+  countsReturned?: Counts;
+  missingItems?: boolean;
+  // Admin actions in chronological order.
+  history?: HistoryEntry[];
+  // Payment state. Stripe ids are never returned directly; duplicate-payment history entries include the PaymentIntent id in details.reason.
+  depositPaid?: boolean;
+  depositPaidAt?: string;
+  payLink?: string;
+  refunded?: boolean;
+  refundedAt?: string;
+  refundFailed?: boolean;
+}
+
+export interface Counts {
+  bigTotes: number;
+  smallTotes: number;
+  dollies: number;
+}
+
+export interface HistoryEntry {
+  action: string;
+  at: string;
+  details: {
+    counts?: Counts;
+    refund?: boolean;
+    reason?: string;
+    charged?: number;
+    refunded?: number;
+  };
+}
+
+export interface Block {
+  date: string;
+  reason: string;
+  createdAt: string;
+}
+
+export interface BlockAdded {
+  block: Block;
+  existingStops: Stop[] | null;
+  stopsUnavailable?: boolean;
+}
+
+export interface ActionResult {
+  id: string;
+  status: string;
+  charged?: number;
+  payLink?: string;
+  refunded?: boolean;
+  refundFailed?: boolean;
+  missingItems?: boolean;
 }
 
 export const adminApi = {
@@ -166,7 +221,43 @@ export const adminApi = {
     ),
   booking: (id: string) =>
     call<BookingDetail>('GET', `/bookings/${encodeURIComponent(id)}`),
+  delivered: (id: string) => act(id, 'delivered'),
+  collected: (id: string, counts: Counts) => act(id, 'collected', counts),
+  decline: (id: string, reason?: string) =>
+    act(id, 'decline', reason ? { reason } : {}),
+  approve: (id: string) => act(id, 'approve'),
+  cancel: (id: string, refund: boolean, reason?: string) =>
+    act(id, 'cancel', reason ? { refund, reason } : { refund }),
+  refund: (id: string) => act(id, 'refund'),
+  blocks: (from?: string, to?: string) => {
+    const q = new URLSearchParams();
+    if (from) q.set('from', from);
+    if (to) q.set('to', to);
+    const qs = q.toString();
+    return call<{ from: string; to: string; blocks: Block[] }>(
+      'GET',
+      `/blocks${qs ? `?${qs}` : ''}`,
+    );
+  },
+  addBlock: (date: string, reason?: string) =>
+    call<BlockAdded>('POST', '/blocks', reason ? { date, reason } : { date }),
+  removeBlock: (date: string) =>
+    call<void>('DELETE', `/blocks/${encodeURIComponent(date)}`),
 };
+
+// The server gives money calls 20 s and the Lambda stops at 25 s, so the client waits past both and always sees
+// the server's answer (or its timeout) rather than aborting at the same moment.
+const MONEY_TIMEOUT_MS = 28_000;
+const MONEY_VERBS = ['approve', 'cancel', 'refund'];
+
+function act(id: string, verb: string, body?: unknown) {
+  return call<ActionResult>(
+    'POST',
+    `/bookings/${encodeURIComponent(id)}/${verb}`,
+    body,
+    MONEY_VERBS.includes(verb) ? MONEY_TIMEOUT_MS : undefined,
+  );
+}
 
 // The enrol token inside an invite link ("<origin>/#/admin/enrol?token=…").
 export function tokenFromLink(link: string): string {

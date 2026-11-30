@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { AdminError, adminApi, tokenFromLink } from './adminApi';
 import { RecoveryCodes, Title } from './AdminParts';
 import { AdminBooking, AdminDay, AdminHome } from './AdminViews';
+import { AdminBlocks } from './AdminBlocks';
 import { AdminDevices } from './AdminDevices';
 import { createPasskey, getPasskey, PasskeyError } from './webauthn';
 
@@ -10,7 +11,8 @@ type Route =
   | { name: 'enrol'; token: string }
   | { name: 'day'; date: string }
   | { name: 'booking'; id: string }
-  | { name: 'devices' };
+  | { name: 'devices' }
+  | { name: 'blocks' };
 
 // A malformed escape in the hash must not crash the page: the raw text goes on and the view says it isn't valid.
 function decode(part: string): string {
@@ -33,6 +35,7 @@ export function parseRoute(hash: string): Route {
   if (a === 'day' && b) return { name: 'day', date: decode(b) };
   if (a === 'booking' && b) return { name: 'booking', id: decode(b) };
   if (a === 'devices') return { name: 'devices' };
+  if (a === 'blocks') return { name: 'blocks' };
   return { name: 'home' };
 }
 
@@ -378,9 +381,11 @@ export function Admin(props: { hash: string }) {
       />
     );
   } else if (route.name === 'day') {
-    body = <AdminDay date={route.date} onExpired={expired} />;
+    body = <AdminDay key={route.date} date={route.date} onExpired={expired} />;
   } else if (route.name === 'booking') {
-    body = <AdminBooking id={route.id} onExpired={expired} />;
+    body = <AdminBooking key={route.id} id={route.id} onExpired={expired} />;
+  } else if (route.name === 'blocks') {
+    body = <AdminBlocks onExpired={expired} />;
   } else if (route.name === 'devices') {
     body = <AdminDevices onExpired={expired} />;
   } else {

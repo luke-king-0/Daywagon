@@ -483,9 +483,9 @@ func TestHoldPlanOmitted(t *testing.T) {
 func TestAvailabilityLooksPastTo(t *testing.T) {
 	d := nextSaturday(4)
 	mem := newMem()
-	// Big totes are full on the day after d, which is outside the queried range.
+	// Big totes are full on every day after d, all outside the queried range, so no pickup day can take the kit.
 	if _, err := mem.Hold(context.Background(), stock.HoldReq{
-		Days: []calendar.Date{d.AddDays(1)}, Need: stock.Need{stock.BigTotes: 30}, ExpiresAt: time.Now().Add(time.Hour),
+		Days: calendar.HeldDays(d.AddDays(1), d.AddDays(16), 0), Need: stock.Need{stock.BigTotes: 30}, ExpiresAt: time.Now().Add(time.Hour),
 	}); err != nil {
 		t.Fatal(err)
 	}

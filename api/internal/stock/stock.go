@@ -23,10 +23,11 @@ var Types = []string{BigTotes, SmallTotes, Dollies}
 
 // Errors; callers map them to API error codes.
 var (
-	ErrSoldOut    = errors.New("sold out")
-	ErrNotPending = errors.New("hold is not pending")
-	ErrInvalid    = errors.New("invalid hold request")
-	ErrNotFound   = errors.New("hold not found")
+	ErrSoldOut      = errors.New("sold out")
+	ErrNotPending   = errors.New("hold is not pending")
+	ErrNotConfirmed = errors.New("hold is not confirmed")
+	ErrInvalid      = errors.New("invalid hold request")
+	ErrNotFound     = errors.New("hold not found")
 	// ErrConflict means concurrent transactions kept cancelling this one past the retry limit. Nothing was written.
 	ErrConflict = errors.New("too much contention")
 )
@@ -37,6 +38,10 @@ const (
 	StatusConfirmed = "confirmed"
 	StatusReleased  = "released"
 )
+
+// MaxFreeDaysPerTx is how many days one FreeDays transaction covers: 3 types per day plus the hold update stays
+// under DynamoDB's 100 item limit.
+const MaxFreeDaysPerTx = 30
 
 // Need is units per stock type.
 type Need map[string]int
@@ -108,6 +113,8 @@ type Info struct {
 	Days      []calendar.Date
 	Need      Need
 	Trip      Trip
+	// Freed lists the days whose units were already given back by FreeDays or ReleaseConfirmed.
+	Freed []calendar.Date
 }
 
 // Store reserves stock. Hold is all or nothing. Release and Confirm are idempotent.
@@ -125,6 +132,14 @@ type Store interface {
 	Extend(ctx context.Context, id string, until time.Time) error
 	// Used reads the day counters from..to inclusive. Days never held are absent.
 	Used(ctx context.Context, from, to calendar.Date) (map[calendar.Date]map[string]int, error)
+	// FreeDays gives a confirmed hold's per-day units back on the given days, so a kit returned early frees the
+	// days it no longer occupies. Days that are not the hold's, or were already freed, are skipped, so a repeat is a
+	// no-op. A hold that is not confirmed returns ErrNotConfirmed, and an unknown one ErrNotFound. Large sets are
+	// written in several transactions of at most MaxFreeDaysPerTx days, each recording its days on the hold.
+	FreeDays(ctx context.Context, id string, days []calendar.Date) error
+	// ReleaseConfirmed gives a confirmed hold's remaining units back (every day not yet freed) and marks the hold
+	// released. A released hold is a no-op; a pending one returns ErrNotConfirmed and an unknown one ErrNotFound.
+	ReleaseConfirmed(ctx context.Context, id string) error
 	// Sweep releases up to limit pending holds whose expiresAt is at or before now.
 	Sweep(ctx context.Context, now time.Time, limit int) (released int, err error)
 }

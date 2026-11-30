@@ -9,8 +9,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
@@ -110,69 +108,76 @@ func adminDay(cfg config.Config, store bookings.Store) http.HandlerFunc {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), dayTimeout)
 		defer cancel()
-		items, err := store.Schedule(ctx, date, date)
+		stops, err := dayStops(ctx, calendarFor(cfg), store, date)
 		if err != nil {
-			scheduleReadFailed(w, "admin day schedule read failed", err)
+			scheduleReadFailed(w, "admin day read failed", err)
 			return
-		}
-		cal := calendarFor(cfg)
-		type keyed struct {
-			start int
-			stop  stopJSON
-		}
-		cache := map[string]bookings.Booking{}
-		var rows []keyed
-		for _, it := range items {
-			b, seen := cache[it.BookingID]
-			if !seen {
-				b, err = store.Get(ctx, it.BookingID)
-				if errors.Is(err, bookings.ErrNotFound) {
-					slog.WarnContext(ctx, "schedule item without booking", "kind", "schedule_orphan")
-					continue
-				}
-				if err != nil {
-					scheduleReadFailed(w, "admin day booking read failed", err)
-					return
-				}
-				cache[it.BookingID] = b
-			}
-			ws := windowsFor(cal, it.Kind)
-			st := stopJSON{
-				BookingID: it.BookingID, Kind: it.Kind, WindowID: it.WindowID, WindowLabel: windowLabel(ws, it.WindowID),
-				Status: b.Status, CustomerName: b.Contact.Name, CustomerPhone: b.Contact.Phone, Packs: packsOf(b),
-			}
-			switch it.Kind {
-			case bookings.KindDropoff:
-				if !b.SelfPickup {
-					st.Address = addressOf(b.Dropoff)
-				}
-			case bookings.KindPickup:
-				if b.Pickup != nil {
-					st.Address = addressOf(*b.Pickup)
-				}
-			case bookings.KindHandoffPickup:
-				if b.Handoff != nil {
-					st.HandoffLabel = b.Handoff.Label
-				}
-			}
-			rows = append(rows, keyed{start: windowStart(ws, it.WindowID), stop: st})
-		}
-		sort.Slice(rows, func(i, j int) bool {
-			a, b := rows[i], rows[j]
-			if a.start != b.start {
-				return a.start < b.start
-			}
-			if ka, kb := kindOrder[a.stop.Kind], kindOrder[b.stop.Kind]; ka != kb {
-				return ka < kb
-			}
-			return a.stop.BookingID < b.stop.BookingID
-		})
-		stops := make([]stopJSON, len(rows))
-		for i, row := range rows {
-			stops[i] = row.stop
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"date": date, "stops": stops})
 	}
+}
+
+// dayStops lists one day's stops, by window start then kind.
+func dayStops(ctx context.Context, cal calendar.Config, store bookings.Store, date calendar.Date) ([]stopJSON, error) {
+	items, err := store.Schedule(ctx, date, date)
+	if err != nil {
+		return nil, err
+	}
+	type keyed struct {
+		start int
+		stop  stopJSON
+	}
+	cache := map[string]bookings.Booking{}
+	var rows []keyed
+	for _, it := range items {
+		b, seen := cache[it.BookingID]
+		if !seen {
+			b, err = store.Get(ctx, it.BookingID)
+			if errors.Is(err, bookings.ErrNotFound) {
+				slog.WarnContext(ctx, "schedule item without booking", "kind", "schedule_orphan")
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			cache[it.BookingID] = b
+		}
+		ws := windowsFor(cal, it.Kind)
+		st := stopJSON{
+			BookingID: it.BookingID, Kind: it.Kind, WindowID: it.WindowID, WindowLabel: windowLabel(ws, it.WindowID),
+			Status: b.Status, CustomerName: b.Contact.Name, CustomerPhone: b.Contact.Phone, Packs: packsOf(b),
+		}
+		switch it.Kind {
+		case bookings.KindDropoff:
+			if !b.SelfPickup {
+				st.Address = addressOf(b.Dropoff)
+			}
+		case bookings.KindPickup:
+			if b.Pickup != nil {
+				st.Address = addressOf(*b.Pickup)
+			}
+		case bookings.KindHandoffPickup:
+			if b.Handoff != nil {
+				st.HandoffLabel = b.Handoff.Label
+			}
+		}
+		rows = append(rows, keyed{start: windowStart(ws, it.WindowID), stop: st})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		a, b := rows[i], rows[j]
+		if a.start != b.start {
+			return a.start < b.start
+		}
+		if ka, kb := kindOrder[a.stop.Kind], kindOrder[b.stop.Kind]; ka != kb {
+			return ka < kb
+		}
+		return a.stop.BookingID < b.stop.BookingID
+	})
+	stops := make([]stopJSON, len(rows))
+	for i, row := range rows {
+		stops[i] = row.stop
+	}
+	return stops, nil
 }
 
 type countsJSON struct {
@@ -306,35 +311,34 @@ type bookingDetailJSON struct {
 	// HasSession is whether a Checkout session exists. The session id itself is never returned.
 	HasSession bool   `json:"hasSession"`
 	CreatedAt  string `json:"createdAt"`
+	// CountsOut, CountsReturned and MissingItems are set once the kit is collected.
+	CountsOut      *bookings.Counts        `json:"countsOut,omitempty"`
+	CountsReturned *bookings.Counts        `json:"countsReturned,omitempty"`
+	MissingItems   bool                    `json:"missingItems"`
+	History        []bookings.HistoryEntry `json:"history"`
+	// Payment state. Stripe ids are never returned directly; duplicate-payment history entries include the PaymentIntent
+	// id in details.reason. Otherwise only paid/refunded flags and the awaiting-payment pay link are returned.
+	DepositPaid   bool   `json:"depositPaid"`
+	DepositPaidAt string `json:"depositPaidAt,omitempty"`
+	PayLink       string `json:"payLink,omitempty"`
+	Refunded      bool   `json:"refunded"`
+	RefundedAt    string `json:"refundedAt,omitempty"`
+	RefundFailed  bool   `json:"refundFailed"`
 }
 
 // adminBooking returns one booking in full, for the owner.
 func adminBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id := chi.URLParam(r, "id")
-		if !bookings.ValidID(id) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_booking"})
-			return
-		}
-		if store == nil {
-			storeUnavailable(w, "booking_unavailable")
-			return
-		}
 		ctx, cancel := context.WithTimeout(r.Context(), dayTimeout)
 		defer cancel()
-		b, err := store.Get(ctx, id)
-		if errors.Is(err, bookings.ErrNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
-			return
-		}
-		if err != nil {
-			scheduleReadFailed(w, "admin booking read failed", err)
+		b, ok := bookingForAction(ctx, w, r, store)
+		if !ok {
 			return
 		}
 		cal := calendarFor(cfg)
 		q := b.Quote
 		out := bookingDetailJSON{
-			ID: id, Status: b.Status, Mode: b.Mode, Plan: b.Trip.Plan,
+			ID: b.ID, Status: b.Status, Mode: b.Mode, Plan: b.Trip.Plan,
 			DropoffDate: b.Trip.DropoffDate.String(), DropoffWindow: b.Trip.DropoffWindow,
 			DropoffWindowLabel: windowLabel(cal.DropoffWindows(b.SelfPickup), b.Trip.DropoffWindow),
 			PickupDate:         b.Trip.PickupDate.String(), PickupWindow: b.Trip.PickupWindow,
@@ -348,6 +352,13 @@ func adminBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			DepositCents: q.DepositCents, DueLaterCents: q.DueLaterCents, CardSaved: b.CardSaved,
 			HasSession: b.SessionID != "", CreatedAt: b.CreatedAt,
 		}
+		out.CountsOut, out.CountsReturned, out.MissingItems = b.CountsOut, b.CountsReturned, b.MissingItems
+		out.DepositPaid, out.DepositPaidAt = b.DepositPaymentIntentID != "", b.DepositPaidAt
+		out.Refunded, out.RefundedAt, out.RefundFailed = b.RefundID != "", b.RefundedAt, b.RefundFailed
+		if b.Status == bookings.StatusAwaitingPayment {
+			out.PayLink = b.CheckoutURL
+		}
+		out.History = append([]bookings.HistoryEntry{}, b.History...)
 		if out.Quote.Lines == nil {
 			out.Quote.Lines = []pricing.Line{}
 		}

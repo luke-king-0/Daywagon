@@ -316,6 +316,7 @@ type holdRecord struct {
 	days      []calendar.Date
 	need      Need
 	trip      Trip
+	freed     []calendar.Date
 }
 
 // get reads a hold strongly consistently. A missing hold returns nil.
@@ -340,6 +341,7 @@ func (a *AWS) get(ctx context.Context, id string) (*holdRecord, error) {
 	}
 	// Holds made before trips were recorded have none.
 	h.trip = decodeTrip(res.Item["trip"])
+	h.freed = decodeDays(res.Item["freed"])
 	return h, nil
 }
 
@@ -356,7 +358,7 @@ func (a *AWS) Get(ctx context.Context, id string) (Info, error) {
 	if err != nil {
 		return Info{}, fmt.Errorf("stock: malformed hold %s: %w", id, err)
 	}
-	return Info{Status: h.status, ExpiresAt: exp, Days: h.days, Need: h.need, Trip: h.trip}, nil
+	return Info{Status: h.status, ExpiresAt: exp, Days: h.days, Need: h.need, Trip: h.trip, Freed: h.freed}, nil
 }
 
 // Extend moves a pending hold's expiry in one transaction: it updates expiresAt and the ttl, deletes the old
@@ -398,6 +400,151 @@ func (a *AWS) Extend(ctx context.Context, id string, until time.Time) error {
 		}
 	}
 	return ErrConflict
+}
+
+// FreeDays subtracts the hold's per-day need on each requested day that belongs to the hold and is not freed yet. Days
+// go in chunks of MaxFreeDaysPerTx (3 types per day plus one hold update, at most 91 items). Each chunk is one
+// transaction that also appends its days to the hold's freed list, conditioned on the hold being confirmed and the
+// chunk's first day not being freed already, so a crash or retry between chunks never subtracts a day twice.
+func (a *AWS) FreeDays(ctx context.Context, id string, days []calendar.Date) error {
+	h, err := a.get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if h == nil {
+		return ErrNotFound
+	}
+	if h.status != StatusConfirmed {
+		return ErrNotConfirmed
+	}
+	return a.freeChunks(ctx, id, h, days, false)
+}
+
+// ReleaseConfirmed frees every day not yet freed and marks the hold released, the status flip riding in the last
+// chunk's hold update. A hold with nothing left to free just gets the status flip.
+func (a *AWS) ReleaseConfirmed(ctx context.Context, id string) error {
+	h, err := a.get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if h == nil {
+		return ErrNotFound
+	}
+	switch h.status {
+	case StatusReleased:
+		return nil
+	case StatusPending:
+		return ErrNotConfirmed
+	}
+	err = a.freeChunks(ctx, id, h, h.days, true)
+	if err != nil && conditionFailed(err) {
+		cur, gerr := a.get(ctx, id)
+		if gerr == nil && cur != nil && cur.status == StatusReleased {
+			return nil
+		}
+	}
+	return err
+}
+
+// freeChunks frees the days that are the hold's and not freed. With release set the last (or only) transaction also
+// sets status released.
+func (a *AWS) freeChunks(ctx context.Context, id string, h *holdRecord, days []calendar.Date, release bool) error {
+	have := map[calendar.Date]bool{}
+	for _, d := range h.days {
+		have[d] = true
+	}
+	for _, d := range h.freed {
+		have[d] = false
+	}
+	var todo []calendar.Date
+	seen := map[calendar.Date]bool{}
+	for _, d := range days {
+		if have[d] && !seen[d] {
+			seen[d] = true
+			todo = append(todo, d)
+		}
+	}
+	slices.Sort(todo)
+	if len(todo) == 0 {
+		if !release {
+			return nil
+		}
+		return a.freeTx(ctx, id, nil, true)
+	}
+	for start := 0; start < len(todo); start += MaxFreeDaysPerTx {
+		chunk := todo[start:min(start+MaxFreeDaysPerTx, len(todo))]
+		last := start+MaxFreeDaysPerTx >= len(todo)
+		if err := a.freeTx(ctx, id, h.need, release && last, chunk...); err != nil {
+			if !conditionFailed(err) {
+				return err
+			}
+			// Lost a race: another call freed this chunk or changed the hold. Re-read and finish what is left.
+			cur, gerr := a.get(ctx, id)
+			if gerr != nil {
+				return gerr
+			}
+			if cur == nil || cur.status != StatusConfirmed {
+				if release && cur != nil && cur.status == StatusReleased {
+					return nil
+				}
+				return ErrNotConfirmed
+			}
+			return a.freeChunks(ctx, id, cur, days, release)
+		}
+	}
+	return nil
+}
+
+// freeTx is one transaction: the hold update and a decrement per day and type.
+func (a *AWS) freeTx(ctx context.Context, id string, need Need, release bool, chunk ...calendar.Date) error {
+	names := map[string]string{"#s": "status"}
+	vals := map[string]types.AttributeValue{":confirmed": str(StatusConfirmed)}
+	expr := ""
+	cond := "#s = :confirmed"
+	if len(chunk) > 0 {
+		ds := make([]types.AttributeValue, len(chunk))
+		for i, d := range chunk {
+			ds[i] = str(string(d))
+		}
+		names["#f"] = "freed"
+		vals[":days"] = &types.AttributeValueMemberL{Value: ds}
+		vals[":empty"] = &types.AttributeValueMemberL{Value: []types.AttributeValue{}}
+		vals[":first"] = str(string(chunk[0]))
+		expr = "SET #f = list_append(if_not_exists(#f, :empty), :days)"
+		cond += " AND (attribute_not_exists(#f) OR NOT contains(#f, :first))"
+	}
+	if release {
+		vals[":released"] = str(StatusReleased)
+		if expr == "" {
+			expr = "SET #s = :released"
+		} else {
+			expr += ", #s = :released"
+		}
+	}
+	items := []types.TransactWriteItem{{Update: &types.Update{
+		TableName:                 &a.table,
+		Key:                       holdKey(id),
+		UpdateExpression:          &expr,
+		ConditionExpression:       &cond,
+		ExpressionAttributeNames:  names,
+		ExpressionAttributeValues: vals,
+	}}}
+	for _, d := range chunk {
+		for _, t := range sortedKeys(need) {
+			q := need[t]
+			if q <= 0 {
+				continue
+			}
+			items = append(items, types.TransactWriteItem{Update: &types.Update{
+				TableName:                 &a.table,
+				Key:                       dayKey(t, d),
+				UpdateExpression:          ptr("ADD #h :q"),
+				ExpressionAttributeNames:  map[string]string{"#h": "held"},
+				ExpressionAttributeValues: map[string]types.AttributeValue{":q": numInt(-q)},
+			}})
+		}
+	}
+	return a.transact(ctx, items)
 }
 
 func (a *AWS) deleteIndex(expiresAt, id string) types.TransactWriteItem {
@@ -551,6 +698,21 @@ func decodeItems(av types.AttributeValue) ([]calendar.Date, Need, error) {
 		need[t] = q
 	}
 	return days, need, nil
+}
+
+// decodeDays reads a list of date strings; a missing or malformed attribute is empty.
+func decodeDays(av types.AttributeValue) []calendar.Date {
+	l, ok := av.(*types.AttributeValueMemberL)
+	if !ok {
+		return nil
+	}
+	var out []calendar.Date
+	for _, v := range l.Value {
+		if s, ok := v.(*types.AttributeValueMemberS); ok {
+			out = append(out, calendar.Date(s.Value))
+		}
+	}
+	return out
 }
 
 func encodeTrip(t Trip) types.AttributeValue {

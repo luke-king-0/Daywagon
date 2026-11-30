@@ -13,8 +13,17 @@ type Fake struct {
 	// ParseEvent and ParseErr are the result of Parse. A nil ParseErr with a zero ParseEvent is a zero Event.
 	ParseEvent Event
 	ParseErr   error
+	// ChargeErr, RefundErr, SetupPMErr, IntentPMErr and ExpireErr are returned by ChargeOffSession, Refund,
+	// SetupPaymentMethod, IntentPaymentMethod and ExpireSession. Set ChargeErr to ErrAuthenticationRequired or
+	// ErrCardDeclined to test the charge fallbacks, and clear it to test a retry.
+	ChargeErr, RefundErr, SetupPMErr, IntentPMErr, ExpireErr error
 
 	mu       sync.Mutex
+	charges  []ChargeInput
+	refunds  []RefundInput
+	chargeBy map[string]Charge       // by idempotency key, like Stripe's replay of a first result
+	refundBy map[string]RefundResult // by idempotency key
+	expired  []string
 	inputs   []SessionInput
 	payloads [][]byte
 	sigs     []string
@@ -55,4 +64,107 @@ func (f *Fake) ParseCalls() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.payloads)
+}
+
+// SetupPaymentMethod returns "pm_fake_<setupIntentID>" unless SetupPMErr is set.
+func (f *Fake) SetupPaymentMethod(_ context.Context, setupIntentID string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.SetupPMErr != nil {
+		return "", f.SetupPMErr
+	}
+	return "pm_fake_" + setupIntentID, nil
+}
+
+// ChargeOffSession records the input. Like Stripe, a repeated idempotency key returns the first success. It returns
+// ChargeErr when set, and otherwise a charge with id "pi_fake_<BookingID>".
+func (f *Fake) ChargeOffSession(_ context.Context, in ChargeInput) (Charge, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.charges = append(f.charges, in)
+	if c, ok := f.chargeBy[in.IdempotencyKey]; ok {
+		return c, nil
+	}
+	if f.ChargeErr != nil {
+		return Charge{}, f.ChargeErr
+	}
+	c := Charge{PaymentIntentID: "pi_fake_" + in.BookingID}
+	if f.chargeBy == nil {
+		f.chargeBy = map[string]Charge{}
+	}
+	f.chargeBy[in.IdempotencyKey] = c
+	return c, nil
+}
+
+// Refund records the input. A repeated idempotency key returns the first success. It returns RefundErr when set, and
+// otherwise a refund with id "re_fake_<PaymentIntentID>".
+func (f *Fake) Refund(_ context.Context, in RefundInput) (RefundResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refunds = append(f.refunds, in)
+	if r, ok := f.refundBy[in.IdempotencyKey]; ok {
+		return r, nil
+	}
+	if f.RefundErr != nil {
+		return RefundResult{}, f.RefundErr
+	}
+	r := RefundResult{RefundID: "re_fake_" + in.PaymentIntentID}
+	if f.refundBy == nil {
+		f.refundBy = map[string]RefundResult{}
+	}
+	f.refundBy[in.IdempotencyKey] = r
+	return r, nil
+}
+
+// Charges returns the ChargeInputs received, in order, including replays.
+func (f *Fake) Charges() []ChargeInput {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]ChargeInput(nil), f.charges...)
+}
+
+// Refunds returns the RefundInputs received, in order, including replays.
+func (f *Fake) Refunds() []RefundInput {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]RefundInput(nil), f.refunds...)
+}
+
+// CreatedRefunds returns how many distinct refunds exist (replays of a key count once).
+func (f *Fake) CreatedRefunds() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.refundBy)
+}
+
+// IntentPaymentMethod returns "pm_fake_<paymentIntentID>" unless IntentPMErr is set.
+func (f *Fake) IntentPaymentMethod(_ context.Context, paymentIntentID string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.IntentPMErr != nil {
+		return "", f.IntentPMErr
+	}
+	return "pm_fake_" + paymentIntentID, nil
+}
+
+// ExpireSession records the session id and returns ExpireErr.
+func (f *Fake) ExpireSession(_ context.Context, sessionID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.expired = append(f.expired, sessionID)
+	return f.ExpireErr
+}
+
+// ExpiredSessions returns the session ids ExpireSession received, in order.
+func (f *Fake) ExpiredSessions() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.expired...)
+}
+
+// CreatedCharges returns how many distinct charges exist (replays of a key count once).
+func (f *Fake) CreatedCharges() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.chargeBy)
 }

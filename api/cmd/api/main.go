@@ -26,6 +26,7 @@ import (
 	"github.com/awslabs/aws-lambda-go-api-proxy/httpadapter"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/blocks"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/demand"
@@ -78,6 +79,7 @@ func newAPIHandler(cfg config.Config) http.Handler {
 	var counter funnel.Counter
 	var waitlistStore waitlist.Store
 	var adminSvc *admin.Service
+	var blockStore blocks.Store
 	if cfg.TableName != "" {
 		ddb := dynamodb.NewFromConfig(awsCfg)
 		rec = demand.NewAWS(ddb, cfg.TableName)
@@ -85,9 +87,10 @@ func newAPIHandler(cfg config.Config) http.Handler {
 		bookingStore = bookings.NewAWS(ddb, cfg.TableName)
 		counter = funnel.NewAWS(ddb, cfg.TableName)
 		waitlistStore = waitlist.NewAWS(ddb, cfg.TableName)
+		blockStore = blocks.NewAWS(ddb, cfg.TableName)
 		adminSvc = newAdmin(cfg, admin.NewAWS(ddb, cfg.TableName))
 	} else if cfg.Stage != "local" {
-		slog.Warn("TABLE_NAME unset, demand logging, holds, bookings, funnel counts and waitlist disabled")
+		slog.Warn("TABLE_NAME unset, demand logging, holds, bookings, funnel counts, waitlist, blocks and admin disabled")
 	}
 	loader := secrets.NewSSM(ssm.NewFromConfig(awsCfg))
 	verifyOrigin := originGuard(ctx, cfg.OriginVerifyParam, loader)
@@ -95,7 +98,7 @@ func newAPIHandler(cfg config.Config) http.Handler {
 	routeProvider := routes.NewCached(routes.NewAWS(georoutes.NewFromConfig(awsCfg)), routeCacheTTL, routeCacheMax)
 	keys := mapkey.NewAWS(location.NewFromConfig(awsCfg))
 	pay := newPayments(ctx, cfg, loader)
-	handler := httpapi.NewRouter(cfg, provider, routeProvider, keys, rec, holdStore, pay, bookingStore, notify.Noop{}, counter, waitlistStore, httpapi.WithAdmin(adminSvc))
+	handler := httpapi.NewRouter(cfg, provider, routeProvider, keys, rec, holdStore, pay, bookingStore, notify.Noop{}, counter, waitlistStore, httpapi.WithAdmin(adminSvc), httpapi.WithBlocks(blockStore))
 	return verifyOrigin(handler)
 }
 

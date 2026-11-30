@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/luke-king-0/ReadyBorrow/api/internal/blocks"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
@@ -66,14 +67,15 @@ type windowJSON struct {
 	Label string `json:"label"`
 }
 
-// availabilityDay describes one calendar day. All three flags are computed server-side against the same stock
-// data, so the client can build contiguous drop-off to pickup ranges without another call:
+// availabilityDay describes one calendar day. All four flags are computed server-side against the same stock and
+// blocked-date data, so the client can build contiguous drop-off to pickup ranges without another call:
 //
 //   - Fits: the need fits on this day alone.
-//   - PickupFits: the need fits on this day and each cleaning-buffer day after it, so a pickup here is feasible.
-//   - Available: a necessary condition for a booking to start (drop off) here. The day has at least one window, and
-//     the shortest range [D, D+MinDays+buffer] fits, that is Fits(D) and PickupFits(D+MinDays). It does not prove a
-//     pickup exists: the first pickup window may fall later (a Sunday drop's is the next Saturday) or past the plan.
+//   - PickupFits: the day is not blocked and the need fits on this day and each cleaning-buffer day after it, so a pickup here is feasible.
+//   - Available: a necessary condition for a booking to start (drop off) here. The day has at least one window and
+//     is not blocked, Fits(D) holds, and some day P from D+MinDays up to the longest plan later is an allowed pickup:
+//     it has a pickup window, is inside the horizon, is not blocked, and PickupFits(P). It does not check the days
+//     between, or a particular plan.
 //
 // A booking from D to pickup P is feasible when Fits holds on every day D..P-1 and PickupFits(P) holds, and P has a
 // pickup window within the plan. Clients check that before offering the day.
@@ -83,13 +85,28 @@ type availabilityDay struct {
 	Available  bool         `json:"available"`
 	Fits       bool         `json:"fits"`
 	PickupFits bool         `json:"pickupFits"`
+	// Blocked is true when the owner blocked the day: no drop-off, handoff or pickup, so Available and PickupFits
+	// are false. Fits stays about stock, since a kit may sit through a blocked day.
+	Blocked bool `json:"blocked"`
+}
+
+// blockedDays reads the blocks from..to with one Query. A nil store has none.
+func blockedDays(ctx context.Context, blk blocks.Store, from, to calendar.Date) (map[calendar.Date]bool, error) {
+	if blk == nil {
+		return nil, nil
+	}
+	bs, err := blk.List(ctx, from, to)
+	if err != nil {
+		return nil, err
+	}
+	return blocks.Set(bs), nil
 }
 
 // availability reports per-day stock for a pack set. A nil store answers 503.
 //
 // With selfPickup=true each day's windows are the handoff appointment windows instead of delivery windows; the stock
 // and cleaning-buffer rules are the same. It answers 400 self_pickup_unavailable while self-pickup is off.
-func availability(cfg config.Config, store stock.Store) http.HandlerFunc {
+func availability(cfg config.Config, store stock.Store, blk blocks.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		cal := calendarFor(cfg)
 		q := r.URL.Query()
@@ -140,13 +157,25 @@ func availability(cfg config.Config, store stock.Store) http.HandlerFunc {
 
 		scfg := stock.DefaultConfig()
 		need := stock.NeedFor(scfg, pricing.DefaultConfig(), addOns)
-		// The longest look-ahead any flag needs is to's next day plus the buffer. Usage on those later days counts.
-		last := to.AddDays(1 + cal.BufferDays)
+		// A drop-off is available when some pickup day up to the longest plan later can take the kit, so stock and
+		// blocks are read that far past to, plus the buffer after the last pickup day.
+		maxSpan := 0
+		for _, n := range cal.PlanMaxDays {
+			maxSpan = max(maxSpan, n)
+		}
+		maxSpan = max(maxSpan, cal.MinDays)
+		last := to.AddDays(maxSpan + cal.BufferDays)
 		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
 		defer cancel()
 		used, err := store.Used(ctx, from, last)
 		if err != nil {
 			logErrorKind("availability read failed", err)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "availability_unavailable"})
+			return
+		}
+		blocked, err := blockedDays(ctx, blk, from, to.AddDays(maxSpan))
+		if err != nil {
+			logErrorKind("availability blocks read failed", err)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "availability_unavailable"})
 			return
 		}
@@ -161,6 +190,21 @@ func availability(cfg config.Config, store stock.Store) http.HandlerFunc {
 			return true
 		}
 
+		// pickupOK is an allowed pickup day: it has a pickup window, is inside the horizon, is not blocked, and the
+		// kit fits on it and its buffer days.
+		horizonEnd := today.AddDays(cal.HorizonDays)
+		pickupOK := func(p calendar.Date) bool {
+			return p <= horizonEnd && !blocked[p] && len(cal.WindowsOn(p)) > 0 && pickupFits(p)
+		}
+		canStart := func(d calendar.Date) bool {
+			for p := d.AddDays(cal.MinDays); p <= d.AddDays(maxSpan); p = p.AddDays(1) {
+				if pickupOK(p) {
+					return true
+				}
+			}
+			return false
+		}
+
 		days := make([]availabilityDay, 0, from.DaysUntil(to)+1)
 		for d := from; d <= to; d = d.AddDays(1) {
 			ws := []windowJSON{}
@@ -170,9 +214,10 @@ func availability(cfg config.Config, store stock.Store) http.HandlerFunc {
 			days = append(days, availabilityDay{
 				Date:       d.String(),
 				Windows:    ws,
-				Available:  len(ws) > 0 && fits[d] && pickupFits(d.AddDays(cal.MinDays)),
+				Available:  len(ws) > 0 && !blocked[d] && fits[d] && canStart(d),
 				Fits:       fits[d],
-				PickupFits: pickupFits(d),
+				PickupFits: !blocked[d] && pickupFits(d),
+				Blocked:    blocked[d],
 			})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"days": days})
@@ -207,7 +252,7 @@ type holdRequest struct {
 }
 
 // holds reserves stock for a booking's dates as a pending hold. A nil store answers 503.
-func holds(cfg config.Config, store stock.Store) http.HandlerFunc {
+func holds(cfg config.Config, store stock.Store, blk blocks.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req holdRequest
 		if !decodeJSON(w, r, maxBody, &req) {
@@ -240,6 +285,20 @@ func holds(cfg config.Config, store stock.Store) http.HandlerFunc {
 		}
 		if store == nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_unavailable"})
+			return
+		}
+
+		// A blocked drop-off or pickup day is refused before any stock write, the sweep included.
+		bctx, bcancel := context.WithTimeout(r.Context(), lookupTimeout)
+		blocked, err := blockedDays(bctx, blk, drop, pick)
+		bcancel()
+		if err != nil {
+			logErrorKind("hold blocks read failed", err)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_unavailable"})
+			return
+		}
+		if blocked[drop] || blocked[pick] {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "date_blocked"})
 			return
 		}
 

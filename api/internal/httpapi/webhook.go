@@ -28,7 +28,8 @@ const (
 // An event that was already marked is acknowledged without work. Otherwise it is processed, and only then marked, so
 // a delivery that fails or is cut off midway gets a 500 or no answer and Stripe retries it. Every step below is safe to
 // repeat: stock Confirm and Release are idempotent, SetStatus only moves a booking out of the expected status, and
-// completed returns early once the booking is confirmed or its card is saved.
+// completed handles awaiting_payment confirmation plus late/duplicate payment refunds before returning early on
+// confirmed, settled, or card-saved bookings.
 func stripeWebhook(pay payments.Checkout, store bookings.Store, holds stock.Store, notifier notify.Notifier) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if pay == nil || store == nil || holds == nil {
@@ -69,7 +70,7 @@ func stripeWebhook(pay payments.Checkout, store bookings.Store, holds stock.Stor
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		if err := processEvent(ctx, ev, store, holds, notifier); err != nil {
+		if err := processEvent(ctx, ev, pay, store, holds, notifier); err != nil {
 			logErrorKind("webhook processing failed", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "webhook_failed"})
 			return
@@ -84,7 +85,7 @@ func stripeWebhook(pay payments.Checkout, store bookings.Store, holds stock.Stor
 	}
 }
 
-func processEvent(ctx context.Context, ev payments.Event, store bookings.Store, holds stock.Store, notifier notify.Notifier) error {
+func processEvent(ctx context.Context, ev payments.Event, pay payments.Checkout, store bookings.Store, holds stock.Store, notifier notify.Notifier) error {
 	var b bookings.Booking
 	if bookings.ValidID(ev.BookingID) {
 		var err error
@@ -103,20 +104,168 @@ func processEvent(ctx context.Context, ev payments.Event, store bookings.Store, 
 	}
 	switch ev.Type {
 	case payments.EventCompleted:
-		return completed(ctx, ev, b, store, holds, notifier)
+		return completed(ctx, ev, b, pay, store, holds, notifier)
 	case payments.EventExpired:
 		return expired(ctx, b, store, holds)
 	}
 	return nil
 }
 
-func completed(ctx context.Context, ev payments.Event, b bookings.Booking, store bookings.Store, holds stock.Store, notifier notify.Notifier) error {
+// paidDeposit is the ids and time a paid payment-mode session stores.
+func paidDeposit(ev payments.Event, paymentMethodID string) *bookings.PaymentFields {
+	return &bookings.PaymentFields{
+		DepositPaymentIntentID: ev.PaymentIntentID, StripeCustomerID: ev.CustomerID, PaymentMethodID: paymentMethodID,
+		DepositPaidAt: time.Now().UTC().Format(time.RFC3339),
+	}
+}
+
+// intentPaymentMethod reads the payment method a paid session's PaymentIntent used, which the event does not carry.
+// A booking with no PaymentIntent id in the event gets none.
+func intentPaymentMethod(ctx context.Context, ev payments.Event, pay payments.Checkout) (string, error) {
+	if ev.PaymentIntentID == "" {
+		return "", nil
+	}
+	return pay.IntentPaymentMethod(ctx, ev.PaymentIntentID)
+}
+
+func hasAction(b bookings.Booking, action string) bool {
+	for _, h := range b.History {
+		if h.Action == action {
+			return true
+		}
+	}
+	return false
+}
+
+// lateRefundDue is true for a paid pay-link session whose booking was cancelled from awaiting_payment, with no refund
+// recorded or failed yet.
+func lateRefundDue(ev payments.Event, b bookings.Booking) bool {
+	return b.Status == bookings.StatusCancelled && ev.Mode == string(payments.ModePayment) && ev.PaymentStatus == "paid" &&
+		ev.PaymentIntentID != "" && b.RefundID == "" && !b.RefundFailed && hasAction(b, "approved_pay_link") && !hasAction(b, "paid")
+}
+
+// duplicatePayment is true for a paid payment-mode session whose PaymentIntent is not the one that paid this
+// booking's deposit: the customer paid twice (an old and a new link, say), and the second payment is refunded.
+func duplicatePayment(ev payments.Event, b bookings.Booking) bool {
+	if ev.Mode != string(payments.ModePayment) || ev.PaymentStatus != "paid" || ev.PaymentIntentID == "" || b.DepositPaymentIntentID == "" ||
+		b.DepositPaymentIntentID == ev.PaymentIntentID {
+		return false
+	}
+	for _, h := range b.History {
+		if h.Action == "refunded_duplicate" && h.Details.Reason == ev.PaymentIntentID {
+			return false // already refunded
+		}
+	}
+	return true
+}
+
+// refundDuplicatePayment refunds the extra payment under its own key and notes it in the history (the entry's reason
+// holds the PaymentIntent id, which is not personal data). The booking's own deposit and refund fields are untouched.
+// A failed refund sets refundFailed, for the owner to see.
+func refundDuplicatePayment(ctx context.Context, ev payments.Event, b bookings.Booking, pay payments.Checkout, store bookings.Store) error {
+	slog.WarnContext(ctx, "webhook duplicate payment", "kind", "duplicate_payment")
+	yes := true
+	_, err := pay.Refund(ctx, payments.RefundInput{PaymentIntentID: ev.PaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":dup:" + ev.PaymentIntentID})
+	if err != nil {
+		logErrorKind("duplicate payment refund failed", err)
+		return store.Apply(ctx, b.ID, bookings.Transition{
+			From: b.Status, To: b.Status, Entry: nowEntry("refund_failed", bookings.HistoryDetails{Reason: ev.PaymentIntentID}),
+			Payment: &bookings.PaymentFields{RefundFailed: &yes},
+		})
+	}
+	amount := b.Quote.DepositCents
+	return store.Apply(ctx, b.ID, bookings.Transition{
+		From: b.Status, To: b.Status, Entry: nowEntry("refunded_duplicate", bookings.HistoryDetails{Refunded: &amount, Reason: ev.PaymentIntentID}),
+	})
+}
+
+// refundLatePayment refunds a pay link that was paid after the owner cancelled the booking. The customer paid for a
+// trip that is cancelled, so the money goes back automatically, whatever the owner chose for the deposit at cancel
+// (the owner's refund choice is about a deposit the customer had already paid). The key makes a retried delivery
+// replay the same refund. A refund that fails is flagged so POST /refund can retry it, and the delivery is
+// acknowledged.
+func refundLatePayment(ctx context.Context, ev payments.Event, b bookings.Booking, pay payments.Checkout, store bookings.Store) error {
+	slog.WarnContext(ctx, "webhook paid after cancel", "kind", "paid_after_cancel")
+	if err := store.SetPayment(ctx, b.ID, bookings.PaymentFields{
+		DepositPaymentIntentID: ev.PaymentIntentID, StripeCustomerID: ev.CustomerID, DepositPaidAt: time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		return err
+	}
+	yes, no := true, false
+	res, err := pay.Refund(ctx, payments.RefundInput{PaymentIntentID: ev.PaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":late"})
+	if err != nil {
+		logErrorKind("late payment refund failed", err)
+		return store.Apply(ctx, b.ID, bookings.Transition{
+			From: bookings.StatusCancelled, To: bookings.StatusCancelled,
+			Entry: nowEntry("refund_failed", bookings.HistoryDetails{}), Payment: &bookings.PaymentFields{RefundFailed: &yes},
+		})
+	}
+	amount := b.Quote.DepositCents
+	err = store.Apply(ctx, b.ID, bookings.Transition{
+		From: bookings.StatusCancelled, To: bookings.StatusCancelled, OnlyIfNoRefund: true,
+		Entry: nowEntry("refunded_late", bookings.HistoryDetails{Refunded: &amount}),
+		Payment: &bookings.PaymentFields{
+			RefundID: res.RefundID, RefundedAt: time.Now().UTC().Format(time.RFC3339), RefundFailed: &no,
+		},
+	})
+	if errors.Is(err, bookings.ErrRefundRecorded) {
+		return nil
+	}
+	return err
+}
+
+// confirmAwaiting confirms a booking whose owner-approved pay link was paid. The hold is already confirmed. A setup
+// session's completion, or an unpaid one, never confirms it.
+func confirmAwaiting(ctx context.Context, ev payments.Event, b bookings.Booking, pay payments.Checkout, store bookings.Store, notifier notify.Notifier) error {
+	if ev.Mode == string(payments.ModeSetup) || ev.PaymentStatus != "paid" {
+		slog.WarnContext(ctx, "webhook session not paid", "kind", "payment_not_paid", "status", ev.PaymentStatus)
+		return nil
+	}
+	pm, err := intentPaymentMethod(ctx, ev, pay)
+	if err != nil {
+		return err
+	}
+	t := bookings.Transition{
+		From: bookings.StatusAwaitingPayment, To: bookings.StatusConfirmed,
+		Entry: nowEntry("paid", bookings.HistoryDetails{}), Payment: paidDeposit(ev, pm),
+	}
+	err = store.Apply(ctx, b.ID, t)
+	if errors.Is(err, bookings.ErrWrongStatus) {
+		// A repeat delivery, or the owner cancelled between the read and the write. In the second case the customer
+		// has paid for a cancelled trip, so look again and refund.
+		cur, gerr := store.Get(ctx, b.ID)
+		if gerr != nil {
+			return gerr
+		}
+		if lateRefundDue(ev, cur) {
+			return refundLatePayment(ctx, ev, cur, pay, store)
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	b.Status = bookings.StatusConfirmed
+	notifier.BookingConfirmed(ctx, b)
+	return nil
+}
+
+func completed(ctx context.Context, ev payments.Event, b bookings.Booking, pay payments.Checkout, store bookings.Store, holds stock.Store, notifier notify.Notifier) error {
+	if b.Status == bookings.StatusAwaitingPayment {
+		return confirmAwaiting(ctx, ev, b, pay, store, notifier)
+	}
+	if lateRefundDue(ev, b) {
+		return refundLatePayment(ctx, ev, b, pay, store)
+	}
+	if duplicatePayment(ev, b) {
+		return refundDuplicatePayment(ctx, ev, b, pay, store)
+	}
 	if b.Mode == bookings.ModePayment && ev.PaymentStatus != "paid" {
 		// A completed session that is not paid yet (a delayed payment method). Nothing is confirmed on it.
 		slog.WarnContext(ctx, "webhook session not paid", "kind", "payment_not_paid", "status", ev.PaymentStatus)
 		return nil
 	}
-	if b.Status == bookings.StatusConfirmed || (b.Mode == bookings.ModeSetup && b.CardSaved) {
+	if b.Status == bookings.StatusConfirmed || bookings.Settled(b.Status) || (b.Mode == bookings.ModeSetup && b.CardSaved) {
 		return nil // already handled by an earlier delivery
 	}
 	if err := holds.Confirm(ctx, b.HoldID); err != nil {
@@ -137,6 +286,19 @@ func completed(ctx context.Context, ev payments.Event, b bookings.Booking, store
 		if b.Status != bookings.StatusPendingReview {
 			return markNeedsAttention(ctx, store, b)
 		}
+		// The ids are saved before the card-saved flag, which is the "done" marker a repeat delivery checks, so a
+		// failure in between is retried from the top. The payment method is not in the event: one SetupIntent read.
+		p := bookings.PaymentFields{StripeCustomerID: ev.CustomerID}
+		if ev.SetupIntentID != "" {
+			pm, err := pay.SetupPaymentMethod(ctx, ev.SetupIntentID)
+			if err != nil {
+				return err
+			}
+			p.PaymentMethodID = pm
+		}
+		if err := store.SetPayment(ctx, b.ID, p); err != nil {
+			return err
+		}
 		// The owner still reviews the trip, so the customer is not told it is confirmed.
 		return store.MarkCardSaved(ctx, b.ID)
 	}
@@ -145,7 +307,16 @@ func completed(ctx context.Context, ev payments.Event, b bookings.Booking, store
 		// Paid after the booking was expired or failed, but the hold still held: not a normal confirmation.
 		return markNeedsAttention(ctx, store, b)
 	}
-	err := store.SetStatus(ctx, b.ID, bookings.StatusPendingPayment, bookings.StatusConfirmed)
+	// The ids are saved before the status, which a repeat delivery checks, so a failure in between is retried from the
+	// top and a confirmed booking always has its ids.
+	pm, err := intentPaymentMethod(ctx, ev, pay)
+	if err != nil {
+		return err
+	}
+	if err := store.SetPayment(ctx, b.ID, *paidDeposit(ev, pm)); err != nil {
+		return err
+	}
+	err = store.SetStatus(ctx, b.ID, bookings.StatusPendingPayment, bookings.StatusConfirmed)
 	if errors.Is(err, bookings.ErrWrongStatus) {
 		// A concurrent delivery moved it. Re-read to see where it went.
 		cur, gerr := store.Get(ctx, b.ID)
@@ -165,7 +336,7 @@ func completed(ctx context.Context, ev payments.Event, b bookings.Booking, store
 }
 
 func expired(ctx context.Context, b bookings.Booking, store bookings.Store, holds stock.Store) error {
-	if b.Status == bookings.StatusConfirmed || b.CardSaved {
+	if b.Status == bookings.StatusConfirmed || bookings.Settled(b.Status) || b.CardSaved {
 		return nil // never undo a booking that went through
 	}
 	// Release the hold only while this booking still owns it. A failed booking's hold may back a newer one.

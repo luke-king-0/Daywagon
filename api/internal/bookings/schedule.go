@@ -47,10 +47,10 @@ func SchedulePK(d calendar.Date) string {
 
 // Indexed reports whether a booking in this status, with or without a saved card, belongs in the schedule index:
 // confirmed bookings, setup-mode bookings whose card is saved and that await review, and bookings that need the
-// owner's attention. Pending, expired and failed bookings never appear.
+// owner's attention, plus delivered, collected and awaiting_payment bookings (the stops stay on the day view; a cancelled booking is out). Pending, expired and failed bookings never appear.
 func Indexed(status string, cardSaved bool) bool {
 	switch status {
-	case StatusConfirmed, StatusNeedsAttention:
+	case StatusConfirmed, StatusNeedsAttention, StatusDelivered, StatusCollected, StatusAwaitingPayment:
 		return true
 	case StatusPendingReview:
 		return cardSaved
@@ -60,7 +60,7 @@ func Indexed(status string, cardSaved bool) bool {
 
 // scheduleRelevant is true for statuses a schedule item can carry, so a move to or from one must touch the index.
 func scheduleRelevant(status string) bool {
-	return status == StatusConfirmed || status == StatusPendingReview || status == StatusNeedsAttention
+	return Indexed(status, true) || status == StatusPendingReview
 }
 
 // Stops returns the booking's two stops with its current status, whether or not it is indexed. A stop with an

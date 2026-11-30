@@ -656,3 +656,299 @@ func TestWebhookExpiredLeavesAnotherBookingsHold(t *testing.T) {
 		t.Errorf("hold = %q", got)
 	}
 }
+
+func TestWebhookStoresPaymentIds(t *testing.T) {
+	e := newWebhookEnv()
+	id, _ := e.book(t, "near")
+	e.event("evt_1", payments.EventCompleted, id)
+	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID, e.pay.ParseEvent.CustomerID = "payment", "pi_1", "cus_1"
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	b := e.booking(t, id)
+	if b.Status != bookings.StatusConfirmed || b.DepositPaymentIntentID != "pi_1" || b.StripeCustomerID != "cus_1" || b.DepositPaidAt == "" || b.PaymentMethodID != "pm_fake_pi_1" {
+		t.Errorf("booking = %+v", b)
+	}
+	// A new event for the same session (the retry path) changes nothing and notifies once.
+	e.pay.ParseEvent.ID = "evt_2"
+	e.hook("{}")
+	if e.notify.n != 1 || e.booking(t, id).DepositPaymentIntentID != "pi_1" {
+		t.Errorf("notifications = %d, booking = %+v", e.notify.n, e.booking(t, id))
+	}
+}
+
+func TestWebhookStoresSetupIds(t *testing.T) {
+	e := newWebhookEnv()
+	id, _ := e.book(t, "far")
+	e.event("evt_1", payments.EventCompleted, id)
+	e.pay.ParseEvent.PaymentStatus, e.pay.ParseEvent.Mode = "no_payment_required", "setup"
+	e.pay.ParseEvent.CustomerID, e.pay.ParseEvent.SetupIntentID = "cus_1", "seti_1"
+
+	// The payment method read fails: nothing is marked done, so Stripe retries.
+	e.pay.SetupPMErr = errors.New("stripe is down")
+	if w := e.hook("{}"); w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if b := e.booking(t, id); b.CardSaved || b.PaymentMethodID != "" {
+		t.Fatalf("booking = %+v", b)
+	}
+	e.pay.SetupPMErr = nil
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("retry status = %d", w.Code)
+	}
+	b := e.booking(t, id)
+	if !b.CardSaved || b.Status != bookings.StatusPendingReview || b.StripeCustomerID != "cus_1" || b.PaymentMethodID != "pm_fake_seti_1" || b.DepositPaymentIntentID != "" {
+		t.Errorf("booking = %+v", b)
+	}
+	// A duplicate delivery is a no-op.
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("duplicate status = %d", w.Code)
+	}
+}
+
+// awaitingBooking is a setup booking whose card was saved and whose owner approved it into a pay link.
+func (e *webhookEnv) awaitingBooking(t *testing.T) string {
+	t.Helper()
+	id, _ := e.book(t, "far")
+	e.event("evt_setup", payments.EventCompleted, id)
+	e.pay.ParseEvent.PaymentStatus, e.pay.ParseEvent.Mode = "no_payment_required", "setup"
+	e.pay.ParseEvent.CustomerID, e.pay.ParseEvent.SetupIntentID = "cus_setup", "seti_1"
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("setup status = %d", w.Code)
+	}
+	err := e.bookings.Apply(context.Background(), id, bookings.Transition{
+		From: bookings.StatusPendingReview, To: bookings.StatusAwaitingPayment,
+		Entry: bookings.HistoryEntry{Action: "approved_pay_link"}, Payment: &bookings.PaymentFields{CheckoutURL: "https://pay.test/x"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestWebhookConfirmsAnAwaitingPaymentBooking(t *testing.T) {
+	e := newWebhookEnv()
+	id := e.awaitingBooking(t)
+
+	// A redelivered setup event must not confirm it.
+	e.event("evt_setup2", payments.EventCompleted, id)
+	e.pay.ParseEvent.PaymentStatus, e.pay.ParseEvent.Mode = "no_payment_required", "setup"
+	if w := e.hook("{}"); w.Code != http.StatusOK || e.booking(t, id).Status != bookings.StatusAwaitingPayment {
+		t.Fatalf("a setup event moved the booking: %d %+v", w.Code, e.booking(t, id))
+	}
+	// Neither does an unpaid payment session.
+	e.event("evt_unpaid", payments.EventCompleted, id)
+	e.pay.ParseEvent.PaymentStatus, e.pay.ParseEvent.Mode = "unpaid", "payment"
+	e.hook("{}")
+	if e.booking(t, id).Status != bookings.StatusAwaitingPayment || e.notify.n != 0 {
+		t.Fatal("an unpaid session confirmed the booking")
+	}
+
+	e.event("evt_paid", payments.EventCompleted, id)
+	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID, e.pay.ParseEvent.CustomerID = "payment", "pi_paid", "cus_pay"
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	b := e.booking(t, id)
+	if b.Status != bookings.StatusConfirmed || b.DepositPaymentIntentID != "pi_paid" || b.StripeCustomerID != "cus_pay" || b.DepositPaidAt == "" || b.PaymentMethodID != "pm_fake_pi_paid" {
+		t.Errorf("booking = %+v", b)
+	}
+	if e.notify.n != 1 || b.History[len(b.History)-1].Action != "paid" {
+		t.Errorf("notifications = %d, history = %+v", e.notify.n, b.History)
+	}
+	if items := scheduleFor(t, e.bookings, id); len(items) != 2 || items[0].Status != bookings.StatusConfirmed {
+		t.Errorf("schedule = %+v", items)
+	}
+	// Redelivery (same event, then a fresh one): nothing changes and nobody is told twice.
+	e.hook("{}")
+	e.pay.ParseEvent.ID = "evt_paid2"
+	e.hook("{}")
+	if e.notify.n != 1 || len(e.booking(t, id).History) != len(b.History) {
+		t.Errorf("notifications = %d, history = %d", e.notify.n, len(e.booking(t, id).History))
+	}
+}
+
+// A pay link paid after the owner cancelled is refunded automatically, with its own key.
+func TestWebhookPaymentAfterCancelIsRefunded(t *testing.T) {
+	e := newWebhookEnv()
+	id := e.awaitingBooking(t)
+	if err := e.bookings.Apply(context.Background(), id, bookings.Transition{
+		From: bookings.StatusAwaitingPayment, To: bookings.StatusCancelled, Entry: bookings.HistoryEntry{Action: "cancelled"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.event("evt_paid", payments.EventCompleted, id)
+	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = "payment", "pi_late"
+
+	// The refund fails: flagged, so POST /refund can retry; the delivery is acknowledged.
+	e.pay.RefundErr = errors.New("down")
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	b := e.booking(t, id)
+	if b.Status != bookings.StatusCancelled || b.DepositPaymentIntentID != "pi_late" || !b.RefundFailed || e.notify.n != 0 ||
+		b.History[len(b.History)-1].Action != "refund_failed" {
+		t.Fatalf("booking = %+v", b)
+	}
+	// A redelivery does not refund again while the flag is set.
+	e.pay.RefundErr = nil
+	e.pay.ParseEvent.ID = "evt_paid2"
+	e.hook("{}")
+	if len(e.pay.Refunds()) != 1 {
+		t.Fatalf("refunds = %+v", e.pay.Refunds())
+	}
+
+	// The non-failing automatic refund path: a late payment is refunded once and redeliveries are no-ops.
+	e2 := newWebhookEnv()
+	id2 := e2.awaitingBooking(t)
+	if err := e2.bookings.Apply(context.Background(), id2, bookings.Transition{
+		From: bookings.StatusAwaitingPayment, To: bookings.StatusCancelled, Entry: bookings.HistoryEntry{Action: "cancelled"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e2.event("evt_paid", payments.EventCompleted, id2)
+	e2.pay.ParseEvent.Mode, e2.pay.ParseEvent.PaymentIntentID = "payment", "pi_late"
+	if w := e2.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	b = e2.booking(t, id2)
+	rs := e2.pay.Refunds()
+	if len(rs) != 1 || rs[0].IdempotencyKey != "refund:"+id2+":late" || rs[0].PaymentIntentID != "pi_late" {
+		t.Fatalf("refunds = %+v", rs)
+	}
+	if b.RefundID == "" || b.RefundedAt == "" || b.RefundFailed || b.DepositPaymentIntentID != "pi_late" || b.History[len(b.History)-1].Action != "refunded_late" || e2.notify.n != 0 {
+		t.Errorf("booking = %+v", b)
+	}
+	e2.pay.ParseEvent.ID = "evt_paid2"
+	e2.hook("{}")
+	if len(e2.pay.Refunds()) != 1 {
+		t.Error("a redelivery refunded again")
+	}
+}
+
+// A deposit kept at cancel is not refunded because an old payment event is redelivered.
+func TestWebhookRedeliveryAfterCancelKeepsAKeptDeposit(t *testing.T) {
+	e := newWebhookEnv()
+	id, _ := e.book(t, "near")
+	e.event("evt_1", payments.EventCompleted, id)
+	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = "payment", "pi_1"
+	e.hook("{}")
+	if err := e.bookings.Apply(context.Background(), id, bookings.Transition{
+		From: bookings.StatusConfirmed, To: bookings.StatusCancelled, Entry: bookings.HistoryEntry{Action: "cancelled"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.pay.ParseEvent.ID = "evt_2"
+	e.hook("{}")
+	if len(e.pay.Refunds()) != 0 {
+		t.Error("a kept deposit was refunded")
+	}
+
+	// Same for a pay-link booking that was paid before cancel with refund=false.
+	e2 := newWebhookEnv()
+	id2 := e2.awaitingBooking(t)
+	e2.event("evt_paid", payments.EventCompleted, id2)
+	e2.pay.ParseEvent.Mode, e2.pay.ParseEvent.PaymentIntentID = "payment", "pi_link"
+	if w := e2.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if err := e2.bookings.Apply(context.Background(), id2, bookings.Transition{
+		From: bookings.StatusConfirmed, To: bookings.StatusCancelled, Entry: bookings.HistoryEntry{Action: "cancelled"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e2.pay.ParseEvent.ID = "evt_paid2"
+	e2.hook("{}")
+	if len(e2.pay.Refunds()) != 0 {
+		t.Error("a kept pay-link deposit was refunded")
+	}
+}
+
+func TestWebhookPaymentMethodReadFailureRetries(t *testing.T) {
+	e := newWebhookEnv()
+	id, _ := e.book(t, "near")
+	e.event("evt_1", payments.EventCompleted, id)
+	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = "payment", "pi_1"
+	e.pay.IntentPMErr = errors.New("down")
+	if w := e.hook("{}"); w.Code != http.StatusInternalServerError || e.booking(t, id).Status != bookings.StatusPendingPayment {
+		t.Fatalf("status = %d", w.Code)
+	}
+	e.pay.IntentPMErr = nil
+	if w := e.hook("{}"); w.Code != http.StatusOK || e.booking(t, id).PaymentMethodID != "pm_fake_pi_1" {
+		t.Fatalf("retry = %d, %+v", w.Code, e.booking(t, id))
+	}
+}
+
+// cancelOnApply cancels the booking just before the webhook's write, as the owner could between its read and write.
+type cancelOnApply struct {
+	bookings.Store
+	done bool
+}
+
+func (c *cancelOnApply) Apply(ctx context.Context, id string, t bookings.Transition) error {
+	if !c.done && t.To == bookings.StatusConfirmed {
+		c.done = true
+		if err := c.Store.Apply(ctx, id, bookings.Transition{From: t.From, To: bookings.StatusCancelled, Entry: bookings.HistoryEntry{Action: "cancelled"}}); err != nil {
+			return err
+		}
+	}
+	return c.Store.Apply(ctx, id, t)
+}
+
+func TestWebhookPaidWhileTheOwnerCancelsIsRefunded(t *testing.T) {
+	e := newWebhookEnv()
+	id := e.awaitingBooking(t)
+	e.bookings = &cancelOnApply{Store: e.bookings}
+	e.event("evt_paid", payments.EventCompleted, id)
+	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = "payment", "pi_race"
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	b := e.booking(t, id)
+	rs := e.pay.Refunds()
+	if b.Status != bookings.StatusCancelled || b.RefundID == "" || b.DepositPaymentIntentID != "pi_race" || len(rs) != 1 || rs[0].IdempotencyKey != "refund:"+id+":late" || e.notify.n != 0 {
+		t.Errorf("booking = %+v, refunds %v", b, rs)
+	}
+}
+
+// A second paid session on a booking that already has its deposit is refunded, once.
+func TestWebhookSecondPaymentIsRefunded(t *testing.T) {
+	e := newWebhookEnv()
+	id, _ := e.book(t, "near")
+	e.event("evt_1", payments.EventCompleted, id)
+	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = "payment", "pi_first"
+	e.hook("{}")
+
+	e.event("evt_2", payments.EventCompleted, id)
+	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = "payment", "pi_second"
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	rs := e.pay.Refunds()
+	b := e.booking(t, id)
+	if len(rs) != 1 || rs[0].IdempotencyKey != "refund:"+id+":dup:pi_second" || rs[0].PaymentIntentID != "pi_second" {
+		t.Fatalf("refunds = %+v", rs)
+	}
+	last := b.History[len(b.History)-1]
+	if b.Status != bookings.StatusConfirmed || b.DepositPaymentIntentID != "pi_first" || b.RefundID != "" || last.Action != "refunded_duplicate" || b.RefundFailed {
+		t.Errorf("booking = %+v", b)
+	}
+	// Redelivery of the second event under a new id refunds nothing more; the first payment's own events are not duplicates.
+	e.pay.ParseEvent.ID = "evt_3"
+	e.hook("{}")
+	e.event("evt_4", payments.EventCompleted, id)
+	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = "payment", "pi_first"
+	e.hook("{}")
+	if len(e.pay.Refunds()) != 1 {
+		t.Errorf("refunds = %+v", e.pay.Refunds())
+	}
+
+	// A refund that fails is flagged.
+	e.pay.RefundErr = errors.New("down")
+	e.event("evt_5", payments.EventCompleted, id)
+	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = "payment", "pi_third"
+	e.hook("{}")
+	if b := e.booking(t, id); !b.RefundFailed || b.History[len(b.History)-1].Action != "refund_failed" {
+		t.Errorf("booking = %+v", b)
+	}
+}

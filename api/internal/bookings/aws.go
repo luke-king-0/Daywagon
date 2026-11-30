@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -169,7 +171,7 @@ func (a *AWS) Get(ctx context.Context, id string) (Booking, error) {
 	}
 	b, err := decode(res.Item)
 	if err != nil {
-		return Booking{}, fmt.Errorf("bookings: malformed booking: %w", err)
+		return Booking{}, fmt.Errorf("bookings: malformed booking %s: %w", id, err)
 	}
 	b.ID = id
 	return b, nil
@@ -322,6 +324,166 @@ func decodeSchedule(it map[string]types.AttributeValue) (ScheduleItem, bool) {
 	return si, si.Date.Valid() && si.BookingID != "" && si.Kind != ""
 }
 
+// Apply is SetStatus plus the history entry, counts and optional payment fields, in one transaction with the schedule
+// writes. The booking update is item 0 and conditional on the status read (plus attribute_not_exists(refundId) when
+// t.OnlyIfNoRefund is set), returning ErrWrongStatus or ErrRefundRecorded if a concurrent write moved it in between.
+func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
+	b, err := a.Get(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		return ErrWrongStatus
+	}
+	if err != nil {
+		return err
+	}
+	if b.Status != t.From {
+		return ErrWrongStatus
+	}
+	b.Status = t.To
+	entry, err := encodeHistory(t.Entry)
+	if err != nil {
+		return err
+	}
+	u := a.statusUpdate(id, t.From, t.To)
+	expr := "SET #s = :to, #h = list_append(if_not_exists(#h, :empty), :entry)"
+	u.ExpressionAttributeNames["#h"] = "history"
+	u.ExpressionAttributeValues[":empty"] = &types.AttributeValueMemberL{Value: []types.AttributeValue{}}
+	u.ExpressionAttributeValues[":entry"] = &types.AttributeValueMemberL{Value: []types.AttributeValue{entry}}
+	for _, c := range []struct {
+		attr, val string
+		v         *Counts
+	}{{"countsOut", ":co", t.CountsOut}, {"countsReturned", ":cr", t.CountsReturned}} {
+		if c.v == nil {
+			continue
+		}
+		raw, err := json.Marshal(c.v)
+		if err != nil {
+			return err
+		}
+		expr += ", " + c.attr + " = " + c.val
+		u.ExpressionAttributeValues[c.val] = str(string(raw))
+	}
+	if t.CountsReturned != nil {
+		expr += ", missingItems = :mi"
+		u.ExpressionAttributeValues[":mi"] = &types.AttributeValueMemberBOOL{Value: t.MissingItems}
+	}
+	if t.Payment != nil {
+		pe, pn, pv := paymentSets(*t.Payment)
+		if pe != "" {
+			expr += ", " + pe
+			maps.Copy(u.ExpressionAttributeNames, pn)
+			maps.Copy(u.ExpressionAttributeValues, pv)
+		}
+	}
+	u.UpdateExpression = &expr
+	if t.OnlyIfNoRefund {
+		if b.RefundID != "" {
+			return ErrRefundRecorded
+		}
+		cond := *u.ConditionExpression + " AND attribute_not_exists(refundId)"
+		u.ConditionExpression = &cond
+	}
+	items := []types.TransactWriteItem{{Update: u}}
+	items = append(items, a.scheduleWrites(b)...)
+	err = wrongStatus(a.transact(ctx, items))
+	if t.OnlyIfNoRefund && errors.Is(err, ErrWrongStatus) {
+		// The status was read a moment ago, so the likelier cause is a refund recorded in between.
+		return ErrRefundRecorded
+	}
+	return err
+}
+
+// paymentSets builds the SET clauses (without the SET keyword) for the payment fields that are set.
+func paymentSets(p PaymentFields) (expr string, names map[string]string, vals map[string]types.AttributeValue) {
+	names, vals = map[string]string{}, map[string]types.AttributeValue{}
+	var parts []string
+	add := func(attr, v string) {
+		if v == "" {
+			return
+		}
+		parts = append(parts, "#p_"+attr+" = :p_"+attr)
+		names["#p_"+attr] = attr
+		vals[":p_"+attr] = str(v)
+	}
+	add("stripeCustomerId", p.StripeCustomerID)
+	add("paymentMethodId", p.PaymentMethodID)
+	add("depositPaymentIntentId", p.DepositPaymentIntentID)
+	add("depositPaidAt", p.DepositPaidAt)
+	add("checkoutUrl", p.CheckoutURL)
+	add("refundId", p.RefundID)
+	add("refundedAt", p.RefundedAt)
+	add("paySessionId", p.PaySessionID)
+	add("refundAttempt", p.RefundAttempt)
+	add("payLinkAttempt", p.PayLinkAttempt)
+	add("payLinkExpiresAt", p.PayLinkExpiresAt)
+	if p.RefundFailed != nil {
+		parts = append(parts, "#p_refundFailed = :p_refundFailed")
+		names["#p_refundFailed"] = "refundFailed"
+		vals[":p_refundFailed"] = &types.AttributeValueMemberBOOL{Value: *p.RefundFailed}
+	}
+	return strings.Join(parts, ", "), names, vals
+}
+
+// SetPayment stores the payment fields on an existing booking.
+func (a *AWS) SetPayment(ctx context.Context, id string, p PaymentFields) error {
+	expr, names, vals := paymentSets(p)
+	if expr == "" {
+		return nil
+	}
+	names["#pk"] = "pk"
+	_, err := a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:                 &a.table,
+		Key:                       key(id),
+		UpdateExpression:          ptr("SET " + expr),
+		ConditionExpression:       ptr("attribute_exists(#pk)"),
+		ExpressionAttributeNames:  names,
+		ExpressionAttributeValues: vals,
+	})
+	var ccf *types.ConditionalCheckFailedException
+	if errors.As(err, &ccf) {
+		return ErrNotFound
+	}
+	return err
+}
+
+func encodeHistory(e HistoryEntry) (types.AttributeValue, error) {
+	raw, err := json.Marshal(e.Details)
+	if err != nil {
+		return nil, err
+	}
+	return &types.AttributeValueMemberM{Value: map[string]types.AttributeValue{
+		"action": str(e.Action), "at": str(e.At), "details": str(string(raw)),
+	}}, nil
+}
+
+func decodeHistory(av types.AttributeValue) ([]HistoryEntry, error) {
+	l, ok := av.(*types.AttributeValueMemberL)
+	if !ok {
+		return nil, nil
+	}
+	var out []HistoryEntry
+	for i, v := range l.Value {
+		m, ok := v.(*types.AttributeValueMemberM)
+		if !ok {
+			return nil, fmt.Errorf("history[%d]: not a map", i)
+		}
+		s := func(k string) string {
+			x, _ := m.Value[k].(*types.AttributeValueMemberS)
+			if x == nil {
+				return ""
+			}
+			return x.Value
+		}
+		e := HistoryEntry{Action: s("action"), At: s("at")}
+		if raw := s("details"); raw != "" {
+			if err := json.Unmarshal([]byte(raw), &e.Details); err != nil {
+				return nil, fmt.Errorf("history[%d]: details: %w", i, err)
+			}
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
 // SetSession stores the Checkout session id, and the Checkout URL when given, on an existing booking.
 func (a *AWS) SetSession(ctx context.Context, id, sessionID, checkoutURL string) error {
 	expr := "SET sessionId = :s"
@@ -427,6 +589,30 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	if v, ok := it["cardSaved"].(*types.AttributeValueMemberBOOL); ok {
 		b.CardSaved = v.Value
 	}
+	for k, dst := range map[string]**Counts{"countsOut": &b.CountsOut, "countsReturned": &b.CountsReturned} {
+		if raw := s(k); raw != "" {
+			*dst = &Counts{}
+			if err := json.Unmarshal([]byte(raw), *dst); err != nil {
+				return Booking{}, fmt.Errorf("%s: %w", k, err)
+			}
+		}
+	}
+	if v, ok := it["missingItems"].(*types.AttributeValueMemberBOOL); ok {
+		b.MissingItems = v.Value
+	}
+	b.StripeCustomerID, b.PaymentMethodID = s("stripeCustomerId"), s("paymentMethodId")
+	b.DepositPaymentIntentID, b.DepositPaidAt = s("depositPaymentIntentId"), s("depositPaidAt")
+	b.RefundID, b.RefundedAt = s("refundId"), s("refundedAt")
+	b.PaySessionID, b.PayLinkAttempt, b.PayLinkExpiresAt = s("paySessionId"), s("payLinkAttempt"), s("payLinkExpiresAt")
+	b.RefundAttempt = s("refundAttempt")
+	if v, ok := it["refundFailed"].(*types.AttributeValueMemberBOOL); ok {
+		b.RefundFailed = v.Value
+	}
+	hist, err := decodeHistory(it["history"])
+	if err != nil {
+		return Booking{}, err
+	}
+	b.History = hist
 	if v, ok := it["selfReturn"].(*types.AttributeValueMemberBOOL); ok {
 		b.SelfReturn = v.Value
 	}

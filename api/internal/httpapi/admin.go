@@ -13,8 +13,12 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/blocks"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
 const (
@@ -52,7 +56,7 @@ type recoveryRequest struct {
 
 // adminRoutes mounts the admin API. With no service every route answers 503 admin_unavailable. Nothing here logs
 // a token, code, credential id, session id or key: failures log their kind only.
-func adminRoutes(svc *admin.Service, cfg config.Config, store bookings.Store) func(chi.Router) {
+func adminRoutes(svc *admin.Service, cfg config.Config, store bookings.Store, holdStore stock.Store, blk blocks.Store, pay payments.Checkout, notifier notify.Notifier) func(chi.Router) {
 	return func(r chi.Router) {
 		r.Use(adminCommon(svc))
 		r.Post("/enrol/begin", enrolBegin(svc))
@@ -71,6 +75,15 @@ func adminRoutes(svc *admin.Service, cfg config.Config, store bookings.Store) fu
 			r.Get("/day", adminDay(cfg, store))
 			r.Get("/upcoming", adminUpcoming(cfg, store))
 			r.Get("/bookings/{id}", adminBooking(cfg, store))
+			r.Post("/bookings/{id}/delivered", adminDelivered(store))
+			r.Post("/bookings/{id}/collected", adminCollected(cfg, store, holdStore))
+			r.Post("/bookings/{id}/decline", adminDecline(store, holdStore))
+			r.Post("/bookings/{id}/approve", adminApprove(cfg, store, pay, notifier))
+			r.Post("/bookings/{id}/cancel", adminCancel(store, holdStore, pay))
+			r.Post("/bookings/{id}/refund", adminRefund(store, pay))
+			r.Get("/blocks", adminBlocksList(cfg, blk))
+			r.Post("/blocks", adminBlockAdd(cfg, store, blk))
+			r.Delete("/blocks/{date}", adminBlockDelete(blk))
 		})
 	}
 }

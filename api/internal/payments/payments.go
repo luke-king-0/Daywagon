@@ -5,7 +5,10 @@ package payments
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
+
+	"github.com/stripe/stripe-go/v87"
 )
 
 // Mode is how a Checkout session collects the card.
@@ -30,15 +33,26 @@ var ErrIgnored = errors.New("payments: event ignored")
 // ErrInvalidSignature means the payload failed signature or timestamp verification, or was not a Stripe event.
 var ErrInvalidSignature = errors.New("payments: invalid signature")
 
+// ErrAuthenticationRequired means the bank wants the cardholder present (SCA), so an off-session charge cannot go
+// through. The caller falls back to a Checkout pay link.
+var ErrAuthenticationRequired = errors.New("payments: authentication required")
+
+// ErrCardDeclined means the card was declined: declined by the issuer, expired, or otherwise refused. The caller falls
+// back to a Checkout pay link, where the customer can use another card.
+var ErrCardDeclined = errors.New("payments: card declined")
+
 // SessionInput describes one Checkout session. AmountCents is used in payment mode only.
 type SessionInput struct {
-	BookingID   string
-	Mode        Mode
-	AmountCents int64
-	Email       string
-	ExpiresAt   time.Time
-	SuccessURL  string
-	CancelURL   string
+	BookingID string
+	// IdempotencyKey is the Stripe idempotency key. Empty means "checkout-" + BookingID. A booking that needs a second
+	// session with different parameters (the pay link after a setup session) must pass its own key.
+	IdempotencyKey string
+	Mode           Mode
+	AmountCents    int64
+	Email          string
+	ExpiresAt      time.Time
+	SuccessURL     string
+	CancelURL      string
 }
 
 // Session is a created Checkout session.
@@ -55,7 +69,36 @@ type Event struct {
 	SessionID string
 	// PaymentStatus is the session's payment_status: "paid", "unpaid" or "no_payment_required".
 	PaymentStatus string
+	// Mode is the session's mode: "payment" or "setup".
+	Mode string
+	// PaymentIntentID and CustomerID are set on a payment-mode session, SetupIntentID and CustomerID on a setup-mode
+	// one. All are Stripe ids, never card data. Any may be empty.
+	PaymentIntentID string
+	CustomerID      string
+	SetupIntentID   string
 }
+
+// ChargeInput is an off-session charge of a saved card. IdempotencyKey is required.
+type ChargeInput struct {
+	BookingID       string
+	CustomerID      string
+	PaymentMethodID string
+	AmountCents     int64
+	IdempotencyKey  string
+}
+
+// Charge is a successful charge.
+type Charge struct{ PaymentIntentID string }
+
+// RefundInput refunds a PaymentIntent. AmountCents 0 means the whole payment. IdempotencyKey is required.
+type RefundInput struct {
+	PaymentIntentID string
+	AmountCents     int64
+	IdempotencyKey  string
+}
+
+// RefundResult is a created refund.
+type RefundResult struct{ RefundID string }
 
 // Checkout is the payment provider.
 type Checkout interface {
@@ -63,4 +106,29 @@ type Checkout interface {
 	// Parse verifies the Stripe-Signature header against the raw payload and maps the event. It returns
 	// ErrInvalidSignature when verification fails and ErrIgnored for event types the API does not handle.
 	Parse(payload []byte, sigHeader string) (Event, error)
+	// SetupPaymentMethod returns the payment method id the SetupIntent saved.
+	SetupPaymentMethod(ctx context.Context, setupIntentID string) (string, error)
+	// IntentPaymentMethod returns the payment method id a PaymentIntent was paid with.
+	IntentPaymentMethod(ctx context.Context, paymentIntentID string) (string, error)
+	// ExpireSession expires an open Checkout session, so its link can no longer be paid. Expiring a session that is
+	// already complete or expired is an error the caller may ignore.
+	ExpireSession(ctx context.Context, sessionID string) error
+	// ChargeOffSession charges the saved card without the customer present. A card that needs authentication returns
+	// an error that Is ErrAuthenticationRequired, and a refused card one that Is ErrCardDeclined. Any other error is
+	// a Stripe or network failure and the charge may or may not exist: retrying with the same key is safe.
+	ChargeOffSession(ctx context.Context, in ChargeInput) (Charge, error)
+	// Refund refunds a PaymentIntent. A retry with the same key returns the same refund.
+	Refund(ctx context.Context, in RefundInput) (RefundResult, error)
+}
+
+// DefiniteFailure reports whether err is a refusal Stripe answered with a 4xx status (not a rate limit or an
+// in-progress conflict), so the request did not happen and a new idempotency key is safe. A timeout, network error
+// or 5xx may have gone through, so the same key must be retried.
+func DefiniteFailure(err error) bool {
+	var se *stripe.Error
+	if !errors.As(err, &se) {
+		return false
+	}
+	s := se.HTTPStatusCode
+	return s >= 400 && s < 500 && s != http.StatusTooManyRequests && s != http.StatusConflict
 }

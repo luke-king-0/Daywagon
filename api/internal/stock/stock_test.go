@@ -273,3 +273,57 @@ func TestMemoryExtend(t *testing.T) {
 		t.Errorf("extend confirmed = %v", err)
 	}
 }
+
+func TestMemoryFreeDaysAndReleaseConfirmed(t *testing.T) {
+	m := NewMemory(DefaultConfig().Limits)
+	days := []calendar.Date{"2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"}
+	need := Need{BigTotes: 20, SmallTotes: 5, Dollies: 1}
+	id, err := m.Hold(ctx, HoldReq{Days: days, Need: need, ExpiresAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.FreeDays(ctx, id, days[2:]); !errors.Is(err, ErrNotConfirmed) {
+		t.Fatalf("pending hold = %v", err)
+	}
+	if err := m.ReleaseConfirmed(ctx, id); !errors.Is(err, ErrNotConfirmed) {
+		t.Fatalf("pending hold release = %v", err)
+	}
+	if err := m.Confirm(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	// Days that are not the hold's are ignored; a repeat and an overlapping set subtract each day once.
+	for _, set := range [][]calendar.Date{{"2026-12-07", "2027-01-01"}, {"2026-12-07"}, {"2026-12-07", "2026-12-08"}} {
+		if err := m.FreeDays(ctx, id, set); err != nil {
+			t.Fatal(err)
+		}
+	}
+	used, _ := m.Used(ctx, "2026-12-05", "2027-01-02")
+	if used["2026-12-05"][BigTotes] != 20 || used["2026-12-06"][Dollies] != 1 || used["2026-12-07"][BigTotes] != 0 || used["2026-12-08"][SmallTotes] != 0 || len(used["2027-01-01"]) != 0 {
+		t.Errorf("used = %v", used)
+	}
+	info, _ := m.Get(ctx, id)
+	if info.Status != StatusConfirmed || len(info.Freed) != 2 {
+		t.Errorf("info = %+v", info)
+	}
+	// Releasing gives back only what is left, and repeats do nothing more.
+	for range 2 {
+		if err := m.ReleaseConfirmed(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	used, _ = m.Used(ctx, "2026-12-05", "2026-12-08")
+	for d, c := range used {
+		if c[BigTotes] != 0 || c[SmallTotes] != 0 || c[Dollies] != 0 {
+			t.Errorf("%s = %v", d, c)
+		}
+	}
+	if info, _ := m.Get(ctx, id); info.Status != StatusReleased {
+		t.Errorf("status = %s", info.Status)
+	}
+	if err := m.FreeDays(ctx, id, days); !errors.Is(err, ErrNotConfirmed) {
+		t.Errorf("free after release = %v", err)
+	}
+	if err := m.ReleaseConfirmed(ctx, "nope"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown = %v", err)
+	}
+}

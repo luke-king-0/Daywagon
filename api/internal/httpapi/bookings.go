@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/attribution"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/blocks"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
@@ -173,7 +174,7 @@ func compactNeed(n stock.Need) stock.Need {
 // createBooking re-prices a held trip on the server, saves the booking, extends the hold past the Checkout
 // session and returns the Checkout URL. It never trusts a client total, and never logs contact details,
 // addresses, ids or coordinates.
-func createBooking(cfg config.Config, provider places.Provider, rp routes.Provider, holdStore stock.Store, pay payments.Checkout, store bookings.Store) http.HandlerFunc {
+func createBooking(cfg config.Config, provider places.Provider, rp routes.Provider, holdStore stock.Store, pay payments.Checkout, store bookings.Store, blk blocks.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req bookingRequest
 		if !decodeJSON(w, r, maxBody, &req) {
@@ -279,6 +280,20 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		// Checkout page. A failed booking gives the hold up.
 		replaces, done := existingBooking(r.Context(), w, store, req.HoldID)
 		if done {
+			return
+		}
+
+		// The owner may have blocked a day since the hold was made. Nothing is created for it.
+		bctx, bcancel := context.WithTimeout(r.Context(), lookupTimeout)
+		blocked, err := blockedDays(bctx, blk, hold.Trip.DropoffDate, hold.Trip.PickupDate)
+		bcancel()
+		if err != nil {
+			logErrorKind("booking blocks read failed", err)
+			storeUnavailable(w, "hold_unavailable")
+			return
+		}
+		if blocked[hold.Trip.DropoffDate] || blocked[hold.Trip.PickupDate] {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "date_blocked"})
 			return
 		}
 
@@ -475,6 +490,10 @@ type bookingStatusJSON struct {
 	HandoffLabel        string `json:"handoffLabel,omitempty"`
 	HandoffAddress      string `json:"handoffAddress,omitempty"`
 	HandoffInstructions string `json:"handoffInstructions,omitempty"`
+	// PayLink is the Checkout page for a booking that is awaiting payment. Like the booking id, it only lets the
+	// holder pay the deposit. Refunded is set on a cancelled booking whose deposit was refunded or is being refunded.
+	PayLink  string `json:"payLink,omitempty"`
+	Refunded bool   `json:"refunded,omitempty"`
 }
 
 // windowLabel is the calendar's label for a window id, or the id itself when the calendar has no such window.
@@ -526,6 +545,10 @@ func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			SelfPickup:         b.SelfPickup,
 			SelfReturn:         b.SelfReturn,
 		}
+		if b.Status == bookings.StatusAwaitingPayment {
+			out.PayLink = b.CheckoutURL
+		}
+		out.Refunded = b.Status == bookings.StatusCancelled && (b.RefundID != "" || b.RefundFailed)
 		if b.SelfPickup && b.Handoff != nil {
 			out.HandoffLabel, out.HandoffAddress, out.HandoffInstructions = b.Handoff.Label, b.Handoff.Address, b.Handoff.Instructions
 		}

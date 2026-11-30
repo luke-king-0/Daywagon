@@ -18,6 +18,10 @@ const SETTLED = [
   'needs_attention',
   'expired',
   'failed',
+  'delivered',
+  'collected',
+  'declined',
+  'cancelled',
 ];
 
 // The last stop. A self-return has only a return-by day (its window is a placeholder); a doorstep pickup keeps its
@@ -90,6 +94,21 @@ export function ReturnPage(props: {
 }) {
   const { bookingId, outcome } = props;
   const [view, setView] = useState<View>({ kind: 'waiting' });
+  // After a cancelled Checkout: the booking, when it is still waiting for the deposit.
+  const [unpaid, setUnpaid] = useState<Booking | null>(null);
+
+  useEffect(() => {
+    if (outcome !== 'cancel') return;
+    const ctrl = new AbortController();
+    getBooking(bookingId, ctrl.signal).then(
+      (b) => {
+        if (!ctrl.signal.aborted && b.status === 'awaiting_payment')
+          setUnpaid(b);
+      },
+      () => {}, // keep the timer text
+    );
+    return () => ctrl.abort();
+  }, [bookingId, outcome]);
 
   useEffect(() => {
     if (outcome !== 'success') return;
@@ -100,6 +119,12 @@ export function ReturnPage(props: {
       getBooking(bookingId, ctrl.signal).then(
         (b) => {
           if (ctrl.signal.aborted) return;
+          if (b.status === 'awaiting_payment') {
+            // The customer paid the pay link and the webhook has not confirmed it yet: say so and keep polling.
+            setView({ kind: 'slow' });
+            next();
+            return;
+          }
           if (SETTLED.includes(b.status)) {
             if (b.status === 'confirmed') track('booking_confirmed_view');
             setView({ kind: 'booking', booking: b });
@@ -137,6 +162,24 @@ export function ReturnPage(props: {
     };
   }, [bookingId, outcome]);
 
+  if (outcome === 'cancel' && unpaid) {
+    const link = unpaid.payLink?.startsWith('https://') ? unpaid.payLink : '';
+    return (
+      <Shell title="Payment not completed">
+        <p>Payment wasn't completed. Your dates are held for now.</p>
+        {link ? (
+          <p>
+            <a class="rp-link" href={link}>
+              Pay the deposit
+            </a>
+          </p>
+        ) : (
+          <p>We'll send you a new payment link.</p>
+        )}
+        <Home />
+      </Shell>
+    );
+  }
   if (outcome === 'cancel') {
     return (
       <Shell title="Checkout cancelled">
@@ -173,6 +216,34 @@ export function ReturnPage(props: {
       return (
         <Shell title="Booking confirmed">
           <Trip b={b} />
+          <Home />
+        </Shell>
+      );
+    case 'delivered':
+    case 'collected':
+      return (
+        <Shell title="Booking confirmed">
+          <p>
+            {b.status === 'delivered'
+              ? 'Delivered'
+              : 'All done. Thanks for renting with ReadyBorrow.'}
+          </p>
+          <Trip b={b} />
+          <Home />
+        </Shell>
+      );
+    case 'declined':
+      return (
+        <Shell title="Trip not accepted">
+          <p>We couldn't take this trip. You weren't charged.</p>
+          <Home />
+        </Shell>
+      );
+    case 'cancelled':
+      return (
+        <Shell title="Booking cancelled">
+          <p>This booking was cancelled.</p>
+          {b.refunded && <p>Your deposit is being refunded.</p>}
           <Home />
         </Shell>
       );

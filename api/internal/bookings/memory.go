@@ -78,6 +78,71 @@ func (m *Memory) SetStatus(_ context.Context, id, from, to string) error {
 	return nil
 }
 
+// Apply implements Store.
+func (m *Memory) Apply(_ context.Context, id string, t Transition) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.bookings[id]
+	if !ok || b.Status != t.From {
+		return ErrWrongStatus
+	}
+	if t.OnlyIfNoRefund && b.RefundID != "" {
+		return ErrRefundRecorded
+	}
+	b.Status = t.To
+	b.History = append(append([]HistoryEntry(nil), b.History...), t.Entry)
+	if t.CountsOut != nil {
+		c := *t.CountsOut
+		b.CountsOut = &c
+	}
+	if t.CountsReturned != nil {
+		c := *t.CountsReturned
+		b.CountsReturned = &c
+		b.MissingItems = t.MissingItems
+	}
+	if t.Payment != nil {
+		applyPayment(&b, *t.Payment)
+	}
+	m.bookings[id] = b
+	m.syncSchedule(b)
+	return nil
+}
+
+func applyPayment(b *Booking, p PaymentFields) {
+	set := func(dst *string, v string) {
+		if v != "" {
+			*dst = v
+		}
+	}
+	set(&b.StripeCustomerID, p.StripeCustomerID)
+	set(&b.PaymentMethodID, p.PaymentMethodID)
+	set(&b.DepositPaymentIntentID, p.DepositPaymentIntentID)
+	set(&b.DepositPaidAt, p.DepositPaidAt)
+	set(&b.CheckoutURL, p.CheckoutURL)
+	set(&b.RefundID, p.RefundID)
+	set(&b.RefundedAt, p.RefundedAt)
+	set(&b.PaySessionID, p.PaySessionID)
+	set(&b.RefundAttempt, p.RefundAttempt)
+	set(&b.PayLinkAttempt, p.PayLinkAttempt)
+	set(&b.PayLinkExpiresAt, p.PayLinkExpiresAt)
+	if p.RefundFailed != nil {
+		b.RefundFailed = *p.RefundFailed
+	}
+}
+
+// SetPayment implements Store.
+func (m *Memory) SetPayment(_ context.Context, id string, p PaymentFields) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.bookings[id]
+	if !ok {
+		return ErrNotFound
+	}
+	applyPayment(&b, p)
+	m.bookings[id] = b
+	return nil
+}
+
 // syncSchedule rewrites the booking's schedule items to match its status, as AWS does in its transaction.
 func (m *Memory) syncSchedule(b Booking) {
 	for _, st := range Stops(b) {
