@@ -123,12 +123,12 @@ type Store interface {
 	Hold(ctx context.Context, req HoldReq) (id string, err error)
 	// Release gives a pending hold's units back. Releasing a hold that is not pending, or unknown, is a no-op.
 	Release(ctx context.Context, id string) error
-	// Confirm keeps a pending hold for good. Confirming a released or unknown hold returns ErrNotPending.
+	// Confirm keeps a pending hold for good. Confirming an expired, released or unknown hold returns ErrNotPending.
 	Confirm(ctx context.Context, id string) error
 	// Get reads a hold. An unknown id returns ErrNotFound.
 	Get(ctx context.Context, id string) (Info, error)
-	// Extend moves a pending hold's expiry to until, so the sweep uses the new time. A hold that is not pending,
-	// or unknown, returns ErrNotPending.
+	// Extend moves the expiry of an unexpired pending hold. An expired, non-pending or unknown hold
+	// returns ErrNotPending.
 	Extend(ctx context.Context, id string, until time.Time) error
 	// Used reads the day counters from..to inclusive. Days never held are absent.
 	Used(ctx context.Context, from, to calendar.Date) (map[calendar.Date]map[string]int, error)

@@ -167,7 +167,10 @@ func TestAWSHoldShape(t *testing.T) {
 	want := map[string]string{
 		"pk": "HOLD#" + testID, "sk": "HOLD", "recordType": "checkoutHold", "holdId": testID,
 		"status": "pending", "expiresAt": "2026-12-01T10:00:00Z",
-		"createdAt": "2026-12-01T09:30:00Z", "ttl": strconv.FormatInt(exp.AddDate(0, 0, 30).Unix(), 10),
+		"createdAt": "2026-12-01T09:30:00Z",
+	}
+	if _, ok := h.Item["ttl"]; ok {
+		t.Error("pending hold must retain its allocations until release")
 	}
 	for k, w := range want {
 		if got := sv(t, h.Item, k); got != w {
@@ -247,11 +250,16 @@ func TestAWSReleaseShape(t *testing.T) {
 		t.Fatalf("items = %d", len(items))
 	}
 	h := items[0].Update
-	if *h.UpdateExpression != "SET #s = :released" || *h.ConditionExpression != "#s = :pending" {
+	if *h.UpdateExpression != "SET #s = :released, #ttl = :ttl" || *h.ConditionExpression != "#s = :pending AND expiresAt = :old" {
 		t.Errorf("hold update = %q / %q", *h.UpdateExpression, *h.ConditionExpression)
 	}
 	if sv(t, h.Key, "pk") != "HOLD#"+testID || sv(t, h.Key, "sk") != "HOLD" || h.ExpressionAttributeNames["#s"] != "status" {
 		t.Errorf("hold key/names = %v %v", h.Key, h.ExpressionAttributeNames)
+	}
+	wantTTL := strconv.FormatInt(time.Date(2026, 12, 31, 9, 30, 0, 0, time.UTC).Unix(), 10)
+	if sv(t, h.ExpressionAttributeValues, ":old") != "2026-12-01T10:00:00Z" || h.ExpressionAttributeNames["#ttl"] != "ttl" ||
+		sv(t, h.ExpressionAttributeValues, ":ttl") != wantTTL {
+		t.Errorf("expiry condition or release TTL = %v", h.ExpressionAttributeValues)
 	}
 	big := items[1].Update
 	checkInventoryAttrs(t, big, "bigTotes", "2026-12-05")
@@ -282,14 +290,40 @@ func TestAWSReleaseIdempotent(t *testing.T) {
 		t.Errorf("unknown: %v", err)
 	}
 	// Lost the race: the condition fails inside the transaction.
-	f = &fakeDDB{getItem: holdItem("pending"), transactErrs: []error{canceled("ConditionalCheckFailed", "None", "None", "None", "None", "None")}}
-	if err := newTestAWS(f).Release(ctx, testID); err != nil {
-		t.Errorf("raced release = %v", err)
+	f = &fakeDDB{
+		getItems:     []map[string]types.AttributeValue{holdItem("pending"), holdItem("released")},
+		transactErrs: []error{canceled("ConditionalCheckFailed", "None", "None", "None", "None", "None")},
+	}
+	if err := newTestAWS(f).Release(ctx, testID); err != nil || len(f.transacts) != 1 {
+		t.Errorf("raced release = %v, transactions = %d", err, len(f.transacts))
 	}
 	boom := errors.New("boom")
 	f = &fakeDDB{getItem: holdItem("pending"), transactErrs: []error{boom}}
 	if err := newTestAWS(f).Release(ctx, testID); !errors.Is(err, boom) {
 		t.Errorf("other error = %v", err)
+	}
+}
+
+func TestAWSReleaseRetriesExtendedHold(t *testing.T) {
+	extended := holdItem("pending")
+	extended["expiresAt"] = str("2026-12-01T10:30:00Z")
+	f := &fakeDDB{
+		getItems:     []map[string]types.AttributeValue{holdItem("pending"), extended, holdItem("released")},
+		transactErrs: []error{canceled("ConditionalCheckFailed")},
+	}
+	a := newTestAWS(f)
+	for range 2 {
+		if err := a.Release(ctx, testID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.transacts) != 2 {
+		t.Fatalf("transactions = %d, want 2", len(f.transacts))
+	}
+	items := f.transacts[1].TransactItems
+	if sv(t, items[0].Update.ExpressionAttributeValues, ":old") != "2026-12-01T10:30:00Z" ||
+		sv(t, items[len(items)-1].Delete.Key, "sk") != "2026-12-01T10:30:00Z#"+testID {
+		t.Fatalf("releasing an extended hold did not target its current expiry")
 	}
 }
 
@@ -303,8 +337,13 @@ func TestAWSConfirm(t *testing.T) {
 		t.Fatalf("items = %d", len(items))
 	}
 	u := items[0].Update
-	if *u.UpdateExpression != "SET #s = :confirmed REMOVE #ttl" || *u.ConditionExpression != "#s = :pending" || u.ExpressionAttributeNames["#ttl"] != "ttl" {
+	if *u.UpdateExpression != "SET #s = :confirmed REMOVE #ttl" ||
+		*u.ConditionExpression != "#s = :pending AND expiresAt = :old AND expiresAt > :now" || u.ExpressionAttributeNames["#ttl"] != "ttl" {
 		t.Errorf("update = %q / %q / %v", *u.UpdateExpression, *u.ConditionExpression, u.ExpressionAttributeNames)
+	}
+	if sv(t, u.ExpressionAttributeValues, ":old") != "2026-12-01T10:00:00Z" ||
+		sv(t, u.ExpressionAttributeValues, ":now") != "2026-12-01T09:30:00Z" {
+		t.Errorf("confirmation expiry condition = %v", u.ExpressionAttributeValues)
 	}
 	if sv(t, items[1].Delete.Key, "sk") != "2026-12-01T10:00:00Z#"+testID {
 		t.Errorf("delete = %v", items[1].Delete.Key)
@@ -329,6 +368,50 @@ func TestAWSConfirm(t *testing.T) {
 	f = &fakeDDB{getItems: []map[string]types.AttributeValue{holdItem("pending"), holdItem("confirmed")}, transactErrs: []error{canceled("ConditionalCheckFailed", "None")}}
 	if err := newTestAWS(f).Confirm(ctx, testID); err != nil {
 		t.Errorf("raced confirm = %v", err)
+	}
+}
+
+func TestAWSConfirmRetriesExtendedHold(t *testing.T) {
+	extended := holdItem("pending")
+	extended["expiresAt"] = str("2026-12-01T10:30:00Z")
+	f := &fakeDDB{
+		getItems:     []map[string]types.AttributeValue{holdItem("pending"), extended},
+		transactErrs: []error{canceled("ConditionalCheckFailed")},
+	}
+	if err := newTestAWS(f).Confirm(ctx, testID); err != nil || len(f.transacts) != 2 {
+		t.Fatalf("confirmation = %v, transactions = %d", err, len(f.transacts))
+	}
+	items := f.transacts[1].TransactItems
+	if sv(t, items[0].Update.ExpressionAttributeValues, ":old") != "2026-12-01T10:30:00Z" ||
+		sv(t, items[1].Delete.Key, "sk") != "2026-12-01T10:30:00Z#"+testID {
+		t.Fatalf("confirming an extended hold did not target its current expiry")
+	}
+}
+
+func TestAWSUnexpiredActionsAtDeadline(t *testing.T) {
+	expiry := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for name, action := range map[string]func(*AWS) error{
+		"confirm": func(a *AWS) error { return a.Confirm(ctx, testID) },
+		"extend":  func(a *AWS) error { return a.Extend(ctx, testID, expiry.Add(time.Hour)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeDDB{getItem: holdItem("pending")}
+			a := newTestAWS(f)
+			a.now = func() time.Time { return expiry }
+			if err := action(a); !errors.Is(err, ErrNotPending) || len(f.transacts) != 0 {
+				t.Fatalf("at deadline = %v, transactions = %d", err, len(f.transacts))
+			}
+			now := expiry.Add(-time.Second)
+			a.now = func() time.Time { return now }
+			a.sleep = func(context.Context, time.Duration) error {
+				now = expiry
+				return nil
+			}
+			f.transactErrs = []error{canceled("TransactionConflict")}
+			if err := action(a); !errors.Is(err, ErrNotPending) || len(f.transacts) != 1 {
+				t.Fatalf("retry at deadline = %v, transactions = %d", err, len(f.transacts))
+			}
+		})
 	}
 }
 
@@ -371,10 +454,9 @@ func TestAWSSweep(t *testing.T) {
 	idx := func(sk string) map[string]types.AttributeValue {
 		return map[string]types.AttributeValue{"pk": str("PENDING"), "sk": str(sk)}
 	}
-	f := &fakeDDB{
-		getItem:  holdItem("pending"),
-		queryOut: []*dynamodb.QueryOutput{{Items: []map[string]types.AttributeValue{idx("2026-12-01T10:00:00Z#" + testID), idx("2026-12-01T10:01:00Z#" + testID)}}},
-	}
+	const firstID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	items := []map[string]types.AttributeValue{idx("2026-12-01T10:00:00Z#" + firstID), idx("2026-12-01T10:00:00Z#" + testID)}
+	f := &fakeDDB{getItem: holdItem("pending"), queryOut: []*dynamodb.QueryOutput{{Items: items}}}
 	now := time.Date(2026, 12, 1, 10, 5, 0, 0, time.UTC)
 	n, err := newTestAWS(f).Sweep(ctx, now, 25)
 	if err != nil || n != 2 {
@@ -394,11 +476,39 @@ func TestAWSSweep(t *testing.T) {
 	f = &fakeDDB{
 		getItem:      holdItem("pending"),
 		transactErrs: []error{boom},
-		queryOut:     []*dynamodb.QueryOutput{{Items: []map[string]types.AttributeValue{idx("2026-12-01T10:00:00Z#" + testID), idx("2026-12-01T10:01:00Z#" + testID)}}},
+		queryOut:     []*dynamodb.QueryOutput{{Items: items}},
 	}
 	n, err = newTestAWS(f).Sweep(ctx, now, 25)
 	if n != 1 || !errors.Is(err, boom) {
 		t.Errorf("failed sweep n = %d err = %v", n, err)
+	}
+}
+
+func TestAWSSweepCannotReleaseExtendedHold(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 5, 0, 0, time.UTC)
+	due := func() []*dynamodb.QueryOutput {
+		return []*dynamodb.QueryOutput{{Items: []map[string]types.AttributeValue{pendingAttrs("2026-12-01T10:00:00Z", testID)}}}
+	}
+	extended := holdItem("pending")
+	extended["expiresAt"] = str("2026-12-01T10:30:00Z")
+	f := &fakeDDB{getItem: extended, queryOut: due()}
+	if n, err := newTestAWS(f).Sweep(ctx, now, 25); n != 0 || err != nil || len(f.transacts) != 0 {
+		t.Fatalf("extension before hold read: n = %d, err = %v, transactions = %d", n, err, len(f.transacts))
+	}
+	f = &fakeDDB{
+		getItem:      holdItem("pending"),
+		queryOut:     due(),
+		transactErrs: []error{canceled("ConditionalCheckFailed")},
+	}
+	if n, err := newTestAWS(f).Sweep(ctx, now, 25); n != 0 || err != nil || len(f.transacts) != 1 {
+		t.Fatalf("extension after hold read: n = %d, err = %v, transactions = %d", n, err, len(f.transacts))
+	}
+	items := f.transacts[0].TransactItems
+	u := items[0].Update
+	if *u.ConditionExpression != "#s = :pending AND expiresAt = :old" ||
+		sv(t, u.ExpressionAttributeValues, ":old") != "2026-12-01T10:00:00Z" ||
+		sv(t, items[len(items)-1].Delete.Key, "sk") != "2026-12-01T10:00:00Z#"+testID {
+		t.Fatalf("sweep must condition release on the due expiry and remove only that lookup")
 	}
 }
 
@@ -627,15 +737,14 @@ func TestAWSExtendShape(t *testing.T) {
 		t.Fatalf("items = %d, want 3", len(items))
 	}
 	u := items[0].Update
-	if *u.UpdateExpression != "SET expiresAt = :new, #ttl = :ttl" || *u.ConditionExpression != "#s = :pending AND expiresAt = :old" {
+	if *u.UpdateExpression != "SET expiresAt = :new REMOVE #ttl" ||
+		*u.ConditionExpression != "#s = :pending AND expiresAt = :old AND expiresAt > :now" || u.ExpressionAttributeNames["#ttl"] != "ttl" {
 		t.Errorf("update = %q / %q", *u.UpdateExpression, *u.ConditionExpression)
 	}
 	v := u.ExpressionAttributeValues
-	if sv(t, v, ":new") != "2026-12-01T10:41:00Z" || sv(t, v, ":old") != "2026-12-01T10:00:00Z" || sv(t, v, ":pending") != "pending" {
+	if sv(t, v, ":new") != "2026-12-01T10:41:00Z" || sv(t, v, ":old") != "2026-12-01T10:00:00Z" ||
+		sv(t, v, ":pending") != "pending" || sv(t, v, ":now") != "2026-12-01T09:30:00Z" {
 		t.Errorf("values = %v", v)
-	}
-	if want := strconv.Itoa(int(until.AddDate(0, 0, 30).Unix())); sv(t, v, ":ttl") != want {
-		t.Errorf("ttl = %s, want %s", sv(t, v, ":ttl"), want)
 	}
 	if sv(t, items[1].Delete.Key, "pk") != "PENDING" || sv(t, items[1].Delete.Key, "sk") != "2026-12-01T10:00:00Z#"+testID {
 		t.Errorf("delete = %v", items[1].Delete.Key)
@@ -646,6 +755,18 @@ func TestAWSExtendShape(t *testing.T) {
 	}
 	if sv(t, p, "recordType") != "holdExpiry" || sv(t, p, "expiresAt") != "2026-12-01T10:41:00Z" {
 		t.Errorf("pending attributes = %v", p)
+	}
+}
+
+func TestAWSExtendSameExpiryDoesNotRewriteIndex(t *testing.T) {
+	f := &fakeDDB{getItem: holdItem("pending")}
+	until := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	if err := newTestAWS(f).Extend(ctx, testID, until); err != nil || len(f.transacts) != 1 {
+		t.Fatalf("extend = %v, transactions = %d", err, len(f.transacts))
+	}
+	items := f.transacts[0].TransactItems
+	if len(items) != 1 || items[0].Update == nil || !strings.Contains(*items[0].Update.UpdateExpression, "REMOVE #ttl") {
+		t.Fatalf("same expiry must clear legacy TTL without writing the index: %v", items)
 	}
 }
 

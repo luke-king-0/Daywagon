@@ -272,8 +272,8 @@ func completed(ctx context.Context, ev payments.Event, b bookings.Booking, pay p
 		if !errors.Is(err, stock.ErrNotPending) {
 			return err
 		}
-		// The hold was swept before the customer finished. Keep the dates unconfirmed and let the owner decide.
-		slog.WarnContext(ctx, "webhook hold gone", "kind", "hold_not_pending")
+		// If the hold can't be confirmed, keep the dates unconfirmed for the owner to review.
+		slog.WarnContext(ctx, "webhook hold unavailable for confirmation", "kind", "hold_not_pending")
 		return markNeedsAttention(ctx, store, b)
 	}
 	if b.SessionID == "" && ev.SessionID != "" {

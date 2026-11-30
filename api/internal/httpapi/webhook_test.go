@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
@@ -334,6 +335,24 @@ func TestWebhookSweptHoldNeedsAttention(t *testing.T) {
 	}
 	if e.notify.n != 0 {
 		t.Errorf("notified for a booking that needs attention")
+	}
+}
+
+func TestWebhookExpiredUnsweptHoldNeedsAttention(t *testing.T) {
+	e := newWebhookEnv()
+	id, holdID := e.book(t, "near")
+	if err := e.stock.Extend(context.Background(), holdID, time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	e.event("evt_late", payments.EventCompleted, id)
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if b := e.booking(t, id); b.Status != bookings.StatusNeedsAttention {
+		t.Errorf("status = %q", b.Status)
+	}
+	if got := e.holdStatus(t, holdID); got != stock.StatusPending || e.notify.n != 0 {
+		t.Errorf("hold = %q, notifications = %d", got, e.notify.n)
 	}
 }
 
