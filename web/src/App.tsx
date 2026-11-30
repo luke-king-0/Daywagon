@@ -1,4 +1,5 @@
-import { useEffect } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
+import { Admin } from './Admin';
 import { track } from './api';
 import { PrivacyPage, TermsPage } from './LegalPages';
 import { QuotePage } from './QuotePage';
@@ -22,10 +23,20 @@ function View() {
 // No router: the Checkout return URL carries ?booking=<id>&status=success|cancel, which shows the return page, and
 // ?page=terms|privacy shows a legal page. Every view ends with the footer.
 export function App() {
+  const [hash, setHash] = useState(window.location.hash);
   useEffect(() => {
+    const onHash = () => setHash(window.location.hash);
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+  // Admin views (#/admin...) fire no funnel events.
+  const admin = hash.startsWith('#/admin');
+  useEffect(() => {
+    if (admin) return;
     captureSource();
     track('page_view');
-  }, []);
+  }, [admin]);
+  if (admin) return <Admin hash={hash} />;
   return (
     <>
       <View />

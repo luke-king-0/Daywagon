@@ -357,3 +357,84 @@ export function createMap(
   map.on('resize', handle.fitToContent);
   return handle;
 }
+
+// A numbered pin on the admin day map. Tapping it opens the booking.
+export interface StopPin {
+  n: number;
+  at: LngLat;
+  tone: 'drop' | 'pickup';
+  label: string;
+  href: string;
+}
+
+export interface StopsMapHandle {
+  setStops(stops: StopPin[]): void;
+  destroy(): void;
+}
+
+export function createStopsMap(
+  container: HTMLElement,
+  styleUrl: string,
+  hub: LngLat,
+  onFail: () => void,
+): StopsMapHandle {
+  const map = new maplibregl.Map({
+    container,
+    style: styleUrl,
+    center: [hub.lng, hub.lat],
+    zoom: HUB_ZOOM,
+    cooperativeGestures: true,
+  });
+  map.addControl(new maplibregl.NavigationControl({ showCompass: false }));
+  const markers: maplibregl.Marker[] = [];
+  let loaded = false;
+  let pending: StopPin[] | null = null;
+
+  function apply(stops: StopPin[]) {
+    for (const m of markers) m.remove();
+    markers.length = 0;
+    for (const s of stops) {
+      const a = el('a', 'map-num', String(s.n)) as HTMLAnchorElement;
+      a.href = s.href;
+      a.setAttribute('aria-label', `Stop ${s.n}: ${s.label}`);
+      a.style.background = color(s.tone === 'drop' ? '--drop' : '--pickup');
+      markers.push(
+        new maplibregl.Marker({ element: a, anchor: 'center' })
+          .setLngLat([s.at.lng, s.at.lat])
+          .addTo(map),
+      );
+    }
+    if (stops.length === 0) return;
+    const b = new maplibregl.LngLatBounds(
+      [stops[0].at.lng, stops[0].at.lat],
+      [stops[0].at.lng, stops[0].at.lat],
+    );
+    for (const s of stops) b.extend([s.at.lng, s.at.lat]);
+    map.fitBounds(b, {
+      padding: 48,
+      maxZoom: 14,
+      duration: prefersReducedMotion() ? 0 : 180,
+    });
+  }
+
+  map.on('load', () => {
+    loaded = true;
+    if (pending) apply(pending);
+    pending = null;
+  });
+  map.on('error', (e) => {
+    if (!loaded && !('tile' in e)) onFail();
+  });
+
+  return {
+    setStops(stops) {
+      if (!loaded) pending = stops;
+      else apply(stops);
+    },
+    destroy() {
+      for (const m of markers) m.remove();
+      markers.length = 0;
+      map.remove();
+    },
+  };
+}
