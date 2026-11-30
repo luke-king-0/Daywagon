@@ -26,16 +26,19 @@ export interface Place extends Suggestion {
 const REQUEST_TIMEOUT_MS = 10_000;
 
 // The caller's signal plus a timeout, so a hung request ends in the caller's error state.
-export function withTimeout(signal?: AbortSignal): AbortSignal {
+export function withTimeout(
+  signal?: AbortSignal,
+  ms = REQUEST_TIMEOUT_MS,
+): AbortSignal {
   if (
     typeof AbortSignal.any === 'function' &&
     typeof AbortSignal.timeout === 'function'
   ) {
-    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(ms);
     return signal ? AbortSignal.any([signal, timeout]) : timeout;
   }
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => ctrl.abort(), ms);
   const stop = () => {
     clearTimeout(timer);
     ctrl.abort();

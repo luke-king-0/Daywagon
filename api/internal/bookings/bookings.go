@@ -53,6 +53,8 @@ var (
 	ErrNotFound = errors.New("booking not found")
 	// ErrWrongStatus means SetStatus found the booking in a different status than expected, or missing.
 	ErrWrongStatus = errors.New("booking is not in the expected status")
+	// ErrRefundRecorded means Apply with OnlyIfNoRefund found a refund already recorded, and wrote nothing.
+	ErrRefundRecorded = errors.New("refund already recorded")
 	// ErrHoldClaimed means another booking already owns the hold, so Create wrote nothing.
 	ErrHoldClaimed = errors.New("hold already has a booking")
 )
@@ -131,7 +133,10 @@ type Booking struct {
 	// PaySessionID is the pay-now Checkout session of an awaiting_payment booking, kept so a cancel can expire it.
 	// PayLinkAttempt and PayLinkExpiresAt are the parameters of the pay-link attempt in progress, written before the
 	// Stripe call so a retry sends identical parameters under the same idempotency key.
-	PaySessionID     string
+	PaySessionID string
+	// RefundAttempt is the suffix of the deposit refund's idempotency key. It moves on only after Stripe definitely
+	// refused a refund, so a retry after a timeout replays the same key.
+	RefundAttempt    string
 	PayLinkAttempt   string
 	PayLinkExpiresAt string
 	// History is the admin actions on the booking, oldest first.
@@ -178,6 +183,9 @@ type Transition struct {
 	MissingItems   bool
 	// Payment is stored with the transition when set.
 	Payment *PaymentFields
+	// OnlyIfNoRefund makes the write fail with ErrRefundRecorded when the booking already has a refundId, so two
+	// requests that refund together record it once.
+	OnlyIfNoRefund bool
 }
 
 // PaymentFields are payment attributes to store. An empty string leaves the attribute as it is. RefundFailed is
@@ -192,6 +200,7 @@ type PaymentFields struct {
 	RefundedAt             string
 	RefundFailed           *bool
 	PaySessionID           string
+	RefundAttempt          string
 	PayLinkAttempt         string
 	PayLinkExpiresAt       string
 }

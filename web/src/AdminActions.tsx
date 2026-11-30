@@ -56,8 +56,20 @@ export function useAction(
     } catch (e) {
       if (e instanceof AdminError && e.status === 401) onExpired();
       else {
-        setNotice({ kind: 'error', text: actionError(e) });
-        if (e instanceof AdminError && e.status === 409) onDone();
+        const known = e instanceof AdminError;
+        // No reply, or a 503 that can follow a written status change: the booking may have moved, so look again.
+        const maybeDone =
+          !known ||
+          (e.status === 503 &&
+            (e.code === 'hold_unavailable' ||
+              e.code === 'booking_unavailable'));
+        setNotice({
+          kind: 'error',
+          text: known
+            ? actionError(e)
+            : 'No reply. The action may have gone through. Refreshing…',
+        });
+        if (maybeDone || (known && e.status === 409)) onDone();
       }
     } finally {
       setBusy(false);

@@ -18,11 +18,12 @@ async function call<T>(
   method: string,
   path: string,
   body?: unknown,
+  timeoutMs?: number,
 ): Promise<T> {
   const init: RequestInit = {
     method,
     credentials: 'same-origin',
-    signal: withTimeout(),
+    signal: withTimeout(undefined, timeoutMs),
   };
   if (method !== 'GET') {
     // The server only takes JSON on state-changing calls, even when there is nothing to send.
@@ -243,11 +244,17 @@ export const adminApi = {
     call<void>('DELETE', `/blocks/${encodeURIComponent(date)}`),
 };
 
+// The server gives money calls 20 s and the Lambda stops at 25 s, so the client waits past both and always sees
+// the server's answer (or its timeout) rather than aborting at the same moment.
+const MONEY_TIMEOUT_MS = 28_000;
+const MONEY_VERBS = ['approve', 'cancel', 'refund'];
+
 function act(id: string, verb: string, body?: unknown) {
   return call<ActionResult>(
     'POST',
     `/bookings/${encodeURIComponent(id)}/${verb}`,
     body,
+    MONEY_VERBS.includes(verb) ? MONEY_TIMEOUT_MS : undefined,
   );
 }
 

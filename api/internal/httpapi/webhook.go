@@ -136,6 +136,48 @@ func hasAction(b bookings.Booking, action string) bool {
 	return false
 }
 
+// lateRefundDue is true for a paid pay-link session whose booking was cancelled from awaiting_payment, with no refund
+// recorded or failed yet.
+func lateRefundDue(ev payments.Event, b bookings.Booking) bool {
+	return b.Status == bookings.StatusCancelled && ev.Mode == string(payments.ModePayment) && ev.PaymentStatus == "paid" &&
+		ev.PaymentIntentID != "" && b.RefundID == "" && !b.RefundFailed && hasAction(b, "approved_pay_link") && !hasAction(b, "paid")
+}
+
+// duplicatePayment is true for a paid payment-mode session whose PaymentIntent is not the one that paid this
+// booking's deposit: the customer paid twice (an old and a new link, say), and the second payment is refunded.
+func duplicatePayment(ev payments.Event, b bookings.Booking) bool {
+	if ev.Mode != string(payments.ModePayment) || ev.PaymentStatus != "paid" || ev.PaymentIntentID == "" || b.DepositPaymentIntentID == "" ||
+		b.DepositPaymentIntentID == ev.PaymentIntentID {
+		return false
+	}
+	for _, h := range b.History {
+		if h.Action == "refunded_duplicate" && h.Details.Reason == ev.PaymentIntentID {
+			return false // already refunded
+		}
+	}
+	return true
+}
+
+// refundDuplicatePayment refunds the extra payment under its own key and notes it in the history (the entry's reason
+// holds the PaymentIntent id, which is not personal data). The booking's own deposit and refund fields are untouched.
+// A failed refund sets refundFailed, for the owner to see.
+func refundDuplicatePayment(ctx context.Context, ev payments.Event, b bookings.Booking, pay payments.Checkout, store bookings.Store) error {
+	slog.WarnContext(ctx, "webhook duplicate payment", "kind", "duplicate_payment")
+	yes := true
+	_, err := pay.Refund(ctx, payments.RefundInput{PaymentIntentID: ev.PaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":dup:" + ev.PaymentIntentID})
+	if err != nil {
+		logErrorKind("duplicate payment refund failed", err)
+		return store.Apply(ctx, b.ID, bookings.Transition{
+			From: b.Status, To: b.Status, Entry: nowEntry("refund_failed", bookings.HistoryDetails{Reason: ev.PaymentIntentID}),
+			Payment: &bookings.PaymentFields{RefundFailed: &yes},
+		})
+	}
+	amount := b.Quote.DepositCents
+	return store.Apply(ctx, b.ID, bookings.Transition{
+		From: b.Status, To: b.Status, Entry: nowEntry("refunded_duplicate", bookings.HistoryDetails{Refunded: &amount, Reason: ev.PaymentIntentID}),
+	})
+}
+
 // refundLatePayment refunds a pay link that was paid after the owner cancelled the booking. The customer paid for a
 // trip that is cancelled, so the money goes back automatically, whatever the owner chose for the deposit at cancel
 // (the owner's refund choice is about a deposit the customer had already paid). The key makes a retried delivery
@@ -158,13 +200,17 @@ func refundLatePayment(ctx context.Context, ev payments.Event, b bookings.Bookin
 		})
 	}
 	amount := b.Quote.DepositCents
-	return store.Apply(ctx, b.ID, bookings.Transition{
-		From: bookings.StatusCancelled, To: bookings.StatusCancelled,
+	err = store.Apply(ctx, b.ID, bookings.Transition{
+		From: bookings.StatusCancelled, To: bookings.StatusCancelled, OnlyIfNoRefund: true,
 		Entry: nowEntry("refunded_late", bookings.HistoryDetails{Refunded: &amount}),
 		Payment: &bookings.PaymentFields{
 			RefundID: res.RefundID, RefundedAt: time.Now().UTC().Format(time.RFC3339), RefundFailed: &no,
 		},
 	})
+	if errors.Is(err, bookings.ErrRefundRecorded) {
+		return nil
+	}
+	return err
 }
 
 // confirmAwaiting confirms a booking whose owner-approved pay link was paid. The hold is already confirmed. A setup
@@ -184,7 +230,16 @@ func confirmAwaiting(ctx context.Context, ev payments.Event, b bookings.Booking,
 	}
 	err = store.Apply(ctx, b.ID, t)
 	if errors.Is(err, bookings.ErrWrongStatus) {
-		return nil // a repeat delivery, or the owner cancelled meanwhile
+		// A repeat delivery, or the owner cancelled between the read and the write. In the second case the customer
+		// has paid for a cancelled trip, so look again and refund.
+		cur, gerr := store.Get(ctx, b.ID)
+		if gerr != nil {
+			return gerr
+		}
+		if lateRefundDue(ev, cur) {
+			return refundLatePayment(ctx, ev, cur, pay, store)
+		}
+		return nil
 	}
 	if err != nil {
 		return err
@@ -198,9 +253,11 @@ func completed(ctx context.Context, ev payments.Event, b bookings.Booking, pay p
 	if b.Status == bookings.StatusAwaitingPayment {
 		return confirmAwaiting(ctx, ev, b, pay, store, notifier)
 	}
-	if b.Status == bookings.StatusCancelled && ev.Mode == string(payments.ModePayment) && ev.PaymentStatus == "paid" && ev.PaymentIntentID != "" &&
-		b.RefundID == "" && !b.RefundFailed && hasAction(b, "approved_pay_link") && !hasAction(b, "paid") {
+	if lateRefundDue(ev, b) {
 		return refundLatePayment(ctx, ev, b, pay, store)
+	}
+	if duplicatePayment(ev, b) {
+		return refundDuplicatePayment(ctx, ev, b, pay, store)
 	}
 	if b.Mode == bookings.ModePayment && ev.PaymentStatus != "paid" {
 		// A completed session that is not paid yet (a delayed payment method). Nothing is confirmed on it.

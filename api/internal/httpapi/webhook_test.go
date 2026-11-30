@@ -859,3 +859,77 @@ func TestWebhookPaymentMethodReadFailureRetries(t *testing.T) {
 		t.Fatalf("retry = %d, %+v", w.Code, e.booking(t, id))
 	}
 }
+
+// cancelOnApply cancels the booking just before the webhook's write, as the owner could between its read and write.
+type cancelOnApply struct {
+	bookings.Store
+	done bool
+}
+
+func (c *cancelOnApply) Apply(ctx context.Context, id string, t bookings.Transition) error {
+	if !c.done && t.To == bookings.StatusConfirmed {
+		c.done = true
+		if err := c.Store.Apply(ctx, id, bookings.Transition{From: t.From, To: bookings.StatusCancelled, Entry: bookings.HistoryEntry{Action: "cancelled"}}); err != nil {
+			return err
+		}
+	}
+	return c.Store.Apply(ctx, id, t)
+}
+
+func TestWebhookPaidWhileTheOwnerCancelsIsRefunded(t *testing.T) {
+	e := newWebhookEnv()
+	id := e.awaitingBooking(t)
+	e.bookings = &cancelOnApply{Store: e.bookings}
+	e.event("evt_paid", payments.EventCompleted, id)
+	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = "payment", "pi_race"
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	b := e.booking(t, id)
+	rs := e.pay.Refunds()
+	if b.Status != bookings.StatusCancelled || b.RefundID == "" || b.DepositPaymentIntentID != "pi_race" || len(rs) != 1 || rs[0].IdempotencyKey != "refund:"+id+":late" || e.notify.n != 0 {
+		t.Errorf("booking = %+v, refunds %v", b, rs)
+	}
+}
+
+// A second paid session on a booking that already has its deposit is refunded, once.
+func TestWebhookSecondPaymentIsRefunded(t *testing.T) {
+	e := newWebhookEnv()
+	id, _ := e.book(t, "near")
+	e.event("evt_1", payments.EventCompleted, id)
+	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = "payment", "pi_first"
+	e.hook("{}")
+
+	e.event("evt_2", payments.EventCompleted, id)
+	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = "payment", "pi_second"
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	rs := e.pay.Refunds()
+	b := e.booking(t, id)
+	if len(rs) != 1 || rs[0].IdempotencyKey != "refund:"+id+":dup:pi_second" || rs[0].PaymentIntentID != "pi_second" {
+		t.Fatalf("refunds = %+v", rs)
+	}
+	last := b.History[len(b.History)-1]
+	if b.Status != bookings.StatusConfirmed || b.DepositPaymentIntentID != "pi_first" || b.RefundID != "" || last.Action != "refunded_duplicate" || b.RefundFailed {
+		t.Errorf("booking = %+v", b)
+	}
+	// Redelivery of the second event under a new id refunds nothing more; the first payment's own events are not duplicates.
+	e.pay.ParseEvent.ID = "evt_3"
+	e.hook("{}")
+	e.event("evt_4", payments.EventCompleted, id)
+	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = "payment", "pi_first"
+	e.hook("{}")
+	if len(e.pay.Refunds()) != 1 {
+		t.Errorf("refunds = %+v", e.pay.Refunds())
+	}
+
+	// A refund that fails is flagged.
+	e.pay.RefundErr = errors.New("down")
+	e.event("evt_5", payments.EventCompleted, id)
+	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = "payment", "pi_third"
+	e.hook("{}")
+	if b := e.booking(t, id); !b.RefundFailed || b.History[len(b.History)-1].Action != "refund_failed" {
+		t.Errorf("booking = %+v", b)
+	}
+}

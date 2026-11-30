@@ -88,16 +88,22 @@ function countsText(d: DayCounts): string {
 export function AdminHome(props: { onExpired: () => void }) {
   const state = useAdminData(
     async () => {
-      const up = await adminApi.upcoming(14);
-      // Blocked days are a bonus on this screen: a failed read leaves the rows unmarked.
+      // Both reads start together; the blocks default range (90 days) covers the 14, filtered here.
+      const [up, bl] = await Promise.allSettled([
+        adminApi.upcoming(14),
+        adminApi.blocks(),
+      ]);
+      if (up.status === 'rejected') throw up.reason;
       const blocked = new Set<string>();
-      try {
-        for (const b of (await adminApi.blocks(up.from, up.to)).blocks)
-          blocked.add(b.date);
-      } catch (e) {
-        if (e instanceof AdminError && e.status === 401) throw e;
-      }
-      return { up, blocked };
+      let blocksFailed = false;
+      if (bl.status === 'fulfilled') {
+        for (const b of bl.value.blocks)
+          if (b.date >= up.value.from && b.date <= up.value.to)
+            blocked.add(b.date);
+      } else if (bl.reason instanceof AdminError && bl.reason.status === 401) {
+        throw bl.reason;
+      } else blocksFailed = true;
+      return { up: up.value, blocked, blocksFailed };
     },
     [],
     props.onExpired,
@@ -106,6 +112,11 @@ export function AdminHome(props: { onExpired: () => void }) {
     <div class="step-panel">
       <Title>Next 14 days</Title>
       <LoadState state={state}>
+        {state.data?.blocksFailed && (
+          <p class="hint" role="status">
+            Couldn't check blocked dates
+          </p>
+        )}
         <ul class="admin-list">
           {state.data?.up.days.map((d) => (
             <li key={d.date}>
@@ -345,6 +356,9 @@ const HISTORY_LABEL: Record<string, string> = {
   cancelled: 'Cancelled',
   refunded: 'Refund sent',
   refund_failed: 'Refund failed',
+  paid: 'Deposit paid',
+  refunded_late: 'Late payment refunded',
+  refunded_duplicate: 'Duplicate payment refunded',
 };
 
 export function historyText(h: HistoryEntry): string {

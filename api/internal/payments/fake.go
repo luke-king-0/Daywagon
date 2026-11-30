@@ -160,3 +160,10 @@ func (f *Fake) ExpiredSessions() []string {
 	defer f.mu.Unlock()
 	return append([]string(nil), f.expired...)
 }
+
+// CreatedCharges returns how many distinct charges exist (replays of a key count once).
+func (f *Fake) CreatedCharges() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.chargeBy)
+}

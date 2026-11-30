@@ -5,7 +5,10 @@ package payments
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
+
+	"github.com/stripe/stripe-go/v87"
 )
 
 // Mode is how a Checkout session collects the card.
@@ -116,4 +119,16 @@ type Checkout interface {
 	ChargeOffSession(ctx context.Context, in ChargeInput) (Charge, error)
 	// Refund refunds a PaymentIntent. A retry with the same key returns the same refund.
 	Refund(ctx context.Context, in RefundInput) (RefundResult, error)
+}
+
+// DefiniteFailure reports whether err is a refusal Stripe answered with a 4xx status (not a rate limit or an
+// in-progress conflict), so the request did not happen and a new idempotency key is safe. A timeout, network error
+// or 5xx may have gone through, so the same key must be retried.
+func DefiniteFailure(err error) bool {
+	var se *stripe.Error
+	if !errors.As(err, &se) {
+		return false
+	}
+	s := se.HTTPStatusCode
+	return s >= 400 && s < 500 && s != http.StatusTooManyRequests && s != http.StatusConflict
 }

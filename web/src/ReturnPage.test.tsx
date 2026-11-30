@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen } from '@testing-library/preact';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/preact';
 import { App } from './App';
 import { resetSource } from './source';
 import { resetTracking, type Booking } from './api';
@@ -181,8 +181,7 @@ describe('return page', () => {
       () => json(booking({ status: 'pending_payment' })),
       () => json(booking()),
     ]);
-    await flush();
-    expect(f).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(f).toHaveBeenCalledTimes(1));
     await advance(2000);
     expect(f).toHaveBeenCalledTimes(2);
     await advance(2000);
@@ -287,6 +286,49 @@ describe('return page', () => {
         .getByRole('link', { name: 'Back to ReadyBorrow' })
         .getAttribute('href'),
     ).toBe('/');
-    expect(f).not.toHaveBeenCalled();
+    await waitFor(() => expect(f).toHaveBeenCalledTimes(1));
+    expect(
+      screen.getByText(
+        'Checkout cancelled. Your dates are held until the timer runs out.',
+      ),
+    ).toBeTruthy();
+  });
+
+  it('after a cancelled pay link, offers the link while payment is awaited', async () => {
+    visit('?booking=b1&status=cancel', [
+      () =>
+        json(
+          booking({
+            status: 'awaiting_payment',
+            payLink: 'https://pay.example/x',
+          }),
+        ),
+    ]);
+    expect(
+      await screen.findByText(
+        "Payment wasn't completed. Your dates are held for now.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByRole('link', { name: 'Pay the deposit' })
+        .getAttribute('href'),
+    ).toBe('https://pay.example/x');
+  });
+
+  it('after a cancelled pay link with no usable link, promises a new one', async () => {
+    visit('?booking=b1&status=cancel', [
+      () =>
+        json(
+          booking({
+            status: 'awaiting_payment',
+            payLink: 'http://pay.example',
+          }),
+        ),
+    ]);
+    expect(
+      await screen.findByText("We'll send you a new payment link."),
+    ).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Pay the deposit' })).toBeNull();
   });
 });

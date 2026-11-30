@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
@@ -75,9 +76,7 @@ func adminApprove(cfg config.Config, store bookings.Store, pay payments.Checkout
 					Payment: &bookings.PaymentFields{DepositPaymentIntentID: charge.PaymentIntentID, DepositPaidAt: paidAt},
 				})
 				if errors.Is(err, bookings.ErrWrongStatus) {
-					// The booking moved (cancelled, say) while the card was charged: give the money back.
-					refundApproveRace(ctx, store, pay, b, charge.PaymentIntentID, paidAt)
-					wrongStatus(w)
+					approveLostRace(ctx, w, store, pay, b, charge.PaymentIntentID, paidAt, deposit)
 					return
 				}
 				if err != nil {
@@ -103,14 +102,14 @@ func adminApprove(cfg config.Config, store bookings.Store, pay payments.Checkout
 			unavailable(w, http.StatusServiceUnavailable)
 			return
 		}
-		attempt := strconv.Itoa(countActions(b, "approved_pay_link"))
-		expires := time.Now().Add(payLinkTTL).UTC().Truncate(time.Second)
-		if t, err := time.Parse(time.RFC3339, b.PayLinkExpiresAt); err == nil && b.PayLinkAttempt == attempt {
-			expires = t // a retry of the same attempt: the same parameters, or Stripe rejects the repeated key
-		} else if err := store.SetPayment(ctx, b.ID, bookings.PaymentFields{PayLinkAttempt: attempt, PayLinkExpiresAt: expires.Format(time.RFC3339)}); err != nil {
-			logErrorKind("admin approve pay link plan failed", err)
-			storeUnavailable(w, "booking_unavailable")
-			return
+		attempt, expires := payLinkPlan(b, time.Now())
+		if attempt != b.PayLinkAttempt {
+			plan := bookings.PaymentFields{PayLinkAttempt: attempt, PayLinkExpiresAt: expires.Format(time.RFC3339)}
+			if err := store.SetPayment(ctx, b.ID, plan); err != nil {
+				logErrorKind("admin approve pay link plan failed", err)
+				storeUnavailable(w, "booking_unavailable")
+				return
+			}
 		}
 		sess, err := pay.CreateSession(ctx, payments.SessionInput{
 			BookingID: b.ID, Mode: payments.ModePayment, AmountCents: deposit, Email: b.Contact.Email,
@@ -139,12 +138,53 @@ func adminApprove(cfg config.Config, store bookings.Store, pay payments.Checkout
 	}
 }
 
+// payLinkPlan is the key suffix and expiry for the booking's next pay link. The suffix is the number of earlier links,
+// and the plan is written to the booking before the Stripe call, so a retry of the same link sends identical
+// parameters under the same key. A stored expiry is reused only while it is at least 30 minutes away (Stripe's minimum
+// session life); a staler one gets a new expiry under a new key suffix, "<n>-r<k>".
+func payLinkPlan(b bookings.Booking, now time.Time) (suffix string, expires time.Time) {
+	base := strconv.Itoa(countActions(b, "approved_pay_link"))
+	fresh := now.Add(payLinkTTL).UTC().Truncate(time.Second)
+	stored := b.PayLinkAttempt
+	if stored != base && !strings.HasPrefix(stored, base+"-r") {
+		return base, fresh
+	}
+	if t, err := time.Parse(time.RFC3339, b.PayLinkExpiresAt); err == nil && t.After(now.Add(30*time.Minute)) {
+		return stored, t
+	}
+	k, _ := strconv.Atoi(strings.TrimPrefix(strings.TrimPrefix(stored, base), "-r"))
+	return base + "-r" + strconv.Itoa(k+1), fresh
+}
+
 // expireSession expires a Checkout session, logging the kind of a failure. A session that is already complete or
 // expired fails here, which is fine.
 func expireSession(ctx context.Context, pay payments.Checkout, sessionID string) {
 	if err := pay.ExpireSession(ctx, sessionID); err != nil {
 		logErrorKind("expire checkout session failed", err)
 	}
+}
+
+// approveLostRace handles an approve whose booking write found the booking in another status after the card was
+// charged. A double tap shares the charge (same idempotency key, same PaymentIntent), so when the booking now holds
+// this very PaymentIntent in a paid status the other request won: answer as a repeat and refund nothing. Only a
+// booking that was not paid by this PaymentIntent (cancelled, say) gets the refund. If the booking cannot be read
+// nothing is refunded, because a wrong refund of a confirmed deposit is worse than a delayed one.
+func approveLostRace(ctx context.Context, w http.ResponseWriter, store bookings.Store, pay payments.Checkout, b bookings.Booking, paymentIntentID, paidAt string, deposit int64) {
+	cur, err := store.Get(ctx, b.ID)
+	if err != nil {
+		logErrorKind("approve race read failed", err)
+		storeUnavailable(w, "booking_unavailable")
+		return
+	}
+	switch cur.Status {
+	case bookings.StatusConfirmed, bookings.StatusDelivered, bookings.StatusCollected:
+		if cur.DepositPaymentIntentID == paymentIntentID {
+			writeJSON(w, http.StatusOK, map[string]any{"id": b.ID, "status": cur.Status, "charged": deposit})
+			return
+		}
+	}
+	refundApproveRace(ctx, store, pay, b, paymentIntentID, paidAt)
+	wrongStatus(w)
 }
 
 // refundApproveRace refunds a deposit that was charged for an approve whose booking write lost a race, and records
@@ -171,31 +211,42 @@ type cancelRequest struct {
 	Reason string `json:"reason"`
 }
 
-// refundDeposit refunds the booking's deposit PaymentIntent (key "refund:<id>") and records the result on the
-// cancelled booking: refundId and refundedAt with a "refunded" entry, or refundFailed with a "refund_failed" entry.
-// It returns refunded, and ok=false only after writing an error response (a failed booking write).
+// refundDeposit refunds the booking's deposit PaymentIntent and records the result on the cancelled booking:
+// refundId and refundedAt with a "refunded" entry, or refundFailed with a "refund_failed" entry. The key is
+// "refund:<id>:<attempt>". The attempt moves on only after Stripe definitely refused, so a retry after a timeout
+// replays the same refund. The success write fails with ErrRefundRecorded when a concurrent request recorded the
+// refund first, which counts as refunded. It returns refunded, and ok=false only after writing an error response.
 func refundDeposit(ctx context.Context, w http.ResponseWriter, store bookings.Store, pay payments.Checkout, b bookings.Booking) (refunded, ok bool) {
+	attempt, _ := strconv.Atoi(b.RefundAttempt)
 	res, err := pay.Refund(ctx, payments.RefundInput{
-		PaymentIntentID: b.DepositPaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":" + strconv.Itoa(countActions(b, "refund_failed")),
+		PaymentIntentID: b.DepositPaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":" + strconv.Itoa(attempt),
 	})
 	yes, no := true, false
 	if err != nil {
 		logErrorKind("admin refund failed", err)
+		p := &bookings.PaymentFields{RefundFailed: &yes}
+		if payments.DefiniteFailure(err) {
+			p.RefundAttempt = strconv.Itoa(attempt + 1)
+		}
 		t := bookings.Transition{
 			From: bookings.StatusCancelled, To: bookings.StatusCancelled,
-			Entry: nowEntry("refund_failed", bookings.HistoryDetails{}), Payment: &bookings.PaymentFields{RefundFailed: &yes},
+			Entry: nowEntry("refund_failed", bookings.HistoryDetails{}), Payment: p,
 		}
 		return false, applyOrFail(ctx, w, store, b.ID, t)
 	}
 	amount := b.Quote.DepositCents
 	t := bookings.Transition{
-		From: bookings.StatusCancelled, To: bookings.StatusCancelled,
+		From: bookings.StatusCancelled, To: bookings.StatusCancelled, OnlyIfNoRefund: true,
 		Entry: nowEntry("refunded", bookings.HistoryDetails{Refunded: &amount}),
 		Payment: &bookings.PaymentFields{
 			RefundID: res.RefundID, RefundedAt: time.Now().UTC().Format(time.RFC3339), RefundFailed: &no,
 		},
 	}
-	return true, applyOrFail(ctx, w, store, b.ID, t)
+	err = store.Apply(ctx, b.ID, t)
+	if errors.Is(err, bookings.ErrRefundRecorded) {
+		return true, true
+	}
+	return true, applyResult(w, err)
 }
 
 // adminCancel cancels a booking and, if the owner chose to, refunds the deposit.

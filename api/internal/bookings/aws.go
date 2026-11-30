@@ -374,9 +374,21 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 		}
 	}
 	u.UpdateExpression = &expr
+	if t.OnlyIfNoRefund {
+		if b.RefundID != "" {
+			return ErrRefundRecorded
+		}
+		cond := *u.ConditionExpression + " AND attribute_not_exists(refundId)"
+		u.ConditionExpression = &cond
+	}
 	items := []types.TransactWriteItem{{Update: u}}
 	items = append(items, a.scheduleWrites(b)...)
-	return wrongStatus(a.transact(ctx, items))
+	err = wrongStatus(a.transact(ctx, items))
+	if t.OnlyIfNoRefund && errors.Is(err, ErrWrongStatus) {
+		// The status was read a moment ago, so the likelier cause is a refund recorded in between.
+		return ErrRefundRecorded
+	}
+	return err
 }
 
 // paymentSets builds the SET clauses (without the SET keyword) for the payment fields that are set.
@@ -399,6 +411,7 @@ func paymentSets(p PaymentFields) (expr string, names map[string]string, vals ma
 	add("refundId", p.RefundID)
 	add("refundedAt", p.RefundedAt)
 	add("paySessionId", p.PaySessionID)
+	add("refundAttempt", p.RefundAttempt)
 	add("payLinkAttempt", p.PayLinkAttempt)
 	add("payLinkExpiresAt", p.PayLinkExpiresAt)
 	if p.RefundFailed != nil {
@@ -590,6 +603,7 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	b.DepositPaymentIntentID, b.DepositPaidAt = s("depositPaymentIntentId"), s("depositPaidAt")
 	b.RefundID, b.RefundedAt = s("refundId"), s("refundedAt")
 	b.PaySessionID, b.PayLinkAttempt, b.PayLinkExpiresAt = s("paySessionId"), s("payLinkAttempt"), s("payLinkExpiresAt")
+	b.RefundAttempt = s("refundAttempt")
 	if v, ok := it["refundFailed"].(*types.AttributeValueMemberBOOL); ok {
 		b.RefundFailed = v.Value
 	}

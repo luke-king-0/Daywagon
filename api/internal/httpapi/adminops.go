@@ -61,7 +61,11 @@ func nowEntry(action string, d bookings.HistoryDetails) bookings.HistoryEntry {
 
 // applyOrFail runs the transition and answers 409 or 503. It reports whether the caller may go on.
 func applyOrFail(ctx context.Context, w http.ResponseWriter, store bookings.Store, id string, t bookings.Transition) bool {
-	err := store.Apply(ctx, id, t)
+	return applyResult(w, store.Apply(ctx, id, t))
+}
+
+// applyResult answers 409 or 503 for a failed Apply, and reports whether the caller may go on.
+func applyResult(w http.ResponseWriter, err error) bool {
 	if errors.Is(err, bookings.ErrWrongStatus) {
 		wrongStatus(w)
 		return false

@@ -5,10 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/stripe/stripe-go/v87"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
@@ -466,9 +468,9 @@ func TestRefundFailureThenRetry(t *testing.T) {
 	if !sameStrings(actions(b), []string{"cancelled", "refund_failed", "refund_failed", "refunded"}) {
 		t.Errorf("history = %v", actions(b))
 	}
-	// Each retry uses the next key (the count of failures so far), and only the last one made a refund.
+	// The failures were ambiguous (not a Stripe 4xx), so every retry replays the same key.
 	for i, r := range e.pay.Refunds() {
-		if r.IdempotencyKey != "refund:"+id+":"+strconv.Itoa(i) || r.PaymentIntentID != "pi_secret" {
+		if r.IdempotencyKey != "refund:"+id+":0" || r.PaymentIntentID != "pi_secret" {
 			t.Errorf("refund %d = %+v", i, r)
 		}
 	}
@@ -665,11 +667,19 @@ type failApply struct {
 	bookings.Store
 	fail bool
 	race bool
+	// twin makes the same transition succeed first, as a concurrent identical request would.
+	twin bool
 }
 
 func (f *failApply) Apply(ctx context.Context, id string, t bookings.Transition) error {
 	if f.fail {
 		return errors.New("write failed")
+	}
+	if f.twin {
+		f.twin = false
+		if err := f.Store.Apply(ctx, id, t); err != nil {
+			return err
+		}
 	}
 	if f.race {
 		f.race = false
@@ -731,5 +741,130 @@ func TestCancelAwaitingPaymentExpiresTheLink(t *testing.T) {
 	}
 	if strings.Contains(e2.log.String(), "cs_secret") || !strings.Contains(e2.log.String(), "expire checkout session failed") {
 		t.Errorf("log = %s", e2.log)
+	}
+}
+
+// A double tap shares one charge: the loser must not refund the winner's confirmed deposit.
+func TestApproveDoubleTapDoesNotRefund(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	id, _ := e.seedReview(t, true)
+	fb := &failApply{Store: e.store, twin: true}
+	e.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, fb, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	w := e.act(id, "approve", nil)
+	wantStatus(t, w, http.StatusOK, "")
+	if got := decode(t, w); got["status"] != "confirmed" || got["charged"] != float64(2500) {
+		t.Errorf("body = %v", got)
+	}
+	b := e.booking(t, id)
+	if b.Status != bookings.StatusConfirmed || b.RefundID != "" || b.RefundFailed || e.pay.CreatedCharges() != 1 || len(e.pay.Refunds()) != 0 {
+		t.Errorf("booking = %+v, refunds %v", b, e.pay.Refunds())
+	}
+}
+
+func TestApproveConcurrentDoubleTap(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	id, _ := e.seedReview(t, true)
+	codes := make([]int, 2)
+	var wg sync.WaitGroup
+	for i := range codes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[i] = e.act(id, "approve", nil).Code
+		}()
+	}
+	wg.Wait()
+	for _, c := range codes {
+		if c != http.StatusOK && c != http.StatusConflict {
+			t.Errorf("codes = %v", codes)
+		}
+	}
+	if codes[0] != http.StatusOK && codes[1] != http.StatusOK {
+		t.Errorf("codes = %v, want a winner", codes)
+	}
+	if b := e.booking(t, id); b.Status != bookings.StatusConfirmed || b.RefundID != "" || e.pay.CreatedCharges() != 1 || len(e.pay.Refunds()) != 0 {
+		t.Errorf("booking = %+v, refunds %v", b, e.pay.Refunds())
+	}
+}
+
+// Only a definite Stripe 4xx moves the refund key on; a timeout keeps it.
+func TestRefundKeyMovesOnlyAfterADefiniteRefusal(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	id, _ := e.seedPaid(t)
+	e.pay.RefundErr = &stripe.Error{HTTPStatusCode: 400, Code: stripe.ErrorCodeChargeAlreadyRefunded}
+	wantStatus(t, e.act(id, "cancel", map[string]any{"refund": true}), http.StatusOK, "")
+	if b := e.booking(t, id); b.RefundAttempt != "1" || !b.RefundFailed {
+		t.Fatalf("booking = %+v", b)
+	}
+	e.pay.RefundErr = context.DeadlineExceeded
+	wantStatus(t, e.act(id, "refund", nil), http.StatusOK, "")
+	wantStatus(t, e.act(id, "refund", nil), http.StatusOK, "")
+	e.pay.RefundErr = nil
+	wantStatus(t, e.act(id, "refund", nil), http.StatusOK, "")
+	var keys []string
+	for _, r := range e.pay.Refunds() {
+		keys = append(keys, r.IdempotencyKey)
+	}
+	want := []string{"refund:" + id + ":0", "refund:" + id + ":1", "refund:" + id + ":1", "refund:" + id + ":1"}
+	if !sameStrings(keys, want) {
+		t.Errorf("keys = %v, want %v", keys, want)
+	}
+	if b := e.booking(t, id); b.RefundID == "" || b.RefundFailed {
+		t.Errorf("booking = %+v", b)
+	}
+}
+
+// Two cancels that refund together record "refunded" once.
+func TestConcurrentRefundsRecordOnce(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	id, _ := e.seedPaid(t)
+	wantStatus(t, e.act(id, "cancel", map[string]any{"refund": false}), http.StatusOK, "")
+	// The twin records its refund first, between this request's read and its write.
+	fb := &failApply{Store: e.store, twin: true}
+	e.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, fb, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	w := e.act(id, "cancel", map[string]any{"refund": true})
+	wantStatus(t, w, http.StatusOK, "")
+	if decode(t, w)["refunded"] != true {
+		t.Errorf("body = %s", w.Body)
+	}
+	b := e.booking(t, id)
+	n := 0
+	for _, a := range actions(b) {
+		if a == "refunded" {
+			n++
+		}
+	}
+	if n != 1 || e.pay.CreatedRefunds() != 1 {
+		t.Errorf("history = %v, refunds created %d", actions(b), e.pay.CreatedRefunds())
+	}
+}
+
+// A stored plan whose expiry is stale gets a fresh expiry under a new key, and its retries repeat that plan.
+func TestApprovePayLinkStalePlanGetsANewKey(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	e.pay.ChargeErr = payments.ErrCardDeclined
+	id, _ := e.seedReview(t, true)
+	stale := time.Now().Add(-25 * time.Hour).UTC().Format(time.RFC3339) // a retry a day later
+	if err := e.store.SetPayment(context.Background(), id, bookings.PaymentFields{PayLinkAttempt: "0", PayLinkExpiresAt: stale}); err != nil {
+		t.Fatal(err)
+	}
+	fb := &failApply{Store: e.store, fail: true}
+	e.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, fb, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	wantStatus(t, e.act(id, "approve", nil), http.StatusServiceUnavailable, "booking_unavailable")
+	fb.fail = false
+	wantStatus(t, e.act(id, "approve", nil), http.StatusOK, "")
+	ins := e.pay.Inputs()
+	if len(ins) != 2 || ins[0] != ins[1] || ins[0].IdempotencyKey != "pay-"+id+"-0-r1" || time.Until(ins[0].ExpiresAt) < 23*time.Hour {
+		t.Errorf("sessions = %+v", ins)
+	}
+	// Planning is pure: a plan under 30 minutes from expiry is stale too, and a good one is reused.
+	now := time.Now()
+	bk := bookings.Booking{PayLinkAttempt: "0-r2", PayLinkExpiresAt: now.Add(29 * time.Minute).UTC().Format(time.RFC3339)}
+	if s, _ := payLinkPlan(bk, now); s != "0-r3" {
+		t.Errorf("suffix = %q", s)
+	}
+	bk.PayLinkExpiresAt = now.Add(2 * time.Hour).UTC().Format(time.RFC3339)
+	if s, exp := payLinkPlan(bk, now); s != "0-r2" || exp.Format(time.RFC3339) != bk.PayLinkExpiresAt {
+		t.Errorf("plan = %q %v", s, exp)
 	}
 }

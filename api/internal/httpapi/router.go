@@ -61,7 +61,7 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		r.Get("/availability", availability(cfg, holdStore, o.blocks))
 		r.Post("/holds", holds(cfg, holdStore, o.blocks))
 		r.Delete("/holds/{id}", releaseHold(holdStore))
-		r.Post("/bookings", createBooking(cfg, provider, routeProvider, holdStore, pay, bookingStore))
+		r.Post("/bookings", createBooking(cfg, provider, routeProvider, holdStore, pay, bookingStore, o.blocks))
 		r.Get("/bookings/{id}", getBooking(cfg, bookingStore))
 		r.Post("/events", recordEvent(funnelCounter))
 		r.Post("/waitlist", joinWaitlist(waitlistStore))

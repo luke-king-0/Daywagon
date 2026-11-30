@@ -453,6 +453,63 @@ describe('action errors', () => {
     expect((await screen.findByRole('alert')).textContent).toBe(text);
   });
 
+  it('no reply says the action may have gone through and reloads', async () => {
+    const { calls } = openBooking(BOOKING, {
+      'POST /api/admin/bookings/abc/delivered': () => {
+        throw new TypeError('network');
+      },
+    });
+    click(await find('Mark delivered'));
+    click(screen.getByRole('button', { name: 'Yes, mark delivered' }));
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'No reply. The action may have gone through. Refreshing…',
+    );
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.key === 'GET /api/admin/bookings/abc'),
+      ).toHaveLength(2),
+    );
+  });
+
+  it.each(['hold_unavailable', 'booking_unavailable'])(
+    'a 503 %s reloads the booking',
+    async (code) => {
+      const { calls } = openBooking(BOOKING, {
+        'POST /api/admin/bookings/abc/delivered': json({ error: code }, 503),
+      });
+      click(await find('Mark delivered'));
+      click(screen.getByRole('button', { name: 'Yes, mark delivered' }));
+      await screen.findByRole('alert');
+      await waitFor(() =>
+        expect(
+          calls.filter((c) => c.key === 'GET /api/admin/bookings/abc'),
+        ).toHaveLength(2),
+      );
+    },
+  );
+
+  it('money calls wait 25 s, others 10 s', async () => {
+    const spy = vi.spyOn(AbortSignal, 'timeout');
+    openBooking(BOOKING, {
+      'POST /api/admin/bookings/abc/cancel': json({ id: 'abc' }),
+      'POST /api/admin/bookings/abc/delivered': json({ id: 'abc' }),
+    });
+    click(await find('Mark delivered'));
+    click(screen.getByRole('button', { name: 'Yes, mark delivered' }));
+    await screen.findByText('Marked delivered.');
+    expect(spy).toHaveBeenLastCalledWith(10_000);
+    cleanup();
+    openBooking(BOOKING, {
+      'POST /api/admin/bookings/abc/cancel': json({ id: 'abc' }),
+    });
+    click(await find('Cancel booking'));
+    fireEvent.click(screen.getByLabelText('Keep the deposit'));
+    click('Yes, cancel booking');
+    await screen.findByText(/^Cancelled/);
+    expect(spy.mock.calls.some((c) => c[0] === 28_000)).toBe(true);
+    spy.mockRestore();
+  });
+
   it('a 401 returns to sign-in', async () => {
     openBooking(BOOKING, {
       'POST /api/admin/bookings/abc/delivered': json(
@@ -502,6 +559,18 @@ describe('history and payment fields', () => {
     expect(items[2]).toContain('Approved and charged · $25');
     expect(screen.getByText('Deposit paid')).toBeTruthy();
     expect(screen.getByText('Refunded')).toBeTruthy();
+  });
+
+  it('labels the payment history entries', () => {
+    expect(historyText({ at: '', action: 'paid', details: {} })).toBe(
+      'Deposit paid',
+    );
+    expect(historyText({ at: '', action: 'refunded_late', details: {} })).toBe(
+      'Late payment refunded',
+    );
+    expect(
+      historyText({ at: '', action: 'refunded_duplicate', details: {} }),
+    ).toBe('Duplicate payment refunded');
   });
 
   it('describes collected counts', () => {
@@ -615,14 +684,23 @@ describe('blocked dates', () => {
       name: /Monday, December 7.*blocked/,
     });
     expect(within(row).getByText('Blocked')).toBeTruthy();
-    expect(
-      calls.some(
-        (c) => c.key === 'GET /api/admin/blocks?from=2026-12-05&to=2026-12-18',
-      ),
-    ).toBe(true);
+    expect(calls.some((c) => c.key === 'GET /api/admin/blocks')).toBe(true);
     expect(
       screen.getByRole('link', { name: 'Blocked dates' }).getAttribute('href'),
     ).toBe('#/admin/blocks');
+  });
+
+  it('notes when blocked dates could not be checked, and reads them in parallel', async () => {
+    const calls = stub(base());
+    window.history.replaceState(null, '', '/#/admin');
+    render(<App />);
+    expect(
+      await screen.findByText("Couldn't check blocked dates"),
+    ).toBeTruthy();
+    expect(
+      screen.getAllByRole('link', { name: /Saturday|Sunday/ }).length,
+    ).toBeGreaterThan(0);
+    expect(calls.some((c) => c.key === 'GET /api/admin/blocks')).toBe(true);
   });
 
   it('lists blocks, and removes one after a confirm (204)', async () => {

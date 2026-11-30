@@ -281,6 +281,10 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 			f.ops = append(f.ops, "tx:Update")
 			cur, exists := f.items[f.k(it.Update.Key)]
 			ok = exists
+			if exists && it.Update.ConditionExpression != nil && strings.Contains(*it.Update.ConditionExpression, "attribute_not_exists(refundId)") {
+				_, has := cur["refundId"]
+				ok = !has
+			}
 			if exists {
 				for _, name := range []string{":from", ":cur"} {
 					if want, has := it.Update.ExpressionAttributeValues[name]; has {
@@ -1276,6 +1280,29 @@ func TestPaymentFieldsBothStores(t *testing.T) {
 			}
 			if err := s.Apply(ctx, id, Transition{From: StatusConfirmed, To: StatusCancelled, Entry: e3}); !errors.Is(err, ErrWrongStatus) {
 				t.Errorf("a second cancel = %v", err)
+			}
+		})
+	}
+}
+
+func TestApplyOnlyIfNoRefundBothStores(t *testing.T) {
+	for name, mk := range map[string]func() Store{"memory": func() Store { return NewMemory() }, "aws": func() Store { return newAWS(&fakeDDB{}, "tbl") }} {
+		t.Run(name, func(t *testing.T) {
+			s := mk()
+			id := newBooking(t, s, "a0000000000000000000000000000001", nil)
+			_ = s.SetStatus(ctx, id, StatusPendingPayment, StatusCancelled)
+			rec := func(refund string) error {
+				return s.Apply(ctx, id, Transition{From: StatusCancelled, To: StatusCancelled, OnlyIfNoRefund: true,
+					Entry: HistoryEntry{Action: "refunded"}, Payment: &PaymentFields{RefundID: refund}})
+			}
+			if err := rec("re_1"); err != nil {
+				t.Fatal(err)
+			}
+			if err := rec("re_1"); !errors.Is(err, ErrRefundRecorded) {
+				t.Fatalf("second = %v", err)
+			}
+			if b, _ := s.Get(ctx, id); len(b.History) != 1 || b.RefundID != "re_1" {
+				t.Errorf("booking = %+v", b)
 			}
 		})
 	}

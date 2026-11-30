@@ -86,6 +86,9 @@ func (m *Memory) Apply(_ context.Context, id string, t Transition) error {
 	if !ok || b.Status != t.From {
 		return ErrWrongStatus
 	}
+	if t.OnlyIfNoRefund && b.RefundID != "" {
+		return ErrRefundRecorded
+	}
 	b.Status = t.To
 	b.History = append(append([]HistoryEntry(nil), b.History...), t.Entry)
 	if t.CountsOut != nil {
@@ -119,6 +122,7 @@ func applyPayment(b *Booking, p PaymentFields) {
 	set(&b.RefundID, p.RefundID)
 	set(&b.RefundedAt, p.RefundedAt)
 	set(&b.PaySessionID, p.PaySessionID)
+	set(&b.RefundAttempt, p.RefundAttempt)
 	set(&b.PayLinkAttempt, p.PayLinkAttempt)
 	set(&b.PayLinkExpiresAt, p.PayLinkExpiresAt)
 	if p.RefundFailed != nil {

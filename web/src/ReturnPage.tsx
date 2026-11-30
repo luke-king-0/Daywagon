@@ -94,6 +94,21 @@ export function ReturnPage(props: {
 }) {
   const { bookingId, outcome } = props;
   const [view, setView] = useState<View>({ kind: 'waiting' });
+  // After a cancelled Checkout: the booking, when it is still waiting for the deposit.
+  const [unpaid, setUnpaid] = useState<Booking | null>(null);
+
+  useEffect(() => {
+    if (outcome !== 'cancel') return;
+    const ctrl = new AbortController();
+    getBooking(bookingId, ctrl.signal).then(
+      (b) => {
+        if (!ctrl.signal.aborted && b.status === 'awaiting_payment')
+          setUnpaid(b);
+      },
+      () => {}, // keep the timer text
+    );
+    return () => ctrl.abort();
+  }, [bookingId, outcome]);
 
   useEffect(() => {
     if (outcome !== 'success') return;
@@ -147,6 +162,22 @@ export function ReturnPage(props: {
     };
   }, [bookingId, outcome]);
 
+  if (outcome === 'cancel' && unpaid) {
+    const link = unpaid.payLink?.startsWith('https://') ? unpaid.payLink : '';
+    return (
+      <Shell title="Payment not completed">
+        <p>Payment wasn't completed. Your dates are held for now.</p>
+        {link ? (
+          <a class="rp-link" href={link}>
+            Pay the deposit
+          </a>
+        ) : (
+          <p>We'll send you a new payment link.</p>
+        )}
+        <Home />
+      </Shell>
+    );
+  }
   if (outcome === 'cancel') {
     return (
       <Shell title="Checkout cancelled">
