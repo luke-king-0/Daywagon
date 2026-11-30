@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -51,9 +50,11 @@ func stripeWebhook(pay payments.Checkout, store bookings.Store, holds stock.Stor
 		ev, err := pay.Parse(body, strings.Join(r.Header.Values("Stripe-Signature"), ","))
 		switch {
 		case errors.Is(err, payments.ErrIgnored):
+			logOperation(r.Context(), "payment.webhook", "delivery", "ignored")
 			w.WriteHeader(http.StatusOK)
 			return
 		case err != nil || ev.ID == "":
+			logOperation(r.Context(), "payment.webhook", "delivery", "invalid_signature")
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_signature"})
 			return
 		}
@@ -62,25 +63,27 @@ func stripeWebhook(pay payments.Checkout, store bookings.Store, holds stock.Stor
 		defer cancel()
 		seen, err := store.HasEvent(ctx, ev.ID)
 		if err != nil {
-			logErrorKind("webhook marker read failed", err)
+			logOperationError(ctx, "payment.webhook", "dedupe_read", "webhook marker read failed", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "webhook_failed"})
 			return
 		}
 		if seen {
+			logOperation(ctx, "payment.webhook", "delivery", "duplicate")
 			w.WriteHeader(http.StatusOK)
 			return
 		}
 		if err := processEvent(ctx, ev, pay, store, holds, notifier); err != nil {
-			logErrorKind("webhook processing failed", err)
+			logOperationError(ctx, "payment.webhook", "process", "webhook processing failed", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "webhook_failed"})
 			return
 		}
 		// If the mark fails, a retry repeats the idempotent work.
 		if _, err := store.MarkEvent(ctx, ev.ID); err != nil {
-			logErrorKind("webhook marker write failed", err)
+			logOperationError(ctx, "payment.webhook", "dedupe_write", "webhook marker write failed", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "webhook_failed"})
 			return
 		}
+		logOperation(ctx, "payment.webhook", "delivery", "processed")
 		w.WriteHeader(http.StatusOK)
 	}
 }
@@ -98,8 +101,8 @@ func processEvent(ctx context.Context, ev payments.Event, pay payments.Checkout,
 		}
 	}
 	if b.ID == "" {
-		// Retrying would never help, so answer 200 and log the kind only.
-		slog.WarnContext(ctx, "webhook for unknown booking", "kind", "unknown_booking")
+		// Retrying would never help, so answer 200.
+		RequestLogger(ctx).WarnContext(ctx, "webhook for unknown booking", "event", "payment.webhook", "operation", "process", "outcome", "unknown_booking")
 		return nil
 	}
 	switch ev.Type {
@@ -163,18 +166,18 @@ func duplicatePayment(ev payments.Event, b bookings.Booking) bool {
 // holds the PaymentIntent id, which is not personal data). The booking's own deposit and refund fields are untouched.
 // A failed refund sets refundFailed, for the owner to see.
 func refundDuplicatePayment(ctx context.Context, ev payments.Event, b bookings.Booking, pay payments.Checkout, store bookings.Store) error {
-	slog.WarnContext(ctx, "webhook duplicate payment", "kind", "duplicate_payment")
+	RequestLogger(ctx).WarnContext(ctx, "webhook duplicate payment", "event", "payment.webhook", "operation", "refund", "outcome", "duplicate_payment")
 	yes := true
 	_, err := pay.Refund(ctx, payments.RefundInput{PaymentIntentID: ev.PaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":dup:" + ev.PaymentIntentID})
 	if err != nil {
-		logErrorKind("duplicate payment refund failed", err)
-		return store.Apply(ctx, b.ID, bookings.Transition{
+		logOperationError(ctx, "payment.webhook", "refund", "duplicate payment refund failed", err)
+		return applyWebhookTransition(ctx, store, b.ID, bookings.Transition{
 			From: b.Status, To: b.Status, Entry: nowEntry("refund_failed", bookings.HistoryDetails{Reason: ev.PaymentIntentID}),
 			Payment: &bookings.PaymentFields{RefundFailed: &yes},
 		})
 	}
 	amount := b.Quote.DepositCents
-	return store.Apply(ctx, b.ID, bookings.Transition{
+	return applyWebhookTransition(ctx, store, b.ID, bookings.Transition{
 		From: b.Status, To: b.Status, Entry: nowEntry("refunded_duplicate", bookings.HistoryDetails{Refunded: &amount, Reason: ev.PaymentIntentID}),
 	})
 }
@@ -185,7 +188,7 @@ func refundDuplicatePayment(ctx context.Context, ev payments.Event, b bookings.B
 // replay the same refund. A refund that fails is flagged so POST /refund can retry it, and the delivery is
 // acknowledged.
 func refundLatePayment(ctx context.Context, ev payments.Event, b bookings.Booking, pay payments.Checkout, store bookings.Store) error {
-	slog.WarnContext(ctx, "webhook paid after cancel", "kind", "paid_after_cancel")
+	RequestLogger(ctx).WarnContext(ctx, "webhook paid after cancel", "event", "payment.webhook", "operation", "refund", "outcome", "paid_after_cancel")
 	if err := store.SetPayment(ctx, b.ID, bookings.PaymentFields{
 		DepositPaymentIntentID: ev.PaymentIntentID, StripeCustomerID: ev.CustomerID, DepositPaidAt: time.Now().UTC().Format(time.RFC3339),
 	}); err != nil {
@@ -194,14 +197,14 @@ func refundLatePayment(ctx context.Context, ev payments.Event, b bookings.Bookin
 	yes, no := true, false
 	res, err := pay.Refund(ctx, payments.RefundInput{PaymentIntentID: ev.PaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":late"})
 	if err != nil {
-		logErrorKind("late payment refund failed", err)
-		return store.Apply(ctx, b.ID, bookings.Transition{
+		logOperationError(ctx, "payment.webhook", "refund", "late payment refund failed", err)
+		return applyWebhookTransition(ctx, store, b.ID, bookings.Transition{
 			From: bookings.StatusCancelled, To: bookings.StatusCancelled,
 			Entry: nowEntry("refund_failed", bookings.HistoryDetails{}), Payment: &bookings.PaymentFields{RefundFailed: &yes},
 		})
 	}
 	amount := b.Quote.DepositCents
-	err = store.Apply(ctx, b.ID, bookings.Transition{
+	err = applyWebhookTransition(ctx, store, b.ID, bookings.Transition{
 		From: bookings.StatusCancelled, To: bookings.StatusCancelled, OnlyIfNoRefund: true,
 		Entry: nowEntry("refunded_late", bookings.HistoryDetails{Refunded: &amount}),
 		Payment: &bookings.PaymentFields{
@@ -214,11 +217,19 @@ func refundLatePayment(ctx context.Context, ev payments.Event, b bookings.Bookin
 	return err
 }
 
+func applyWebhookTransition(ctx context.Context, store bookings.Store, id string, t bookings.Transition) error {
+	err := store.Apply(ctx, id, t)
+	if err == nil {
+		logOperation(ctx, "booking.transition", t.Entry.Action, "stored")
+	}
+	return err
+}
+
 // confirmAwaiting confirms a booking whose owner-approved pay link was paid. The hold is already confirmed. A setup
 // session's completion, or an unpaid one, never confirms it.
 func confirmAwaiting(ctx context.Context, ev payments.Event, b bookings.Booking, pay payments.Checkout, store bookings.Store, notifier notify.Notifier) error {
 	if ev.Mode == string(payments.ModeSetup) || ev.PaymentStatus != "paid" {
-		slog.WarnContext(ctx, "webhook session not paid", "kind", "payment_not_paid", "status", ev.PaymentStatus)
+		RequestLogger(ctx).WarnContext(ctx, "webhook session not paid", "event", "payment.webhook", "operation", "process", "outcome", "payment_not_paid")
 		return nil
 	}
 	pm, err := intentPaymentMethod(ctx, ev, pay)
@@ -246,6 +257,7 @@ func confirmAwaiting(ctx context.Context, ev payments.Event, b bookings.Booking,
 		return err
 	}
 	b.Status = bookings.StatusConfirmed
+	logOperation(ctx, "booking.transition", "confirm", "confirmed")
 	notifier.BookingConfirmed(ctx, b)
 	return nil
 }
@@ -262,7 +274,7 @@ func completed(ctx context.Context, ev payments.Event, b bookings.Booking, pay p
 	}
 	if b.Mode == bookings.ModePayment && ev.PaymentStatus != "paid" {
 		// A completed session that is not paid yet (a delayed payment method). Nothing is confirmed on it.
-		slog.WarnContext(ctx, "webhook session not paid", "kind", "payment_not_paid", "status", ev.PaymentStatus)
+		RequestLogger(ctx).WarnContext(ctx, "webhook session not paid", "event", "payment.webhook", "operation", "process", "outcome", "payment_not_paid")
 		return nil
 	}
 	if b.Status == bookings.StatusConfirmed || bookings.Settled(b.Status) || (b.Mode == bookings.ModeSetup && b.CardSaved) {
@@ -273,9 +285,10 @@ func completed(ctx context.Context, ev payments.Event, b bookings.Booking, pay p
 			return err
 		}
 		// If the hold can't be confirmed, keep the dates unconfirmed for the owner to review.
-		slog.WarnContext(ctx, "webhook hold unavailable for confirmation", "kind", "hold_not_pending")
+		RequestLogger(ctx).WarnContext(ctx, "webhook hold unavailable for confirmation", "event", "stock.hold", "operation", "confirm", "outcome", "hold_not_pending")
 		return markNeedsAttention(ctx, store, b)
 	}
+	logOperation(ctx, "stock.hold", "confirm", "accepted")
 	if b.SessionID == "" && ev.SessionID != "" {
 		if err := store.SetSession(ctx, b.ID, ev.SessionID, ""); err != nil {
 			return err
@@ -331,6 +344,7 @@ func completed(ctx context.Context, ev payments.Event, b bookings.Booking, pay p
 	if err != nil {
 		return err
 	}
+	logOperation(ctx, "booking.transition", "confirm", "confirmed")
 	notifier.BookingConfirmed(ctx, b)
 	return nil
 }
@@ -348,14 +362,20 @@ func expired(ctx context.Context, b bookings.Booking, store bookings.Store, hold
 		if err := holds.Release(ctx, b.HoldID); err != nil {
 			return err
 		}
+		logOperation(ctx, "stock.hold", "release", "accepted")
 	}
 	for _, from := range []string{bookings.StatusPendingPayment, bookings.StatusPendingReview} {
 		if b.Status != from {
 			continue
 		}
-		if err := store.SetStatus(ctx, b.ID, from, bookings.StatusExpired); err != nil && !errors.Is(err, bookings.ErrWrongStatus) {
+		err := store.SetStatus(ctx, b.ID, from, bookings.StatusExpired)
+		if errors.Is(err, bookings.ErrWrongStatus) {
+			continue
+		}
+		if err != nil {
 			return err
 		}
+		logOperation(ctx, "booking.transition", "expire", "expired")
 	}
 	return nil
 }
@@ -368,6 +388,9 @@ func markNeedsAttention(ctx context.Context, store bookings.Store, b bookings.Bo
 	err := store.SetStatus(ctx, b.ID, b.Status, bookings.StatusNeedsAttention)
 	if errors.Is(err, bookings.ErrWrongStatus) {
 		return nil
+	}
+	if err == nil {
+		logOperation(ctx, "booking.transition", "confirm", "needs_attention")
 	}
 	return err
 }

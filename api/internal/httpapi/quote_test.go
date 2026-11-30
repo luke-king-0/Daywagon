@@ -268,12 +268,12 @@ func TestQuoteFarDropoffNeedsReview(t *testing.T) {
 
 func TestWriteQuoteErrorMapping(t *testing.T) {
 	w := httptest.NewRecorder()
-	writeQuoteError(w, pricing.ErrTotalBelowDeposit)
+	writeQuoteError(context.Background(), w, pricing.ErrTotalBelowDeposit)
 	if w.Code != http.StatusInternalServerError || errCode(t, w) != "quote_failed" {
 		t.Fatalf("status = %d, body %s", w.Code, w.Body)
 	}
 	w = httptest.NewRecorder()
-	writeQuoteError(w, fmt.Errorf("x: %w", pricing.ErrInvalidPlan))
+	writeQuoteError(context.Background(), w, fmt.Errorf("x: %w", pricing.ErrInvalidPlan))
 	if w.Code != http.StatusBadRequest || errCode(t, w) != "invalid_plan" {
 		t.Fatalf("wrapped: status = %d, body %s", w.Code, w.Body)
 	}

@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/blocks"
@@ -49,7 +48,7 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 	}
 	r := chi.NewRouter()
 	// no RealIP: chi marks it deprecated (spoofable X-Forwarded-For), and nothing reads the client IP yet.
-	r.Use(middleware.RequestID, middleware.Recoverer)
+	r.Use(captureRoute)
 
 	r.Route("/api", func(r chi.Router) {
 		r.Get("/health", health(cfg))
@@ -73,7 +72,8 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		r.Route("/admin", adminRoutes(o.admin, cfg, bookingStore, holdStore, o.blocks, pay, notifier))
 	})
 
-	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
+	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
+		req.Pattern = ""
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 	})
 	// Chi's default handler sets Allow, but a custom handler must find the allowed methods itself.
@@ -84,6 +84,7 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 	})
 	registeredMethods := slices.Sorted(maps.Keys(methods))
 	r.MethodNotAllowed(func(w http.ResponseWriter, req *http.Request) {
+		req.Pattern = ""
 		path := req.URL.Path
 		if req.URL.RawPath != "" {
 			path = req.URL.RawPath
@@ -97,7 +98,11 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		w.Header().Set("Allow", strings.Join(allowed, ", "))
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
 	})
-	return r
+	var handler http.Handler = r
+	if o.originGuard != nil {
+		handler = o.originGuard(handler)
+	}
+	return logRequests(handler)
 }
 
 // RouterOption adds an optional dependency to NewRouter.
@@ -107,6 +112,12 @@ type routerOptions struct {
 	admin         *admin.Service
 	blocks        blocks.Store
 	manageLimiter AttemptLimiter
+	originGuard   func(http.Handler) http.Handler
+}
+
+// WithOriginGuard wraps the routes with origin verification inside the request log.
+func WithOriginGuard(guard func(http.Handler) http.Handler) RouterOption {
+	return func(o *routerOptions) { o.originGuard = guard }
 }
 
 // WithBlocks turns on blocked dates: availability, holds and bookings respect them and the admin manages them. Without it

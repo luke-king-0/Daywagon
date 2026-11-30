@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -20,7 +21,7 @@ func TestLogErrorKindStripeError(t *testing.T) {
 		Code: stripe.ErrorCodeParameterInvalidEmpty, Type: stripe.ErrorTypeInvalidRequest,
 		HTTPStatusCode: 400, Msg: "Invalid email pat@example.com",
 	})
-	logErrorKind("checkout session failed", err)
+	logErrorKind(context.Background(), "checkout session failed", err)
 	log := buf.String()
 	for _, want := range []string{"kind=stripe_error", "code=parameter_invalid_empty", "type=invalid_request_error", "status=400"} {
 		if !strings.Contains(log, want) {

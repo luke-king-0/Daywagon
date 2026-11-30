@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -49,7 +48,7 @@ func suggest(p places.Provider) http.HandlerFunc {
 		defer cancel()
 		got, err := p.Suggest(ctx, q)
 		if err != nil {
-			logErrorKind("place suggest failed", err)
+			logErrorKind(ctx, "place suggest failed", err)
 			lookupUnavailable(w, http.StatusBadGateway)
 			return
 		}
@@ -76,12 +75,12 @@ func resolve(p places.Provider) http.HandlerFunc {
 		defer cancel()
 		got, err := p.Resolve(ctx, id)
 		if errors.Is(err, places.ErrNotFound) {
-			slog.Warn("place not found", "kind", "not_found")
+			RequestLogger(ctx).WarnContext(ctx, "place not found", "event", "places.resolve", "kind", "not_found")
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 			return
 		}
 		if err != nil {
-			logErrorKind("place resolve failed", err)
+			logErrorKind(ctx, "place resolve failed", err)
 			lookupUnavailable(w, http.StatusBadGateway)
 			return
 		}

@@ -28,7 +28,7 @@ func mapConfig(cfg config.Config, src mapkey.Source) http.HandlerFunc {
 			defer cancel()
 			v, err := src.Value(ctx, cfg.MapKeyName)
 			if err != nil {
-				logErrorKind("map key lookup failed", err)
+				logErrorKind(ctx, "map key lookup failed", err)
 				mapUnavailable(w)
 				return
 			}

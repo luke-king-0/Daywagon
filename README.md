@@ -118,6 +118,31 @@ Older rows can lack `recordType` and newer readable attributes. The same key que
 SKU and inventory date from the stock keys, the booking ID from the booking partition key, and the service date
 from the existing `date` field on a stop.
 
+### Trace a request in CloudWatch
+
+In **CloudFormation → ReadyBorrow-dev → Resources**, find the API log group (`AWS::Logs::LogGroup`). Select that
+group in **CloudWatch → Logs Insights**. Copy `X-Request-Id` from the API response headers and enter it in the
+query below to see the completion event and any related API diagnostics.
+
+```text
+fields @timestamp, event, route, status, duration_ms, operation, outcome, kind
+| filter request_id = "paste-response-request-id"
+| sort @timestamp asc
+```
+
+To see recent checkout, booking, and payment activity, use the event names as filters.
+
+```text
+fields @timestamp, event, operation, outcome, kind, request_id
+| filter event in ["stock.hold", "booking.transition", "payment.webhook"]
+| sort @timestamp desc
+| limit 50
+```
+
+API events include `service`, `stage`, `version`, and `level`. Request logs use route templates like
+`/api/manage/{token}` and omit customer details and token values. Use the booking record's history for the
+details of an individual booking.
+
 ### Account budget and deployment lock
 
 `ReadyBorrow-account` sends email alerts at 50%, 80% and 100% of the $5 monthly budget in actual spending, and at

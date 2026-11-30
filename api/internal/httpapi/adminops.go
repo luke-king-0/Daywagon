@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -45,7 +44,7 @@ func bookingForAction(ctx context.Context, w http.ResponseWriter, r *http.Reques
 		return bookings.Booking{}, false
 	}
 	if err != nil {
-		scheduleReadFailed(w, "admin booking read failed", err)
+		scheduleReadFailed(ctx, w, "admin booking read failed", err)
 		return bookings.Booking{}, false
 	}
 	return b, true
@@ -61,17 +60,21 @@ func nowEntry(action string, d bookings.HistoryDetails) bookings.HistoryEntry {
 
 // applyOrFail runs the transition and answers 409 or 503. It reports whether the caller may go on.
 func applyOrFail(ctx context.Context, w http.ResponseWriter, store bookings.Store, id string, t bookings.Transition) bool {
-	return applyResult(w, store.Apply(ctx, id, t))
+	if !applyResult(ctx, w, store.Apply(ctx, id, t), t.Entry.Action) {
+		return false
+	}
+	logOperation(ctx, "booking.transition", t.Entry.Action, "stored")
+	return true
 }
 
 // applyResult answers 409 or 503 for a failed Apply, and reports whether the caller may go on.
-func applyResult(w http.ResponseWriter, err error) bool {
+func applyResult(ctx context.Context, w http.ResponseWriter, err error, action string) bool {
 	if errors.Is(err, bookings.ErrWrongStatus) {
 		wrongStatus(w)
 		return false
 	}
 	if err != nil {
-		logErrorKind("admin action failed", err)
+		logOperationError(ctx, "booking.transition", action, "admin action failed", err)
 		storeUnavailable(w, "booking_unavailable")
 		return false
 	}
@@ -157,7 +160,7 @@ func adminCollected(cfg config.Config, store bookings.Store, holdStore stock.Sto
 
 		cal := calendarFor(cfg)
 		if err := freeStockOnCollection(ctx, holdStore, b, cal.Today(time.Now()), cal.BufferDays); err != nil {
-			logErrorKind("admin collected stock free failed", err)
+			logOperationError(ctx, "stock.hold", "collection", "admin collected stock free failed", err)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_unavailable"})
 			return
 		}
@@ -180,7 +183,7 @@ func adminCollected(cfg config.Config, store bookings.Store, holdStore stock.Sto
 func freeStockOnCollection(ctx context.Context, holdStore stock.Store, b bookings.Booking, today calendar.Date, buffer int) error {
 	info, err := holdStore.Get(ctx, b.HoldID)
 	if errors.Is(err, stock.ErrNotFound) {
-		slog.WarnContext(ctx, "collected booking without hold", "kind", "hold_missing")
+		RequestLogger(ctx).WarnContext(ctx, "collected booking without hold", "event", "stock.hold", "operation", "collection", "outcome", "hold_missing")
 		return nil
 	}
 	if err != nil {
@@ -192,7 +195,7 @@ func freeStockOnCollection(ctx context.Context, holdStore stock.Store, b booking
 	}
 	err = holdStore.FreeDays(ctx, b.HoldID, days)
 	if errors.Is(err, stock.ErrNotConfirmed) || errors.Is(err, stock.ErrNotFound) {
-		slog.WarnContext(ctx, "collected booking hold not confirmed", "kind", "hold_not_confirmed")
+		RequestLogger(ctx).WarnContext(ctx, "collected booking hold not confirmed", "event", "stock.hold", "operation", "collection", "outcome", "hold_not_confirmed")
 		return nil
 	}
 	return err
@@ -303,7 +306,7 @@ func adminBlocksList(cfg config.Config, blk blocks.Store) http.HandlerFunc {
 		defer cancel()
 		bs, err := blk.List(ctx, from, to)
 		if err != nil {
-			logErrorKind("admin blocks list failed", err)
+			logErrorKind(ctx, "admin blocks list failed", err)
 			blocksUnavailable(w)
 			return
 		}
@@ -350,14 +353,14 @@ func adminBlockAdd(cfg config.Config, store bookings.Store, blk blocks.Store) ht
 		defer cancel()
 		saved, err := blk.Put(ctx, blocks.Block{Date: date, Reason: reason})
 		if err != nil {
-			logErrorKind("admin block add failed", err)
+			logErrorKind(ctx, "admin block add failed", err)
 			blocksUnavailable(w)
 			return
 		}
 		stops, err := dayStops(ctx, cal, store, date)
 		if err != nil {
 			// The block is saved; only the warning list is missing, so the client can say so.
-			logErrorKind("admin block stops read failed", err)
+			logErrorKind(ctx, "admin block stops read failed", err)
 			writeJSON(w, http.StatusCreated, map[string]any{"block": saved, "existingStops": nil, "stopsUnavailable": true})
 			return
 		}
@@ -382,7 +385,7 @@ func adminBlockDelete(blk blocks.Store) http.HandlerFunc {
 		ctx, cancel := context.WithTimeout(r.Context(), dayTimeout)
 		defer cancel()
 		if err := blk.Delete(ctx, date); err != nil {
-			logErrorKind("admin block delete failed", err)
+			logErrorKind(ctx, "admin block delete failed", err)
 			blocksUnavailable(w)
 			return
 		}

@@ -120,7 +120,7 @@ func requireSession(svc *admin.Service) func(http.Handler) http.Handler {
 			ctx, cancel := context.WithTimeout(r.Context(), adminTimeout)
 			defer cancel()
 			if _, err := svc.Session(ctx, sessionID(r)); err != nil {
-				adminError(w, "admin session lookup failed", err)
+				adminError(ctx, w, "admin session lookup failed", err)
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -169,7 +169,7 @@ func clientIP(r *http.Request) string {
 }
 
 // adminError answers an error from the admin service. Sign-in failures all look the same on the wire.
-func adminError(w http.ResponseWriter, msg string, err error) {
+func adminError(ctx context.Context, w http.ResponseWriter, msg string, err error) {
 	switch {
 	case errors.Is(err, admin.ErrInvalid):
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_credentials"})
@@ -185,7 +185,7 @@ func adminError(w http.ResponseWriter, msg string, err error) {
 	case errors.Is(err, admin.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 	default:
-		logErrorKind(msg, err)
+		logErrorKind(ctx, msg, err)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "admin_unavailable"})
 	}
 }
@@ -200,7 +200,7 @@ func enrolBegin(svc *admin.Service) http.HandlerFunc {
 		defer cancel()
 		opts, id, err := svc.EnrolBegin(ctx, req.Token, clientIP(r))
 		if err != nil {
-			adminError(w, "admin enrol begin failed", err)
+			adminError(ctx, w, "admin enrol begin failed", err)
 			return
 		}
 		writeJSON(w, http.StatusOK, challengeResponse{ChallengeID: id, Options: opts})
@@ -217,7 +217,7 @@ func enrolFinish(svc *admin.Service) http.HandlerFunc {
 		defer cancel()
 		res, err := svc.EnrolFinish(ctx, req.Token, req.ChallengeID, req.Credential, clientIP(r))
 		if err != nil {
-			adminError(w, "admin enrol finish failed", err)
+			adminError(ctx, w, "admin enrol finish failed", err)
 			return
 		}
 		setSession(w, res.SessionID)
@@ -235,7 +235,7 @@ func loginBegin(svc *admin.Service) http.HandlerFunc {
 		defer cancel()
 		opts, id, err := svc.LoginBegin(ctx, clientIP(r))
 		if err != nil {
-			adminError(w, "admin login begin failed", err)
+			adminError(ctx, w, "admin login begin failed", err)
 			return
 		}
 		writeJSON(w, http.StatusOK, challengeResponse{ChallengeID: id, Options: opts})
@@ -252,7 +252,7 @@ func loginFinish(svc *admin.Service) http.HandlerFunc {
 		defer cancel()
 		id, err := svc.LoginFinish(ctx, req.ChallengeID, req.Credential, clientIP(r))
 		if err != nil {
-			adminError(w, "admin login finish failed", err)
+			adminError(ctx, w, "admin login finish failed", err)
 			return
 		}
 		setSession(w, id)
@@ -270,7 +270,7 @@ func loginRecovery(svc *admin.Service) http.HandlerFunc {
 		defer cancel()
 		id, remaining, err := svc.RecoverySignIn(ctx, req.Code, clientIP(r))
 		if err != nil {
-			adminError(w, "admin recovery sign-in failed", err)
+			adminError(ctx, w, "admin recovery sign-in failed", err)
 			return
 		}
 		setSession(w, id)
@@ -284,7 +284,7 @@ func logout(svc *admin.Service) http.HandlerFunc {
 		ctx, cancel := context.WithTimeout(r.Context(), adminTimeout)
 		defer cancel()
 		if err := svc.Logout(ctx, sessionID(r)); err != nil {
-			adminError(w, "admin logout failed", err)
+			adminError(ctx, w, "admin logout failed", err)
 			return
 		}
 		clearSession(w)
@@ -298,17 +298,17 @@ func me(svc *admin.Service) http.HandlerFunc {
 		defer cancel()
 		sess, err := svc.Session(ctx, sessionID(r))
 		if err != nil {
-			adminError(w, "admin me failed", err)
+			adminError(ctx, w, "admin me failed", err)
 			return
 		}
 		devices, err := svc.Devices(ctx)
 		if err != nil {
-			adminError(w, "admin me failed", err)
+			adminError(ctx, w, "admin me failed", err)
 			return
 		}
 		codes, err := svc.RecoveryCodesRemaining(ctx)
 		if err != nil {
-			adminError(w, "admin me failed", err)
+			adminError(ctx, w, "admin me failed", err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -324,7 +324,7 @@ func invite(svc *admin.Service) http.HandlerFunc {
 		defer cancel()
 		inv, err := svc.Invite(ctx)
 		if err != nil {
-			adminError(w, "admin invite failed", err)
+			adminError(ctx, w, "admin invite failed", err)
 			return
 		}
 		writeJSON(w, http.StatusCreated, map[string]string{"link": inv.Link, "expiresAt": inv.Expires.UTC().Format(time.RFC3339)})
@@ -338,7 +338,7 @@ func regenerateCodes(svc *admin.Service) http.HandlerFunc {
 		defer cancel()
 		codes, err := svc.RegenerateRecoveryCodes(ctx)
 		if err != nil {
-			adminError(w, "admin recovery code regeneration failed", err)
+			adminError(ctx, w, "admin recovery code regeneration failed", err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"recoveryCodes": codes})
@@ -357,7 +357,7 @@ func listDevices(svc *admin.Service) http.HandlerFunc {
 		defer cancel()
 		devices, err := svc.Devices(ctx)
 		if err != nil {
-			adminError(w, "admin devices failed", err)
+			adminError(ctx, w, "admin devices failed", err)
 			return
 		}
 		out := make([]deviceJSON, len(devices))
@@ -377,7 +377,7 @@ func removeDevice(svc *admin.Service) http.HandlerFunc {
 		ctx, cancel := context.WithTimeout(r.Context(), adminTimeout)
 		defer cancel()
 		if err := svc.RemoveDevice(ctx, chi.URLParam(r, "id")); err != nil {
-			adminError(w, "admin device removal failed", err)
+			adminError(ctx, w, "admin device removal failed", err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "removed"})

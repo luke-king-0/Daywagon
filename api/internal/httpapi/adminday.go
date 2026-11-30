@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"sort"
 	"strconv"
@@ -88,8 +87,8 @@ func parseDay(w http.ResponseWriter, raw string) (calendar.Date, bool) {
 }
 
 // scheduleReadFailed answers a store failure with the kind logged only.
-func scheduleReadFailed(w http.ResponseWriter, msg string, err error) {
-	logErrorKind(msg, err)
+func scheduleReadFailed(ctx context.Context, w http.ResponseWriter, msg string, err error) {
+	logErrorKind(ctx, msg, err)
 	storeUnavailable(w, "booking_unavailable")
 }
 
@@ -110,7 +109,7 @@ func adminDay(cfg config.Config, store bookings.Store) http.HandlerFunc {
 		defer cancel()
 		stops, err := dayStops(ctx, calendarFor(cfg), store, date)
 		if err != nil {
-			scheduleReadFailed(w, "admin day read failed", err)
+			scheduleReadFailed(ctx, w, "admin day read failed", err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"date": date, "stops": stops})
@@ -134,7 +133,7 @@ func dayStops(ctx context.Context, cal calendar.Config, store bookings.Store, da
 		if !seen {
 			b, err = store.Get(ctx, it.BookingID)
 			if errors.Is(err, bookings.ErrNotFound) {
-				slog.WarnContext(ctx, "schedule item without booking", "kind", "schedule_orphan")
+				RequestLogger(ctx).WarnContext(ctx, "schedule item without booking", "event", "schedule.orphan", "kind", "schedule_orphan")
 				continue
 			}
 			if err != nil {
@@ -225,7 +224,7 @@ func adminUpcoming(cfg config.Config, store bookings.Store) http.HandlerFunc {
 		defer cancel()
 		items, err := store.Schedule(ctx, from, to)
 		if err != nil {
-			scheduleReadFailed(w, "admin upcoming schedule read failed", err)
+			scheduleReadFailed(ctx, w, "admin upcoming schedule read failed", err)
 			return
 		}
 		out := make([]dayCountsJSON, days)

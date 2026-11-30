@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -35,7 +34,8 @@ func cspReport() http.HandlerFunc {
 			if directive == "" {
 				directive = body.Report.Violated
 			}
-			slog.Warn("csp violation", "kind", "csp_violation", "directive", word(directive), "blocked", blockedOrigin(body.Report.Blocked))
+			RequestLogger(r.Context()).WarnContext(r.Context(), "csp violation", "event", "security.csp_violation", "kind", "csp_violation",
+				"directive", word(directive), "blocked", blockedOrigin(body.Report.Blocked))
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}

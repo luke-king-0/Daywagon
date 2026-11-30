@@ -1,11 +1,9 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -440,29 +438,28 @@ func TestWebhookUnavailable(t *testing.T) {
 }
 
 func TestWebhookDoesNotLogPersonalData(t *testing.T) {
-	var buf bytes.Buffer
-	old := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(old) })
+	buf := requestLogBuffer(t)
 
 	e := newWebhookEnv()
 	id, holdID := e.book(t, "near")
 	e.notify = nil
 	// Use the real no-op notifier, a swept hold, an unknown booking and a failure.
-	h := func(rt http.Handler) {
-		rt.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/stripe/webhook", strings.NewReader("{}")))
+	h := func(rt http.Handler) string {
+		w := httptest.NewRecorder()
+		rt.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/stripe/webhook", strings.NewReader("{}")))
+		return w.Header().Get("X-Request-Id")
 	}
 	_ = e.stock.Release(context.Background(), holdID)
 	e.event("evt_1", payments.EventCompleted, id)
-	h(NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil))
+	lateRequest := h(NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil))
 	e.event("evt_2", payments.EventCompleted, "ffffffffffffffffffffffffffffffff")
 	h(NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil))
 	e.event("evt_3", payments.EventCompleted, id)
-	h(NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, &failBookings{Store: e.bookings, getErr: errors.New("pat@example.com 1 Near St")}, nil, nil, nil))
+	failRequest := h(NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, &failBookings{Store: e.bookings, getErr: errors.New("pat@example.com 1 Near St")}, nil, nil, nil))
 	// A confirmed booking through the default notifier.
 	id2, _ := e.book(t, "near")
 	e.event("evt_4", payments.EventCompleted, id2)
-	h(NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil))
+	confirmedRequest := h(NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil))
 
 	log := buf.String()
 	for _, secret := range []string{"pat@example.com", "Pat Doe", "5135550100", "1 Near St", holdID, id, id2, "evt_", "cs_live_1"} {
@@ -474,6 +471,36 @@ func TestWebhookDoesNotLogPersonalData(t *testing.T) {
 		if !strings.Contains(log, kind) {
 			t.Errorf("log missing kind %q:\n%s", kind, log)
 		}
+	}
+	records := readRequestLogs(t, buf)
+	for _, want := range []struct{ request, event, operation, outcome string }{
+		{lateRequest, "stock.hold", "confirm", "hold_not_pending"},
+		{failRequest, "payment.webhook", "process", "failed"},
+		{confirmedRequest, "booking.transition", "confirm", "confirmed"},
+		{confirmedRequest, "payment.webhook", "delivery", "processed"},
+	} {
+		found := false
+		for _, record := range records {
+			if record["request_id"] == want.request && record["event"] == want.event &&
+				record["operation"] == want.operation && record["outcome"] == want.outcome {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("missing request event %+v", want)
+		}
+	}
+	foundNotify := false
+	for _, record := range records {
+		if record["request_id"] == confirmedRequest && record["msg"] == "notification skipped" &&
+			record["event"] == "notification.skipped" && record["kind"] == "booking_confirmed" {
+			foundNotify = true
+			break
+		}
+	}
+	if !foundNotify {
+		t.Errorf("missing notification.skipped log with request_id %q in %v", confirmedRequest, records)
 	}
 }
 
