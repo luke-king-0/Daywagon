@@ -7,7 +7,7 @@ import {
   type BookingDetail,
   type Counts,
 } from './adminApi';
-import { CopyButton } from './AdminParts';
+import { CopyButton } from './CopyButton';
 import { dollars } from './pricing';
 
 export function actionError(e: unknown): string {

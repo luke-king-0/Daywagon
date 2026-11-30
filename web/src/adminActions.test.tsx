@@ -1087,3 +1087,82 @@ describe('blocked dates', () => {
     expect(await find('Sign in with passkey')).toBeTruthy();
   });
 });
+
+describe('customer manage link', () => {
+  const TOKEN = 'tok_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG';
+  const link = { ...BOOKING, managePath: `/?manage=${TOKEN}` };
+  const url = () => `${window.location.origin}/?manage=${TOKEN}`;
+  const smsOf = () =>
+    screen
+      .getByRole('link', { name: 'Text it to the customer' })
+      .getAttribute('href');
+
+  it('shows the link with Copy and a text-it link', async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    openBooking(link);
+    await screen.findByRole('heading', { name: 'Customer manage link' });
+    expect(screen.getByText(url())).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy link' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(url()));
+    expect(smsOf()).toBe(
+      `sms:5135550101?&body=${encodeURIComponent(`Here's your ReadyBorrow booking link: ${url()}`)}`,
+    );
+  });
+
+  it.each([
+    ['+1 (513) 555-0101', '+15135550101'],
+    ['513-555-0101', '5135550101'],
+  ])('cleans the phone %s for the sms link', async (phone, digits) => {
+    openBooking({ ...link, contact: { ...BOOKING.contact, phone } });
+    await screen.findByRole('heading', { name: 'Customer manage link' });
+    expect(smsOf()?.startsWith(`sms:${digits}?&body=`)).toBe(true);
+  });
+
+  it('shows no link card without a managePath', async () => {
+    openBooking(BOOKING);
+    await screen.findByRole('heading', { name: 'Trip' });
+    expect(
+      screen.queryByRole('heading', { name: 'Customer manage link' }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole('link', { name: 'Text it to the customer' }),
+    ).toBeNull();
+  });
+
+  it('labels customer actions in the history', () => {
+    const from = {
+      dropoffDate: '2026-12-12',
+      dropoffWindow: 'sat-am',
+      pickupDate: '2026-12-19',
+      pickupWindow: 'sat-pm',
+    };
+    const to = { ...from, dropoffDate: '2026-12-05', pickupDate: '2026-12-12' };
+    expect(
+      historyText({
+        action: 'rescheduled_by_customer',
+        at: '2026-11-30T10:00:00Z',
+        details: { from, to },
+      }),
+    ).toBe(
+      'Customer changed dates · Sat Dec 12 to Sat Dec 19 → Sat Dec 5 to Sat Dec 12',
+    );
+    expect(
+      historyText({
+        action: 'cancelled_by_customer',
+        at: 'x',
+        details: { refundCents: 2500 },
+      }),
+    ).toBe('Customer cancelled · $25 refunded');
+    expect(
+      historyText({
+        action: 'cancelled_by_customer',
+        at: 'x',
+        details: { refundCents: 0 },
+      }),
+    ).toBe('Customer cancelled · deposit kept');
+  });
+});

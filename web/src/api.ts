@@ -388,6 +388,8 @@ export interface ManageBooking {
   // What a cancel right now refunds, and the policy in words.
   cancelRefundCents: number;
   cancelPolicyText: string;
+  // The hours before drop-off that the free-change and full-refund cutoff sits at.
+  cancelFreeHours?: number;
 }
 
 export interface RescheduleRequest {
@@ -422,7 +424,7 @@ export async function getManage(
 }
 
 // The server moves stock in steps, so it gets the money-call wait (its own limit is 20 s, the Lambda's 25 s).
-const MONEY_TIMEOUT_MS = 28_000;
+export const MONEY_TIMEOUT_MS = 28_000;
 
 // Moves the booking's dates; answers the refreshed view. 409 sold_out, date_blocked, too_late, too_many_changes,
 // wrong_status or trip_changed, 400 no_change, plus the hold validation codes.

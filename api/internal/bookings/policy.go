@@ -17,9 +17,6 @@ const (
 const (
 	// MaxReschedules is how many times a customer may move a booking's dates.
 	MaxReschedules = 2
-	// RescheduleMinHours is how long before the original drop-off window starts a customer may still move the
-	// booking (founder decision, 2026-11-30).
-	RescheduleMinHours = 72
 )
 
 // CancelPolicy is the customer cancel and reschedule cutoff. The default is roadmap D8: the full deposit back at 72
@@ -27,7 +24,7 @@ const (
 // changes only these numbers and the text.
 type CancelPolicy struct {
 	// FullRefundHours is how many hours before the drop-off window starts a cancel still gets the full deposit. A
-	// reschedule uses the same cutoff.
+	// reschedule uses the same cutoff, measured from the booking's CURRENT drop-off (not the first one).
 	FullRefundHours int
 	// LateRefundCents is what comes back inside that window (zero keeps the whole deposit).
 	LateRefundCents int64
@@ -81,19 +78,17 @@ func (p CancelPolicy) RefundFor(cal calendar.Config, b Booking, now time.Time) (
 
 // Text is the plain policy sentence shown to the customer.
 func (p CancelPolicy) Text(depositCents int64) string {
-	s := fmt.Sprintf("Cancel %d+ hours before drop-off for a full %s refund.", p.FullRefundHours, dollars(depositCents))
+	s := fmt.Sprintf("Cancel %d+ hours before drop-off for a full %s refund.", p.FullRefundHours, Dollars(depositCents))
 	if p.LateRefundCents > 0 {
-		return s + fmt.Sprintf(" Inside %d hours, %s of the deposit is refunded.", p.FullRefundHours, dollars(p.LateRefundCents))
+		return s + fmt.Sprintf(" Inside %d hours, %s of the deposit is refunded.", p.FullRefundHours, Dollars(p.LateRefundCents))
 	}
 	return s + fmt.Sprintf(" Inside %d hours the deposit is kept.", p.FullRefundHours)
 }
 
-func dollars(cents int64) string {
+// Dollars formats cents as "$25" or "$25.50".
+func Dollars(cents int64) string {
 	if cents%100 == 0 {
 		return fmt.Sprintf("$%d", cents/100)
 	}
 	return fmt.Sprintf("$%d.%02d", cents/100, cents%100)
 }
-
-// Dollars formats cents as "$25" or "$25.50".
-func Dollars(cents int64) string { return dollars(cents) }

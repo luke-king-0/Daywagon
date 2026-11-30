@@ -133,8 +133,8 @@ func TestManageViewFieldsAndNoPII(t *testing.T) {
 		"dropoffLabel": "1 Main St", "pickupLabel": "2 Oak Ave", "selfPickup": false, "selfReturn": false,
 		"depositCents": float64(2500), "depositPaid": true, "dueLaterCents": float64(7400),
 		"reschedulesUsed": float64(0), "reschedulesLeft": float64(2), "canReschedule": true, "canCancel": true,
-		"cancelRefundCents": float64(2500),
-		"addOns":            nil, "heldDays": nil, // checked below
+		"cancelRefundCents": float64(2500), "cancelFreeHours": float64(72),
+		"addOns": nil, "heldDays": nil, // checked below
 		"cancelPolicyText": "Cancel 72+ hours before drop-off for a full $25 refund. Inside 72 hours the deposit is kept.",
 	}
 	for k, v := range want {

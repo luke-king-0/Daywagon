@@ -15,7 +15,15 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
-const actionCancelledByCustomer = "cancelled_by_customer"
+// cancelPolicy is the customer cancel and reschedule rule the handlers use. Tests replace it to try other numbers.
+var cancelPolicy = bookings.DefaultCancelPolicy
+
+// History actions the customer's own changes record: a reschedule (with the old and new dates) and a cancel (with the
+// refund and its reason).
+const (
+	actionRescheduledByCustomer = "rescheduled_by_customer"
+	actionCancelledByCustomer   = "cancelled_by_customer"
+)
 
 type rescheduleRequest struct {
 	DropoffDate   string `json:"dropoffDate"`
@@ -114,7 +122,7 @@ func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.S
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "too_many_changes"})
 			return
 		}
-		if !bookings.AtLeastHoursBefore(cal, b, now, bookings.RescheduleMinHours) {
+		if !bookings.AtLeastHoursBefore(cal, b, now, cancelPolicy().FullRefundHours) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "too_late"})
 			return
 		}
@@ -292,7 +300,7 @@ func manageCancel(cfg config.Config, store bookings.Store, holdStore stock.Store
 			storeUnavailable(w, "hold_unavailable")
 			return
 		}
-		policy := bookings.DefaultCancelPolicy()
+		policy := cancelPolicy()
 		ctx, cancel := context.WithTimeout(r.Context(), moneyTimeout)
 		defer cancel()
 

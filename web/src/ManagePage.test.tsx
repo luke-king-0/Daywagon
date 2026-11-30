@@ -11,10 +11,8 @@ import {
   resetTracking,
   track,
   type AvailabilityDay,
-  type Booking,
   type ManageBooking,
 } from './api';
-import { historyText } from './AdminViews';
 import { resetSource } from './source';
 
 vi.mock('./map', () => ({
@@ -414,7 +412,7 @@ describe('held days and add-ons', () => {
       'GET /api/availability': () =>
         json({
           days: days().map((d) =>
-            d.date === '2026-12-26'
+            d.date === '2026-12-26' || d.date === '2026-12-05'
               ? { ...d, available: false, fits: false, pickupFits: false }
               : d,
           ),
@@ -427,6 +425,11 @@ describe('held days and add-ons', () => {
       name: 'Saturday, December 26',
     });
     expect((held as HTMLButtonElement).disabled).toBe(false);
+    // booked and not one of the booking's own days: stays disabled
+    const booked = screen.getByRole('button', {
+      name: 'Saturday, December 5, booked',
+    });
+    expect((booked as HTMLButtonElement).disabled).toBe(true);
     const av = s.calls.find((c) => c.url.startsWith('/api/availability'))!;
     const q = new URLSearchParams(av.url.split('?')[1]);
     expect([q.get('bigTotes'), q.get('smallTotes'), q.get('dollies')]).toEqual([
@@ -535,166 +538,75 @@ describe('cancel', () => {
   });
 });
 
-describe('return page manage card', () => {
-  const booking = (over: Partial<Booking> = {}): Booking => ({
-    status: 'confirmed',
-    dropoffDate: '2026-12-05',
-    dropoffWindow: 'sat-am',
-    dropoffWindowLabel: 'Sat 8–11 AM',
-    pickupDate: '2026-12-12',
-    pickupWindow: 'sun-pm',
-    pickupWindowLabel: 'Sun 1–4 PM',
-    depositCents: 2500,
-    ...over,
-  });
-
-  it('shows the absolute link with Copy and Open', async () => {
-    const writeText = vi.fn(() => Promise.resolve());
-    Object.defineProperty(navigator, 'clipboard', {
-      value: { writeText },
-      configurable: true,
-    });
-    stub({
-      '/api/bookings/b1': json(booking()),
-      'GET /api/bookings/b1': json(
-        booking({ managePath: `/?manage=${TOKEN}` }),
-      ),
-    });
-    window.history.replaceState(null, '', '/?booking=b1&status=success');
-    render(<App />);
-    await screen.findByRole('heading', { name: 'Manage your booking' });
-    const url = `${window.location.origin}/?manage=${TOKEN}`;
-    expect(
-      screen.getByText('Save this link to change dates or cancel later.'),
-    ).toBeTruthy();
-    expect(screen.getByText(url)).toBeTruthy();
-    expect(
-      screen.getByRole('link', { name: 'Open' }).getAttribute('href'),
-    ).toBe(`/?manage=${TOKEN}`);
-    expect(screen.getByText(/Bookmark it/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(url));
-  });
-
-  it('shows no card without a managePath', async () => {
-    stub({ 'GET /api/bookings/b1': json(booking()) });
-    window.history.replaceState(null, '', '/?booking=b1&status=success');
-    render(<App />);
-    await screen.findByText('Booking confirmed');
-    expect(screen.queryByText('Manage your booking')).toBeNull();
-  });
-});
-
-describe('admin', () => {
-  const detail = {
-    id: 'abc',
-    status: 'confirmed',
-    mode: 'live',
-    plan: '1w',
-    dropoffDate: '2026-12-12',
-    dropoffWindowLabel: 'Sat 8–11 AM',
-    pickupDate: '2026-12-19',
-    pickupWindowLabel: 'Sat 1–4 PM',
-    contact: { name: 'Dana Fox', phone: '(513) 555-0100', email: 'd@x.com' },
-    notes: '',
-    selfPickup: false,
-    selfReturn: false,
-    packs: { bigTotes: 25, smallTotes: 5, dollies: 1 },
-    quote: {
-      lines: [],
-      subtotalCents: 0,
-      taxCents: 0,
-      totalCents: 0,
-      depositCents: 2500,
-      dueLaterCents: 0,
-      needsReview: false,
+describe('failed actions keep the page usable', () => {
+  it.each([
+    [409, 'too_late', "We couldn't cancel right now"],
+    [429, 'too_many_attempts', 'Too many tries. Wait a few minutes.'],
+    [500, '', "We couldn't cancel right now"],
+  ])(
+    'cancel %i shows an alert and keeps the confirm button',
+    async (status, code, msg) => {
+      stub({
+        [`GET ${MANAGE}`]: json(view()),
+        [`POST ${MANAGE}/cancel`]: json({ error: code }, status),
+      });
+      open();
+      await screen.findByText('Hi Dana');
+      click('Cancel booking');
+      click('Yes, cancel my booking');
+      expect((await screen.findByRole('alert')).textContent).toContain(msg);
+      expect(
+        screen.getByRole('button', { name: 'Yes, cancel my booking' }),
+      ).toBeTruthy();
     },
-    depositCents: 2500,
-    dueLaterCents: 0,
-    cardSaved: true,
-    hasSession: true,
-    createdAt: '2026-11-28T15:00:00Z',
-    history: [],
-    managePath: `/?manage=${TOKEN}`,
-  };
+  );
 
-  it('shows the manage link with Copy and a text-it link', async () => {
-    const writeText = vi.fn(() => Promise.resolve());
-    Object.defineProperty(navigator, 'clipboard', {
-      value: { writeText },
-      configurable: true,
-    });
+  it('a 500 on reschedule shows an alert and keeps the picker', async () => {
     stub({
-      'GET /api/admin/me': json({
-        method: 'passkey',
-        expiresAt: '2026-12-05T00:00:00Z',
-        devices: 1,
-        recoveryCodesRemaining: 10,
-      }),
-      'GET /api/admin/bookings/abc': json(detail),
+      [`GET ${MANAGE}`]: json(view()),
+      'GET /api/availability': () => json({ days: days() }),
+      [`POST ${MANAGE}/reschedule`]: json({ error: '' }, 500),
     });
-    window.history.replaceState(null, '', '/#/admin/booking/abc');
-    render(<App />);
-    await screen.findByRole('heading', { name: 'Customer manage link' });
-    const url = `${window.location.origin}/?manage=${TOKEN}`;
-    fireEvent.click(screen.getByRole('button', { name: 'Copy link' }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(url));
-    const sms = screen
-      .getByRole('link', { name: 'Text it to the customer' })
-      .getAttribute('href');
-    expect(sms).toBe(
-      `sms:5135550100?&body=${encodeURIComponent(`Here's your ReadyBorrow booking link: ${url}`)}`,
+    open();
+    await screen.findByText('Hi Dana');
+    await pickNewDates();
+    fireEvent.click(screen.getByRole('button', { name: 'Move my booking' }));
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      "We couldn't move your booking right now",
     );
+    expect(
+      screen.getByRole('button', { name: 'Move my booking' }),
+    ).toBeTruthy();
   });
 
-  it('labels customer actions in the history', () => {
-    const from = {
-      dropoffDate: '2026-12-12',
+  it('moves a self-return booking with just the return day', async () => {
+    const s = stub({
+      [`GET ${MANAGE}`]: json(
+        view({ selfReturn: true, pickupLabel: undefined }),
+      ),
+      'GET /api/availability': () => json({ days: days() }),
+      [`POST ${MANAGE}/reschedule`]: json(view({ selfReturn: true })),
+    });
+    open();
+    await screen.findByText('Hi Dana');
+    click('Change dates');
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Saturday, December 5' }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Drop-off Sat Dec 5, 8–11 AM' }),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Saturday, December 12' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Move my booking' }));
+    await screen.findByText('Done. Your booking has moved to the new dates.');
+    expect(s.calls.find((c) => c.method === 'POST')!.body).toEqual({
+      dropoffDate: '2026-12-05',
       dropoffWindow: 'sat-am',
-      pickupDate: '2026-12-19',
-      pickupWindow: 'sat-pm',
-    };
-    const to = { ...from, dropoffDate: '2026-12-05', pickupDate: '2026-12-12' };
-    expect(
-      historyText({
-        action: 'rescheduled_by_customer',
-        at: '2026-11-30T10:00:00Z',
-        details: { from, to },
-      }),
-    ).toBe(
-      'Customer changed dates · Sat Dec 12 to Sat Dec 19 → Sat Dec 5 to Sat Dec 12',
-    );
-    expect(
-      historyText({
-        action: 'cancelled_by_customer',
-        at: 'x',
-        details: { refundCents: 2500 },
-      }),
-    ).toBe('Customer cancelled · $25 refunded');
-    expect(
-      historyText({
-        action: 'cancelled_by_customer',
-        at: 'x',
-        details: { refundCents: 0 },
-      }),
-    ).toBe('Customer cancelled · deposit kept');
-  });
-});
-
-describe('terms', () => {
-  it('states the decided cancellation policy', async () => {
-    stub({});
-    window.history.replaceState(null, '', '/?page=terms');
-    const { container } = render(<App />);
-    const text = container.textContent ?? '';
-    expect(text).toContain('Cancel at least 72 hours before drop-off');
-    expect(text).toContain('Change your dates free');
-    expect(text).toContain('the deposit is kept');
-    expect(text).toContain("can't serve your booking, your full deposit");
-    expect(text).toContain('original card');
-    expect(text).toMatch(/nobody is there.*\[FOUNDER TO CONFIRM\]/);
-    expect(text).toContain('contact us before disputing a charge');
-    expect(screen.getByText('Draft')).toBeTruthy();
+      pickupDate: '2026-12-12',
+      pickupWindow: 'sat-am',
+    });
   });
 });
 

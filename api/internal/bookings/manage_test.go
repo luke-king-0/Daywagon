@@ -1,6 +1,7 @@
 package bookings
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -274,6 +275,9 @@ func TestAWSManageTokenRaceKeepsFirst(t *testing.T) {
 	if err := a.Apply(ctx, id2, Transition{From: StatusPendingPayment, To: StatusConfirmed, Entry: HistoryEntry{Action: "paid"}}); err != nil {
 		t.Fatalf("Apply = %v", err)
 	}
+	if b2, _ := a.Get(ctx, id2); b2.Status != StatusConfirmed || b2.ManageTokenHash != "winner" {
+		t.Errorf("apply booking = %+v", b2)
+	}
 	id3 := newBooking(t, a, "a0000000000000000000000000000003", func(b *Booking) { b.Status, b.Mode = StatusPendingReview, ModeSetup })
 	armed = true
 	if err := a.MarkCardSaved(ctx, id3); err != nil {
@@ -281,6 +285,12 @@ func TestAWSManageTokenRaceKeepsFirst(t *testing.T) {
 	}
 	if b3, _ := a.Get(ctx, id3); !b3.CardSaved || b3.ManageTokenHash != "winner" {
 		t.Errorf("review booking = %+v", b3)
+	}
+	// None of the three losers wrote a token item of its own.
+	for k := range f.items {
+		if strings.HasPrefix(k, "MANAGE#") || strings.HasSuffix(k, "|MANAGETOKEN") {
+			t.Errorf("a loser wrote %s", k)
+		}
 	}
 }
 
@@ -604,7 +614,7 @@ func TestAWSRescheduleShape(t *testing.T) {
 		t.Errorf("condition = %q", *u.ConditionExpression)
 	}
 	for _, it := range items[4:] {
-		if it.Update.ConditionExpression != nil || *it.Update.UpdateExpression != "SET #ttl = :ttl" {
+		if it.Update.ConditionExpression == nil || *it.Update.ConditionExpression != "attribute_exists(pk)" || *it.Update.UpdateExpression != "SET #ttl = :ttl" {
 			t.Errorf("token update = %q", *it.Update.UpdateExpression)
 		}
 	}
@@ -681,7 +691,7 @@ func TestAWSApplyRetriesWhenDatesMoved(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	// Reschedule's own transaction would run the hook again, so it was cleared above; run Apply now.
+	// The fake clears beforeTx before running it, so the reschedule inside it does not trigger the hook again.
 	if err := a.Apply(ctx, id, Transition{From: StatusConfirmed, To: StatusCancelled, Entry: HistoryEntry{Action: "cancelled"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -694,5 +704,170 @@ func TestAWSApplyRetriesWhenDatesMoved(t *testing.T) {
 	}
 	if n := len(f.txs); n < 3 {
 		t.Errorf("transactions = %d, want the failed Apply, the retry and the reschedule", n)
+	}
+}
+
+func ccfAt(n int, codes ...string) error {
+	var rs []types.CancellationReason
+	for range n {
+		rs = append(rs, types.CancellationReason{Code: ptr("None")})
+	}
+	for _, c := range codes {
+		rs = append(rs, types.CancellationReason{Code: ptr(c)})
+	}
+	return &types.TransactionCanceledException{CancellationReasons: rs}
+}
+
+func confirmedAWS(t *testing.T, hold string) (*fakeDDB, *AWS, string) {
+	t.Helper()
+	f := &fakeDDB{}
+	a := newTestAWS(f)
+	id := newBooking(t, a, hold, nil)
+	if err := a.SetStatus(ctx, id, StatusPendingPayment, StatusConfirmed); err != nil {
+		t.Fatal(err)
+	}
+	f.txs = nil
+	return f, a, id
+}
+
+// Paying a pay-now link starts the public manage window again, in both stores.
+func TestPayingTheLinkRefreshesTheManageIssueTime(t *testing.T) {
+	for name, mk := range map[string]func() (Store, func(time.Time)){
+		"memory": func() (Store, func(time.Time)) {
+			m := NewMemory()
+			return m, func(now time.Time) { m.SetNow(func() time.Time { return now }) }
+		},
+		"aws": func() (Store, func(time.Time)) {
+			a := newAWS(&fakeDDB{}, "tbl")
+			return a, func(now time.Time) { a.now = func() time.Time { return now } }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, setNow := mk()
+			t0 := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+			setNow(t0)
+			id := newBooking(t, s, "a0000000000000000000000000000007", func(b *Booking) { b.Status, b.Mode = StatusPendingReview, ModeSetup })
+			if err := s.MarkCardSaved(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Apply(ctx, id, Transition{From: StatusPendingReview, To: StatusAwaitingPayment, Entry: HistoryEntry{Action: "approved_pay_link"}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, issued, err := s.ManageToken(ctx, id); err != nil || !issued.Equal(t0) {
+				t.Fatalf("issued at approval = %v %v", issued, err)
+			}
+			t1 := t0.Add(5 * time.Hour)
+			setNow(t1)
+			// A confirm from another status does not touch the issue time; only the paid pay link does.
+			if err := s.Apply(ctx, id, Transition{From: StatusAwaitingPayment, To: StatusConfirmed, Entry: HistoryEntry{Action: "paid"}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, issued, err := s.ManageToken(ctx, id); err != nil || !issued.Equal(t1) {
+				t.Errorf("issued after payment = %v %v, want %v", issued, err, t1)
+			}
+		})
+	}
+}
+
+// If the token item vanishes between its read and the write, the update's condition fails and the second pass leaves it
+// out: the reschedule goes through and no stub item is created.
+func TestAWSRescheduleTokenItemVanishesAfterTheRead(t *testing.T) {
+	f, a, id := confirmedAWS(t, "a0000000000000000000000000000008")
+	b, _ := a.Get(ctx, id)
+	f.beforeTx = func(f *fakeDDB) { delete(f.items, f.k(manageTokenKey(id))) }
+	to := TripDates{DropoffDate: "2026-12-12", DropoffWindow: "sat-pm", PickupDate: "2026-12-19", PickupWindow: "sat-am"}
+	if err := a.Reschedule(ctx, id, Reschedule{From: DatesOf(b.Trip), To: to, Entry: HistoryEntry{Action: "r"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.txs) != 2 {
+		t.Errorf("transactions = %d, want 2 (the failed one and the retry)", len(f.txs))
+	}
+	if got, _ := a.Get(ctx, id); DatesOf(got.Trip) != to {
+		t.Errorf("trip = %+v", got.Trip)
+	}
+	if _, ok := f.items[f.k(manageTokenKey(id))]; ok {
+		t.Error("a token stub was created")
+	}
+}
+
+func TestAWSRescheduleRaceOutcomes(t *testing.T) {
+	to := TripDates{DropoffDate: "2026-12-12", DropoffWindow: "sat-pm", PickupDate: "2026-12-19", PickupWindow: "sat-am"}
+	t.Run("dates moved", func(t *testing.T) {
+		f, a, id := confirmedAWS(t, "a0000000000000000000000000000009")
+		b, _ := a.Get(ctx, id)
+		f.beforeTx = func(f *fakeDDB) { f.items[f.k(key(id))]["dropoffDate"] = str("2026-12-06") }
+		if err := a.Reschedule(ctx, id, Reschedule{From: DatesOf(b.Trip), To: to}); err != ErrTripChanged {
+			t.Errorf("err = %v, want ErrTripChanged", err)
+		}
+	})
+	t.Run("cancelled meanwhile", func(t *testing.T) {
+		f, a, id := confirmedAWS(t, "a000000000000000000000000000000a")
+		b, _ := a.Get(ctx, id)
+		f.beforeTx = func(f *fakeDDB) { f.items[f.k(key(id))]["status"] = str(StatusCancelled) }
+		if err := a.Reschedule(ctx, id, Reschedule{From: DatesOf(b.Trip), To: to}); err != ErrWrongStatus {
+			t.Errorf("err = %v, want ErrWrongStatus", err)
+		}
+	})
+	t.Run("conflicts are retried three times then returned", func(t *testing.T) {
+		f, a, id := confirmedAWS(t, "a000000000000000000000000000000b")
+		b, _ := a.Get(ctx, id)
+		c := func() error { return ccfAt(1, "TransactionConflict") }
+		f.txErrs = []error{c(), c(), c(), c()}
+		err := a.Reschedule(ctx, id, Reschedule{From: DatesOf(b.Trip), To: to})
+		var tc *types.TransactionCanceledException
+		if !errors.As(err, &tc) || len(f.txs) != 3 {
+			t.Errorf("err = %v after %d transactions, want the conflict after 3", err, len(f.txs))
+		}
+	})
+	t.Run("a failed condition is not retried", func(t *testing.T) {
+		f, a, id := confirmedAWS(t, "a000000000000000000000000000000c")
+		b, _ := a.Get(ctx, id)
+		f.txErrs = []error{ccfAt(0, "ConditionalCheckFailed"), ccfAt(0, "ConditionalCheckFailed")}
+		if err := a.Reschedule(ctx, id, Reschedule{From: DatesOf(b.Trip), To: to}); err != ErrTripChanged || len(f.txs) != 1 {
+			t.Errorf("err = %v after %d transactions", err, len(f.txs))
+		}
+	})
+}
+
+// Apply and SetStatus read again once when their write fails, and then give up.
+func TestAWSRetryIsBoundedToTwoTransactions(t *testing.T) {
+	fail := func() error { return ccfAt(0, "ConditionalCheckFailed") }
+	t.Run("apply", func(t *testing.T) {
+		f, a, id := confirmedAWS(t, "a000000000000000000000000000000d")
+		f.txErrs = []error{fail(), fail(), fail(), fail()}
+		if err := a.Apply(ctx, id, Transition{From: StatusConfirmed, To: StatusCancelled}); err != ErrWrongStatus || len(f.txs) != 2 {
+			t.Errorf("err = %v after %d transactions", err, len(f.txs))
+		}
+	})
+	t.Run("set status", func(t *testing.T) {
+		f, a, id := confirmedAWS(t, "a000000000000000000000000000000e")
+		f.txErrs = []error{fail(), fail(), fail(), fail()}
+		if err := a.SetStatus(ctx, id, StatusConfirmed, StatusDelivered); err != ErrWrongStatus || len(f.txs) != 2 {
+			t.Errorf("err = %v after %d transactions", err, len(f.txs))
+		}
+	})
+}
+
+// MarkCardSaved whose booking moved to another status since its first read fails and writes nothing.
+func TestAWSMarkCardSavedStatusMoved(t *testing.T) {
+	f := &fakeDDB{}
+	a := newTestAWS(f)
+	id := newBooking(t, a, "a000000000000000000000000000000f", func(b *Booking) { b.Status, b.Mode = StatusPendingReview, ModeSetup })
+	f.txs = nil
+	f.beforeTx = func(f *fakeDDB) { f.items[f.k(key(id))]["status"] = str(StatusCancelled) }
+	if err := a.MarkCardSaved(ctx, id); err != ErrWrongStatus {
+		t.Fatalf("err = %v, want ErrWrongStatus", err)
+	}
+	got, _ := a.Get(ctx, id)
+	if got.CardSaved || got.ManageTokenHash != "" || got.Status != StatusCancelled {
+		t.Errorf("booking changed: %+v", got)
+	}
+	for k := range f.items {
+		if strings.HasPrefix(k, "MANAGE#") || strings.HasSuffix(k, "|MANAGETOKEN") || strings.HasPrefix(k, "SCHEDULE#") {
+			t.Errorf("wrote %s", k)
+		}
+	}
+	if len(f.txs) != 1 {
+		t.Errorf("transactions = %d", len(f.txs))
 	}
 }

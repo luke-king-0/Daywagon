@@ -2010,6 +2010,12 @@ label,
   gap: var(--space-12);
 }
 
+.admin-url {
+  font-family: ui-monospace, monospace;
+  font-size: var(--fs-13);
+  word-break: break-all;
+}
+
 .admin-copied {
   font-size: var(--fs-14);
   color: var(--green);
@@ -2309,14 +2315,6 @@ label,
   border: 0;
 }
 
-.mp-moveto {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  font-weight: 600;
-  font-size: var(--fs-15);
-}
-
 .mp-actions {
   display: flex;
   flex-direction: column;
@@ -2389,8 +2387,22 @@ label,
   color: var(--muted);
 }
 
-.admin-url {
-  font-family: ui-monospace, monospace;
-  font-size: var(--fs-13);
-  word-break: break-all;
+.rp-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 var(--space-16);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-12);
+  background: var(--surface);
+  color: var(--fg);
+  font-weight: 600;
+  font-size: var(--fs-15);
+  text-decoration: none;
+}
+
+.rp-copied {
+  font-size: var(--fs-14);
+  color: var(--green);
+  font-weight: 600;
 }

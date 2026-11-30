@@ -1,7 +1,7 @@
+import { CopyButton } from './CopyButton';
 import { useEffect, useState } from 'preact/hooks';
 import { AdminError, adminApi, type Device } from './adminApi';
 import {
-  CopyButton,
   LoadState,
   QrCode,
   RecoveryCodes,

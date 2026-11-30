@@ -20,7 +20,10 @@ import { formatMoney } from './money';
 import { dollars, planWeeks } from './pricing';
 
 const SPAN_DAYS = 61;
-const FREE_HOURS = 72;
+// The cutoff comes from the server (cancelFreeHours); this is used only if an older API omits it.
+const DEFAULT_FREE_HOURS = 72;
+const freeHours = (b?: ManageBooking) =>
+  b?.cancelFreeHours ?? DEFAULT_FREE_HOURS;
 
 export const NOT_VALID =
   "This link isn't valid or has expired. Text us and we'll help.";
@@ -44,7 +47,10 @@ export const statusWords = (status: string) =>
 
 // The sentence for a failed reschedule. too_late and too_many_changes also change what the page offers, so the
 // caller refreshes after them.
-export function rescheduleMessage(err: unknown): string {
+export function rescheduleMessage(
+  err: unknown,
+  hours = DEFAULT_FREE_HOURS,
+): string {
   if (err instanceof RequestError) {
     if (err.status === 429) return TOO_MANY;
     if (err.status === 404) return NOT_VALID;
@@ -54,7 +60,7 @@ export function rescheduleMessage(err: unknown): string {
       case 'date_blocked':
         return "We're not available that day. Pick another.";
       case 'too_late':
-        return `It's now less than ${FREE_HOURS} hours before your drop-off, so dates can't be changed online. ${TEXT_US}`;
+        return `It's now less than ${hours} hours before your drop-off, so dates can't be changed online. ${TEXT_US}`;
       case 'too_many_changes':
         return `You've used all your free date changes. ${TEXT_US}`;
       case 'wrong_status':
@@ -166,7 +172,7 @@ export function whyNoReschedule(b: ManageBooking): string {
     return `Your booking is already under way, so dates can't be changed online. ${TEXT_US}`;
   if (b.reschedulesLeft <= 0)
     return `You've used all your free date changes. Text us if you need different dates.`;
-  return `It's less than ${FREE_HOURS} hours before your ${stop}, so dates can't be changed online. ${TEXT_US}`;
+  return `It's less than ${freeHours(b)} hours before your ${stop}, so dates can't be changed online. ${TEXT_US}`;
 }
 
 // The days the booking holds count as open for itself: the server allows the overlap, whatever the availability
@@ -310,7 +316,6 @@ function Reschedule(props: {
       if (
         err instanceof RequestError &&
         (err.status === 404 ||
-          err.status === 429 ||
           code === 'too_late' ||
           code === 'too_many_changes' ||
           code === 'wrong_status')
@@ -318,7 +323,7 @@ function Reschedule(props: {
         props.onFail(err); // the page changes: it shows the message and what is still possible
         return;
       }
-      setError(rescheduleMessage(err));
+      setError(rescheduleMessage(err, freeHours(b)));
       if (code === 'sold_out' || code === 'date_blocked')
         setReload((r) => r + 1);
     } finally {
@@ -398,8 +403,9 @@ export function CancelOutcome({ b }: { b: ManageBooking }) {
   return (
     <>
       <p>
-        Your {stop} is less than {FREE_HOURS} hours away. We've already reserved
-        your kit and cleaning time, so the {deposit} deposit is non-refundable.
+        Your {stop} is less than {freeHours(b)} hours away. We've already
+        reserved your kit and cleaning time, so the {deposit} deposit is
+        non-refundable.
       </p>
       <p>
         {b.canReschedule
@@ -433,11 +439,8 @@ function Cancel(props: {
       const r = await cancelManage(props.token);
       props.onCancelled(r.message);
     } catch (err) {
-      if (
-        err instanceof RequestError &&
-        (err.status === 404 || err.status === 429)
-      ) {
-        props.onFail(err);
+      if (err instanceof RequestError && err.status === 404) {
+        props.onFail(err); // the link is gone: the page shows that
         return;
       }
       setError(cancelMessage(err));
@@ -542,7 +545,14 @@ export function ManagePage({ token }: { token: string }) {
     )
       return setLoad(loadFailure(err));
     setDone('');
-    setProblem(cancelling ? cancelMessage(err) : rescheduleMessage(err));
+    setProblem(
+      cancelling
+        ? cancelMessage(err)
+        : rescheduleMessage(
+            err,
+            freeHours(load.kind === 'ok' ? load.b : undefined),
+          ),
+    );
     void refresh();
   };
 
@@ -638,9 +648,10 @@ export function ManagePage({ token }: { token: string }) {
             <>
               <p>
                 Free. You can change dates {b.reschedulesLeft} more{' '}
-                {b.reschedulesLeft === 1 ? 'time' : 'times'}, up to {FREE_HOURS}{' '}
-                hours before {b.selfPickup ? 'pick-up' : 'drop-off'}. Your
-                deposit moves with you.
+                {b.reschedulesLeft === 1 ? 'time' : 'times'}, up to{' '}
+                {freeHours(b)} hours before{' '}
+                {b.selfPickup ? 'pick-up' : 'drop-off'}. Your deposit moves with
+                you.
               </p>
               <button
                 type="button"

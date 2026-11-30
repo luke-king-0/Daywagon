@@ -252,12 +252,12 @@ type Store interface {
 	HoldOwner(ctx context.Context, holdID string) (string, error)
 	// Get returns ErrNotFound for an unknown id.
 	Get(ctx context.Context, id string) (Booking, error)
-	// A move into a status that wants a manage token (see WantsToken) by SetStatus, Apply or MarkCardSaved also
-	// creates the token in the same transaction, once: a booking that has one keeps it.
 	// SetStatus changes the status from one value to another, and returns ErrWrongStatus when the booking is not
 	// currently in from (or does not exist). It keeps the schedule index in step, in the same transaction: a move
 	// into an indexed status writes the booking's schedule items, a move to the same kind of status rewrites their
-	// status, and a move out deletes them.
+	// status, and a move out deletes them. A move into a status that wants a manage token (see WantsToken) by
+	// SetStatus, Apply or MarkCardSaved also creates the token in the same transaction, once: a booking that has one
+	// keeps it.
 	SetStatus(ctx context.Context, id, from, to string) error
 	// Apply moves the booking from t.From to t.To like SetStatus (ErrWrongStatus when it is not in From, or missing)
 	// and in the same transaction appends t.Entry to its history, stores any counts, and writes any t.Payment fields.

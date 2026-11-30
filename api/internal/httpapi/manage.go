@@ -19,8 +19,6 @@ const (
 	// manageMissLimit is how many unknown, expired or malformed manage tokens one viewer IP may try per window.
 	manageMissLimit  = 30
 	manageMissWindow = 15 * time.Minute
-	// manageAction is the history action a customer reschedule records (written by the reschedule endpoint).
-	actionRescheduledByCustomer = "rescheduled_by_customer"
 )
 
 // AttemptLimiter counts failures per scope inside a window. admin.Store satisfies it, so the manage endpoint reuses
@@ -93,6 +91,8 @@ type manageViewJSON struct {
 	CanCancel         bool         `json:"canCancel"`
 	CancelRefundCents int64        `json:"cancelRefundCents"`
 	CancelPolicyText  string       `json:"cancelPolicyText"`
+	// CancelFreeHours is the cutoff for a free cancel and for a date change: hours before the current drop-off.
+	CancelFreeHours int `json:"cancelFreeHours"`
 }
 
 // firstName is the first word of a name.
@@ -124,7 +124,8 @@ func reschedulesUsed(b bookings.Booking) int {
 	return n
 }
 
-// canCancel and canReschedule are the statuses a customer may act from.
+// canCancelStatus is true for the statuses a customer may cancel from, and canRescheduleStatus for those a customer may
+// move the dates from.
 func canCancelStatus(status string) bool {
 	return status == bookings.StatusConfirmed || status == bookings.StatusAwaitingPayment || status == bookings.StatusPendingReview
 }
@@ -206,7 +207,7 @@ func manageView(cfg config.Config, store bookings.Store, limiter AttemptLimiter)
 
 func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manageViewJSON {
 	cal := calendarFor(cfg)
-	policy := bookings.DefaultCancelPolicy()
+	policy := cancelPolicy()
 	used := reschedulesUsed(b)
 	out := manageViewJSON{
 		FirstName: firstName(b.Contact.Name), Status: b.Status, Plan: b.Trip.Plan,
@@ -219,10 +220,10 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 		DepositCents: b.Quote.DepositCents, DepositPaid: b.DepositPaymentIntentID != "", DueLaterCents: b.Quote.DueLaterCents,
 		ReschedulesUsed: used, ReschedulesLeft: max(0, bookings.MaxReschedules-used),
 		CanCancel:        canCancelStatus(b.Status),
-		CancelPolicyText: policy.Text(b.Quote.DepositCents),
+		CancelPolicyText: policy.Text(b.Quote.DepositCents), CancelFreeHours: policy.FullRefundHours,
 	}
 	out.CanReschedule = canRescheduleStatus(b.Status) && used < bookings.MaxReschedules &&
-		bookings.AtLeastHoursBefore(cal, b, now, bookings.RescheduleMinHours)
+		bookings.AtLeastHoursBefore(cal, b, now, policy.FullRefundHours)
 	if !b.SelfPickup {
 		out.DropoffLabel = b.Dropoff.Label
 	}

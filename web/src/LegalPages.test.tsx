@@ -99,3 +99,18 @@ describe('footer links', () => {
     ]);
   });
 });
+
+describe('terms cancellation policy', () => {
+  it('states the decided cancellation policy', () => {
+    const { container } = visit('?page=terms');
+    const text = container.textContent ?? '';
+    expect(text).toContain('Cancel at least 72 hours before drop-off');
+    expect(text).toContain('Change your dates free');
+    expect(text).toContain('the deposit is kept');
+    expect(text).toContain("can't serve your booking, your full deposit");
+    expect(text).toContain('original card');
+    expect(text).toMatch(/nobody is there.*\[FOUNDER TO CONFIRM\]/);
+    expect(text).toContain('contact us before disputing a charge');
+    expect(screen.getByText('Draft')).toBeTruthy();
+  });
+});

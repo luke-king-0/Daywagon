@@ -7,7 +7,7 @@ import {
   track,
   type Booking,
 } from './api';
-import { CopyButton } from './AdminParts';
+import { CopyButton } from './CopyButton';
 import { formatDay, shortLabel } from './dates';
 
 const POLL_MS = 2000;
@@ -83,8 +83,13 @@ function ManageCard({ path }: { path: string }) {
       <p>Save this link to change dates or cancel later.</p>
       <p class="rp-manage-url">{url}</p>
       <div class="rp-manage-actions">
-        <CopyButton text={url} label="Copy" />
-        <a class="admin-btn admin-btn--link" href={path}>
+        <CopyButton
+          text={url}
+          label="Copy"
+          buttonClass="rp-btn"
+          noteClass="rp-copied"
+        />
+        <a class="rp-btn" href={path}>
           Open
         </a>
       </div>

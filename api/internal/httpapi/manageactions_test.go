@@ -103,8 +103,8 @@ func (e *actEnv) booking(id string) bookings.Booking {
 	return b
 }
 
-// heldOn is the booking's stock need on each day from..to, as the counters show it (all three types the same way:
-// a day is "held" when every type equals the need, "free" when all are zero, otherwise the test fails).
+// heldDays reports, for each day from..to, whether the booking's whole need is held on it. A day that is neither fully
+// held nor entirely free (a partial or double count) fails the test, which is what makes the counters exact.
 func (e *actEnv) heldDays(from, to calendar.Date) map[calendar.Date]bool {
 	e.t.Helper()
 	used, err := e.stock.Used(context.Background(), from, to)
@@ -925,5 +925,85 @@ func TestRepeatCancelMessages(t *testing.T) {
 	}
 	if got := cancel(e, id3); got["refundFailed"] != true || !strings.Contains(got["message"].(string), "couldn't send your refund") {
 		t.Errorf("owner failed = %v", got)
+	}
+}
+
+func TestPartialAmount(t *testing.T) {
+	for _, c := range []struct{ amount, deposit, want int64 }{
+		{0, 2500, 0}, {-5, 2500, 0}, {1000, 2500, 1000}, {2499, 2500, 2499}, {2500, 2500, 0}, {3000, 2500, 0}, {1000, 0, 0},
+	} {
+		if got := partialAmount(c.amount, c.deposit); got != c.want {
+			t.Errorf("partialAmount(%d, %d) = %d, want %d", c.amount, c.deposit, got, c.want)
+		}
+	}
+}
+
+func TestCancelPartialRefundUnderAnotherPolicy(t *testing.T) {
+	orig := cancelPolicy
+	cancelPolicy = func() bookings.CancelPolicy { return bookings.CancelPolicy{FullRefundHours: 72, LateRefundCents: 1000} }
+	t.Cleanup(func() { cancelPolicy = orig })
+	e := newActEnv(t, true)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, today().AddDays(1), today().AddDays(8), "sat-am", true)
+	tok := e.token(id)
+	if v := e.view(id); v["cancelRefundCents"] != float64(1000) || v["cancelFreeHours"] != float64(72) {
+		t.Errorf("view = %v", v)
+	}
+	w := e.post(tok, "cancel", map[string]bool{"confirm": true})
+	wantStatus(t, w, http.StatusOK, "")
+	got := decode(t, w)
+	if got["refundCents"] != float64(1000) || got["message"] != "Your booking is cancelled. $10 of your $25 deposit is being refunded to your card (5–10 business days)." {
+		t.Errorf("response = %v", got)
+	}
+	if rs := e.pay.Refunds(); len(rs) != 1 || rs[0].AmountCents != 1000 || rs[0].IdempotencyKey != "refund:"+id+":0" {
+		t.Errorf("refunds = %+v", rs)
+	}
+	b := e.booking(id)
+	if h := b.History[0]; h.Details.RefundCents == nil || *h.Details.RefundCents != 1000 || h.Details.Reason != "late_cancel" {
+		t.Errorf("cancel entry = %+v", h)
+	}
+	if h := b.History[1]; h.Action != "refunded" || h.Details.Refunded == nil || *h.Details.Refunded != 1000 {
+		t.Errorf("refund entry = %+v", h)
+	}
+	// A repeat says the same and refunds nothing more.
+	again := decode(t, e.post(tok, "cancel", map[string]bool{"confirm": true}))
+	if again["message"] != got["message"] || e.pay.CreatedRefunds() != 1 {
+		t.Errorf("repeat = %v, refunds %d", again, e.pay.CreatedRefunds())
+	}
+}
+
+func TestBookingStatusIsNeverCached(t *testing.T) {
+	e := newManageEnv(t)
+	id := e.seed(bookings.StatusConfirmed, 30, nil)
+	for name, path := range map[string]string{"found": "/api/bookings/" + id, "unknown": "/api/bookings/" + strings.Repeat("a", 32), "invalid": "/api/bookings/nope"} {
+		w := httptest.NewRecorder()
+		e.h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: cache-control = %q (status %d)", name, w.Header().Get("Cache-Control"), w.Code)
+		}
+	}
+}
+
+// Paying the pay link restarts the two-hour public window for the manage link.
+func TestManagePathPublicAfterThePayLinkIsPaid(t *testing.T) {
+	e := newManageEnv(t)
+	t0 := time.Now().Add(-5 * time.Hour)
+	e.store.SetNow(func() time.Time { return t0 })
+	id := e.seed(bookings.StatusAwaitingPayment, 30, nil)
+	publicPath := func() string {
+		w := httptest.NewRecorder()
+		e.h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/bookings/"+id, nil))
+		wantStatus(t, w, http.StatusOK, "")
+		p, _ := decode(t, w)["managePath"].(string)
+		return p
+	}
+	e.store.SetNow(time.Now)
+	if publicPath() != "" {
+		t.Fatal("managePath shown 5 hours after approval")
+	}
+	if err := e.store.Apply(context.Background(), id, bookings.Transition{From: bookings.StatusAwaitingPayment, To: bookings.StatusConfirmed}); err != nil {
+		t.Fatal(err)
+	}
+	if publicPath() != "/?manage="+e.token(id) {
+		t.Error("managePath not shown after payment")
 	}
 }

@@ -1,4 +1,5 @@
 import type { ComponentChildren } from 'preact';
+import { CopyButton } from './CopyButton';
 import { useMemo, useState } from 'preact/hooks';
 import {
   AdminError,
@@ -19,13 +20,7 @@ import {
   useAction,
   type Notice,
 } from './AdminActions';
-import {
-  CopyButton,
-  LoadState,
-  Title,
-  formatWhen,
-  useAdminData,
-} from './AdminParts';
+import { LoadState, Title, formatWhen, useAdminData } from './AdminParts';
 import { AdminMap } from './AdminMap';
 import { absoluteManageUrl } from './api';
 import { addDays, formatDay, formatLongDay } from './dates';

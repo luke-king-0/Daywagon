@@ -560,6 +560,8 @@ func windowLabel(ws []calendar.Window, id string) string {
 // details or addresses.
 func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		// The answer can carry the manage link, a credential: keep every answer out of caches.
+		w.Header().Set("Cache-Control", "no-store")
 		id := chi.URLParam(r, "id")
 		if !bookings.ValidID(id) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_booking"})

@@ -110,6 +110,13 @@ func (m *Memory) Apply(_ context.Context, id string, t Transition) error {
 	if t.OnlyIfNoRefund && b.RefundID != "" {
 		return ErrRefundRecorded
 	}
+	if t.From == StatusAwaitingPayment && t.To == StatusConfirmed {
+		// Paying the link starts the public manage window anew, as the AWS store does in its transaction.
+		if tok, ok := m.tokens[id]; ok {
+			tok.issued = m.now()
+			m.tokens[id] = tok
+		}
+	}
 	b.Status = t.To
 	b.History = append(append([]HistoryEntry(nil), b.History...), t.Entry)
 	if t.CountsOut != nil {

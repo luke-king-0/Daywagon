@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/preact';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/preact';
 import { App } from './App';
 import { resetSource } from './source';
 import { resetTracking, type Booking } from './api';
@@ -339,5 +346,47 @@ describe('return page', () => {
       ),
     ).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Pay the deposit' })).toBeNull();
+  });
+});
+
+describe('return page manage card', () => {
+  const TOKEN = 'tok_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG';
+
+  it('shows the absolute link with Copy and Open', async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    vi.useFakeTimers();
+    visit('?booking=b1&status=success', [
+      () => json(booking({ managePath: `/?manage=${TOKEN}` })),
+    ]);
+    await flush();
+    expect(
+      screen.getByRole('heading', { name: 'Manage your booking' }),
+    ).toBeTruthy();
+    const url = `${window.location.origin}/?manage=${TOKEN}`;
+    expect(
+      screen.getByText('Save this link to change dates or cancel later.'),
+    ).toBeTruthy();
+    expect(screen.getByText(url)).toBeTruthy();
+    expect(
+      screen.getByRole('link', { name: 'Open' }).getAttribute('href'),
+    ).toBe(`/?manage=${TOKEN}`);
+    expect(screen.getByText(/Bookmark it/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    await flush();
+    expect(writeText).toHaveBeenCalledWith(url);
+    // the card does not borrow the admin button styles
+    expect(document.querySelector('.rp-manage .admin-btn')).toBeNull();
+  });
+
+  it('shows no card without a managePath', async () => {
+    vi.useFakeTimers();
+    visit('?booking=b1&status=success', [() => json(booking())]);
+    await flush();
+    expect(screen.getByText('Booking confirmed')).toBeTruthy();
+    expect(screen.queryByText('Manage your booking')).toBeNull();
   });
 });

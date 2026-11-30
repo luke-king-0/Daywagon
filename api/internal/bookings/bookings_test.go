@@ -251,9 +251,11 @@ func applyPaymentVals(it map[string]types.AttributeValue, names map[string]strin
 	}
 }
 
-// TransactWriteItems is all or nothing. Put items carry the conditions Create uses; an Update carries the status
-// and optional attribute_not_exists(refundId) conditions SetStatus, MarkCardSaved and Apply use; a Delete is
-// unconditional. Every operation is recorded in ops.
+// TransactWriteItems is all or nothing. It evaluates only the conditions the store uses: a Put's attribute_not_exists
+// (and the hold claim's takeover by bookingId); on an Update the status (:from, :cur, :s or :confirmed/:awaiting),
+// attribute_not_exists(refundId) and (manageTokenHash), the dates pinned by Apply and SetStatus (:xd, :xp) and by
+// Reschedule (:od and the rest), and the item existing; a ConditionCheck's status and cardSaved. A Delete is
+// unconditional. beforeTx and txErrs inject a racing writer or a failure. Every operation is recorded in ops.
 func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
 	if h := f.beforeTx; h != nil {
 		f.beforeTx = nil
@@ -354,6 +356,10 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 		case it.Update != nil:
 			cur := f.items[f.k(it.Update.Key)]
 			vals := it.Update.ExpressionAttributeValues
+			if *it.Update.UpdateExpression == "SET manageIssuedAt = :mia" {
+				cur["manageIssuedAt"] = vals[":mia"]
+				continue
+			}
 			if strings.HasPrefix(*it.Update.UpdateExpression, "SET dropoffDate = :nd") {
 				cur["dropoffDate"], cur["dropoffWindow"] = vals[":nd"], vals[":nw"]
 				cur["pickupDate"], cur["pickupWindow"] = vals[":np"], vals[":npw"]
