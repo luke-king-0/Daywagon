@@ -66,7 +66,10 @@ export function TermsPage({ version }: { version: string | null }) {
       <Section title="Deposit and balance">
         <p>
           You pay a deposit when you book. The amount is shown before you pay.
-          The rest of the total is due {TBC}.
+          We normally charge any remaining rental balance within one business day
+          after we drop off your equipment or you pick it up. If we record the
+          handoff late or your payment needs another attempt, the charge may
+          appear later.
         </p>
       </Section>
       <Section title="Delivery and collection windows">
