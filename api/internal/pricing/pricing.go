@@ -77,18 +77,20 @@ func DefaultConfig() Config {
 		SmallTotes:              AddOnPack{Qty: 5, PriceCents: 1500, Max: 10},
 		Dollies:                 AddOnPack{Qty: 1, PriceCents: 1000, Max: 10},
 		Plans: map[string]PlanOption{
+			"4d": {ExtraCents: -3000, Name: "4-day rental", Why: "4-day rental"},
 			"1w": {ExtraCents: 0, Name: "1-week rental"},
-			"2w": {ExtraCents: 4000, Name: "2-week rental"},
+			"2w": {ExtraCents: 4000, Name: "2-week rental", Why: "One extra week"},
 		},
-		Version:      "2026-11-29.1",
+		Version:      "2026-12-01.1",
 		TermsVersion: "2026-11-29.draft",
 	}
 }
 
-// PlanOption is a rental length with its extra price and the name customers see.
+// PlanOption is a rental length with its extra price (negative for shorter plans) and the name customers see.
 type PlanOption struct {
 	ExtraCents int64
 	Name       string
+	Why        string
 }
 
 // AddOns counts packs, not items.
@@ -162,7 +164,11 @@ func Quote(cfg Config, in Input) (Result, error) {
 		PricingVersion: cfg.Version,
 	}
 	if plan.ExtraCents != 0 {
-		res.Lines = append(res.Lines, Line{Code: "plan_" + in.Plan, Label: plan.Name, AmountCents: plan.ExtraCents, Why: "One extra week"})
+		why := plan.Why
+		if why == "" {
+			why = plan.Name
+		}
+		res.Lines = append(res.Lines, Line{Code: "plan_" + in.Plan, Label: plan.Name, AmountCents: plan.ExtraCents, Why: why})
 	}
 	res.Lines = appendPack(res.Lines, "big_totes", "big tote", "big totes", in.AddOns.BigTotePacks, cfg.BigTotes)
 	res.Lines = appendPack(res.Lines, "small_totes", "small tote", "small totes", in.AddOns.SmallTotePacks, cfg.SmallTotes)

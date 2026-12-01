@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/blocks"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
@@ -73,22 +74,23 @@ func writeSelfPickupUnavailable(w http.ResponseWriter) {
 }
 
 type windowJSON struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
+	ID        string `json:"id"`
+	Label     string `json:"label"`
+	Available bool   `json:"available"`
+	// Reason explains why Available is false: "full" (crew cap reached) or "blocked" (owner blocked the day/window).
+	Reason string `json:"reason,omitempty"`
 }
 
-// availabilityDay describes one calendar day. All four flags are computed server-side against the same stock and
-// blocked-date data, so the client can build contiguous drop-off to pickup ranges without another call:
+// availabilityDay describes one calendar day. All flags are computed server-side against the same stock, window-slot
+// and blocked-date data, so the client can build contiguous drop-off to pickup ranges without another call:
 //
 //   - Fits: the need fits on this day alone.
-//   - PickupFits: the day is not blocked and the need fits on this day and each cleaning-buffer day after it, so a pickup here is feasible.
-//   - Available: a necessary condition for a booking to start (drop off) here. The day has at least one window and
-//     is not blocked, Fits(D) holds, and some day P from D+MinDays up to the longest plan later is an allowed pickup:
-//     it has a pickup window, is inside the horizon, is not blocked, and PickupFits(P). It does not check the days
-//     between, or a particular plan.
-//
-// A booking from D to pickup P is feasible when Fits holds on every day D..P-1 and PickupFits(P) holds, and P has a
-// pickup window within the plan. Clients check that before offering the day.
+//   - PickupFits: the day is not whole-day blocked and the need fits on this day and each cleaning-buffer day after it, so a pickup here is feasible.
+//   - Available: a necessary condition for a booking to start (drop off) here. The day has at least one open window
+//     (neither blocked nor full), Fits(D) holds, and some day P from D+MinDays up to the longest plan later is an
+//     allowed pickup: it has a pickup window, is inside the horizon, is not whole-day blocked, and PickupFits(P).
+//   - Blocked: true when the whole day is blocked (or every window on the day is blocked).
+//   - Full: true when the day is not blocked and kits fit, or windows exist, but every window on the day is full.
 type availabilityDay struct {
 	Date    string       `json:"date"`
 	Windows []windowJSON `json:"windows"`
@@ -99,21 +101,35 @@ type availabilityDay struct {
 	Available       bool         `json:"available"`
 	Fits            bool         `json:"fits"`
 	PickupFits      bool         `json:"pickupFits"`
-	// Blocked is true when the owner blocked the day: no drop-off, handoff or pickup, so Available and PickupFits
-	// are false. Fits stays about stock, since a kit may sit through a blocked day.
+	// Blocked is true when the owner blocked the day (or every window on it): no drop-off, handoff or pickup, so
+	// Available is false. Fits stays about stock, since a kit may sit through a blocked day.
 	Blocked bool `json:"blocked"`
+	// Full is true when the day is not blocked and has windows, but no window is open (at least one reached crew capacity).
+	Full bool `json:"full,omitempty"`
 }
 
-// blockedDays reads the blocks from..to with one Query. A nil store has none.
-func blockedDays(ctx context.Context, blk blocks.Store, from, to calendar.Date) (map[calendar.Date]bool, error) {
+// blockedIndex reads the whole-day and single-window blocks from..to with one Query per month. A nil store has none.
+func blockedIndex(ctx context.Context, blk blocks.Store, from, to calendar.Date) (blocks.Index, error) {
 	if blk == nil {
-		return nil, nil
+		return blocks.NewIndex(nil), nil
 	}
 	bs, err := blk.List(ctx, from, to)
 	if err != nil {
-		return nil, err
+		return blocks.Index{}, err
 	}
-	return blocks.Set(bs), nil
+	return blocks.NewIndex(bs), nil
+}
+
+// tripBlocked reports whether either stop of a trip falls on a whole-day block or a single-window block. Self-return
+// has no window stop, so only a whole-day block stops it.
+func tripBlocked(ix blocks.Index, drop calendar.Date, dropWin string, pick calendar.Date, pickWin string, selfReturn bool) bool {
+	if ix.WindowBlocked(drop, dropWin) {
+		return true
+	}
+	if selfReturn {
+		return ix.DayBlocked(pick)
+	}
+	return ix.WindowBlocked(pick, pickWin)
 }
 
 // availability reports per-day stock for a pack set. A nil store answers 503.
@@ -122,128 +138,198 @@ func blockedDays(ctx context.Context, blk blocks.Store, from, to calendar.Date) 
 // and cleaning-buffer rules are the same, and each day also carries deliveryWindows (the normal windows, used for the
 // collection day). Without selfPickup the response has no deliveryWindows. It answers 400 self_pickup_unavailable while self-pickup is off.
 func availability(cfg config.Config, store stock.Store, blk blocks.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { serveAvailability(w, r, cfg, store, blk, nil) }
+}
+
+func manageAvailability(cfg config.Config, store stock.Store, blk blocks.Store, bs bookings.Store, limiter AttemptLimiter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		cal := calendarFor(cfg)
-		q := r.URL.Query()
-		selfPickup := false
-		if raw := q.Get("selfPickup"); raw != "" {
-			v, err := strconv.ParseBool(raw)
-			if err != nil {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_self_pickup"})
-				return
-			}
-			selfPickup = v
+		b, ok := manageBooking(w, r, bs, limiter, manageNow())
+		if ok {
+			serveAvailability(w, r, cfg, store, blk, &b)
 		}
-		if selfPickup && !cal.Handoff.Enabled {
-			writeSelfPickupUnavailable(w)
-			return
-		}
-		from, errFrom := calendar.ParseDate(q.Get("from"))
-		to, errTo := calendar.ParseDate(q.Get("to"))
-		if errFrom != nil || errTo != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_date"})
-			return
-		}
-		if from > to || from.DaysUntil(to)+1 > maxAvailRange {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_range"})
-			return
-		}
-		addOns, ok := packsFromQuery(q.Get("bigTotes"), q.Get("smallTotes"), q.Get("dollies"))
-		if !ok || pricing.Validate(pricing.DefaultConfig(), defaultPlan, addOns) != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_add_ons"})
-			return
-		}
-		if store == nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "availability_unavailable"})
-			return
-		}
+	}
+}
 
-		now := time.Now()
-		today := cal.Today(now)
-		// Days outside the bookable window are dropped, not rejected, so a client can ask for a fixed span.
-		from = max(from, today.AddDays(cal.LeadDays))
-		to = min(to, today.AddDays(cal.HorizonDays))
-		if from > to {
-			writeJSON(w, http.StatusOK, map[string]any{"days": []availabilityDay{}})
-			return
-		}
-
-		sweepExpired(r.Context(), store, now)
-
-		scfg := stock.DefaultConfig()
-		need := stock.NeedFor(scfg, pricing.DefaultConfig(), addOns)
-		// A drop-off is available when some pickup day up to the longest plan later can take the kit, so stock and
-		// blocks are read that far past to, plus the buffer after the last pickup day.
-		maxSpan := 0
-		for _, n := range cal.PlanMaxDays {
-			maxSpan = max(maxSpan, n)
-		}
-		maxSpan = max(maxSpan, cal.MinDays)
-		last := to.AddDays(maxSpan + cal.BufferDays)
-		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
-		defer cancel()
-		used, owned, err := store.Capacity(ctx, need, from, last)
+func serveAvailability(w http.ResponseWriter, r *http.Request, cfg config.Config, store stock.Store, blk blocks.Store, booking *bookings.Booking) {
+	cal := calendarFor(cfg)
+	q := r.URL.Query()
+	selfPickup := false
+	if raw := q.Get("selfPickup"); raw != "" {
+		v, err := strconv.ParseBool(raw)
 		if err != nil {
-			logErrorKind(ctx, "availability read failed", err)
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "availability_unavailable"})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_self_pickup"})
 			return
 		}
-		blocked, err := blockedDays(ctx, blk, from, to.AddDays(maxSpan))
-		if err != nil {
-			logErrorKind(ctx, "availability blocks read failed", err)
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "availability_unavailable"})
-			return
-		}
-		fits := stock.Availability(used, owned, need, calendar.HeldDays(from, last, 0))
-		// pickupFits is the day plus its buffer days; days past last are never asked for.
-		pickupFits := func(d calendar.Date) bool {
-			for i := 0; i <= cal.BufferDays; i++ {
-				if !fits[d.AddDays(i)] {
-					return false
-				}
-			}
-			return true
-		}
+		selfPickup = v
+	}
+	if selfPickup && !cal.Handoff.Enabled {
+		writeSelfPickupUnavailable(w)
+		return
+	}
+	from, errFrom := calendar.ParseDate(q.Get("from"))
+	to, errTo := calendar.ParseDate(q.Get("to"))
+	if errFrom != nil || errTo != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_date"})
+		return
+	}
+	if from > to || from.DaysUntil(to)+1 > maxAvailRange {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_range"})
+		return
+	}
+	addOns, ok := packsFromQuery(q.Get("bigTotes"), q.Get("smallTotes"), q.Get("dollies"))
+	if !ok || pricing.Validate(pricing.DefaultConfig(), defaultPlan, addOns) != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_add_ons"})
+		return
+	}
+	if store == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "availability_unavailable"})
+		return
+	}
 
-		// pickupOK is an allowed pickup day: it has a pickup window, is inside the horizon, is not blocked, and the
-		// kit fits on it and its buffer days.
-		horizonEnd := today.AddDays(cal.HorizonDays)
-		pickupOK := func(p calendar.Date) bool {
-			return p <= horizonEnd && !blocked[p] && len(cal.WindowsOn(p)) > 0 && pickupFits(p)
+	now := time.Now()
+	today := cal.Today(now)
+	// Days outside the bookable window are dropped, not rejected, so a client can ask for a fixed span.
+	from = max(from, today.AddDays(cal.LeadDays))
+	to = min(to, today.AddDays(cal.HorizonDays))
+	if from > to {
+		writeJSON(w, http.StatusOK, map[string]any{"days": []availabilityDay{}})
+		return
+	}
+
+	sweepExpired(r.Context(), store, now)
+
+	scfg := stock.DefaultConfig()
+	need := stock.NeedFor(scfg, pricing.DefaultConfig(), addOns)
+	// A drop-off is available when some pickup day up to the longest plan later can take the kit, so stock and
+	// blocks are read that far past to, plus the buffer after the last pickup day.
+	maxSpan := 0
+	for _, n := range cal.PlanMaxDays {
+		maxSpan = max(maxSpan, n)
+	}
+	maxSpan = max(maxSpan, cal.MinDays)
+	last := to.AddDays(maxSpan + cal.BufferDays)
+	ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
+	defer cancel()
+	var own stock.Info
+	var bookingID string
+	var err error
+	if booking != nil {
+		own, err = store.Get(ctx, booking.HoldID)
+		if err != nil || own.BookingID != booking.ID || own.Status != stock.StatusConfirmed {
+			storeUnavailable(w, "availability_unavailable")
+			return
 		}
-		canStart := func(d calendar.Date) bool {
-			for p := d.AddDays(cal.MinDays); p <= d.AddDays(maxSpan); p = p.AddDays(1) {
-				if pickupOK(p) {
-					return true
-				}
+		bookingID = booking.ID
+	}
+	var used map[calendar.Date]map[string]int
+	var owned stock.Need
+	if booking == nil {
+		used, owned, err = store.Capacity(ctx, need, from, last)
+	} else {
+		used, owned, err = store.CapacityForHold(ctx, need, from, last, own)
+	}
+	if err != nil {
+		logErrorKind(ctx, "availability read failed", err)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "availability_unavailable"})
+		return
+	}
+	blocked, err := blockedIndex(ctx, blk, from, to.AddDays(maxSpan))
+	if err != nil {
+		logErrorKind(ctx, "availability blocks read failed", err)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "availability_unavailable"})
+		return
+	}
+	slotUsage, err := store.WindowUsageForBooking(ctx, from, to.AddDays(maxSpan), bookingID)
+	if err != nil {
+		logErrorKind(ctx, "availability slots read failed", err)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "availability_unavailable"})
+		return
+	}
+	for slot, n := range own.Slots {
+		slotUsage[slot] -= n
+	}
+	capPerWindow := store.StopsPerWindow()
+	buildWindows := func(d calendar.Date, list []calendar.Window) []windowJSON {
+		out := make([]windowJSON, 0, len(list))
+		for _, win := range list {
+			switch {
+			case blocked.WindowBlocked(d, win.ID):
+				out = append(out, windowJSON{ID: win.ID, Label: win.Label, Available: false, Reason: "blocked"})
+			case slotUsage[stock.Slot{Date: d, WindowID: win.ID}] >= capPerWindow:
+				out = append(out, windowJSON{ID: win.ID, Label: win.Label, Available: false, Reason: "full"})
+			default:
+				out = append(out, windowJSON{ID: win.ID, Label: win.Label, Available: true})
 			}
+		}
+		return out
+	}
+	hasOpen := func(ws []windowJSON) bool {
+		for _, w := range ws {
+			if w.Available {
+				return true
+			}
+		}
+		return false
+	}
+	allBlocked := func(ws []windowJSON) bool {
+		if len(ws) == 0 {
 			return false
 		}
-
-		days := make([]availabilityDay, 0, from.DaysUntil(to)+1)
-		for d := from; d <= to; d = d.AddDays(1) {
-			ws := []windowJSON{}
-			for _, win := range cal.DropoffWindowsOn(d, selfPickup) {
-				ws = append(ws, windowJSON{ID: win.ID, Label: win.Label})
+		for _, w := range ws {
+			if w.Available || w.Reason != "blocked" {
+				return false
 			}
-			var dws []windowJSON
-			if selfPickup {
-				for _, win := range cal.WindowsOn(d) {
-					dws = append(dws, windowJSON{ID: win.ID, Label: win.Label})
-				}
-			}
-			days = append(days, availabilityDay{
-				Date:            d.String(),
-				Windows:         ws,
-				DeliveryWindows: dws,
-				Available:       len(ws) > 0 && !blocked[d] && fits[d] && canStart(d),
-				Fits:            fits[d],
-				PickupFits:      !blocked[d] && pickupFits(d),
-				Blocked:         blocked[d],
-			})
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"days": days})
+		return true
 	}
+	fits := stock.Availability(used, owned, need, calendar.HeldDays(from, last, 0))
+	// pickupFits is the day plus its buffer days; days past last are never asked for.
+	pickupFits := func(d calendar.Date) bool {
+		for i := 0; i <= cal.BufferDays; i++ {
+			if !fits[d.AddDays(i)] {
+				return false
+			}
+		}
+		return true
+	}
+
+	// pickupOK is an allowed pickup day: it has a pickup window, is inside the horizon, is not whole-day blocked,
+	// and the kit fits on it and its buffer days.
+	horizonEnd := today.AddDays(cal.HorizonDays)
+	pickupOK := func(p calendar.Date) bool {
+		return p <= horizonEnd && !blocked.DayBlocked(p) && len(cal.WindowsOn(p)) > 0 && pickupFits(p)
+	}
+	canStart := func(d calendar.Date) bool {
+		for p := d.AddDays(cal.MinDays); p <= d.AddDays(maxSpan); p = p.AddDays(1) {
+			if pickupOK(p) {
+				return true
+			}
+		}
+		return false
+	}
+
+	days := make([]availabilityDay, 0, from.DaysUntil(to)+1)
+	for d := from; d <= to; d = d.AddDays(1) {
+		ws := buildWindows(d, cal.DropoffWindowsOn(d, selfPickup))
+		var dws []windowJSON
+		if selfPickup {
+			dws = buildWindows(d, cal.WindowsOn(d))
+		}
+		dayBlocked := blocked.DayBlocked(d) || allBlocked(ws)
+		open := hasOpen(ws)
+		dayFull := !dayBlocked && len(ws) > 0 && !open
+		days = append(days, availabilityDay{
+			Date:            d.String(),
+			Windows:         ws,
+			DeliveryWindows: dws,
+			Available:       open && !dayBlocked && fits[d] && canStart(d),
+			Fits:            fits[d],
+			PickupFits:      !blocked.DayBlocked(d) && pickupFits(d),
+			Blocked:         dayBlocked,
+			Full:            dayFull,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"days": days})
 }
 
 // packsFromQuery parses add-on pack counts; an empty value is zero and a non-integer is rejected.
@@ -310,16 +396,16 @@ func holds(cfg config.Config, store stock.Store, blk blocks.Store) http.HandlerF
 			return
 		}
 
-		// A blocked drop-off or pickup day is refused before any stock write, the sweep included.
+		// A blocked drop-off or pickup day/window is refused before any stock write, the sweep included.
 		bctx, bcancel := context.WithTimeout(r.Context(), lookupTimeout)
-		blocked, err := blockedDays(bctx, blk, drop, pick)
+		blocked, err := blockedIndex(bctx, blk, drop, pick)
 		bcancel()
 		if err != nil {
 			logErrorKind(r.Context(), "hold blocks read failed", err)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_unavailable"})
 			return
 		}
-		if blocked[drop] || blocked[pick] {
+		if tripBlocked(blocked, drop, req.DropoffWindow, pick, req.PickupWindow, req.SelfReturn) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "date_blocked"})
 			return
 		}
@@ -336,12 +422,21 @@ func holds(cfg config.Config, store stock.Store, blk blocks.Store) http.HandlerF
 			Trip: stock.Trip{
 				DropoffDate: drop, DropoffWindow: req.DropoffWindow,
 				PickupDate: pick, PickupWindow: req.PickupWindow,
-				Plan: req.Plan, SelfPickup: req.SelfPickup,
+				Plan: req.Plan, SelfPickup: req.SelfPickup, SelfReturn: req.SelfReturn,
 			},
 		})
 		if errors.Is(err, stock.ErrSoldOut) {
 			logOperation(ctx, "stock.hold", "acquire", "sold_out")
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "sold_out"})
+			return
+		}
+		if errors.Is(err, stock.ErrDateBlocked) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "date_blocked"})
+			return
+		}
+		if errors.Is(err, stock.ErrWindowFull) {
+			logOperation(ctx, "stock.hold", "acquire", "window_full")
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "window_full"})
 			return
 		}
 		if errors.Is(err, stock.ErrConflict) {

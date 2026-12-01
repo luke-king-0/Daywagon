@@ -233,6 +233,68 @@ func refundSupersededPayment(ctx context.Context, ev payments.Event, b bookings.
 	return err
 }
 
+// refundUnavailableCheckout settles an old checkout whose hold was fenced out
+// before confirmation. It never creates schedule stops. Keep the refund key
+// per intent so an older duplicate checkout payment is returned as well.
+func refundUnavailableCheckout(ctx context.Context, ev payments.Event, b bookings.Booking, pay payments.Checkout, store bookings.Store) error {
+	const action = "checkout_window_unavailable"
+	paid := ev.Mode != string(payments.ModeSetup) && ev.PaymentStatus == "paid" && ev.PaymentIntentID != ""
+	refunded := func(b bookings.Booking) bool {
+		for _, h := range b.History {
+			if h.Action == action && h.Details.Reason == ev.PaymentIntentID {
+				return true
+			}
+		}
+		return false
+	}
+	details := bookings.HistoryDetails{}
+	if paid {
+		if refunded(b) {
+			return nil
+		}
+		result, err := pay.Refund(ctx, payments.RefundInput{PaymentIntentID: ev.PaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":cutover:" + ev.PaymentIntentID})
+		if err == nil && result.Status != payments.RefundSucceeded {
+			// An idempotent create can replay the original pending status. Read the current refund by ID.
+			var refunds []payments.RefundResult
+			refunds, err = pay.ListRefunds(ctx, ev.PaymentIntentID)
+			if err == nil {
+				err = errors.New("cutover refund requires reconciliation")
+				for _, refund := range refunds {
+					if result.RefundID != "" && refund.RefundID == result.RefundID && refund.Status == payments.RefundSucceeded {
+						err = nil
+						break
+					}
+				}
+			}
+		}
+		if err != nil {
+			logOperationError(ctx, "payment.webhook", "refund", "unavailable checkout refund failed", err)
+			return err
+		}
+		amount := b.Quote.DepositCents
+		details.Refunded, details.Reason = &amount, ev.PaymentIntentID
+		logOperation(ctx, "payment.webhook", "refund", "cutover_refunded")
+	} else if b.Status == bookings.StatusFailed {
+		return nil
+	}
+	entry := nowEntry(action, details)
+	// Expiry or another completion can move the booking during the refund.
+	// Preserve the recorded refund even when it is already failed.
+	for range 3 {
+		err := applyWebhookTransition(ctx, store, b.ID, bookings.Transition{From: b.Status, To: bookings.StatusFailed, Entry: entry})
+		if !errors.Is(err, bookings.ErrWrongStatus) {
+			return err
+		}
+		if b, err = store.Get(ctx, b.ID); err != nil {
+			return err
+		}
+		if (paid && refunded(b)) || (!paid && b.Status == bookings.StatusFailed) {
+			return nil
+		}
+	}
+	return bookings.ErrWriteConflict
+}
+
 // refundLatePayment refunds a pay link that was paid after the owner cancelled the booking. The customer paid for a
 // trip that is cancelled, so the money goes back automatically, whatever the owner chose for the deposit at cancel
 // (the owner's refund choice is about a deposit the customer had already paid). The key makes a retried delivery
@@ -339,7 +401,10 @@ func completed(ctx context.Context, ev payments.Event, b bookings.Booking, pay p
 	if b.Status == bookings.StatusConfirmed || bookings.Settled(b.Status) || (b.Mode == bookings.ModeSetup && b.CardSaved) {
 		return nil // already handled by an earlier delivery
 	}
-	if err := holds.ConfirmForBooking(ctx, b.HoldID, b.ID); err != nil {
+	if err := holds.ConfirmForBooking(ctx, b.HoldID, b.ID, b.Trip); err != nil {
+		if errors.Is(err, stock.ErrLegacyUnavailable) {
+			return refundUnavailableCheckout(ctx, ev, b, pay, store)
+		}
 		if errors.Is(err, stock.ErrOwnerChanged) {
 			RequestLogger(ctx).WarnContext(ctx, "webhook hold owned by another booking", "event", "stock.hold", "operation", "confirm", "outcome", "owner_changed")
 			return refundSupersededPayment(ctx, ev, b, pay, store)

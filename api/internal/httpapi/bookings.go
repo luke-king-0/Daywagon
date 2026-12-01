@@ -330,7 +330,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			return
 		}
 		need := stock.NeedFor(stock.DefaultConfig(), pcfg, addOns)
-		if !maps.Equal(compactNeed(hold.Need), compactNeed(need)) || hold.Trip.Plan != req.Plan || hold.Trip.SelfPickup != req.SelfPickup ||
+		if !maps.Equal(compactNeed(hold.Need), compactNeed(need)) || hold.Trip.Plan != req.Plan || hold.Trip.SelfPickup != req.SelfPickup || (hold.Trip.SelfReturn != req.SelfReturn && !hold.LegacyCheckout()) ||
 			hold.Trip.DropoffDate == "" || hold.Trip.PickupDate == "" || !req.datesMatch(hold.Trip) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_mismatch"})
 			return
@@ -349,16 +349,23 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			return
 		}
 
-		// The owner may have blocked a day since the hold was made. Nothing is created for it.
+		if hold.LegacyCheckout() {
+			// Replay above can return the original Checkout or resume its exact
+			// inputs. A new attempt must select windows backed by a fresh hold.
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_expired"})
+			return
+		}
+
+		// The owner may have blocked a day or window since the hold was made. Nothing is created for it.
 		bctx, bcancel := context.WithTimeout(r.Context(), lookupTimeout)
-		blocked, err := blockedDays(bctx, blk, hold.Trip.DropoffDate, hold.Trip.PickupDate)
+		blocked, err := blockedIndex(bctx, blk, hold.Trip.DropoffDate, hold.Trip.PickupDate)
 		bcancel()
 		if err != nil {
 			logErrorKind(r.Context(), "booking blocks read failed", err)
 			storeUnavailable(w, "hold_unavailable")
 			return
 		}
-		if blocked[hold.Trip.DropoffDate] || blocked[hold.Trip.PickupDate] {
+		if tripBlocked(blocked, hold.Trip.DropoffDate, hold.Trip.DropoffWindow, hold.Trip.PickupDate, hold.Trip.PickupWindow, req.SelfReturn) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "date_blocked"})
 			return
 		}
@@ -431,6 +438,10 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		reqlog.SetBookingID(r.Context(), id)
 		if errors.Is(err, bookings.ErrHoldClaimed) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_mismatch"})
+			return
+		}
+		if errors.Is(err, stock.ErrDateBlocked) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "date_blocked"})
 			return
 		}
 		if errors.Is(err, bookings.ErrHoldNotPending) {
@@ -954,12 +965,11 @@ type bookingStatusJSON struct {
 	ManagePath string `json:"managePath,omitempty"`
 }
 
-// windowLabel is the calendar's label for a window id, or the id itself when the calendar has no such window.
+// windowLabel is the calendar's label for a window id (including legacy launch windows so older bookings still
+// display cleanly), or the id itself when unknown.
 func windowLabel(ws []calendar.Window, id string) string {
-	for _, w := range ws {
-		if w.ID == id {
-			return w.Label
-		}
+	if w, ok := calendar.LookupWindow(id, ws, calendar.LegacyWindows); ok {
+		return w.Label
 	}
 	return id
 }

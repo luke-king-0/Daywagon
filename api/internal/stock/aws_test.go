@@ -149,10 +149,10 @@ func TestShortenAndHistoricalUsage(t *testing.T) {
 	m.now = func() time.Time { return now }
 	hid := mustHold(t, m, Need{"a": 1}, days3...)
 	must(t, m.Confirm(ctx, hid))
-	must(t, m.ShortenTo(ctx, hid, days3[1]))
+	must(t, m.ShortenTo(ctx, hid, days3[1], days3[1]))
 	h, err := m.Get(ctx, hid)
 	must(t, err)
-	must(t, m.ShortenTo(ctx, hid, days3[1]))
+	must(t, m.ShortenTo(ctx, hid, days3[1], days3[1]))
 	again, err := m.Get(ctx, hid)
 	must(t, err)
 	if h.EndsAt != midnight(days3[2]) || h.Revision != again.Revision {
@@ -362,12 +362,13 @@ func TestPreparedRescheduleAtomicity(t *testing.T) {
 	if _, err := m.BuildReschedule(ctx, hid, owner, id(), Trip{}, next, days3); !errors.Is(err, ErrConflict) {
 		t.Fatal(err)
 	}
-	// A reused key (window-only move) must be one conditional update on the existing mirror.
+	// A reused key (window-only move) must be one conditional update on the existing mirror, plus the inventory
+	// update, the newly claimed pickup slot, a check for the unchanged drop-off day, and the hold update.
 	w := next
 	w.PickupWindow = "pm"
 	same, err := m.BuildReschedule(ctx, hid, owner, id(), next, w, h.Days)
 	must(t, err)
-	if len(same) != 3 {
+	if len(same) != 5 {
 		t.Fatal(len(same))
 	}
 	must(t, m.CommitReschedule(ctx, same, noop))
@@ -409,7 +410,7 @@ func TestSeededOperationMix(t *testing.T) {
 		case 6:
 			err = m.change(ctx, hid, change{status: "move", trip: Trip{DropoffDate: d}, days: days})
 		case 7:
-			err = m.ShortenTo(ctx, hid, d)
+			err = m.ShortenTo(ctx, hid, d, d)
 		case 8:
 			err = m.SetOwned(ctx, "a", 2+rng.Intn(5))
 		}
@@ -488,7 +489,7 @@ func TestThirtyLineBudgetAfterGrowth(t *testing.T) {
 	actions, err := m.BuildReschedule(ctx, hid, owner, id(), Trip{}, next, days)
 	must(t, err)
 	// Add the largest legal booking (including history) and four stop actions, counting the actual stock rows/keys.
-	if len(actions) != 91 || len(actions)+5 > 100 {
+	if len(actions) != 93 || len(actions)+5 > 100 {
 		t.Fatal(len(actions))
 	}
 	total := 400*1024 + 4*8*1024 // booking including history; generous allowance for each compact stop
@@ -497,6 +498,9 @@ func TestThirtyLineBudgetAfterGrowth(t *testing.T) {
 		case a.Update != nil:
 			u := a.Update
 			r := maps.Clone(m.db.rows[memKey(*u.TableName, u.Key)])
+			if r == nil {
+				r = maps.Clone(u.Key)
+			}
 			for k, v := range u.ExpressionAttributeValues {
 				if name, ok := strings.CutPrefix(k, ":set"); ok {
 					r[name] = v

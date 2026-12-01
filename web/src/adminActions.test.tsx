@@ -1163,6 +1163,33 @@ describe('day view quick actions', () => {
     expect(screen.queryByText('Ann Lee: Marked delivered.')).toBeNull();
   });
 
+  it('lists service windows and both individual block reasons', async () => {
+    const windows = [
+      { id: 'wke-0800', label: '8–10 am' },
+      { id: 'wke-1000', label: '10 am–12 pm' },
+    ];
+    openDay([], {
+      'GET /api/admin/day': json({ date: '2026-12-05', stops: [], windows }),
+      'GET /api/admin/blocks': json({
+        blocks: windows.map((w, i) => ({
+          date: '2026-12-05',
+          windowId: w.id,
+          windowLabel: w.label,
+          reason: ['Handoff', 'Repair'][i],
+        })),
+      }),
+    });
+    expect(
+      await screen.findByText('8–10 am is blocked for new bookings: Handoff'),
+    ).toBeTruthy();
+    expect(
+      screen.getByText('10 am–12 pm is blocked for new bookings: Repair'),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/Service windows.*8–10 am, 10 am–12 pm/),
+    ).toBeTruthy();
+  });
+
   it('shows when the day is blocked, with its reason and a link to manage blocks', async () => {
     const calls = openDay([], {
       'GET /api/admin/blocks': json({
@@ -1199,6 +1226,7 @@ describe('blocked dates', () => {
       base({
         'GET /api/admin/blocks': blocks([
           { date: '2026-12-07', reason: 'Truck', createdAt: '' },
+          { date: '2026-12-06', windowId: 'wke-0800', reason: 'Fuel' },
         ]),
       }),
     );
@@ -1208,6 +1236,8 @@ describe('blocked dates', () => {
       name: /Mon Dec 7.*Blocked/,
     });
     expect(within(row).getByText('Blocked')).toBeTruthy();
+    const sunday = screen.getByRole('link', { name: /Sun Dec 6/ });
+    expect(within(sunday).queryByText('Blocked')).toBeNull();
     expect(calls.some((c) => c.key === 'GET /api/admin/blocks')).toBe(true);
     expect(
       screen.getByRole('link', { name: 'Blocked dates' }).getAttribute('href'),
@@ -1269,6 +1299,75 @@ describe('blocked dates', () => {
     expect(
       calls.some((c) => c.key === 'DELETE /api/admin/blocks/2026-12-08'),
     ).toBe(true);
+  });
+
+  it('adds and removes only the chosen window when the date has multiple blocks', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-05T15:00:00Z'));
+    const date = '2026-12-09';
+    const win = { id: 'wkd-1700', label: '5–7 pm' };
+    const block = {
+      date,
+      windowId: win.id,
+      windowLabel: win.label,
+      reason: '',
+      createdAt: '',
+    };
+    let showWindowBlock = true;
+    const calls = stub(
+      base({
+        'GET /api/admin/day': json({ date, windows: [win], stops: [] }),
+        'GET /api/admin/blocks': () =>
+          json({
+            blocks: [
+              { date, reason: '', createdAt: '' },
+              ...(showWindowBlock ? [block] : []),
+            ],
+          })({}),
+        'POST /api/admin/blocks': json({ block, existingStops: [] }, 201),
+        'DELETE /api/admin/blocks/2026-12-09': () => {
+          showWindowBlock = false;
+          return new Response(null, { status: 204 });
+        },
+      }),
+    );
+    window.history.replaceState(null, '', '/#/admin/blocks');
+    render(<App />);
+    fireEvent.input(await screen.findByLabelText('Date'), {
+      target: { value: date },
+    });
+    await screen.findByRole('option', { name: win.label });
+    fireEvent.change(screen.getByLabelText('Time window'), {
+      target: { value: win.id },
+    });
+    click('Add block');
+    await waitFor(() =>
+      expect(
+        calls.find((c) => c.key === 'POST /api/admin/blocks')?.body,
+      ).toEqual({ date, windowId: win.id }),
+    );
+    await screen.findByText(/Blocked Wednesday.*5–7 pm/);
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.key === 'GET /api/admin/blocks'),
+      ).toHaveLength(2),
+    );
+    click(await find(/Remove block on .*5–7 pm/));
+    click('Yes, remove block');
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (c) =>
+            c.key === 'DELETE /api/admin/blocks/2026-12-09?window=wkd-1700',
+        ),
+      ).toBe(true),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: /Remove block on .*5–7 pm/ }),
+      ).toBeNull(),
+    );
+    expect(await find(/Remove block on Wednesday/)).toBeTruthy();
   });
 
   it('adds a block and warns about existing stops with links', async () => {

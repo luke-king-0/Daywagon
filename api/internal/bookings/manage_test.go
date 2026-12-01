@@ -765,9 +765,9 @@ func TestRescheduleTransactionBudget30And31SKUs(t *testing.T) {
 	if len(all) > 100 {
 		t.Fatalf("30-SKU reschedule has %d actions, exceeds DynamoDB 100-action limit", len(all))
 	}
-	// 30*3 + 1 stock actions + 1 booking update + 2 deletes + 2 puts = 96 actions.
-	if len(all) != 96 {
-		t.Errorf("30-SKU reschedule actions = %d, want 96", len(all))
+	// 30*3 + 1 hold + 4 crew date-state actions + 1 booking update + 2 stop deletes + 2 stop puts = 100 actions.
+	if len(all) != 100 {
+		t.Errorf("30-SKU reschedule actions = %d, want 100", len(all))
 	}
 	var totalBytes int
 	for _, it := range all {

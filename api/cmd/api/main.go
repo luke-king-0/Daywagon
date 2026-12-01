@@ -89,7 +89,7 @@ func newAPI(cfg config.Config, standalone bool) (http.Handler, *balance.Job) {
 	if cfg.TablePrefix != "" {
 		ddb := dynamodb.NewFromConfig(awsCfg)
 		rec = demand.NewAWS(ddb, cfg.Table("analytics"))
-		holdStore = stock.NewAWS(ddb, cfg.Table("inventory"), cfg.Table("reservations"), cfg.Table("holds"))
+		holdStore = stock.NewAWS(ddb, cfg.Table("inventory"), cfg.Table("reservations"), cfg.Table("holds"), cfg.Table("schedule"))
 		bookingStore = bookings.NewAWS(ddb, cfg.Table("bookings"), cfg.Table("holds"), cfg.Table("schedule"), cfg.Table("webhooks"), holdStore)
 		counter = funnel.NewAWS(ddb, cfg.Table("analytics"))
 		waitlistStore = waitlist.NewAWS(ddb, cfg.Table("analytics"))

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"maps"
 	"net/http"
 	"slices"
@@ -55,6 +56,12 @@ func pricingConfig(cfg config.Config) http.HandlerFunc {
 			p := c.Plans[code]
 			plans = append(plans, planJSON{Code: code, Name: p.Name, ExtraCents: p.ExtraCents, Days: planDays[code]})
 		}
+		slices.SortFunc(plans, func(a, b planJSON) int {
+			if c := cmp.Compare(a.Days, b.Days); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.Code, b.Code)
+		})
 		cal := calendarFor(cfg)
 		label := ""
 		if cal.Handoff.Enabled {

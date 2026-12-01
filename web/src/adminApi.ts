@@ -209,6 +209,8 @@ export interface HistoryEntry {
 }
 
 export interface Block {
+  windowId?: string;
+  windowLabel?: string;
   date: string;
   reason: string;
   createdAt: string;
@@ -274,10 +276,11 @@ export const adminApi = {
     );
   },
   day: (date: string) =>
-    call<{ date: string; stops: Stop[] }>(
-      'GET',
-      `/day?date=${encodeURIComponent(date)}`,
-    ),
+    call<{
+      date: string;
+      windows?: { id: string; label: string }[];
+      stops: Stop[];
+    }>('GET', `/day?date=${encodeURIComponent(date)}`),
   booking: (id: string) =>
     call<BookingDetail>('GET', `/bookings/${encodeURIComponent(id)}`),
   delivered: (id: string, revision: number) =>
@@ -316,10 +319,17 @@ export const adminApi = {
       `/blocks${qs ? `?${qs}` : ''}`,
     );
   },
-  addBlock: (date: string, reason?: string) =>
-    call<BlockAdded>('POST', '/blocks', reason ? { date, reason } : { date }),
-  removeBlock: (date: string) =>
-    call<void>('DELETE', `/blocks/${encodeURIComponent(date)}`),
+  addBlock: (date: string, reason?: string, windowId?: string) =>
+    call<BlockAdded>('POST', '/blocks', {
+      date,
+      reason: reason || undefined,
+      windowId: windowId || undefined,
+    }),
+  removeBlock: (date: string, windowId?: string) =>
+    call<void>(
+      'DELETE',
+      `/blocks/${encodeURIComponent(date)}${windowId ? `?window=${encodeURIComponent(windowId)}` : ''}`,
+    ),
 };
 
 // The server gives money calls 20 s and the Lambda stops at 25 s, so the client waits past both (MONEY_TIMEOUT_MS)

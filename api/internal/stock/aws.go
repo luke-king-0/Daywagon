@@ -27,17 +27,22 @@ type client interface {
 	TransactWriteItems(context.Context, *dynamodb.TransactWriteItemsInput, ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error)
 }
 
-// AWS stores the capacity map, its reservation mirror, and checkout holds in separate tables.
+// AWS stores the capacity map, its reservation mirror, checkout holds and per-window crew slot counters in
+// separate tables (slot counters share the schedule table with whole-day blocks).
 type AWS struct {
-	c                              client
-	inventory, reservations, holds string
-	skus                           []string
-	now                            func() time.Time
+	c                                        client
+	inventory, reservations, holds, schedule string
+	skus                                     []string
+	stopsPerWindow                           int
+	now                                      func() time.Time
 }
 
-// NewAWS wires the stock store to its three named tables.
-func NewAWS(c *dynamodb.Client, inventory, reservations, holds string) *AWS {
-	return &AWS{c: c, inventory: inventory, reservations: reservations, holds: holds, skus: slices.Clone(Types), now: time.Now}
+// NewAWS wires the stock store to its inventory, reservations, holds and schedule tables.
+func NewAWS(c *dynamodb.Client, inventory, reservations, holds, schedule string) *AWS {
+	return &AWS{
+		c: c, inventory: inventory, reservations: reservations, holds: holds, schedule: schedule,
+		skus: slices.Clone(Types), stopsPerWindow: calendar.DefaultConfig().StopsPerWindow, now: time.Now,
+	}
 }
 
 func id() string { var b [16]byte; _, _ = rand.Read(b[:]); return hex.EncodeToString(b[:]) }
@@ -86,7 +91,7 @@ func update(table string, key, fields item, remove []string, condition string, v
 	if len(del) > 0 {
 		expr += " REMOVE " + strings.Join(del, ", ")
 	}
-	for _, k := range []string{"status", "version", "revision", "trip"} {
+	for _, k := range []string{"status", "version", "revision", "trip", "count"} {
 		if strings.Contains(condition, "#"+k) {
 			names["#"+k] = k
 		}
@@ -97,6 +102,9 @@ func update(table string, key, fields item, remove []string, condition string, v
 type mutation struct {
 	items    writes
 	deadline time.Time
+	// deadlineError overrides ErrNotPending for pre-cutover confirmation, which
+	// must settle legacy checkout separately when it expires during a send.
+	deadlineError error
 	// committed strongly checks the operation ID or its terminal state after an ambiguous outcome.
 	committed func(context.Context) (bool, error)
 }
@@ -180,13 +188,17 @@ func (a *AWS) run(ctx context.Context, build func() (mutation, error)) (bool, er
 		if err != nil || len(m.items) == 0 {
 			return false, err
 		}
+		expired := m.deadlineError
+		if expired == nil {
+			expired = ErrNotPending
+		}
 		started := a.now()
 		input := &dynamodb.TransactWriteItemsInput{TransactItems: m.items, ClientRequestToken: ptr(id())}
 		for send := 0; ; send++ {
 			now := a.now()
 			if (!m.deadline.IsZero() && !now.Before(m.deadline)) || !now.Before(started.Add(tokenWindow)) {
 				if send == 0 {
-					return false, ErrNotPending
+					return false, expired
 				}
 				break
 			}
@@ -232,7 +244,7 @@ func (a *AWS) run(ctx context.Context, build func() (mutation, error)) (bool, er
 				return true, nil
 			}
 			if !m.deadline.IsZero() && !a.now().Before(m.deadline) {
-				return false, ErrNotPending
+				return false, expired
 			}
 		}
 		return false, err
@@ -279,6 +291,13 @@ func decodeHold(row item) (Info, error) {
 			h.ReservationKeys[sku] = k
 		}
 	}
+	h.LegacySlotClaim = field(row, "legacySlotClaim") == "yes"
+	h.LegacyRejected = field(row, "legacyRejected") == "yes"
+	h.HasSlotKeys = row["slotKeys"] != nil
+	h.Slots, err = decodeSlotKeys(row["slotKeys"])
+	if err != nil {
+		return Info{}, err
+	}
 	start, _, ok := strings.Cut(h.StartsAt, "T")
 	end, _, endOK := strings.Cut(h.EndsAt, "T")
 	first, last := calendar.Date(start), calendar.Date(end)
@@ -312,7 +331,8 @@ func (a *AWS) applied(id, op string, target func(Info) bool) func(context.Contex
 	}
 }
 
-// Hold reserves every line over the days range and writes the pending hold in one transaction.
+// Hold reserves every line over the days range, claims the trip's window slots in the schedule table, and writes
+// the pending hold in one transaction (2n + 1 + service dates; at most 2n + 3 actions).
 func (a *AWS) Hold(ctx context.Context, req HoldReq) (string, error) {
 	if err := validate(req); err != nil {
 		return "", err
@@ -322,7 +342,8 @@ func (a *AWS) Hold(ctx context.Context, req HoldReq) (string, error) {
 		return "", err
 	}
 	hid, op := id(), id()
-	h := Info{Need: Need{}, Status: StatusPending, Trip: req.Trip, StartsAt: start, EndsAt: end, ReservationKeys: map[string]string{}}
+	slots := TripSlots(req.Trip)
+	h := Info{Need: Need{}, Status: StatusPending, Trip: req.Trip, StartsAt: start, EndsAt: end, ReservationKeys: map[string]string{}, Slots: slots}
 	lines := item{}
 	for sku, q := range req.Need {
 		if q > 0 {
@@ -335,8 +356,16 @@ func (a *AWS) Hold(ctx context.Context, req HoldReq) (string, error) {
 		if err != nil {
 			return mutation{}, err
 		}
+		sItems, err := a.slotWrites(ctx, nil, slots, req.Trip, "", false, false)
+		if err != nil {
+			return mutation{}, err
+		}
+		items = append(items, sItems...)
 		row := item{"holdId": str(hid), "revision": numInt(1), "operationId": str(op), "startsAt": str(start), "endsAt": str(end), "status": str(StatusPending), "pendingQueue": str(StatusPending), "expiresAt": str(expiry(req.ExpiresAt)), "trip": encodeTrip(req.Trip), "lines": object(lines), "reservationKeys": keyMap(keys)}
-		return mutation{append(items, create(a.holds, "holdId", row)), req.ExpiresAt, a.applied(hid, op, func(Info) bool { return true })}, nil
+		if len(slots) > 0 {
+			row["slotKeys"] = slotKeyMap(slots)
+		}
+		return mutation{items: append(items, create(a.holds, "holdId", row)), deadline: req.ExpiresAt, committed: a.applied(hid, op, func(Info) bool { return true })}, nil
 	})
 	if err != nil {
 		return "", err

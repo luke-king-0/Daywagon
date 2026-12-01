@@ -13,6 +13,9 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/schedule"
 )
 
 // Memory runs the stock transaction builder against an in-memory DynamoDB-shaped client.
@@ -25,6 +28,7 @@ const (
 	tableInventory    = "inventory"
 	tableReservations = "reservations"
 	tableHolds        = "holds"
+	tableSchedule     = "schedule"
 )
 
 type rowKey struct{ table, partition, sort string }
@@ -42,7 +46,10 @@ func NewMemoryWithClock(limits map[string]int, now func() time.Time) *Memory {
 	for sku, n := range limits {
 		db.rows[rowKey{tableInventory, sku, ""}] = initialRow(sku, n)
 	}
-	return &Memory{&AWS{c: db, inventory: tableInventory, reservations: tableReservations, holds: tableHolds, skus: slices.Sorted(maps.Keys(limits)), now: now}, db}
+	return &Memory{&AWS{
+		c: db, inventory: tableInventory, reservations: tableReservations, holds: tableHolds, schedule: tableSchedule,
+		skus: slices.Sorted(maps.Keys(limits)), stopsPerWindow: calendar.DefaultConfig().StopsPerWindow, now: now,
+	}, db}
 }
 
 // CommitReschedule validates the prepared stock conditions under the stock lock, then calls applyBooking.
@@ -82,6 +89,16 @@ func (m *Memory) ClaimForBooking(ctx context.Context, holdID, predecessor, booki
 	if field(h, "status") != StatusPending || field(h, "expiresAt") <= expiry(m.now()) {
 		return ErrNotPending
 	}
+	trip := decodeTrip(h["trip"])
+	if (Info{Trip: trip}).LegacyCheckout() && h["slotKeys"] == nil {
+		return ErrNotPending
+	}
+	for day, windows := range tripBlockWindows(trip) {
+		row := m.db.rows[memKey(tableSchedule, schedule.AvailabilityKey(day))]
+		if schedule.IsBlocked(row, windows) {
+			return ErrDateBlocked
+		}
+	}
 	if err := applyBooking(); err != nil {
 		return err
 	}
@@ -92,10 +109,14 @@ func (m *Memory) ClaimForBooking(ctx context.Context, holdID, predecessor, booki
 }
 
 func memKey(table string, v item) rowKey {
-	if table == tableHolds {
+	switch table {
+	case tableHolds:
 		return rowKey{table, field(v, "holdId"), ""}
+	case tableSchedule:
+		return rowKey{table, field(v, "serviceMonth"), field(v, "stopId")}
+	default:
+		return rowKey{table, field(v, "itemId"), field(v, "reservationId")}
 	}
-	return rowKey{table, field(v, "itemId"), field(v, "reservationId")}
 }
 
 func (d *memoryDB) GetItem(ctx context.Context, in *dynamodb.GetItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
@@ -120,10 +141,23 @@ func (d *memoryDB) Query(ctx context.Context, in *dynamodb.QueryInput, _ ...func
 			if *in.IndexName != "pending-by-expiry" || field(row, "pendingQueue") != field(v, ":queue") || field(row, "expiresAt") > field(v, ":cutoff") {
 				continue
 			}
+		} else if *in.TableName == tableSchedule {
+			month := field(v, ":month")
+			if month == "" {
+				month = field(v, ":pk")
+			}
+			if k.partition != month || k.sort < field(v, ":lo") || k.sort > field(v, ":hi") {
+				continue
+			}
 		} else if k.partition != field(v, ":sku") || k.sort < field(v, ":start") || field(row, "endsAt") <= field(v, ":start") || field(row, "startsAt") >= field(v, ":end") {
 			continue
 		}
 		out.Items = append(out.Items, maps.Clone(row))
+	}
+	if in.IndexName == nil && *in.TableName == tableSchedule {
+		slices.SortFunc(out.Items, func(a, b item) int {
+			return strings.Compare(field(a, "stopId"), field(b, "stopId"))
+		})
 	}
 	if in.IndexName != nil {
 		slices.SortFunc(out.Items, func(a, b item) int {
@@ -146,7 +180,11 @@ func (d *memoryDB) Query(ctx context.Context, in *dynamodb.QueryInput, _ ...func
 func conditions(row item, expr string, names map[string]string, values item) (bool, error) {
 	for _, clause := range strings.Split(expr, " AND ") {
 		if k, ok := strings.CutPrefix(clause, "attribute_not_exists("); ok {
-			if row[strings.TrimSuffix(k, ")")] != nil {
+			k = strings.TrimSuffix(k, ")")
+			if strings.HasPrefix(k, "#") {
+				k = names[k]
+			}
+			if row[k] != nil {
 				return false, nil
 			}
 			continue

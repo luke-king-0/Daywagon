@@ -677,6 +677,10 @@ label,
   border-radius: var(--radius-12);
 }
 
+.segmented--plans {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .segmented button {
   min-height: 44px;
   padding: 0 var(--space-6);
@@ -1307,6 +1311,11 @@ label,
   color: var(--fg);
   font-weight: 600;
   font-size: var(--fs-15);
+}
+
+.dp-win-reason {
+  display: block;
+  font-size: var(--fs-13);
 }
 
 .dp-win.on {
@@ -3424,6 +3433,14 @@ label,
     min-width: 100%;
     padding-left: 0;
     border-left: 0;
+  }
+
+  .dp-wkd--week {
+    width: 100%;
+  }
+
+  .dp-wkd--week .dp-chips {
+    flex-wrap: wrap;
   }
 
   .dp-chips .dp-chip {

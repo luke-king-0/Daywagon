@@ -151,6 +151,11 @@ func (a *AWS) Create(ctx context.Context, b Booking, replaces string) (string, e
 	if strAttr(hold, "status") != stock.StatusPending {
 		return "", ErrHoldNotPending
 	}
+	// An older hold has no protected windows. Existing Checkout replays do
+	// not claim a new booking, but a fresh claim must use a new hold.
+	if b.Trip.DropoffDate.Valid() && b.Trip.DropoffWindow != "" && hold["slotKeys"] == nil {
+		return "", ErrHoldNotPending
+	}
 	expiry := strAttr(hold, "expiresAt")
 	deadline, err := time.Parse(time.RFC3339Nano, expiry)
 	if err != nil {
@@ -189,6 +194,10 @@ func (a *AWS) Create(ctx context.Context, b Booking, replaces string) (string, e
 			ExpressionAttributeValues: map[string]types.AttributeValue{":failed": str(StatusFailed)},
 		}})
 	}
+	firstBlockCheck := len(items)
+	trip := b.Trip
+	trip.SelfReturn = b.SelfReturn
+	items = append(items, stock.TripOpenChecks(a.scheduleTable, trip)...)
 	err = a.sendClaim(ctx, id, deadline, items)
 	var tc *types.TransactionCanceledException
 	if errors.As(err, &tc) && len(tc.CancellationReasons) >= 2 {
@@ -199,10 +208,15 @@ func (a *AWS) Create(ctx context.Context, b Booking, replaces string) (string, e
 		switch {
 		case failed(0):
 			return "", err
-		case len(tc.CancellationReasons) > 2 && failed(2):
+		case replaces != "" && len(tc.CancellationReasons) > 2 && failed(2):
 			return "", ErrHoldClaimed
 		case failed(1):
 			return "", a.whyNotClaimed(ctx, b.HoldID, replaces)
+		}
+		for i := firstBlockCheck; i < len(tc.CancellationReasons); i++ {
+			if failed(i) {
+				return "", stock.ErrDateBlocked
+			}
 		}
 	}
 	if err != nil {
@@ -227,18 +241,19 @@ func (a *AWS) sendClaim(ctx context.Context, id string, deadline time.Time, item
 	}
 	err := send()
 	for r, amb := 0, 0; err != nil; r++ {
-		if r >= maxReplays || (!throttled(err) && (!ambiguous(err) || amb >= 1)) {
+		rejected := throttled(err) || onlyConflicts(err)
+		if r >= maxReplays || (!rejected && (!ambiguous(err) || amb >= 1)) {
 			break
 		}
-		if ctx.Err() != nil || !a.now().Before(deadline) || !a.now().Before(started.Add(transactionTokenWindow)) {
-			break
-		}
-		if throttled(err) {
+		if rejected {
 			if a.pause(ctx, r+1) != nil {
 				break
 			}
 		} else {
 			amb++
+		}
+		if ctx.Err() != nil || !a.now().Before(deadline) || !a.now().Before(started.Add(transactionTokenWindow)) {
+			break
 		}
 		err = send()
 	}
@@ -801,6 +816,7 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	b.CardSaved, b.MissingItems, b.SelfReturn, b.DepositRefundFailed = flag("cardSaved"), flag("missingItems"), flag("selfReturn"), flag("refundFailed")
 	b.SelfPickup = flag("selfPickup")
 	b.Trip.SelfPickup = b.SelfPickup
+	b.Trip.SelfReturn = b.SelfReturn
 	if av, ok := it["source"]; ok {
 		if err := fromAV(av, &b.Source); err != nil {
 			return Booking{}, fmt.Errorf("source: %w", err)
@@ -893,12 +909,13 @@ const transactionTokenWindow = 10 * time.Minute
 // reschedulePasses bounds the rebuilds of one reschedule after compare-and-swap cancellations.
 const reschedulePasses = 6
 
-// Reschedule moves the booking and its hold's stock in ONE transaction: the stock write set from BuildReschedule
-// (3n+1 actions), the booking update, and the stop writes. One operation id names the logical write across rebuilds.
-// A cancellation (a stock version, hold revision or booking revision moved) rebuilds from fresh reads with the same
-// operation id and a new ClientRequestToken. An ambiguous answer retries once with the same token while still inside
-// the ten minute window, and is otherwise reconciled by strong reads: the operation id, or the target dates, mean it
-// was applied.
+// Reschedule moves the booking, its hold's stock and its per-window crew slots in ONE transaction: the stock write
+// set from BuildReschedule (up to 3n+5 actions: 3n stock, 1 hold, up to 4 service-date counter/block gates), the
+// booking update (1), and the stop writes (up to 4), staying within 100 actions at n = 30. One operation id names
+// the logical write across rebuilds. A cancellation (a stock version, day state, hold or booking revision moved) rebuilds
+// from fresh reads with the same operation id and a new ClientRequestToken. An ambiguous answer retries once with
+// the same token while still inside the ten minute window, and is otherwise reconciled by strong reads: the
+// operation id, or the target dates, mean it was applied.
 func (a *AWS) Reschedule(ctx context.Context, id string, r Reschedule) error {
 	if a.stock == nil {
 		return errors.New("bookings: no stock store for reschedule")

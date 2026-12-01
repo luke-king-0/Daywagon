@@ -102,6 +102,7 @@ const PRICING = {
   selfReturnDiscountCents: 1500,
   depositCents: 2500,
   plans: [
+    { code: '4d', name: '4-day rental', extraCents: -3000, days: 4 },
     { code: '1w', name: '1-week rental', extraCents: 0, days: 7 },
     { code: '2w', name: '2-week rental', extraCents: 5000, days: 14 },
   ],
@@ -311,11 +312,20 @@ describe('quote page', () => {
     const radios = screen
       .getAllByRole('radio')
       .filter((r) => /week|day/i.test(r.textContent ?? ''));
+    const first = radios[0];
     const last = radios[radios.length - 1];
     fireEvent.keyDown(one, { key: 'ArrowLeft' });
+    await waitFor(() =>
+      expect(first.getAttribute('aria-checked')).toBe('true'),
+    );
+    fireEvent.keyDown(first, { key: 'ArrowLeft' });
     await waitFor(() => expect(last.getAttribute('aria-checked')).toBe('true'));
     expect(document.activeElement).toBe(last);
     fireEvent.keyDown(last, { key: 'ArrowDown' });
+    await waitFor(() =>
+      expect(first.getAttribute('aria-checked')).toBe('true'),
+    );
+    fireEvent.keyDown(first, { key: 'ArrowDown' });
     await waitFor(() => expect(one.getAttribute('aria-checked')).toBe('true'));
     expect(document.activeElement).toBe(one);
     fireEvent.keyDown(one, { key: 'ArrowDown' });
@@ -845,7 +855,9 @@ describe('pricing from the API', () => {
         'Delivery and collection (first 15 road miles each way free)',
       ),
     ).toBeTruthy();
-    expect(screen.getByText('1 week rental (2 weeks +$50)')).toBeTruthy();
+    expect(
+      screen.getByText('1 week rental (4 days −$30, 2 weeks +$50)'),
+    ).toBeTruthy();
     expect(
       screen.getByText("What if I'm more than 40 road miles away?"),
     ).toBeTruthy();

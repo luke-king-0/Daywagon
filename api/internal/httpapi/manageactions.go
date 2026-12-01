@@ -97,13 +97,13 @@ func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.S
 			storeUnavailable(w, "hold_unavailable")
 			return
 		}
-		blocked, err := blockedDays(ctx, blk, to.DropoffDate, to.PickupDate)
+		blocked, err := blockedIndex(ctx, blk, to.DropoffDate, to.PickupDate)
 		if err != nil {
 			logErrorKind(ctx, "reschedule blocks read failed", err)
 			storeUnavailable(w, "hold_unavailable")
 			return
 		}
-		if blocked[to.DropoffDate] || blocked[to.PickupDate] {
+		if tripBlocked(blocked, to.DropoffDate, to.DropoffWindow, to.PickupDate, to.PickupWindow, b.SelfReturn) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "date_blocked"})
 			return
 		}
@@ -115,6 +115,13 @@ func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.S
 		case errors.Is(err, stock.ErrSoldOut):
 			logOperation(ctx, "stock.hold", "reschedule", "sold_out")
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "sold_out"})
+			return
+		case errors.Is(err, stock.ErrDateBlocked):
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "date_blocked"})
+			return
+		case errors.Is(err, stock.ErrWindowFull):
+			logOperation(ctx, "stock.hold", "reschedule", "window_full")
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "window_full"})
 			return
 		case errors.Is(err, stock.ErrNotConfirmed), errors.Is(err, bookings.ErrWrongStatus):
 			wrongStatus(w)

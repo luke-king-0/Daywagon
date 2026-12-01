@@ -479,8 +479,8 @@ var tableSpecs = []tableSpec{
 	{name: "bookings", pk: "bookingId", pitr: true, gsis: []gsiSpec{
 		{name: "pending-money", pk: "moneyQueue", sk: "moneyCheckedAt"},
 	}, actions: []string{"GetItem", "PutItem", "UpdateItem", "ConditionCheckItem", "Query"}},
-	// schedule: stop rows (transaction Put and Delete), day blocks (Update, Delete) and the month Query.
-	{name: "schedule", pk: "serviceMonth", sk: "stopId", pitr: true, actions: []string{"PutItem", "UpdateItem", "DeleteItem", "Query"}},
+	// schedule: stop rows (transaction Put and Delete), availability counters (Get, transaction Update/ConditionCheck, Query), day/window blocks (Get, Update, Delete) and the month Query.
+	{name: "schedule", pk: "serviceMonth", sk: "stopId", pitr: true, actions: []string{"GetItem", "PutItem", "UpdateItem", "DeleteItem", "ConditionCheckItem", "Query"}},
 	{name: "admin", pk: "kind", sk: "id", ttl: "deleteAfter", pitr: true, actions: []string{"GetItem", "PutItem", "UpdateItem", "DeleteItem", "Query"}},
 	// webhooks: event markers and the dev fake intents; rows expire by TTL.
 	{name: "webhooks", pk: "eventId", ttl: "deleteAfter", actions: []string{"GetItem", "PutItem"}},

@@ -26,7 +26,7 @@ type flakyStock struct {
 	freeErr               error
 }
 
-func (f *flakyStock) ShortenTo(ctx context.Context, id string, lastHeld calendar.Date) error {
+func (f *flakyStock) ShortenTo(ctx context.Context, id string, lastHeld, lastStop calendar.Date) error {
 	if f.freeErr != nil {
 		return f.freeErr
 	}
@@ -34,7 +34,7 @@ func (f *flakyStock) ShortenTo(ctx context.Context, id string, lastHeld calendar
 		f.failFree = false
 		return errors.New("boom")
 	}
-	return f.Store.ShortenTo(ctx, id, lastHeld)
+	return f.Store.ShortenTo(ctx, id, lastHeld, lastStop)
 }
 
 func (f *flakyStock) ReleaseConfirmed(ctx context.Context, id string) error {
@@ -265,7 +265,7 @@ func TestCollectedEarlyFreesLaterDaysButKeepsTheBufferDay(t *testing.T) {
 	if again := e.used(t, drop, pick.AddDays(1)); !sameUsed(again, used) {
 		t.Errorf("a repeat changed stock: %v", again)
 	}
-	if err := e.stock.ShortenTo(context.Background(), hold, today().AddDays(1)); err != nil {
+	if err := e.stock.ShortenTo(context.Background(), hold, today().AddDays(1), today()); err != nil {
 		t.Fatal(err)
 	}
 	// Freeing every day again, which includes already freed ones, only takes the days not freed yet.
@@ -582,7 +582,7 @@ func TestHoldsRefuseBlockedDropoffAndPickupBeforeAnyStockWrite(t *testing.T) {
 	post := func() *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		body := strings.Replace(holdBody(drop, pick, ""), `"plan":"1w"`, `"plan":"2w"`, 1)
-		body = strings.Replace(body, `"sun-pm"`, `"sat-pm"`, 1)
+		body = strings.Replace(body, `"wke-1400"`, `"wke-1600"`, 1)
 		r := httptest.NewRequest(http.MethodPost, "/api/holds", strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
 		blocksRouter(st, blk).ServeHTTP(w, r)
@@ -598,7 +598,7 @@ func TestHoldsRefuseBlockedDropoffAndPickupBeforeAnyStockWrite(t *testing.T) {
 		if st.sweeps.Load() != 0 {
 			t.Error("the sweep ran before the block check")
 		}
-		_ = blk.Delete(context.Background(), blocked)
+		_ = blk.Delete(context.Background(), blocked, "")
 	}
 	// A blocked day in the middle of the stay does not stop the hold.
 	_, _ = blk.Put(context.Background(), blocks.Block{Date: drop.AddDays(3)})
@@ -627,36 +627,32 @@ func TestAvailabilityNeedsSomeFreePickupDayInThePlanRange(t *testing.T) {
 	if a, _ := get(); !a {
 		t.Fatal("unblocked day should be available")
 	}
-	// The first pickup days (Sunday d+1, and Saturday d+7) are blocked, a later one is free.
+	// The first pickup day is blocked, and a later one is free.
 	put(d.AddDays(1))
 	if a, _ := get(); !a {
 		t.Error("a blocked earliest pickup with a later free one should stay available")
 	}
-	// Every weekend pickup day in the longest plan range is blocked (weekdays stay unblocked).
-	for _, off := range []int{1, 7, 8, 14} {
+	// Every pickup day in the longest plan range is blocked.
+	for off := 1; off <= 14; off++ {
 		put(d.AddDays(off))
 	}
 	if a, bl := get(); a || bl {
 		t.Errorf("all pickups blocked: available %v blocked %v", a, bl)
 	}
-	_ = blk.Delete(context.Background(), d.AddDays(14))
+	_ = blk.Delete(context.Background(), d.AddDays(14), "")
 	if a, _ := get(); !a {
 		t.Error("one free pickup day at the end of the range should make the day available")
 	}
 
-	// Near HorizonDays: a drop-off whose earliest weekend pickup (d+MinDays=d+3+) passes horizonEnd is unavailable.
+	// A drop-off on the final day cannot have a later pickup inside the horizon.
 	horizon := today().AddDays(calendar.DefaultConfig().HorizonDays)
-	lastWeekend := horizon
-	for len(calendar.DefaultConfig().WindowsOn(lastWeekend)) == 0 {
-		lastWeekend = lastWeekend.AddDays(-1)
-	}
 	w := httptest.NewRecorder()
-	blocksRouter(st, blk).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/availability?from="+lastWeekend.String()+"&to="+lastWeekend.String(), nil))
+	blocksRouter(st, blk).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/availability?from="+horizon.String()+"&to="+horizon.String(), nil))
 	var out struct {
 		Days []struct{ Available bool }
 	}
 	if err := decodeInto(w, &out); err != nil || len(out.Days) != 1 || out.Days[0].Available {
-		t.Errorf("lastWeekend %s = %d %s (%+v)", lastWeekend, w.Code, w.Body, out)
+		t.Errorf("horizon %s = %d %s (%+v)", horizon, w.Code, w.Body, out)
 	}
 }
 
@@ -774,7 +770,7 @@ func TestBlocksReadFailureFailsClosed(t *testing.T) {
 	wantStatus(t, w, http.StatusServiceUnavailable, "availability_unavailable")
 
 	w = httptest.NewRecorder()
-	body := strings.Replace(holdBody(sat, sat.AddDays(7), ""), `"sun-pm"`, `"sat-pm"`, 1)
+	body := strings.Replace(holdBody(sat, sat.AddDays(7), ""), `"wke-1400"`, `"wke-1600"`, 1)
 	req := httptest.NewRequest(http.MethodPost, "/api/holds", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(w, req)

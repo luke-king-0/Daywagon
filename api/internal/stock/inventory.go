@@ -295,6 +295,11 @@ func SeedInventory(ctx context.Context, c SeedClient, table string, cfg Config) 
 
 // Capacity reads owned and current usage from the same consistent inventory image for each requested SKU.
 func (a *AWS) Capacity(ctx context.Context, need Need, from, to calendar.Date) (map[calendar.Date]map[string]int, Need, error) {
+	return a.CapacityForHold(ctx, need, from, to, Info{})
+}
+
+// CapacityForHold excludes the moving hold's precise allocation from each inventory snapshot.
+func (a *AWS) CapacityForHold(ctx context.Context, need Need, from, to calendar.Date, hold Info) (map[calendar.Date]map[string]int, Need, error) {
 	used := map[calendar.Date]map[string]int{}
 	owned := Need{}
 	if !from.Valid() || !to.Valid() || to < from {
@@ -308,6 +313,7 @@ func (a *AWS) Capacity(ctx context.Context, need Need, from, to calendar.Date) (
 		if err != nil {
 			return nil, nil, err
 		}
+		delete(r.alloc, hold.ReservationKeys[sku])
 		owned[sku] = r.owned
 		if err := addDays(used, sku, r.alloc, from, to); err != nil {
 			return nil, nil, err

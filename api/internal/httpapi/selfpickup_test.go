@@ -41,19 +41,22 @@ func pickupEnv(t *testing.T) *bookingEnv {
 }
 
 // pickupHoldBody is a hold for a Saturday-to-Sunday trip. win is the drop-off or appointment window.
-func pickupHoldBody(drop calendar.Date, win string, selfPickup bool) string {
+func pickupHoldBody(drop calendar.Date, win string, selfPickup bool, extra ...string) string {
 	sp := ""
 	if selfPickup {
 		sp = `,"selfPickup":true`
 	}
+	for _, x := range extra {
+		sp += x
+	}
 	return `{"dropoffDate":"` + drop.String() + `","dropoffWindow":"` + win + `","pickupDate":"` + drop.AddDays(1).String() +
-		`","pickupWindow":"sun-pm","plan":"1w","addOns":{"bigTotes":0,"smallTotes":0,"dollies":0}` + sp + `}`
+		`","pickupWindow":"wke-1400","plan":"1w","addOns":{"bigTotes":0,"smallTotes":0,"dollies":0}` + sp + `}`
 }
 
 // holdWith holds a Saturday-to-Sunday trip `weeks` weeks after the first bookable one, so several holds fit the stock.
-func (e *bookingEnv) holdWith(t *testing.T, win string, selfPickup bool, weeks int) string {
+func (e *bookingEnv) holdWith(t *testing.T, win string, selfPickup bool, weeks int, extra ...string) string {
 	t.Helper()
-	w := e.do(http.MethodPost, "/api/holds", pickupHoldBody(nextSaturday(3+7*weeks), win, selfPickup))
+	w := e.do(http.MethodPost, "/api/holds", pickupHoldBody(nextSaturday(3+7*weeks), win, selfPickup, extra...))
 	if w.Code != http.StatusCreated {
 		t.Fatalf("hold status = %d, body %s", w.Code, w.Body)
 	}
@@ -96,19 +99,20 @@ func TestAvailabilitySelfPickupReturnsHandoffWindows(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Days) != 3 || len(out.Days[0].Windows) != 1 || out.Days[0].Windows[0].ID != "pickup-sat-am" ||
-		out.Days[0].Windows[0].Label != "Sat 9–10 AM" || out.Days[1].Windows[0].ID != "pickup-sun-am" || len(out.Days[2].Windows) != 0 {
+	if len(out.Days) != 3 || len(out.Days[0].Windows) != 5 || out.Days[0].Windows[0].ID != "wke-0800" ||
+		out.Days[0].Windows[0].Label != "8–10 am" || len(out.Days[1].Windows) != 5 || out.Days[1].Windows[0].ID != "wke-0800" ||
+		len(out.Days[2].Windows) != 2 || out.Days[2].Windows[0].ID != "wkd-1700" {
 		t.Errorf("windows = %+v", out.Days)
 	}
 	if !out.Days[0].Available || !out.Days[0].Fits || !out.Days[0].PickupFits {
 		t.Errorf("stock flags differ for self-pickup: %+v", out.Days[0])
 	}
-	// Without the flag, or with false, the delivery windows are unchanged.
+	// Without the flag, or with false, the delivery windows are returned.
 	for _, extra := range []string{"", "&selfPickup=false"} {
 		w := e.do(http.MethodGet, "/api/availability?"+q+extra, "")
 		var plain availResp
 		_ = json.Unmarshal(w.Body.Bytes(), &plain)
-		if len(plain.Days[0].Windows) != 2 || plain.Days[0].Windows[0].ID != "sat-am" {
+		if len(plain.Days[0].Windows) != 5 || plain.Days[0].Windows[0].ID != "wke-0800" {
 			t.Errorf("%q windows = %+v", extra, plain.Days[0].Windows)
 		}
 	}
@@ -121,7 +125,7 @@ func TestAvailabilitySelfPickupSameStockRules(t *testing.T) {
 	// Fill a day, then check the flags match with and without selfPickup.
 	sat := nextSaturday(2)
 	e := pickupEnv(t)
-	e.holdWith(t, "sat-am", false, 0)
+	e.holdWith(t, "wke-0800", false, 0)
 	q := "from=" + sat.String() + "&to=" + sat.AddDays(3).String()
 	var a, b availResp
 	_ = json.Unmarshal(e.do(http.MethodGet, "/api/availability?"+q, "").Body.Bytes(), &a)
@@ -141,10 +145,11 @@ func TestSelfPickupHoldWindows(t *testing.T) {
 		selfPickup bool
 		want       int
 	}{
-		{"handoff window with selfPickup", "pickup-sat-am", true, http.StatusCreated},
-		{"delivery window with selfPickup", "sat-am", true, http.StatusBadRequest},
-		{"handoff window without selfPickup", "pickup-sat-am", false, http.StatusBadRequest},
-		{"delivery window without selfPickup", "sat-am", false, http.StatusCreated},
+		{"weekend handoff window with selfPickup", "wke-0800", true, http.StatusCreated},
+		{"legacy handoff window rejected with selfPickup", "pickup-sat-am", true, http.StatusBadRequest},
+		{"weekday window on Saturday rejected with selfPickup", "wkd-1700", true, http.StatusBadRequest},
+		{"legacy handoff window without selfPickup", "pickup-sat-am", false, http.StatusBadRequest},
+		{"delivery window without selfPickup", "wke-0800", false, http.StatusCreated},
 	}
 	for i, c := range cases {
 		w := e.do(http.MethodPost, "/api/holds", pickupHoldBody(nextSaturday(3+7*i), c.win, c.selfPickup))
@@ -157,9 +162,9 @@ func TestSelfPickupHoldWindows(t *testing.T) {
 func TestSelfPickupStoredOnHold(t *testing.T) {
 	e := pickupEnv(t)
 	for i0, sp := range []bool{true, false} {
-		win := "sat-am"
+		win := "wke-0800"
 		if sp {
-			win = "pickup-sat-am"
+			win = "wke-1000"
 		}
 		id := e.holdWith(t, win, sp, i0)
 		h, err := e.stock.Get(context.Background(), id)
@@ -172,7 +177,7 @@ func TestSelfPickupStoredOnHold(t *testing.T) {
 func TestSelfPickupDisabled(t *testing.T) {
 	e := newBookingEnv() // SelfPickupEnabled is false
 	sat := nextSaturday(3)
-	if w := e.do(http.MethodPost, "/api/holds", pickupHoldBody(sat, "pickup-sat-am", true)); w.Code != http.StatusBadRequest || errCode(t, w) != "self_pickup_unavailable" {
+	if w := e.do(http.MethodPost, "/api/holds", pickupHoldBody(sat, "wke-0800", true)); w.Code != http.StatusBadRequest || errCode(t, w) != "self_pickup_unavailable" {
 		t.Errorf("hold: %d %s", w.Code, w.Body)
 	}
 	if w := e.do(http.MethodGet, "/api/availability?from="+sat.String()+"&to="+sat.String()+"&selfPickup=true", ""); w.Code != http.StatusBadRequest || errCode(t, w) != "self_pickup_unavailable" {
@@ -194,7 +199,7 @@ func TestSelfPickupDisabled(t *testing.T) {
 
 func TestBookingSelfPickup(t *testing.T) {
 	e := pickupEnv(t)
-	holdID := e.holdWith(t, "pickup-sat-am", true, 0)
+	holdID := e.holdWith(t, "wke-0800", true, 0)
 	// A drop-off sent with selfPickup is ignored.
 	w := e.do(http.MethodPost, "/api/bookings", pickupBookBody(holdID, true, false, "far"))
 	if w.Code != http.StatusCreated {
@@ -217,7 +222,7 @@ func TestBookingSelfPickup(t *testing.T) {
 	}
 	want := defaultCalendar().Handoff
 	if !b.SelfPickup || b.Handoff == nil || b.Handoff.Label != want.Label || b.Handoff.Address != want.Address ||
-		b.Handoff.Instructions != want.Instructions || b.Trip.DropoffWindow != "pickup-sat-am" {
+		b.Handoff.Instructions != want.Instructions || b.Trip.DropoffWindow != "wke-0800" {
 		t.Errorf("booking = %+v handoff %+v", b, b.Handoff)
 	}
 	if b.Dropoff != (bookings.Address{}) || b.Pickup == nil {
@@ -238,7 +243,7 @@ func TestBookingSelfPickup(t *testing.T) {
 	var got map[string]any
 	_ = json.Unmarshal(g.Body.Bytes(), &got)
 	if got["selfPickup"] != true || got["handoffLabel"] != want.Label || got["handoffAddress"] != want.Address || got["handoffInstructions"] != want.Instructions ||
-		got["dropoffWindowLabel"] != "Sat 9–10 AM" || got["pickupWindowLabel"] == "" {
+		got["dropoffWindowLabel"] != "8–10 am" || got["pickupWindowLabel"] == "" {
 		t.Errorf("GET = %s", g.Body)
 	}
 	for _, leak := range []string{"Pat", "5135550100", "pat@example.com", "Near St", "placeId"} {
@@ -251,12 +256,12 @@ func TestBookingSelfPickup(t *testing.T) {
 func TestBookingSelfPickupHoldMismatch(t *testing.T) {
 	e := pickupEnv(t)
 	// The hold is a doorstep hold; the request asks for self-pickup.
-	doorstep := e.holdWith(t, "sat-am", false, 0)
+	doorstep := e.holdWith(t, "wke-0800", false, 0)
 	if w := e.do(http.MethodPost, "/api/bookings", pickupBookBody(doorstep, true, false, "")); w.Code != http.StatusConflict || errCode(t, w) != "hold_mismatch" {
 		t.Errorf("doorstep hold, selfPickup request: %d %s", w.Code, w.Body)
 	}
 	// The hold is a self-pickup hold; the request omits it.
-	pickup := e.holdWith(t, "pickup-sat-am", true, 1)
+	pickup := e.holdWith(t, "wke-0800", true, 1)
 	if w := e.do(http.MethodPost, "/api/bookings", pickupBookBody(pickup, false, false, "near")); w.Code != http.StatusConflict || errCode(t, w) != "hold_mismatch" {
 		t.Errorf("self-pickup hold, doorstep request: %d %s", w.Code, w.Body)
 	}
@@ -264,7 +269,7 @@ func TestBookingSelfPickupHoldMismatch(t *testing.T) {
 		t.Error("a mismatched hold reached places or payments")
 	}
 	// Doorstep still needs a drop-off.
-	d2 := e.holdWith(t, "sat-am", false, 2)
+	d2 := e.holdWith(t, "wke-0800", false, 2)
 	if w := e.do(http.MethodPost, "/api/bookings", pickupBookBody(d2, false, false, "")); w.Code != http.StatusBadRequest || errCode(t, w) != "invalid_location" {
 		t.Errorf("missing dropoff: %d %s", w.Code, w.Body)
 	}
@@ -272,7 +277,7 @@ func TestBookingSelfPickupHoldMismatch(t *testing.T) {
 
 func TestSelfPickupExpiredHoldCannotCheckout(t *testing.T) {
 	e := pickupEnv(t)
-	holdID := e.holdWith(t, "pickup-sat-am", true, 0)
+	holdID := e.holdWith(t, "wke-0800", true, 0)
 	if err := e.stock.Release(context.Background(), holdID); err != nil {
 		t.Fatal(err)
 	}
@@ -328,10 +333,7 @@ func TestFourCombinationsEndToEnd(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			e := pickupEnv(t)
-			win := "sat-am"
-			if tt.selfPickup {
-				win = "pickup-sat-am"
-			}
+			win := "wke-0800"
 			// Quote: the same addresses the booking resolves (5 road miles, within the free miles).
 			qb := `{`
 			if tt.selfPickup {
@@ -349,7 +351,11 @@ func TestFourCombinationsEndToEnd(t *testing.T) {
 				t.Fatalf("quote subtotal = %d, want %d", q.SubtotalCents, tt.subtotal)
 			}
 
-			holdID := e.holdWith(t, win, tt.selfPickup, 0)
+			var extra []string
+			if tt.selfReturn {
+				extra = append(extra, `,"selfReturn":true`)
+			}
+			holdID := e.holdWith(t, win, tt.selfPickup, 0, extra...)
 			dropID := ""
 			if !tt.selfPickup {
 				dropID = "near"
@@ -385,7 +391,7 @@ func TestSelfPickupPlaceholderGuard(t *testing.T) {
 	e := newBookingEnv()
 	e.cfg.SelfPickupEnabled = true
 	sat := nextSaturday(3)
-	if w := e.do(http.MethodPost, "/api/holds", pickupHoldBody(sat, "pickup-sat-am", true)); w.Code != http.StatusBadRequest || errCode(t, w) != "self_pickup_unavailable" {
+	if w := e.do(http.MethodPost, "/api/holds", pickupHoldBody(sat, "wke-0800", true)); w.Code != http.StatusBadRequest || errCode(t, w) != "self_pickup_unavailable" {
 		t.Errorf("placeholders: %d %s", w.Code, w.Body)
 	}
 	if calendarFor(e.cfg).Handoff.Enabled {
@@ -442,7 +448,7 @@ func TestSelfPickupStageFixtures(t *testing.T) {
 	// Dev uses the fake fixture handoff, which has no placeholder marker, so the env var enables it.
 	dev := calendarFor(config.Config{Stage: "dev", SelfPickupEnabled: true}).Handoff
 	if !dev.Enabled || dev.Label != "DEV TEST handoff spot (not real)" || dev.Address != "123 Test Rd, Amelia, OH (dev only)" ||
-		dev.Instructions != "Dev test only. Not a real pickup location." || len(dev.Windows) != 2 {
+		dev.Instructions != "Dev test only. Not a real pickup location." || len(dev.Windows) != 20 {
 		t.Errorf("dev handoff = %+v", dev)
 	}
 	if calendarFor(config.Config{Stage: "dev"}).Handoff.Enabled {
@@ -493,8 +499,8 @@ func TestQuoteSelfPickupUnavailableWhenOff(t *testing.T) {
 func TestGetSelfPickupBookingWithoutHandoff(t *testing.T) {
 	e := pickupEnv(t)
 	b := bookings.Booking{
-		Status: bookings.StatusConfirmed, Mode: bookings.ModePayment, HoldID: e.holdWith(t, "pickup-sat-am", true, 0), SelfPickup: true,
-		Trip: stock.Trip{DropoffDate: "2026-12-05", DropoffWindow: "pickup-sat-am", PickupDate: "2026-12-06", PickupWindow: "sun-pm", Plan: "1w", SelfPickup: true},
+		Status: bookings.StatusConfirmed, Mode: bookings.ModePayment, HoldID: e.holdWith(t, "wke-0800", true, 0), SelfPickup: true,
+		Trip: stock.Trip{DropoffDate: "2026-12-05", DropoffWindow: "wke-0800", PickupDate: "2026-12-06", PickupWindow: "wke-1400", Plan: "1w", SelfPickup: true},
 	}
 	id, err := e.bookings.Create(context.Background(), b, "")
 	if err != nil {
@@ -511,7 +517,7 @@ func TestGetSelfPickupBookingWithoutHandoff(t *testing.T) {
 func TestBookingSelfPickupRetainedPickupOutOfArea(t *testing.T) {
 	e := pickupEnv(t)
 	e.places.known["ooa"] = places.Place{PlaceID: "ooa", Label: "Far Away", Lat: 41, Lng: -80}
-	holdID := e.holdWith(t, "pickup-sat-am", true, 0)
+	holdID := e.holdWith(t, "wke-0800", true, 0)
 	body := strings.Replace(pickupBookBody(holdID, true, false, ""), `"pickup":{"placeId":"near"}`, `"pickup":{"placeId":"ooa"}`, 1)
 	w := e.do(http.MethodPost, "/api/bookings", body)
 	if w.Code != http.StatusBadRequest || errCode(t, w) != "out_of_area" {
@@ -555,14 +561,14 @@ func TestAvailabilitySelfPickupCarriesDeliveryWindows(t *testing.T) {
 	if len(got) != 3 {
 		t.Fatalf("days = %v", got)
 	}
-	if h, d := ids(got[0]["windows"]), ids(got[0]["deliveryWindows"]); len(h) != 1 || h[0] != "pickup-sat-am" || len(d) != 2 || d[0] != "sat-am" || d[1] != "sat-pm" {
+	if h, d := ids(got[0]["windows"]), ids(got[0]["deliveryWindows"]); len(h) != 5 || h[0] != "wke-0800" || len(d) != 5 || d[0] != "wke-0800" || d[4] != "wke-1600" {
 		t.Errorf("saturday handoff %v delivery %v", h, d)
 	}
-	if d := ids(got[1]["deliveryWindows"]); len(d) != 1 || d[0] != "sun-pm" {
+	if d := ids(got[1]["deliveryWindows"]); len(d) != 5 || d[0] != "wke-0800" {
 		t.Errorf("sunday delivery %v", d)
 	}
-	if _, ok := got[2]["deliveryWindows"]; ok {
-		t.Errorf("monday has no delivery windows, got %v", got[2]["deliveryWindows"])
+	if d := ids(got[2]["deliveryWindows"]); len(d) != 2 || d[0] != "wkd-1700" || d[1] != "wkd-1900" {
+		t.Errorf("monday delivery %v", d)
 	}
 	// The flags a collection day needs are on the same response.
 	for _, k := range []string{"fits", "pickupFits", "blocked"} {

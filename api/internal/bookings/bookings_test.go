@@ -267,6 +267,7 @@ func (f *fakeDDB) seedHold(holdID, status string, expires time.Time, trip stock.
 		"expiresAt": str(stock.ExpiryKey(expires)),
 		"revision":  num(1),
 		"trip":      tripAV(trip),
+		"slotKeys":  &types.AttributeValueMemberM{Value: map[string]types.AttributeValue{trip.DropoffDate.String() + "#" + trip.DropoffWindow: num(1)}},
 	}
 	f.items[f.keyOf("holds", row)] = row
 }
@@ -820,7 +821,7 @@ func TestAWSShape(t *testing.T) {
 	if id != want {
 		t.Fatalf("id = %q", id)
 	}
-	if len(f.txs) != 1 || len(f.txs[0].TransactItems) != 2 {
+	if len(f.txs) != 1 || len(f.txs[0].TransactItems) != 4 {
 		t.Fatalf("transactions = %+v", f.txs)
 	}
 	p := f.txs[0].TransactItems[0].Put
@@ -849,7 +850,7 @@ func TestAWSShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	tx2 := f.txs[1].TransactItems
-	if len(tx2) != 3 || tx2[1].Update == nil || tx2[2].ConditionCheck == nil {
+	if len(tx2) != 5 || tx2[1].Update == nil || tx2[2].ConditionCheck == nil {
 		t.Fatalf("replacement tx = %+v", tx2)
 	}
 	if *tx2[1].Update.ConditionExpression != "#status = :pending AND expiresAt = :expiry AND bookingId = :prev" {
@@ -983,6 +984,7 @@ func TestCreateHoldClaimConditionsBothStores(t *testing.T) {
 			var mkHold func(status string, exp time.Time) string
 			if kind == "memory" {
 				sm := stock.NewMemoryWithClock(map[string]int{stock.Dollies: 10}, func() time.Time { return now })
+				sm.SetStopsPerWindow(10)
 				m := NewMemoryWithStock(sm)
 				m.SetNow(func() time.Time { return now })
 				s = m

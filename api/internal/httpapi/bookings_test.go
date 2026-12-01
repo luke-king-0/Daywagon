@@ -200,7 +200,7 @@ func TestBookingPaymentMode(t *testing.T) {
 	if b.Contact.Phone != "5135550100" || b.Contact.Name != "Pat Doe" || b.Contact.Notes != "Gate code 42" {
 		t.Errorf("contact = %+v", b.Contact)
 	}
-	if b.Trip.DropoffDate != sat || b.Trip.PickupDate != sat.AddDays(1) || b.Trip.DropoffWindow != "sat-am" || b.Trip.PickupWindow != "sun-pm" {
+	if b.Trip.DropoffDate != sat || b.Trip.PickupDate != sat.AddDays(1) || b.Trip.DropoffWindow != "wke-0800" || b.Trip.PickupWindow != "wke-1400" {
 		t.Errorf("trip = %+v", b.Trip)
 	}
 	if b.Dropoff.Label != "1 Near St, Amelia, OH" || b.Dropoff.Lat != 39.036 || b.Pickup == nil {
@@ -236,7 +236,16 @@ func TestBookingSetupModeForReview(t *testing.T) {
 
 func TestBookingSelfReturnIgnoresPickup(t *testing.T) {
 	e := newBookingEnv()
-	holdID, _ := e.hold(t)
+	sat := nextSaturday(3)
+	hw := e.do(http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), `,"selfReturn":true`))
+	if hw.Code != http.StatusCreated {
+		t.Fatalf("hold status = %d, body %s", hw.Code, hw.Body)
+	}
+	var hout struct {
+		HoldID string `json:"holdId"`
+	}
+	_ = json.Unmarshal(hw.Body.Bytes(), &hout)
+	holdID := hout.HoldID
 	body := strings.Replace(bookBody(holdID, "near", "ignored", goodContact, ""), `"selfReturn":false`, `"selfReturn":true`, 1)
 	w := e.do(http.MethodPost, "/api/bookings", body)
 	if w.Code != http.StatusCreated {
@@ -369,6 +378,12 @@ func TestBookingHoldChecks(t *testing.T) {
 		t.Errorf("mismatched need: %d %s", w.Code, w.Body)
 	}
 
+	// Changing only the fulfillment mode cannot claim the existing hold.
+	w = e.do(http.MethodPost, "/api/bookings", pickupBookBody(id, false, true, "near"))
+	wantStatus(t, w, http.StatusConflict, "hold_mismatch")
+	if _, err := e.bookings.HoldOwner(ctx, id); !errors.Is(err, bookings.ErrNotFound) {
+		t.Fatalf("hold owner after mismatch: %v", err)
+	}
 	// The hold was for the 1w plan.
 	body = strings.Replace(bookBody(id, "near", "near", goodContact, ""), `"plan":"1w"`, `"plan":"2w"`, 1)
 	w = e.do(http.MethodPost, "/api/bookings", body)
@@ -398,10 +413,10 @@ func TestBookingHoldDatesMustMatch(t *testing.T) {
 		return `,"dropoffDate":"` + drop + `","dropoffWindow":"` + dropWin + `","pickupDate":"` + pick + `","pickupWindow":"` + pickWin + `"`
 	}
 	for name, extra := range map[string]string{
-		"dropoff date":   dates(sat.AddDays(7).String(), "sat-am", sat.AddDays(1).String(), "sun-pm"),
-		"pickup date":    dates(sat.String(), "sat-am", sat.AddDays(8).String(), "sun-pm"),
-		"dropoff window": dates(sat.String(), "sat-pm", sat.AddDays(1).String(), "sun-pm"),
-		"pickup window":  dates(sat.String(), "sat-am", sat.AddDays(1).String(), "sat-am"),
+		"dropoff date":   dates(sat.AddDays(7).String(), "wke-0800", sat.AddDays(1).String(), "wke-1400"),
+		"pickup date":    dates(sat.String(), "wke-0800", sat.AddDays(8).String(), "wke-1400"),
+		"dropoff window": dates(sat.String(), "wke-1000", sat.AddDays(1).String(), "wke-1400"),
+		"pickup window":  dates(sat.String(), "wke-0800", sat.AddDays(1).String(), "wke-0800"),
 	} {
 		w := e.do(http.MethodPost, "/api/bookings", bookBody(id, "near", "near", goodContact, extra))
 		if w.Code != http.StatusConflict || errCode(t, w) != "hold_mismatch" {
@@ -412,7 +427,7 @@ func TestBookingHoldDatesMustMatch(t *testing.T) {
 		t.Error("a mismatched hold reached places or payments")
 	}
 	// Matching dates are accepted, and the booking records the hold's dates.
-	w := e.do(http.MethodPost, "/api/bookings", bookBody(id, "near", "near", goodContact, dates(sat.String(), "sat-am", sat.AddDays(1).String(), "sun-pm")))
+	w := e.do(http.MethodPost, "/api/bookings", bookBody(id, "near", "near", goodContact, dates(sat.String(), "wke-0800", sat.AddDays(1).String(), "wke-1400")))
 	if w.Code != http.StatusCreated {
 		t.Fatalf("matching dates: %d %s", w.Code, w.Body)
 	}
@@ -814,8 +829,8 @@ func TestGetBooking(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]any{ //nolint:gosec // response fields, not credentials
-		"status": "pending_payment", "dropoffDate": sat.String(), "dropoffWindow": "sat-am", "dropoffWindowLabel": "Sat 8–11 AM",
-		"pickupDate": sat.AddDays(1).String(), "pickupWindow": "sun-pm", "pickupWindowLabel": "Sun 1–4 PM", "depositCents": float64(2500),
+		"status": "pending_payment", "dropoffDate": sat.String(), "dropoffWindow": "wke-0800", "dropoffWindowLabel": "8–10 am",
+		"pickupDate": sat.AddDays(1).String(), "pickupWindow": "wke-1400", "pickupWindowLabel": "2–4 pm", "depositCents": float64(2500),
 	}
 	// 18b: the money and the cancel deadline for the confirmation page (their values are checked in manageoutcome_test.go).
 	for _, k := range []string{"totalCents", "balanceCents", "cancelDeadline"} {
@@ -1029,15 +1044,18 @@ func TestBookingWithoutSource(t *testing.T) {
 
 // A day blocked after the hold was made stops the booking before anything is created or charged.
 func TestCreateBookingRefusesABlockedDay(t *testing.T) {
-	for _, pickupDay := range []bool{false, true} {
+	for _, selector := range []struct {
+		pickup bool
+		window string
+	}{{false, ""}, {true, ""}, {true, "wke-1400"}, {false, "wke-0800"}} {
 		e := newBookingEnv()
 		holdID, sat := e.hold(t)
 		blk := blocks.NewMemory()
 		day := sat
-		if pickupDay {
+		if selector.pickup {
 			day = sat.AddDays(1)
 		}
-		if _, err := blk.Put(context.Background(), blocks.Block{Date: day}); err != nil {
+		if _, err := blk.Put(context.Background(), blocks.Block{Date: day, WindowID: selector.window}); err != nil {
 			t.Fatal(err)
 		}
 		r := postBooking(bookBody(holdID, "near", "near", goodContact, ""))

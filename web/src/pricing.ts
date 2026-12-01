@@ -15,6 +15,7 @@ export const FALLBACK_PRICING: Pricing = {
   selfPickupAvailable: false,
   depositCents: 2500,
   plans: [
+    { code: '4d', name: '4-day rental', extraCents: -3000, days: 4 },
     { code: '1w', name: '1-week rental', extraCents: 0, days: 7 },
     { code: '2w', name: '2-week rental', extraCents: 4000, days: 14 },
   ],
@@ -36,11 +37,27 @@ export function planWeeks(code: string): number {
   return parseInt(code, 10) || 1;
 }
 
+export function planDays(code: string): number {
+  if (code.endsWith('d')) return parseInt(code, 10) || 4;
+  return planWeeks(code) * 7;
+}
+
 export function weeksText(code: string): string {
   const n = planWeeks(code);
   return `${n} ${n === 1 ? 'week' : 'weeks'}`;
 }
 
+export function planDurationText(code: string): string {
+  if (code.endsWith('d')) {
+    const n = parseInt(code, 10) || 4;
+    return `${n} ${n === 1 ? 'day' : 'days'}`;
+  }
+  return weeksText(code);
+}
+
 export function planLabel(p: { code: string; extraCents: number }): string {
-  return `${weeksText(p.code)} (${p.extraCents ? `+${dollars(p.extraCents)}` : 'included'})`;
+  const dur = planDurationText(p.code);
+  if (!p.extraCents) return `${dur} (included)`;
+  if (p.extraCents < 0) return `${dur} (−${dollars(-p.extraCents)})`;
+  return `${dur} (+${dollars(p.extraCents)})`;
 }

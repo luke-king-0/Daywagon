@@ -1,7 +1,7 @@
 import type { Pricing } from './api';
 import { KitIllustration } from './KitIllustration';
 import { SeatingWaitlist } from './SeatingWaitlist';
-import { dollars, weeksText } from './pricing';
+import { dollars, planDurationText } from './pricing';
 import { SITE_CONTENT } from './siteContent';
 
 function steps(p: Pricing): { title: string; text: string }[] {
@@ -26,16 +26,20 @@ function steps(p: Pricing): { title: string; text: string }[] {
 }
 
 function included(p: Pricing): string[] {
-  const [base, ...longer] = p.plans;
-  const options = longer.map(
-    (l) => `${weeksText(l.code)} +${dollars(l.extraCents)}`,
-  );
+  const base = p.plans.find((x) => x.extraCents === 0) ?? p.plans[0];
+  const options = p.plans
+    .filter((x) => x !== base)
+    .map((l) =>
+      l.extraCents < 0
+        ? `${planDurationText(l.code)} −${dollars(-l.extraCents)}`
+        : `${planDurationText(l.code)} +${dollars(l.extraCents)}`,
+    );
   return [
     '20 big 27-gallon totes with lids',
     '5 small totes for books and heavy items',
     '1 dolly',
     `Delivery and collection (first ${p.freeRoadMiles} road miles each way free)`,
-    `${weeksText(base?.code ?? '1w')} rental${options.length ? ` (${options.join(', ')})` : ''}`,
+    `${planDurationText(base?.code ?? '1w')} rental${options.length ? ` (${options.join(', ')})` : ''}`,
   ];
 }
 
