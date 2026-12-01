@@ -808,7 +808,7 @@ export function ManagePage({ token }: { token: string }) {
   const showRead = useRef<Promise<unknown> | null>(null);
 
   // Reads the booking again and shows it, unless a newer read or write superseded this one. Returns the booking as read,
-  // or undefined when the read failed.
+  // or undefined when the read failed or was superseded, so a caller never acts on an answer the page dropped.
   const refresh = async (
     signal?: AbortSignal,
   ): Promise<ManageBooking | undefined> => {
@@ -817,7 +817,8 @@ export function ManagePage({ token }: { token: string }) {
       alive.current && !signal?.aborted && latest.current === mine;
     try {
       const b = await getManage(token, signal);
-      if (current()) setLoad({ kind: 'ok', b });
+      if (!current()) return undefined;
+      setLoad({ kind: 'ok', b });
       return b;
     } catch (err) {
       if (current()) setLoad(loadFailure(err));

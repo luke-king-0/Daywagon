@@ -744,6 +744,8 @@ describe('quote screen, saved snapshot', () => {
     stub();
     render(<App />);
     await screen.findByText(/Your quote stays in the tab where you started/);
+    // The expired entry is deleted, not just ignored.
+    expect(sessionStorage.getItem('rb.quote.v1')).toBeNull();
     // A fresh one is restored.
     cleanup();
     window.history.replaceState(null, '', '/?step=dates');
@@ -753,5 +755,28 @@ describe('quote screen, saved snapshot', () => {
     );
     render(<App />);
     expect(await screen.findByText('Step 2 of 3 · Dates')).toBeTruthy();
+  });
+
+  it('keeps the original timestamp of a restored quote, so it still expires 30 minutes after it was quoted', async () => {
+    stub();
+    const first = render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    await waitFor(() => expect(saved()).not.toBeNull());
+    const quotedAt = Date.now() - 25 * 60 * 1000;
+    sessionStorage.setItem(
+      'rb.quote.v1',
+      JSON.stringify({ ...saved(), savedAt: quotedAt }),
+    );
+    first.unmount();
+    cleanup();
+    window.history.replaceState(null, '', '/?step=dates');
+    stub();
+    render(<App />);
+    expect(await screen.findByText('Step 2 of 3 · Dates')).toBeTruthy();
+    // Restoring and re-saving (pricing lands, the page re-renders) never re-stamps it with the current time.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(saved()?.savedAt).toBe(quotedAt);
   });
 });
