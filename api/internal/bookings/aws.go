@@ -679,6 +679,37 @@ func (a *AWS) HasEvent(ctx context.Context, eventID string) (bool, error) {
 	return len(res.Item) > 0, nil
 }
 
+// LoadDevIntents reads the dev fake PaymentIntents saved for a booking (payments.IntentStore). It returns nil when there
+// are none. The marker lives in the webhooks table beside the event markers and expires with them.
+func (a *AWS) LoadDevIntents(ctx context.Context, bookingID string) ([]byte, error) {
+	res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName:      &a.webhookTable,
+		Key:            map[string]types.AttributeValue{"eventId": str(devIntentsKey + bookingID)},
+		ConsistentRead: ptr(true),
+	})
+	if err != nil {
+		return nil, err
+	}
+	v, _ := res.Item["intents"].(*types.AttributeValueMemberS)
+	if v == nil {
+		return nil, nil
+	}
+	return []byte(v.Value), nil
+}
+
+// SaveDevIntents replaces the dev fake PaymentIntents saved for a booking (payments.IntentStore).
+func (a *AWS) SaveDevIntents(ctx context.Context, bookingID string, data []byte) error {
+	_, err := a.c.PutItem(ctx, &dynamodb.PutItemInput{
+		TableName: &a.webhookTable,
+		Item: map[string]types.AttributeValue{
+			"eventId":     str(devIntentsKey + bookingID),
+			"intents":     str(string(data)),
+			"deleteAfter": num(a.now().Add(eventTTL).Unix()),
+		},
+	})
+	return err
+}
+
 func decode(it map[string]types.AttributeValue) (Booking, error) {
 	var b Booking
 	s := func(k string) string {

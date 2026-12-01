@@ -336,6 +336,8 @@ type Store interface {
 const (
 	// eventTTL is how long a webhook event marker lives. Stripe retries for up to 3 days.
 	eventTTL = 30 * 24 * time.Hour
+	// devIntentsKey prefixes the webhooks-table key of a dev fake booking's PaymentIntents.
+	devIntentsKey = "devfake_intents#"
 )
 
 // ValidID reports whether id has the shape every store generates: 32 lowercase hex digits.

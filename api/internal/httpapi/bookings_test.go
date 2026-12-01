@@ -1090,6 +1090,44 @@ func TestDevFakeBookingEndToEnd(t *testing.T) {
 		}
 	})
 
+	t.Run("a retry after the booking was created returns it, not hold_expired", func(t *testing.T) {
+		h, ops, n := setup("dev", true)
+		hid := hold(t, h)
+		body := bookBody(hid, "near", "near", goodContact, "")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, postBooking(body))
+		if w.Code != http.StatusCreated {
+			t.Fatalf("status = %d %s", w.Code, w.Body)
+		}
+		var first bookingResp
+		_ = json.Unmarshal(w.Body.Bytes(), &first)
+		for i := 0; i < 2; i++ {
+			rw := httptest.NewRecorder()
+			h.ServeHTTP(rw, postBooking(body))
+			var again bookingResp
+			_ = json.Unmarshal(rw.Body.Bytes(), &again)
+			if rw.Code != http.StatusOK || again != first {
+				t.Fatalf("retry %d = %d %s, want 200 %+v", i, rw.Code, rw.Body, first)
+			}
+		}
+		if n.n != 1 {
+			t.Errorf("notifications = %d, want 1", n.n)
+		}
+		if got := scheduleFor(t, ops.store, first.BookingID); len(got) != 2 {
+			t.Errorf("schedule = %+v", got)
+		}
+		if info, err := ops.stock.Get(ctx, hid); err != nil || info.Status != stock.StatusConfirmed {
+			t.Errorf("hold = %+v, err=%v", info, err)
+		}
+		// Once the booking is cancelled the hold is gone: a retry is hold_expired again.
+		wantStatus(t, ops.act(first.BookingID, "cancel", map[string]any{"refund": true, "reason": "test"}), http.StatusOK, "")
+		rw := httptest.NewRecorder()
+		h.ServeHTTP(rw, postBooking(body))
+		if rw.Code != http.StatusConflict || errCode(t, rw) != "hold_expired" {
+			t.Errorf("after cancel = %d %s", rw.Code, rw.Body)
+		}
+	})
+
 	t.Run("review booking saves card immediately and admin can approve", func(t *testing.T) {
 		h, ops, n := setup("dev", true)
 		hid := hold(t, h)
