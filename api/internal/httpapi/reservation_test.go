@@ -99,27 +99,55 @@ func TestReservationLinkRequiresSeparateSMSForReadsAndAllActions(t *testing.T) {
 	wantStatus(t, reservationRequest(h, "GET", path, "", session...), http.StatusUnauthorized, "verification_required")
 }
 
-func TestReservationLookupDoesNotConfirmMatchAndOutboxIsPrivate(t *testing.T) {
+func TestReservationDirectoryDoesNotConfirmMatchAndOutboxIsPrivate(t *testing.T) {
 	e := newDayEnv(t)
 	e2 := newManageEnv(t)
 	id := e2.seed(bookings.StatusConfirmed, 14, nil)
+	other := e2.seed(bookings.StatusConfirmed, 15, func(b *bookings.Booking) { b.Contact.Phone = "5135550190" })
 	state := sms.NewMemory()
-	s := sms.NewService(state, e2.store, sms.NewDevSender(state, nil), nil)
+	s := sms.NewService(state, e2.store, sms.NewDevOTP(state, nil), nil)
 	makeRouter := func(stage string) http.Handler {
 		return NewRouter(config.Config{Stage: stage, PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil,
 			nil, nil, e2.store, nil, nil, nil, WithAdmin(e.svc), WithReservationSMS(s, true))
 	}
 	h := makeRouter("dev")
-	lookup := "/api/reservations/lookup"
-	matched := reservationRequest(h, "POST", lookup, `{"phone":"5135550100"}`)
-	unknown := reservationRequest(h, "POST", lookup, `{"phone":"5135550199"}`)
-	if matched.Code != 202 || unknown.Code != 202 || matched.Body.String() != unknown.Body.String() {
+	const path = "/api/reservations"
+	const phone = `{"phone":"5135550100"}`
+	wantStatus(t, reservationRequest(h, "GET", path+"/results", ""), http.StatusUnauthorized, "verification_required")
+	matched := reservationRequest(h, "POST", path+"/send-code", phone)
+	unknown := reservationRequest(h, "POST", path+"/send-code", `{"phone":"5135550199"}`)
+	wantStatus(t, matched, http.StatusAccepted, "")
+	wantStatus(t, unknown, http.StatusAccepted, "")
+	known, decoy := decode(t, matched), decode(t, unknown)
+	if len(known) != len(decoy) || known["expiresIn"] != decoy["expiresIn"] || known["resendAfter"] != decoy["resendAfter"] ||
+		len(known["challengeId"].(string)) != len(decoy["challengeId"].(string)) {
 		t.Fatal("lookup exposed whether a number matched")
 	}
 	rows, err := s.DevOutbox(t.Context(), 30)
-	if err != nil || len(rows) != 1 || !strings.Contains(rows[0].Body, "/?manage="+e2.token(id)) || rows[0].Kind != sms.KindLookup {
-		t.Fatal("expected one private fake lookup text")
+	if err != nil || len(rows) != 1 || strings.Contains(rows[0].Body, e2.token(id)) || textCode.FindString(rows[0].Body) == "" {
+		t.Fatal("expected just one private code, not a texted booking link")
 	}
+	filled := fmt.Sprintf(`{"phone":"5135550100","challengeId":%q,"code":%q}`, known["challengeId"], textCode.FindString(rows[0].Body))
+	browser := matched.Result().Cookies()
+	wantStatus(t, reservationRequest(h, "POST", path+"/verify-code", filled), http.StatusUnauthorized, "invalid_code")
+	verified := reservationRequest(h, "POST", path+"/verify-code", filled, browser...)
+	wantStatus(t, verified, http.StatusNoContent, "")
+	grant := verified.Result().Cookies()
+	if len(grant) != 1 || grant[0].Name != directorySessionCookie || grant[0].Path != path || !grant[0].HttpOnly || !grant[0].Secure {
+		t.Fatal("directory cookie was not isolated")
+	}
+	list := reservationRequest(h, "GET", path+"/results", "", grant...)
+	wantStatus(t, list, http.StatusOK, "")
+	if !strings.Contains(list.Body.String(), e2.token(id)) || strings.Contains(list.Body.String(), e2.token(other)) {
+		t.Fatal("directory results were not scoped to the verified phone")
+	}
+	wantStatus(t, reservationRequest(h, "POST", path+"/open", fmt.Sprintf(`{"token":%q}`, e2.token(other)), grant...), http.StatusUnauthorized, "verification_required")
+	wantStatus(t, reservationRequest(h, "GET", "/api/manage/"+e2.token(id), "", grant...), http.StatusUnauthorized, "verification_required")
+	tokenBody := fmt.Sprintf(`{"token":%q}`, e2.token(id))
+	opened := reservationRequest(h, "POST", path+"/open", tokenBody, grant...)
+	wantStatus(t, opened, http.StatusNoContent, "")
+	wantStatus(t, reservationRequest(h, "GET", "/api/manage/"+e2.token(id), "", opened.Result().Cookies()...), http.StatusOK, "")
+	wantStatus(t, reservationRequest(h, "POST", path+"/open", tokenBody, grant...), http.StatusUnauthorized, "verification_required")
 	outbox := "/api/admin/dev/sms-outbox"
 	wantStatus(t, reservationRequest(h, "GET", outbox, ""), http.StatusUnauthorized, "")
 	wantStatus(t, reservationRequest(makeRouter("prod"), "GET", outbox, ""), http.StatusNotFound, "")

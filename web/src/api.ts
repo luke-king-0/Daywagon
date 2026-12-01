@@ -122,7 +122,6 @@ export interface Pricing {
   version: string;
   // The draft of the rental terms a booking must agree to.
   termsVersion: string;
-  smsUpdatesAvailable?: boolean;
 }
 
 export function getPricing(): Promise<Pricing> {
@@ -354,7 +353,6 @@ export interface BookingRequest {
   pickupDate: string;
   pickupWindow: string;
   agreedTerms: boolean;
-  smsUpdates?: boolean;
   termsVersion: string;
   source?: Source;
   // Honeypot: only a bot fills it.
@@ -514,17 +512,30 @@ export interface ReservationChallenge {
   resendAfter: number;
 }
 
-export function lookupReservation(
-  phone: string,
-): Promise<{ accepted: boolean }> {
-  return postJSON('/api/reservations/lookup', { phone });
+export interface ReservationDirectoryEntry {
+  date: string;
+  product: string;
+  token: string;
 }
 
+export async function getReservationDirectory(
+  signal?: AbortSignal,
+): Promise<ReservationDirectoryEntry[]> {
+  const res = await fetch('/api/reservations/results', {
+    signal: withTimeout(signal),
+  });
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as ReservationDirectoryEntry[];
+}
+
+const verificationURL = (token?: string) =>
+  token ? manageUrl(token) : '/api/reservations';
+
 export function sendReservationCode(
-  token: string,
+  token: string | undefined,
   phone: string,
 ): Promise<ReservationChallenge> {
-  return postJSON(`${manageUrl(token)}/send-code`, { phone });
+  return postJSON(`${verificationURL(token)}/send-code`, { phone });
 }
 
 async function reservationPost(url: string, body: unknown): Promise<void> {
@@ -538,16 +549,24 @@ async function reservationPost(url: string, body: unknown): Promise<void> {
 }
 
 export function verifyReservationCode(
-  token: string,
+  token: string | undefined,
   phone: string,
   challengeId: string,
   code: string,
 ): Promise<void> {
-  return reservationPost(`${manageUrl(token)}/verify-code`, {
+  return reservationPost(`${verificationURL(token)}/verify-code`, {
     phone,
     challengeId,
     code,
   });
+}
+
+export function openDirectoryReservation(token: string): Promise<void> {
+  return reservationPost('/api/reservations/open', { token });
+}
+
+export function signOutDirectory(): Promise<void> {
+  return reservationPost('/api/reservations/logout', {});
 }
 
 export function signOutReservation(token: string): Promise<void> {

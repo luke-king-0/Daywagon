@@ -58,7 +58,7 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		r.Get("/map-config", mapConfig(cfg, keys))
 		r.Get("/places/suggest", suggest(provider))
 		r.Get("/places/{placeId}", resolve(provider))
-		r.Get("/pricing", pricingConfig(cfg, o.sms != nil))
+		r.Get("/pricing", pricingConfig(cfg))
 		r.Post("/quote", quote(cfg, routeProvider, demandLog))
 		r.Get("/availability", availability(cfg, holdStore, o.blocks))
 		r.Post("/holds", holds(cfg, holdStore, o.blocks))

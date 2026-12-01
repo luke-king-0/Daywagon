@@ -18,6 +18,8 @@ import (
 const (
 	reservationBrowserCookie = "rb_reservation_browser"
 	reservationSessionCookie = "rb_reservation_session"
+	directorySessionCookie   = "rb_reservation_directory"
+	directoryCookiePath      = "/api/reservations"
 	reservationTimeout       = 8 * time.Second
 )
 
@@ -25,7 +27,11 @@ type reservationKey struct{}
 
 func reservationRoutes(r chi.Router, cfg config.Config, svc *sms.Service) {
 	h := reservationAPI{cfg: cfg, sms: svc}
-	r.With(h.noStore).Post("/reservations/lookup", h.lookup)
+	r.With(h.noStore).Post("/reservations/send-code", h.send)
+	r.With(h.noStore).Post("/reservations/verify-code", h.verify)
+	r.With(h.noStore).Get("/reservations/results", h.directory)
+	r.With(h.noStore).Post("/reservations/open", h.open)
+	r.With(h.noStore).Post("/reservations/logout", h.directoryLogout)
 	r.With(h.noStore).Post("/manage/{token}/send-code", h.send)
 	r.With(h.noStore).Post("/manage/{token}/verify-code", h.verify)
 	r.With(h.noStore).Post("/manage/{token}/logout", h.logout)
@@ -54,31 +60,6 @@ func (h reservationAPI) noStore(next http.Handler) http.Handler {
 
 func reservationError(w http.ResponseWriter, status int, code string) {
 	writeJSON(w, status, map[string]string{"error": code})
-}
-
-func (h reservationAPI) lookup(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Phone string `json:"phone"`
-	}
-	if !decodeJSON(w, r, 256, &in) {
-		return
-	}
-	if h.sms == nil || h.cfg.PublicBaseURL == "" {
-		reservationError(w, http.StatusServiceUnavailable, "sms_unavailable")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), reservationTimeout)
-	defer cancel()
-	err := h.sms.Lookup(ctx, in.Phone, h.cfg.PublicBaseURL, clientIP(r))
-	if errors.Is(err, sms.ErrInvalidPhone) {
-		reservationError(w, http.StatusBadRequest, "invalid_phone")
-		return
-	}
-	// Existing, absent, opted-out, throttled and failed deliveries look alike to anyone at the keyboard.
-	if err != nil && !errors.Is(err, sms.ErrTooManyAttempts) {
-		logWarnKind(ctx, "reservation lookup could not send", err)
-	}
-	writeJSON(w, http.StatusAccepted, map[string]bool{"accepted": true})
 }
 
 func (h reservationAPI) send(w http.ResponseWriter, r *http.Request) {
@@ -117,8 +98,8 @@ func (h reservationAPI) send(w http.ResponseWriter, r *http.Request) {
 		logWarnKind(ctx, "reservation code request failed", err)
 		reservationError(w, http.StatusServiceUnavailable, "sms_unavailable")
 	default:
-		if bookings.ValidManageToken(token) {
-			h.setCookie(w, token, reservationBrowserCookie, out.BrowserSecret, int(sms.ChallengeTTL/time.Second))
+		if token == "" || bookings.ValidManageToken(token) {
+			h.setCookie(w, reservationPath(token), reservationBrowserCookie, out.BrowserSecret, int(sms.ChallengeTTL/time.Second))
 		}
 		writeJSON(w, http.StatusAccepted, map[string]any{
 			"challengeId": out.ChallengeID, "expiresIn": int(out.ExpiresIn / time.Second), "resendAfter": int(out.ResendAfter / time.Second),
@@ -155,9 +136,78 @@ func (h reservationAPI) verify(w http.ResponseWriter, r *http.Request) {
 		logWarnKind(ctx, "reservation verification failed", err)
 		reservationError(w, http.StatusServiceUnavailable, "sms_unavailable")
 	default:
-		h.setCookie(w, token, reservationSessionCookie, result.SessionID, int(sms.SessionTTL/time.Second))
+		if token == "" {
+			h.setCookie(w, directoryCookiePath, directorySessionCookie, result.SessionID, int(sms.DirectoryTTL/time.Second))
+		} else {
+			h.setCookie(w, reservationPath(token), reservationSessionCookie, result.SessionID, int(sms.SessionTTL/time.Second))
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+func (h reservationAPI) directory(w http.ResponseWriter, r *http.Request) {
+	if h.sms == nil {
+		reservationError(w, http.StatusServiceUnavailable, "sms_unavailable")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), reservationTimeout)
+	defer cancel()
+	rows, err := h.sms.Directory(ctx, reservationCookie(r, directorySessionCookie))
+	if writeDirectoryError(ctx, w, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, rows)
+}
+
+func (h reservationAPI) open(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Token string `json:"token"`
+	}
+	if !decodeJSON(w, r, 256, &in) {
+		return
+	}
+	if h.sms == nil {
+		reservationError(w, http.StatusServiceUnavailable, "sms_unavailable")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), reservationTimeout)
+	defer cancel()
+	result, err := h.sms.OpenFromDirectory(ctx, reservationCookie(r, directorySessionCookie), in.Token)
+	if writeDirectoryError(ctx, w, err) {
+		return
+	}
+	h.setCookie(w, reservationPath(in.Token), reservationSessionCookie, result.SessionID, int(sms.SessionTTL/time.Second))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h reservationAPI) directoryLogout(w http.ResponseWriter, r *http.Request) {
+	var empty struct{}
+	if !decodeJSON(w, r, 32, &empty) {
+		return
+	}
+	if h.sms != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
+		defer cancel()
+		if err := h.sms.LogoutDirectory(ctx, reservationCookie(r, directorySessionCookie)); err != nil {
+			writeDirectoryError(ctx, w, err)
+			return
+		}
+	}
+	h.setCookie(w, directoryCookiePath, directorySessionCookie, "", -1)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func writeDirectoryError(ctx context.Context, w http.ResponseWriter, err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, sms.ErrUnauthorized):
+		reservationError(w, http.StatusUnauthorized, "verification_required")
+	default:
+		logWarnKind(ctx, "reservation directory unavailable", err)
+		reservationError(w, http.StatusServiceUnavailable, "booking_unavailable")
+	}
+	return true
 }
 
 func (h reservationAPI) logout(w http.ResponseWriter, r *http.Request) {
@@ -175,7 +225,7 @@ func (h reservationAPI) logout(w http.ResponseWriter, r *http.Request) {
 			reservationError(w, http.StatusServiceUnavailable, "sms_unavailable")
 			return
 		}
-		h.setCookie(w, token, reservationSessionCookie, "", -1)
+		h.setCookie(w, reservationPath(token), reservationSessionCookie, "", -1)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -204,9 +254,16 @@ func (h reservationAPI) requireSession(next http.Handler) http.Handler {
 	}))
 }
 
-func (h reservationAPI) setCookie(w http.ResponseWriter, token, name, value string, maxAge int) {
+func reservationPath(token string) string {
+	if token == "" {
+		return directoryCookiePath
+	}
+	return "/api/manage/" + token
+}
+
+func (h reservationAPI) setCookie(w http.ResponseWriter, path, name, value string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{ // #nosec G124 -- only the local HTTP server makes the cookie non-Secure.
-		Name: name, Value: value, Path: "/api/manage/" + token, MaxAge: maxAge,
+		Name: name, Value: value, Path: path, MaxAge: maxAge,
 		HttpOnly: true, Secure: h.cfg.Stage != "local", SameSite: http.SameSiteStrictMode,
 	})
 }

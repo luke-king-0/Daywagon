@@ -218,16 +218,12 @@ export function PrivacyPage() {
           us, and tell waitlist members when seating opens.
         </p>
       </Section>
-      <Section title="Text messages">
+      <Section title="Reservation verification">
         <p>
-          We use your number and SMS consent to send the messages you request.
-          We do not sell your mobile number or share your SMS consent with other
-          businesses for their marketing. Our messaging providers process the
-          information needed to deliver texts and honor opt-outs.
-        </p>
-        <p>
-          For booking updates, message frequency varies. Message and data rates
-          may apply. Reply STOP to opt out or HELP for help.{' '}
+          If you ask for a sign-in code, we use the phone number on your booking
+          to send a one-time verification text. Message and data rates may
+          apply. We use AWS to deliver and validate the code. We do not use
+          these texts for booking updates or marketing.{' '}
           <a href="/?page=reservation-help">Contact ReadyBorrow</a> if you need
           help.
         </p>

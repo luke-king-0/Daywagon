@@ -1423,7 +1423,6 @@ export function QuotePage() {
                     quote={result}
                     depositCents={pricing.depositCents}
                     termsVersion={pricing.termsVersion}
-                    smsUpdatesAvailable={pricing.smsUpdatesAvailable}
                     onRedirect={() => {
                       // The street addresses must not outlive checkout in this tab's storage.
                       leaving.current = true;

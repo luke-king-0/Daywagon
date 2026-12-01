@@ -48,13 +48,11 @@ type Config struct {
 	// FakePaymentsEnabled turns on the dev-only fake payment provider when Stripe SSM parameters are unset.
 	// Load forces it false unless Stage is "dev" or "local", so prod can never enable it.
 	FakePaymentsEnabled bool
-	// FakeSMSEnabled turns on the dev/local-only private fake SMS sender when real SMS origination is unset.
-	// Load forces it false unless Stage is "dev" or "local", so prod can never enable it.
-	FakeSMSEnabled bool
-	// SMSOriginationARN is the externally registered number attached to this stage.
-	SMSOriginationARN string
-	// SMSCustomerEnabled separately opts in to live customer sending after registration and support review.
-	SMSCustomerEnabled bool
+	// FakeOTPEnabled selects the private fake in local/dev with no live Notify resources configured.
+	FakeOTPEnabled bool
+	// NotifyConfigurationARN selects an AWS-managed originator, not a customer-owned phone number.
+	NotifyConfigurationARN string
+	NotifyCodePolicyARN    string
 }
 
 // StripeConfigured reports whether the deployment expects Stripe payments.
@@ -97,9 +95,9 @@ func Load() Config {
 		AdminOrigin:            strings.TrimRight(getenv("ADMIN_ORIGIN", ""), "/"),
 		SelfPickupEnabled:      getenv("SELF_PICKUP_ENABLED", "") == "true",
 		FakePaymentsEnabled:    getenv("FAKE_PAYMENTS_ENABLED", "") == "true" && (d.Stage == "dev" || d.Stage == "local"),
-		FakeSMSEnabled:         getenv("FAKE_SMS_ENABLED", "") == "true" && (d.Stage == "dev" || d.Stage == "local"),
-		SMSOriginationARN:      getenv("SMS_ORIGINATION_ARN", ""),
-		SMSCustomerEnabled:     getenv("SMS_CUSTOMER_ENABLED", "") == "true",
+		FakeOTPEnabled:         getenv("FAKE_OTP_ENABLED", "") == "true" && (d.Stage == "dev" || d.Stage == "local"),
+		NotifyConfigurationARN: getenv("NOTIFY_CONFIGURATION_ARN", ""),
+		NotifyCodePolicyARN:    getenv("NOTIFY_CODE_POLICY_ARN", ""),
 	}
 }
 

@@ -21,7 +21,7 @@ func TestLambdaHandlerRoutesSchedulerAndHTTP(t *testing.T) {
 		return events.APIGatewayV2HTTPResponse{StatusCode: 200, Body: "ok"}, nil
 	}
 	job := &balance.Job{Store: bookings.NewMemory(), Pay: &payments.Fake{}, Cal: calendar.DefaultConfig(), Now: time.Now}
-	h := lambdaHandler(proxy, job, nil)
+	h := lambdaHandler(proxy, job)
 
 	out, err := h(context.Background(), json.RawMessage(`{"job":"balance"}`))
 	if err != nil {
@@ -46,7 +46,7 @@ func TestLambdaHandlerRoutesSchedulerAndHTTP(t *testing.T) {
 }
 
 func TestLambdaHandlerBalanceWithoutJobFails(t *testing.T) {
-	h := lambdaHandler(nil, nil, nil)
+	h := lambdaHandler(nil, nil)
 	if _, err := h(context.Background(), json.RawMessage(`{"job":"balance"}`)); err == nil {
 		t.Fatal("want an error so the Lambda reports it")
 	}

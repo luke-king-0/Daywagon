@@ -16,6 +16,8 @@ github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.14 h1:yp9x98m1JqB3V/pQkfa+0uzyu9C
 github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.14/go.mod h1:OWqBN2lc37Pd1XDcBtl2l+vfgKrnfVM2vStOSCCI608=
 github.com/aws/aws-sdk-go-v2/service/dynamodb v1.74.3 h1:7YEvuHU19xA8Ikc8r9uegboLhK3btK6/w+pYJxZsjSg=
 github.com/aws/aws-sdk-go-v2/service/dynamodb v1.74.3/go.mod h1:jYPx4d1dVRRoLIqcTiwhsusN4CqE/PLh516bn/LEhWw=
+github.com/aws/aws-sdk-go-v2/service/endusermessaging v1.0.14 h1:cuQxlaB4RAPABRnbU/KjYHC4mr0dop9KEqcyduJN54U=
+github.com/aws/aws-sdk-go-v2/service/endusermessaging v1.0.14/go.mod h1:JW0pqiVDASNtl5GaT06LMGeZoXZDoT0VrhUTMtcASp8=
 github.com/aws/aws-sdk-go-v2/service/geoplaces v1.19.8 h1:INjG8rTkvbUkl6NPZ+VM9TPFsDOMZ/GSStDnXcJ/gfU=
 github.com/aws/aws-sdk-go-v2/service/geoplaces v1.19.8/go.mod h1:4FHZ5ktMx6EwmgEr2Bk9ntfu3Sr6HhJMvYXcLkwJJ8I=
 github.com/aws/aws-sdk-go-v2/service/georoutes v1.21.8 h1:0t35ExTupWPkVRv/5q0ggyYofSGA908yNhoMS+bV0+8=

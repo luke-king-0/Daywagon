@@ -13,13 +13,12 @@ import (
 // Key kinds in the admin table (pk=kind, sk=id, TTL=deleteAfter). Uses only GetItem, PutItem, UpdateItem,
 // DeleteItem and Query, matching the table's existing least-privilege IAM policy.
 const (
-	kindChallenge = "sms-challenge"
-	kindSession   = "sms-session"
-	kindCooldown  = "sms-cooldown"
-	kindAttempts  = "sms-attempts"
-	kindOptOut    = "sms-optout"
-	kindSent      = "sms-sent"
-	kindDevOutbox = "sms-dev-outbox"
+	kindChallenge   = "sms-challenge"
+	kindSession     = "sms-session"
+	kindCooldown    = "sms-cooldown"
+	kindAttempts    = "sms-attempts"
+	kindCodeConsent = "sms-code-consent"
+	kindDevOutbox   = "sms-dev-outbox"
 )
 
 type client interface {
@@ -53,7 +52,7 @@ func (a *AWS) PutChallenge(ctx context.Context, key string, c Challenge) error {
 	item["tokenHash"] = str(c.TokenHash)
 	item["phoneHash"] = str(c.PhoneHash)
 	item["browserHash"] = str(c.BrowserHash)
-	item["codeHash"] = str(c.CodeHash)
+	item["providerReference"] = str(c.ProviderReference)
 	item["guesses"] = num(int64(c.Guesses))
 	item["maxGuesses"] = num(int64(c.MaxGuesses))
 	item["deleteAfter"] = num(c.ExpiresAt.Unix())
@@ -73,19 +72,19 @@ func (a *AWS) GetChallenge(ctx context.Context, key string, now time.Time) (Chal
 		return Challenge{}, ErrNotFound
 	}
 	return Challenge{
-		ChallengeIDHash: strVal(res.Item, "challengeIdHash"),
-		BookingID:       strVal(res.Item, "bookingId"),
-		TokenHash:       strVal(res.Item, "tokenHash"),
-		PhoneHash:       strVal(res.Item, "phoneHash"),
-		BrowserHash:     strVal(res.Item, "browserHash"),
-		CodeHash:        strVal(res.Item, "codeHash"),
-		Guesses:         int(numVal(res.Item, "guesses")),
-		MaxGuesses:      int(numVal(res.Item, "maxGuesses")),
-		ExpiresAt:       time.Unix(numVal(res.Item, "deleteAfter"), 0),
+		ChallengeIDHash:   strVal(res.Item, "challengeIdHash"),
+		BookingID:         strVal(res.Item, "bookingId"),
+		TokenHash:         strVal(res.Item, "tokenHash"),
+		PhoneHash:         strVal(res.Item, "phoneHash"),
+		BrowserHash:       strVal(res.Item, "browserHash"),
+		ProviderReference: strVal(res.Item, "providerReference"),
+		Guesses:           int(numVal(res.Item, "guesses")),
+		MaxGuesses:        int(numVal(res.Item, "maxGuesses")),
+		ExpiresAt:         time.Unix(numVal(res.Item, "deleteAfter"), 0),
 	}, nil
 }
 
-// BumpChallengeGuess atomically increments guesses on a live matching challenge and deletes it when maxed out.
+// BumpChallengeGuess atomically increments guesses on a live matching challenge.
 func (a *AWS) BumpChallengeGuess(ctx context.Context, key, challengeIDHash string, now time.Time) (int, error) {
 	res, err := a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName:                &a.table,
@@ -104,25 +103,15 @@ func (a *AWS) BumpChallengeGuess(ctx context.Context, key, challengeIDHash strin
 	if err != nil {
 		return 0, err
 	}
-	guesses := int(numVal(res.Attributes, "guesses"))
-	maxGuesses := int(numVal(res.Attributes, "maxGuesses"))
-	if maxGuesses > 0 && guesses >= maxGuesses {
-		_, _ = a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-			TableName:                 &a.table,
-			Key:                       ddbKey(kindChallenge, key),
-			ConditionExpression:       ptr("challengeIdHash = :cid"),
-			ExpressionAttributeValues: map[string]types.AttributeValue{":cid": str(challengeIDHash)},
-		})
-	}
-	return guesses, nil
+	return int(numVal(res.Attributes, "guesses")), nil
 }
 
-// ConsumeChallenge atomically deletes a live, unexhausted challenge matching challengeIDHash.
+// ConsumeChallenge atomically deletes a live challenge matching challengeIDHash after a successful reserved attempt.
 func (a *AWS) ConsumeChallenge(ctx context.Context, key, challengeIDHash string, now time.Time) error {
 	_, err := a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{
 		TableName:                &a.table,
 		Key:                      ddbKey(kindChallenge, key),
-		ConditionExpression:      ptr("attribute_exists(id) AND challengeIdHash = :cid AND #exp > :now AND guesses < maxGuesses"),
+		ConditionExpression:      ptr("attribute_exists(id) AND challengeIdHash = :cid AND #exp > :now"),
 		ExpressionAttributeNames: map[string]string{"#exp": "deleteAfter"},
 		ExpressionAttributeValues: map[string]types.AttributeValue{
 			":cid": str(challengeIDHash), ":now": num(now.Unix()),
@@ -185,6 +174,19 @@ func (a *AWS) DeleteSession(ctx context.Context, sessionHash string) error {
 	return err
 }
 
+// ConsumeDirectory atomically redeems a live, directory-only grant.
+func (a *AWS) ConsumeDirectory(ctx context.Context, sessionHash string, now time.Time) error {
+	_, err := a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+		TableName: &a.table, Key: ddbKey(kindSession, sessionHash),
+		ConditionExpression:       ptr("attribute_exists(id) AND deleteAfter > :now AND bookingId = :empty AND tokenHash = :empty"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":now": num(now.Unix()), ":empty": str("")},
+	})
+	if isConditional(err) {
+		return ErrNotFound
+	}
+	return err
+}
+
 // CooldownUntil returns the active cooldown expiry for scope, or zero time when none is live.
 func (a *AWS) CooldownUntil(ctx context.Context, scope string, now time.Time) (time.Time, error) {
 	res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{
@@ -213,19 +215,6 @@ func (a *AWS) ClaimCooldown(ctx context.Context, scope string, now, until time.T
 		return false, nil
 	}
 	return err == nil, err
-}
-
-// ReleaseCooldown clears a failed send claim if it has not been superseded.
-func (a *AWS) ReleaseCooldown(ctx context.Context, scope string, until time.Time) error {
-	_, err := a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-		TableName: &a.table, Key: ddbKey(kindCooldown, scope),
-		ConditionExpression:       ptr("deleteAfter = :until"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{":until": num(until.Unix())},
-	})
-	if isConditional(err) {
-		return nil
-	}
-	return err
 }
 
 // Attempts returns the live attempt count for scope.
@@ -274,68 +263,12 @@ func (a *AWS) RecordAttempt(ctx context.Context, scope string, now time.Time, wi
 	return 0, ErrUnavailable
 }
 
-// ClearAttempts removes an attempt counter.
-func (a *AWS) ClearAttempts(ctx context.Context, scope string) error {
-	_, err := a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-		TableName: &a.table, Key: ddbKey(kindAttempts, scope),
-	})
-	return err
-}
-
-// IsOptedOut checks whether phoneHash is opted out of SMS.
-func (a *AWS) IsOptedOut(ctx context.Context, phoneHash string) (bool, error) {
-	res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: &a.table, Key: ddbKey(kindOptOut, phoneHash), ConsistentRead: ptr(true),
-	})
-	if err != nil {
-		return false, err
-	}
-	return len(res.Item) > 0, nil
-}
-
-// SetOptOut persists or clears an SMS opt-out without a TTL so STOP persists until START.
-func (a *AWS) SetOptOut(ctx context.Context, phoneHash string, optedOut bool, at time.Time) error {
-	if !optedOut {
-		_, err := a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-			TableName: &a.table, Key: ddbKey(kindOptOut, phoneHash),
-		})
-		return err
-	}
-	item := ddbKey(kindOptOut, phoneHash)
-	item["optedOutAt"] = str(at.UTC().Format(time.RFC3339))
+// RecordCodeConsent keeps the code request evidence without storing the raw number or code.
+func (a *AWS) RecordCodeConsent(ctx context.Context, c CodeConsent) error {
+	item := ddbKey(kindCodeConsent, c.Reference)
+	item["phoneHash"], item["version"] = str(c.PhoneHash), str(c.Version)
+	item["requestedAt"], item["deleteAfter"] = num(c.RequestedAt.Unix()), num(c.ExpiresAt.Unix())
 	_, err := a.c.PutItem(ctx, &dynamodb.PutItemInput{TableName: &a.table, Item: item})
-	return err
-}
-
-// HasNotificationSent reports whether an idempotent send marker exists and is live.
-func (a *AWS) HasNotificationSent(ctx context.Context, key string, now time.Time) (bool, error) {
-	res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: &a.table, Key: ddbKey(kindSent, key), ConsistentRead: ptr(true),
-	})
-	if err != nil {
-		return false, err
-	}
-	return res.Item != nil && numVal(res.Item, "deleteAfter") > now.Unix(), nil
-}
-
-// MarkNotificationSent writes a notification marker only if it does not already exist.
-func (a *AWS) MarkNotificationSent(ctx context.Context, key string, expires time.Time) (bool, error) {
-	item := ddbKey(kindSent, key)
-	item["deleteAfter"] = num(expires.Unix())
-	_, err := a.c.PutItem(ctx, &dynamodb.PutItemInput{
-		TableName:           &a.table,
-		Item:                item,
-		ConditionExpression: ptr("attribute_not_exists(id)"),
-	})
-	if isConditional(err) {
-		return false, nil
-	}
-	return err == nil, err
-}
-
-// ReleaseNotification permits a retry only after a definitive failed send.
-func (a *AWS) ReleaseNotification(ctx context.Context, key string) error {
-	_, err := a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: &a.table, Key: ddbKey(kindSent, key)})
 	return err
 }
 
@@ -344,14 +277,28 @@ func (a *AWS) RecordDevSMS(ctx context.Context, rec DevRecord, expires time.Time
 	item := ddbKey(kindDevOutbox, rec.ID)
 	item["to"] = str(rec.To)
 	item["body"] = str(rec.Body)
-	item["msgKind"] = str(rec.Kind)
 	item["sentAt"] = str(rec.SentAt)
 	item["deleteAfter"] = num(expires.Unix())
-	if rec.BookingID != "" {
-		item["bookingId"] = str(rec.BookingID)
-	}
 	_, err := a.c.PutItem(ctx, &dynamodb.PutItemInput{TableName: &a.table, Item: item})
 	return err
+}
+
+// GetDevSMS reads the unexpired, private fake message for the given verification reference.
+func (a *AWS) GetDevSMS(ctx context.Context, reference string, now time.Time) (DevRecord, error) {
+	res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: &a.table, Key: ddbKey(kindDevOutbox, reference), ConsistentRead: ptr(true),
+	})
+	if err != nil {
+		return DevRecord{}, err
+	}
+	if res.Item == nil || numVal(res.Item, "deleteAfter") <= now.Unix() {
+		return DevRecord{}, ErrNotFound
+	}
+	return devRecord(res.Item), nil
+}
+
+func devRecord(item map[string]types.AttributeValue) DevRecord {
+	return DevRecord{ID: strVal(item, "id"), To: strVal(item, "to"), Body: strVal(item, "body"), SentAt: strVal(item, "sentAt")}
 }
 
 // ListDevSMS queries recent live dev fake SMS records, newest first.
@@ -377,14 +324,7 @@ func (a *AWS) ListDevSMS(ctx context.Context, now time.Time, limit int) ([]DevRe
 		if numVal(it, "deleteAfter") <= now.Unix() {
 			continue
 		}
-		out = append(out, DevRecord{
-			ID:        strVal(it, "id"),
-			To:        strVal(it, "to"),
-			Body:      strVal(it, "body"),
-			Kind:      strVal(it, "msgKind"),
-			BookingID: strVal(it, "bookingId"),
-			SentAt:    strVal(it, "sentAt"),
-		})
+		out = append(out, devRecord(it))
 	}
 	return out, nil
 }

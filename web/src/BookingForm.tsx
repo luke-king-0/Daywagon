@@ -11,7 +11,6 @@ import { Honeypot } from './Honeypot';
 import { formatMoney } from './money';
 import { dollars, TERMS_VERSION } from './pricing';
 import { SITE_CONTENT } from './siteContent';
-import { SMSPolicyLinks } from './SMSPolicyLinks';
 import { clearSubmission, submissionIdFor } from './submission';
 import { balanceDay, quoteIsSelfPickup } from './wording';
 
@@ -80,7 +79,6 @@ const MAX_START = 20;
 export interface Draft {
   contact: Contact;
   agreedVersion: string | null;
-  smsUpdates?: boolean;
   party?: PartyDetails;
 }
 
@@ -165,7 +163,6 @@ interface Props {
   onSubmitState: (s: SubmitState) => void;
   // The version of the terms required by the API.
   termsVersion: string;
-  smsUpdatesAvailable?: boolean;
   // The hold can't back this booking any more: the dates start over with the message.
   onHoldLost: (message: string) => void;
 }
@@ -320,9 +317,6 @@ export function BookingForm(props: Props) {
           ? { notes }
           : {}),
       agreedTerms: true as const,
-      ...(props.smsUpdatesAvailable && props.draft.smsUpdates
-        ? { smsUpdates: true }
-        : {}),
       termsVersion: agreedVersion!,
     };
     // The same request keeps its id through retries, so a lost answer is recovered instead of booked twice.
@@ -492,29 +486,6 @@ export function BookingForm(props: Props) {
           {...aria('notes')}
         />
       </Field>
-      {props.smsUpdatesAvailable && (
-        <div class="bf-field">
-          <label class="bf-agree" for="bf-sms-updates">
-            <input
-              id="bf-sms-updates"
-              type="checkbox"
-              checked={props.draft.smsUpdates === true}
-              aria-describedby="bf-sms-disclosure"
-              onChange={(e) => {
-                const checked = e.currentTarget.checked;
-                props.onDraft((d) => ({ ...d, smsUpdates: checked }));
-              }}
-            />
-            <span>
-              Send me ReadyBorrow confirmations and reminders about this rental.
-            </span>
-          </label>
-          <p id="bf-sms-disclosure" class="bf-hint">
-            Message frequency varies. Message and data rates may apply. Reply
-            STOP to opt out or HELP for help. <SMSPolicyLinks />
-          </p>
-        </div>
-      )}
       <Honeypot id="bf-website" value={website} onInput={setWebsite} />
       <dl class="bf-summary">
         <div>

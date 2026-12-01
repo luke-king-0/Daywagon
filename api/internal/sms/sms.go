@@ -1,7 +1,4 @@
-// Package sms handles customer reservation lookup by SMS, phone-verified sign-in codes and sessions,
-// consent-based confirmations and day-before reminders, and opt-out tracking. Secrets, codes, session ids,
-// and phone lookup scopes are stored as SHA-256 hashes only, and nothing in this package logs phone numbers
-// or verification codes.
+// Package sms verifies reservation phones through managed one-time codes and issues scoped sessions.
 package sms
 
 import (
@@ -12,42 +9,26 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math/big"
 	"strings"
 	"time"
 )
 
 // Lifetimes and rate limits for customer SMS verification and lookup.
 const (
-	CodeLength                = 6
-	ChallengeTTL              = 10 * time.Minute
-	SessionTTL                = 2 * time.Hour
-	ResendCooldown            = 30 * time.Second
-	RateWindow                = 15 * time.Minute
-	MaxSendsPerBooking        = 5
-	MaxSendsPerPhone          = 5
-	MaxSendsPerIP             = 10
-	MaxLookupPerPhone         = 5
-	MaxLookupPerIP            = 10
-	MaxGuessesPerChallenge    = 5
-	MaxVerifyFailuresPerScope = 10
-	NotificationMarkerTTL     = 90 * 24 * time.Hour
-	DevOutboxTTL              = 10 * time.Minute
-	// ConsentVersion identifies the SMS opt-in disclosure shown at booking.
-	ConsentVersion = "sms-v1"
-)
-
-// Message kinds tag outbound SMS for metrics and dev outbox display without logging PII.
-const (
-	KindLookup          = "lookup"
-	KindOTP             = "otp"
-	KindConfirmation    = "confirmation"
-	KindReminderDropoff = "reminder_dropoff"
-	KindReminderPickup  = "reminder_pickup"
-	KindStop            = "stop"
-	KindStart           = "start"
-	KindHelp            = "help"
-	KindOwner           = "owner"
+	CodeLength                    = 6
+	ChallengeTTL                  = 10 * time.Minute
+	SessionTTL                    = 2 * time.Hour
+	ResendCooldown                = 30 * time.Second
+	RateWindow                    = 15 * time.Minute
+	MaxSendsPerBooking            = 5
+	MaxSendsPerPhone              = 5
+	MaxSendsPerIP                 = 10
+	MaxGuessesPerChallenge        = 5
+	MaxVerifyFailuresPerScope     = 10
+	DirectoryTTL                  = 10 * time.Minute
+	DevOutboxTTL                  = 10 * time.Minute
+	consentTTL                    = 90 * 24 * time.Hour
+	verificationDisclosureVersion = "notify-otp-v1"
 )
 
 var (
@@ -63,8 +44,6 @@ var (
 	ErrUnauthorized = errors.New("verification required")
 	// ErrUnavailable means the SMS sender or backing store is unavailable.
 	ErrUnavailable = errors.New("sms unavailable")
-	// ErrSendNotAccepted means the sender knows the message was not accepted. Other send failures may have delivered.
-	ErrSendNotAccepted = errors.New("sms not accepted")
 )
 
 // CooldownError indicates a code was requested again before the resend cooldown elapsed.
@@ -86,30 +65,23 @@ func (e *CooldownError) RetryAfterSeconds() int {
 	return sec
 }
 
-// Message is one outbound SMS.
-type Message struct {
-	To        string
-	Body      string
-	Kind      string
-	BookingID string
-}
-
-// Sender transmits an SMS message. Production wires AWS End User Messaging SMS; tests and dev use fakes.
-type Sender interface {
-	Send(ctx context.Context, msg Message) (messageID string, err error)
+// OTPProvider delivers and validates a code for one opaque reference and an E.164 number.
+type OTPProvider interface {
+	Start(ctx context.Context, to, reference string) error
+	Check(ctx context.Context, to, reference, code string) (bool, error)
 }
 
 // Challenge binds one active OTP to the requesting browser, phone number, and reservation.
 type Challenge struct {
-	ChallengeIDHash string
-	BookingID       string
-	TokenHash       string
-	PhoneHash       string
-	BrowserHash     string
-	CodeHash        string
-	Guesses         int
-	MaxGuesses      int
-	ExpiresAt       time.Time
+	ChallengeIDHash   string
+	BookingID         string
+	TokenHash         string
+	PhoneHash         string
+	BrowserHash       string
+	ProviderReference string
+	Guesses           int
+	MaxGuesses        int
+	ExpiresAt         time.Time
 }
 
 // Session is an expiring server-validated session bound to one booking, its token hash, and its phone hash.
@@ -122,15 +94,22 @@ type Session struct {
 
 // DevRecord is one fake SMS recorded in dev/local for private admin-only inspection.
 type DevRecord struct {
-	ID        string `json:"id"`
-	To        string `json:"to"`
-	Body      string `json:"body"`
-	Kind      string `json:"kind"`
-	BookingID string `json:"bookingId,omitempty"`
-	SentAt    string `json:"sentAt"`
+	ID     string `json:"id"`
+	To     string `json:"to"`
+	Body   string `json:"body"`
+	SentAt string `json:"sentAt"`
 }
 
-// Store persists challenges, sessions, rate limits, opt-outs, notification idempotency markers, and dev fake records.
+// CodeConsent is a minimal record of the explicit request to text a verification code.
+type CodeConsent struct {
+	Reference   string
+	PhoneHash   string
+	Version     string
+	RequestedAt time.Time
+	ExpiresAt   time.Time
+}
+
+// Store persists challenges, sessions, rate limits, and dev-only verification records.
 type Store interface {
 	PutChallenge(ctx context.Context, key string, c Challenge) error
 	GetChallenge(ctx context.Context, key string, now time.Time) (Challenge, error)
@@ -141,23 +120,16 @@ type Store interface {
 	PutSession(ctx context.Context, sessionHash string, s Session) error
 	GetSession(ctx context.Context, sessionHash string, now time.Time) (Session, error)
 	DeleteSession(ctx context.Context, sessionHash string) error
+	ConsumeDirectory(ctx context.Context, sessionHash string, now time.Time) error
 
 	CooldownUntil(ctx context.Context, scope string, now time.Time) (time.Time, error)
 	ClaimCooldown(ctx context.Context, scope string, now, until time.Time) (bool, error)
-	ReleaseCooldown(ctx context.Context, scope string, until time.Time) error
 
 	Attempts(ctx context.Context, scope string, now time.Time) (int, error)
 	RecordAttempt(ctx context.Context, scope string, now time.Time, window time.Duration) (int, error)
-	ClearAttempts(ctx context.Context, scope string) error
-
-	IsOptedOut(ctx context.Context, phoneHash string) (bool, error)
-	SetOptOut(ctx context.Context, phoneHash string, optedOut bool, at time.Time) error
-
-	HasNotificationSent(ctx context.Context, key string, now time.Time) (bool, error)
-	MarkNotificationSent(ctx context.Context, key string, expires time.Time) (bool, error)
-	ReleaseNotification(ctx context.Context, key string) error
-
+	RecordCodeConsent(ctx context.Context, consent CodeConsent) error
 	RecordDevSMS(ctx context.Context, rec DevRecord, expires time.Time) error
+	GetDevSMS(ctx context.Context, reference string, now time.Time) (DevRecord, error)
 	ListDevSMS(ctx context.Context, now time.Time, limit int) ([]DevRecord, error)
 }
 
@@ -196,18 +168,4 @@ func randomToken() (string, error) {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(b), nil
-}
-
-// randomCode returns an unbiased 6-digit numeric verification code.
-func randomCode() (string, error) {
-	n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%06d", n.Int64()), nil
-}
-
-// codeDigest binds the OTP code to its challenge id, booking id, and normalized phone number.
-func codeDigest(challengeID, bookingID, normPhone, code string) string {
-	return Hash("otp:" + challengeID + "|" + bookingID + "|" + normPhone + "|" + code)
 }

@@ -56,9 +56,9 @@ func main() {
 	isLambda := os.Getenv("AWS_LAMBDA_RUNTIME_API") != ""
 	cfg.OriginVerifyParam = originParam(cfg, isLambda)
 	cfg = lambdaStage(cfg, isLambda)
-	handler, job, reminders := newAPI(cfg, !isLambda)
+	handler, job := newAPI(cfg, !isLambda)
 	if isLambda {
-		lambda.Start(lambdaHandler(httpadapter.NewV2(handler).ProxyWithContext, job, reminders))
+		lambda.Start(lambdaHandler(httpadapter.NewV2(handler).ProxyWithContext, job))
 		return
 	}
 	if err := serve(handler); err != nil {
@@ -69,7 +69,7 @@ func main() {
 
 // newAPI builds the HTTP handler and the balance job that share its stores and payments. The job is nil when the AWS
 // configuration failed to load.
-func newAPI(cfg config.Config, standalone bool) (http.Handler, *balance.Job, *notify.ReminderJob) {
+func newAPI(cfg config.Config, standalone bool) (http.Handler, *balance.Job) {
 	httpapi.WarnSelfPickupPlaceholders(cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -77,7 +77,7 @@ func newAPI(cfg config.Config, standalone bool) (http.Handler, *balance.Job, *no
 	if err != nil {
 		slog.Error("aws config failed, places, routes, map, payments, funnel counts and waitlist disabled", "event", "startup.aws_config_failed", "kind", errorKind(err))
 		return httpapi.NewRouter(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
-			httpapi.WithOriginGuard(originGuard(ctx, cfg.OriginVerifyParam, nil))), nil, nil
+			httpapi.WithOriginGuard(originGuard(ctx, cfg.OriginVerifyParam, nil))), nil
 	}
 	var rec demand.Recorder
 	var holdStore stock.Store
@@ -118,23 +118,20 @@ func newAPI(cfg config.Config, standalone bool) (http.Handler, *balance.Job, *no
 		cfg.PublicBaseURL = "http://localhost:5173"
 	}
 	var reservationSMS *sms.Service
-	var notifier notify.Notifier = notify.Noop{}
-	var reminders *notify.ReminderJob
-	delivery, fakeSMS := newSMSDelivery(cfg, awsCfg, smsStore)
-	if delivery != nil && smsStore != nil && cfg.PublicBaseURL != "" && (fakeSMS || cfg.SMSCustomerEnabled) {
-		reservationSMS = sms.NewService(smsStore, bookingStore, delivery, nil)
-		notifier = &notify.SMSNotifier{SMS: reservationSMS, Store: bookingStore, Cal: calendar.DefaultConfig(), SiteURL: cfg.PublicBaseURL}
-		reminders = &notify.ReminderJob{SMS: reservationSMS, Store: bookingStore, Cal: calendar.DefaultConfig(), SiteURL: cfg.PublicBaseURL}
+	otp, fakeSMS := newOTPProvider(cfg, awsCfg, smsStore)
+	if otp != nil && smsStore != nil && bookingStore != nil && cfg.PublicBaseURL != "" {
+		reservationSMS = sms.NewService(smsStore, bookingStore, otp, nil)
 	}
+
 	job := &balance.Job{Store: bookingStore, Pay: pay, StripeConfigured: cfg.StripeConfigured(),
-		Notifier: notifier, Cal: calendar.DefaultConfig(), Now: time.Now}
+		Notifier: notify.Noop{}, Cal: calendar.DefaultConfig(), Now: time.Now}
 	opts := []httpapi.RouterOption{httpapi.WithAdmin(adminSvc), httpapi.WithBlocks(blockStore),
 		httpapi.WithReservationSMS(reservationSMS, fakeSMS), httpapi.WithOriginGuard(verifyOrigin)}
 	if standalone {
 		opts = append(opts, httpapi.WithBalanceJob(job.Run))
 	}
-	return httpapi.NewRouter(cfg, provider, routeProvider, keys, rec, holdStore, pay, bookingStore, notifier, counter, waitlistStore,
-		opts...), job, reminders
+	return httpapi.NewRouter(cfg, provider, routeProvider, keys, rec, holdStore, pay, bookingStore, notify.Noop{}, counter, waitlistStore,
+		opts...), job
 }
 
 // newAdmin builds the passkey admin service, or returns nil (every /api/admin route then answers 503) when
@@ -169,9 +166,9 @@ func lambdaStage(cfg config.Config, isLambda bool) config.Config {
 	}
 	slog.Error("STAGE is not dev or prod, fake payments forced off", "event", "startup.invalid_stage", "stage", cfg.Stage)
 	cfg.FakePaymentsEnabled = false
-	cfg.FakeSMSEnabled = false
-	cfg.SMSOriginationARN = ""
-	cfg.SMSCustomerEnabled = false
+	cfg.FakeOTPEnabled = false
+	cfg.NotifyConfigurationARN = ""
+	cfg.NotifyCodePolicyARN = ""
 	return cfg
 }
 

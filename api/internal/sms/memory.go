@@ -19,25 +19,22 @@ type devOutboxEntry struct {
 
 // Memory is an in-memory Store with the same expiry and conditional semantics as AWS. Used by tests and local dev.
 type Memory struct {
-	mu            sync.Mutex
-	challenges    map[string]Challenge
-	sessions      map[string]Session
-	cooldowns     map[string]time.Time
-	attempts      map[string]attemptRow
-	optOuts       map[string]time.Time
-	notifications map[string]time.Time
-	devOutbox     []devOutboxEntry
+	mu         sync.Mutex
+	challenges map[string]Challenge
+	sessions   map[string]Session
+	cooldowns  map[string]time.Time
+	attempts   map[string]attemptRow
+	consents   []CodeConsent
+	devOutbox  []devOutboxEntry
 }
 
 // NewMemory returns an empty in-memory SMS store.
 func NewMemory() *Memory {
 	return &Memory{
-		challenges:    map[string]Challenge{},
-		sessions:      map[string]Session{},
-		cooldowns:     map[string]time.Time{},
-		attempts:      map[string]attemptRow{},
-		optOuts:       map[string]time.Time{},
-		notifications: map[string]time.Time{},
+		challenges: map[string]Challenge{},
+		sessions:   map[string]Session{},
+		cooldowns:  map[string]time.Time{},
+		attempts:   map[string]attemptRow{},
 	}
 }
 
@@ -60,29 +57,25 @@ func (m *Memory) GetChallenge(_ context.Context, key string, now time.Time) (Cha
 	return c, nil
 }
 
-// BumpChallengeGuess increments guesses for a live matching challenge and deletes it once it reaches MaxGuesses.
+// BumpChallengeGuess increments guesses for a live matching challenge.
 func (m *Memory) BumpChallengeGuess(_ context.Context, key, challengeIDHash string, now time.Time) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c, ok := m.challenges[key]
-	if !ok || !c.ExpiresAt.After(now) || c.ChallengeIDHash != challengeIDHash {
+	if !ok || !c.ExpiresAt.After(now) || c.ChallengeIDHash != challengeIDHash || c.Guesses >= c.MaxGuesses {
 		return 0, ErrNotFound
 	}
 	c.Guesses++
-	if c.Guesses >= c.MaxGuesses {
-		delete(m.challenges, key)
-	} else {
-		m.challenges[key] = c
-	}
+	m.challenges[key] = c
 	return c.Guesses, nil
 }
 
-// ConsumeChallenge atomically deletes a live, unexhausted challenge matching challengeIDHash.
+// ConsumeChallenge atomically deletes a live challenge matching challengeIDHash after a successful reserved attempt.
 func (m *Memory) ConsumeChallenge(_ context.Context, key, challengeIDHash string, now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c, ok := m.challenges[key]
-	if !ok || !c.ExpiresAt.After(now) || c.ChallengeIDHash != challengeIDHash || c.Guesses >= c.MaxGuesses {
+	if !ok || !c.ExpiresAt.After(now) || c.ChallengeIDHash != challengeIDHash {
 		return ErrNotFound
 	}
 	delete(m.challenges, key)
@@ -126,6 +119,18 @@ func (m *Memory) DeleteSession(_ context.Context, sessionHash string) error {
 	return nil
 }
 
+// ConsumeDirectory atomically redeems a live, directory-only grant.
+func (m *Memory) ConsumeDirectory(_ context.Context, sessionHash string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sess, ok := m.sessions[sessionHash]
+	if !ok || !sess.ExpiresAt.After(now) || sess.BookingID != "" || sess.TokenHash != "" {
+		return ErrNotFound
+	}
+	delete(m.sessions, sessionHash)
+	return nil
+}
+
 // CooldownUntil returns the active cooldown expiry for scope, or zero time when none is active.
 func (m *Memory) CooldownUntil(_ context.Context, scope string, now time.Time) (time.Time, error) {
 	m.mu.Lock()
@@ -146,16 +151,6 @@ func (m *Memory) ClaimCooldown(_ context.Context, scope string, now, until time.
 	}
 	m.cooldowns[scope] = until
 	return true, nil
-}
-
-// ReleaseCooldown clears the matching cooldown after a failed send.
-func (m *Memory) ReleaseCooldown(_ context.Context, scope string, until time.Time) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.cooldowns[scope].Equal(until) {
-		delete(m.cooldowns, scope)
-	}
-	return nil
 }
 
 // Attempts returns the active attempt count for scope inside its window.
@@ -182,58 +177,11 @@ func (m *Memory) RecordAttempt(_ context.Context, scope string, now time.Time, w
 	return a.count, nil
 }
 
-// ClearAttempts deletes the attempt counter for scope.
-func (m *Memory) ClearAttempts(_ context.Context, scope string) error {
+// RecordCodeConsent records the verification request for the in-memory store.
+func (m *Memory) RecordCodeConsent(_ context.Context, consent CodeConsent) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.attempts, scope)
-	return nil
-}
-
-// IsOptedOut reports whether phoneHash has opted out of SMS.
-func (m *Memory) IsOptedOut(_ context.Context, phoneHash string) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	_, ok := m.optOuts[phoneHash]
-	return ok, nil
-}
-
-// SetOptOut records or clears an SMS opt-out for phoneHash.
-func (m *Memory) SetOptOut(_ context.Context, phoneHash string, optedOut bool, at time.Time) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if optedOut {
-		m.optOuts[phoneHash] = at
-	} else {
-		delete(m.optOuts, phoneHash)
-	}
-	return nil
-}
-
-// HasNotificationSent reports whether a live notification marker exists for key.
-func (m *Memory) HasNotificationSent(_ context.Context, key string, now time.Time) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	exp, ok := m.notifications[key]
-	return ok && exp.After(now), nil
-}
-
-// MarkNotificationSent writes a notification marker once; returns false if already present.
-func (m *Memory) MarkNotificationSent(_ context.Context, key string, expires time.Time) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, ok := m.notifications[key]; ok {
-		return false, nil
-	}
-	m.notifications[key] = expires
-	return true, nil
-}
-
-// ReleaseNotification clears a notification marker after a definitive delivery rejection.
-func (m *Memory) ReleaseNotification(_ context.Context, key string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	delete(m.notifications, key)
+	m.consents = append(m.consents, consent)
 	return nil
 }
 
@@ -243,6 +191,18 @@ func (m *Memory) RecordDevSMS(_ context.Context, rec DevRecord, expires time.Tim
 	defer m.mu.Unlock()
 	m.devOutbox = append(m.devOutbox, devOutboxEntry{rec: rec, expires: expires})
 	return nil
+}
+
+// GetDevSMS reads the unexpired, private fake message for the given verification reference.
+func (m *Memory) GetDevSMS(_ context.Context, reference string, now time.Time) (DevRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, entry := range m.devOutbox {
+		if entry.rec.ID == reference && entry.expires.After(now) {
+			return entry.rec, nil
+		}
+	}
+	return DevRecord{}, ErrNotFound
 }
 
 // ListDevSMS returns live fake dev SMS records, newest first.

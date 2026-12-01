@@ -32,7 +32,6 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/routes"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/sms"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
@@ -79,7 +78,6 @@ type bookingRequest struct {
 	Contact    contactJSON `json:"contact"`
 	Notes      string      `json:"notes"`
 	// AgreedTerms and TermsVersion record that the customer agreed to the draft of the terms they saw.
-	SMSUpdates   bool               `json:"smsUpdates"`
 	AgreedTerms  bool               `json:"agreedTerms"`
 	TermsVersion string             `json:"termsVersion"`
 	Source       attribution.Source `json:"source"`
@@ -130,10 +128,6 @@ func (r bookingRequest) fingerprint(c bookings.Contact, plan string) string {
 		for _, k := range []string{"chairs", "tables6", "coolers"} {
 			fields = append(fields, strconv.Itoa(r.Items[k]))
 		}
-	}
-	// Keep pre-SMS fingerprints stable for an unticked opt-in, including active Checkout retries.
-	if r.SMSUpdates {
-		fields = append(fields, sms.ConsentVersion)
 	}
 	h := sha256.New()
 	for _, f := range fields {
@@ -456,11 +450,6 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			CheckoutExpiresAt: now.Add(checkoutSessionLifetime).UTC().Format(time.RFC3339),
 			CheckoutBase:      base,
 			CheckoutReturnKey: hex.EncodeToString(receiptSecret[:]),
-		}
-		if req.SMSUpdates {
-			b.SMSUpdates = true
-			b.SMSConsentAt = b.AgreedAt
-			b.SMSConsentVersion = sms.ConsentVersion
 		}
 		if pr.res.NeedsReview {
 			b.Status, b.Mode = bookings.StatusPendingReview, bookings.ModeSetup

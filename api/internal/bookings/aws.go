@@ -115,15 +115,7 @@ func bookingItem(id string, b Booking, now time.Time) (map[string]types.Attribut
 	if ph := HashPhone(b.Contact.Phone); ph != "" {
 		item["phoneHash"] = str(ph)
 	}
-	if b.SMSUpdates {
-		item["smsUpdates"] = &types.AttributeValueMemberBOOL{Value: true}
-		if b.SMSConsentAt != "" {
-			item["smsConsentAt"] = str(b.SMSConsentAt)
-		}
-		if b.SMSConsentVersion != "" {
-			item["smsConsentVersion"] = str(b.SMSConsentVersion)
-		}
-	}
+
 	nested := map[string]any{"addOns": b.AddOns, "contact": b.Contact, "quote": b.Quote}
 	if b.Product != "" {
 		item["product"] = str(b.Product)
@@ -838,7 +830,6 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	b.Trip = stock.Trip{PartyDate: trip.PartyDate, DropoffDate: trip.DropoffDate, DropoffWindow: trip.DropoffWindow, PickupDate: trip.PickupDate, PickupWindow: trip.PickupWindow, Plan: trip.Plan}
 	b.SessionID, b.CheckoutURL, b.CreatedAt = s("sessionId"), s("checkoutUrl"), s("createdAt")
 	b.TermsVersion, b.AgreedAt = s("termsVersion"), s("agreedAt")
-	b.SMSUpdates, b.SMSConsentAt, b.SMSConsentVersion = flag("smsUpdates"), s("smsConsentAt"), s("smsConsentVersion")
 	b.SubmissionID, b.Fingerprint = s("submissionId"), s("fingerprint")
 	b.CheckoutExpiresAt, b.CheckoutBase, b.CheckoutReturnKey = s("checkoutExpiresAt"), s("checkoutBase"), s("checkoutReturnKey")
 	b.CheckoutKeysBurned = int(n("checkoutKeysBurned"))

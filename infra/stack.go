@@ -46,9 +46,9 @@ type StackProps struct {
 	// on the API, which depends on the Lambda). The Makefile looks up the stack's SiteUrl output (site-origin.sh).
 	// The API takes it as ADMIN_ORIGIN, the WebAuthn origin; empty (a first deploy) leaves it unset, so /api/admin
 	// answers 503.
-	SiteOrigin         string
-	SMSOriginationARN  string
-	SMSCustomerEnabled bool
+	SiteOrigin             string
+	NotifyConfigurationARN string
+	NotifyCodePolicyARN    string
 	// StripeEnabled provisions access to the stage Stripe parameters.
 	StripeEnabled bool
 }
@@ -156,19 +156,28 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	if p.Stage == "dev" {
 		fn.AddEnvironment(jsii.String("SELF_PICKUP_ENABLED"), jsii.String("true"), nil)
 		fn.AddEnvironment(jsii.String("FAKE_PAYMENTS_ENABLED"), jsii.String("true"), nil)
-		if p.SiteOrigin != "" && p.SMSOriginationARN == "" {
-			fn.AddEnvironment(jsii.String("FAKE_SMS_ENABLED"), jsii.String("true"), nil)
+		if p.SiteOrigin != "" && p.NotifyConfigurationARN == "" && p.NotifyCodePolicyARN == "" {
+			fn.AddEnvironment(jsii.String("FAKE_OTP_ENABLED"), jsii.String("true"), nil)
 		}
 	}
-	if p.SMSOriginationARN != "" {
-		fn.AddEnvironment(jsii.String("SMS_ORIGINATION_ARN"), jsii.String(p.SMSOriginationARN), nil)
-		fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
-			Actions:   &[]*string{jsii.String("sms-voice:SendTextMessage")},
-			Resources: &[]*string{jsii.String(p.SMSOriginationARN)},
-		}))
-		if p.SMSCustomerEnabled && p.SiteOrigin != "" {
-			fn.AddEnvironment(jsii.String("SMS_CUSTOMER_ENABLED"), jsii.String("true"), nil)
+	if p.NotifyConfigurationARN != "" && p.NotifyCodePolicyARN != "" && p.SiteOrigin != "" {
+		fn.AddEnvironment(jsii.String("NOTIFY_CONFIGURATION_ARN"), jsii.String(p.NotifyConfigurationARN), nil)
+		fn.AddEnvironment(jsii.String("NOTIFY_CODE_POLICY_ARN"), jsii.String(p.NotifyCodePolicyARN), nil)
+		for _, grant := range []struct{ action, resource string }{
+			{"end-user-messaging:SendNotifyCodeVerification", p.NotifyCodePolicyARN},
+			{"sms-voice:SendNotifyTextMessage", p.NotifyConfigurationARN},
+		} {
+			fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+				Actions:   &[]*string{jsii.String(grant.action)},
+				Resources: &[]*string{jsii.String(grant.resource)},
+			}))
 		}
+		// Validate accepts only a destination and reference and exposes no IAM resource scope.
+		fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions:    &[]*string{jsii.String("end-user-messaging:ValidateNotifyCodeVerification")},
+			Resources:  &[]*string{jsii.String("*")},
+			Conditions: &map[string]any{"StringEquals": map[string]string{"aws:RequestedRegion": "us-east-2"}},
+		}))
 	}
 	// Not GrantReadWriteData: that also grants Scan, BatchGetItem, BatchWriteItem, DescribeTable and more. One
 	// statement per table, each with only the calls the API makes on it (tableSpec.actions). TransactWriteItems is
@@ -416,10 +425,7 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	shell.Node().AddDependency(fonts)
 
 	addAlarms(stack, p.Stage, fn, api, logGroup)
-	addDailySchedule(stack, fn, "Balance", "ReadyBorrow-"+p.Stage+"-balance", "cron(0 19 * * ? *)", "balance")
-	if p.SiteOrigin != "" && ((p.Stage == "dev" && p.SMSOriginationARN == "") || (p.SMSOriginationARN != "" && p.SMSCustomerEnabled)) {
-		addDailySchedule(stack, fn, "ReservationReminder", "ReadyBorrow-"+p.Stage+"-reservation-reminders", "cron(0 16 * * ? *)", "reservation-reminders")
-	}
+	addBalanceSchedule(stack, p.Stage, fn)
 
 	awscdk.NewCfnOutput(stack, jsii.String("SiteUrl"), &awscdk.CfnOutputProps{
 		Value: jsii.String("https://" + *dist.DistributionDomainName()),
@@ -431,11 +437,11 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	return stack
 }
 
-func addDailySchedule(stack awscdk.Stack, fn awslambda.Function, id, name, expression, job string) {
-	group := awsscheduler.NewCfnScheduleGroup(stack, jsii.String(id+"ScheduleGroup"), &awsscheduler.CfnScheduleGroupProps{
-		Name: jsii.String(name),
+func addBalanceSchedule(stack awscdk.Stack, stage string, fn awslambda.Function) {
+	group := awsscheduler.NewCfnScheduleGroup(stack, jsii.String("BalanceScheduleGroup"), &awsscheduler.CfnScheduleGroupProps{
+		Name: jsii.String("ReadyBorrow-" + stage + "-balance"),
 	})
-	role := awsiam.NewRole(stack, jsii.String(id+"ScheduleRole"), &awsiam.RoleProps{
+	role := awsiam.NewRole(stack, jsii.String("BalanceScheduleRole"), &awsiam.RoleProps{
 		AssumedBy: awsiam.NewServicePrincipal(jsii.String("scheduler.amazonaws.com"), &awsiam.ServicePrincipalOpts{
 			Conditions: &map[string]any{
 				"StringEquals": map[string]any{"aws:SourceAccount": stack.Account(), "aws:SourceArn": group.AttrArn()},
@@ -450,21 +456,17 @@ func addDailySchedule(stack awscdk.Stack, fn awslambda.Function, id, name, expre
 			}),
 		},
 	})
-	retry := &awsscheduler.CfnSchedule_RetryPolicyProperty{MaximumRetryAttempts: jsii.Number(2)}
-	if job == "reservation-reminders" {
-		retry.MaximumEventAgeInSeconds = jsii.Number(3600)
-	}
-	awsscheduler.NewCfnSchedule(stack, jsii.String(id+"Schedule"), &awsscheduler.CfnScheduleProps{
-		Name:                       jsii.String(name),
+	awsscheduler.NewCfnSchedule(stack, jsii.String("BalanceSchedule"), &awsscheduler.CfnScheduleProps{
+		Name:                       jsii.String("ReadyBorrow-" + stage + "-balance"),
 		GroupName:                  group.Ref(),
-		ScheduleExpression:         jsii.String(expression),
+		ScheduleExpression:         jsii.String("cron(0 19 * * ? *)"),
 		ScheduleExpressionTimezone: jsii.String("America/New_York"),
 		FlexibleTimeWindow:         &awsscheduler.CfnSchedule_FlexibleTimeWindowProperty{Mode: jsii.String("OFF")},
 		Target: &awsscheduler.CfnSchedule_TargetProperty{
 			Arn:         fn.FunctionArn(),
 			RoleArn:     role.RoleArn(),
-			Input:       jsii.String(`{"job":"` + job + `"}`),
-			RetryPolicy: retry,
+			Input:       jsii.String(`{"job":"balance"}`),
+			RetryPolicy: &awsscheduler.CfnSchedule_RetryPolicyProperty{MaximumRetryAttempts: jsii.Number(2)},
 		},
 	})
 }

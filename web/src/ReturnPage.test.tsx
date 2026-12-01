@@ -98,6 +98,23 @@ describe('return page', () => {
     expect(screen.queryByText('Booking confirmed')).toBeNull();
   });
 
+  it.each(['success', 'cancel'])(
+    'routes an expired %s receipt to verified lookup',
+    async (status) => {
+      visit(`?booking=b1&status=${status}`, [
+        () => json({ error: 'verification_required' }, 401),
+      ]);
+      await screen.findByRole('heading', {
+        name: 'Verify to view your reservation',
+      });
+      expect(
+        screen
+          .getAllByRole('link', { name: 'Find my reservation' })[0]
+          .getAttribute('href'),
+      ).toBe('/?page=reservation');
+    },
+  );
+
   it('shows a cancelled booking, and the refund only when there is one', async () => {
     vi.useFakeTimers();
     visit('?booking=b1&status=success', [

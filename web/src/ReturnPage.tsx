@@ -27,7 +27,8 @@ type View =
   | { kind: 'waiting' }
   | { kind: 'booking'; booking: Booking }
   | { kind: 'slow' }
-  | { kind: 'missing' };
+  | { kind: 'missing' }
+  | { kind: 'verification' };
 
 const SETTLED = [
   'confirmed',
@@ -264,8 +265,11 @@ export function ReturnPage(props: {
       (b) => {
         if (!ctrl.signal.aborted) setSeen(b);
       },
-      () => {
-        if (!ctrl.signal.aborted) setUnread(true); // the booking can't be read: fall back to the timer text
+      (err) => {
+        if (ctrl.signal.aborted) return;
+        if (err instanceof ApiError && err.status === 401)
+          setView({ kind: 'verification' });
+        else setUnread(true);
       },
     );
     return () => ctrl.abort();
@@ -300,6 +304,10 @@ export function ReturnPage(props: {
         },
         (err) => {
           if (ctrl.signal.aborted) return;
+          if (err instanceof ApiError && err.status === 401) {
+            setView({ kind: 'verification' });
+            return;
+          }
           if (
             err instanceof ApiError &&
             err.status >= 400 &&
@@ -327,6 +335,18 @@ export function ReturnPage(props: {
       clearTimeout(timer);
     };
   }, [bookingId, outcome, attempt, receipt]);
+
+  if (view.kind === 'verification') {
+    return (
+      <Shell title="Verify to view your reservation">
+        <p>This checkout receipt is no longer available here.</p>
+        <p>
+          <a href="/?page=reservation">Find my reservation</a>
+        </p>
+        <Home />
+      </Shell>
+    );
+  }
 
   // Checkout was cancelled, but the booking may already be confirmed, cancelled or finished (a second tab, an old
   // link): then it is shown as it is, never as a hold.

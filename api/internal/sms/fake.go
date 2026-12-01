@@ -2,119 +2,109 @@ package sms
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"math/big"
+	"strings"
 	"sync"
 	"time"
 )
 
-// FakeSender captures outbound SMS in memory for tests and supports transient failure injection.
-type FakeSender struct {
-	mu      sync.Mutex
-	sent    []Message
-	err     error
-	failN   int
-	failErr error
-}
-
-// NewFake returns an empty FakeSender.
-func NewFake() *FakeSender { return &FakeSender{} }
-
-// Send records msg unless configured to fail.
-func (f *FakeSender) Send(_ context.Context, msg Message) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.failN > 0 {
-		f.failN--
-		return "", errors.Join(ErrSendNotAccepted, f.failErr)
-	}
-	if f.err != nil {
-		return "", errors.Join(ErrSendNotAccepted, f.err)
-	}
-	f.sent = append(f.sent, msg)
-	return fmt.Sprintf("fake_sms_%d", len(f.sent)), nil
-}
-
-// SetErr makes every Send fail with err until cleared with nil.
-func (f *FakeSender) SetErr(err error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.err = err
-}
-
-// FailNext makes the next n Send calls fail with err, then succeed again.
-func (f *FakeSender) FailNext(n int, err error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.failN = n
-	f.failErr = err
-}
-
-// Sent returns a copy of all recorded messages.
-func (f *FakeSender) Sent() []Message {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := make([]Message, len(f.sent))
-	copy(out, f.sent)
-	return out
-}
-
-// Last returns the most recently sent message, or ok=false if none.
-func (f *FakeSender) Last() (Message, bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if len(f.sent) == 0 {
-		return Message{}, false
-	}
-	return f.sent[len(f.sent)-1], true
-}
-
-// Reset clears recorded messages and errors.
-func (f *FakeSender) Reset() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.sent = nil
-	f.err = nil
-	f.failN = 0
-	f.failErr = nil
-}
-
-// DevSender is a non-production Sender that stores fake SMS in the private Store outbox (TTL DevOutboxTTL)
-// for authenticated admin inspection in dev/local. It never logs phone numbers, links, or codes.
-type DevSender struct {
+// DevOTP simulates the managed send and validate operations without any network calls.
+// The only copy of its code is in the private, short-lived fake outbox.
+type DevOTP struct {
 	store Store
 	now   func() time.Time
 }
 
-// NewDevSender wraps store as a private dev-only fake sender.
-func NewDevSender(store Store, now func() time.Time) *DevSender {
+// NewDevOTP keeps local/dev codes in the private fake outbox across Lambda instances.
+func NewDevOTP(store Store, now func() time.Time) *DevOTP {
 	if now == nil {
 		now = time.Now
 	}
-	return &DevSender{store: store, now: now}
+	return &DevOTP{store: store, now: now}
 }
 
-// Send records the fake SMS in the private dev outbox.
-func (d *DevSender) Send(ctx context.Context, msg Message) (string, error) {
-	if d.store == nil {
-		return "", ErrUnavailable
-	}
-	now := d.now().UTC()
-	tok, err := randomToken()
+const fakeCodePrefix = "ReadyBorrow test verification code: "
+
+// Start stores a freshly generated fake code under the same opaque reference used by Check.
+func (d *DevOTP) Start(ctx context.Context, to, reference string) error {
+	value, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
 	if err != nil {
-		return "", err
+		return err
 	}
-	id := fmt.Sprintf("%020d-%s", now.UnixNano(), tok[:12])
-	rec := DevRecord{
-		ID:        id,
-		To:        msg.To,
-		Body:      msg.Body,
-		Kind:      msg.Kind,
-		BookingID: msg.BookingID,
-		SentAt:    now.Format(time.RFC3339),
+	now := d.now()
+	return d.store.RecordDevSMS(ctx, DevRecord{
+		ID: reference, To: to, Body: fmt.Sprintf("%s%06d", fakeCodePrefix, value),
+		SentAt: now.UTC().Format(time.RFC3339),
+	}, now.Add(DevOutboxTTL))
+}
+
+// Check matches a submitted test code against the test reference and destination.
+func (d *DevOTP) Check(ctx context.Context, to, reference, code string) (bool, error) {
+	record, err := d.store.GetDevSMS(ctx, reference, d.now())
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
 	}
-	if err := d.store.RecordDevSMS(ctx, rec, now.Add(DevOutboxTTL)); err != nil {
-		return "", err
+	if err != nil {
+		return false, err
 	}
-	return "dev_sms_" + id, nil
+	stored, ok := strings.CutPrefix(record.Body, fakeCodePrefix)
+	return ok && equal(to, record.To) && equal(code, stored), nil
+}
+
+// FakeOTP wraps a local provider with delivery capture and failure controls for automated tests.
+type FakeOTP struct {
+	*DevOTP
+	mu      sync.Mutex
+	sent    []DevRecord
+	failN   int
+	failErr error
+}
+
+// NewFake returns a new independent in-memory OTP provider.
+func NewFake() *FakeOTP { return &FakeOTP{DevOTP: NewDevOTP(NewMemory(), nil)} }
+
+// Start sends a fake OTP and captures it for tests.
+func (f *FakeOTP) Start(ctx context.Context, to, reference string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failN > 0 {
+		f.failN--
+		return f.failErr
+	}
+	if err := f.DevOTP.Start(ctx, to, reference); err != nil {
+		return err
+	}
+	record, err := f.store.GetDevSMS(ctx, reference, f.now())
+	if err != nil {
+		return err
+	}
+	f.sent = append(f.sent, record)
+	return nil
+}
+
+// FailNext makes the next n starts fail before recording any code.
+func (f *FakeOTP) FailNext(n int, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failN, f.failErr = n, err
+}
+
+// Sent returns a copy of all fake messages sent by this test provider.
+func (f *FakeOTP) Sent() []DevRecord {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]DevRecord(nil), f.sent...)
+}
+
+// Last is the most recent test message.
+func (f *FakeOTP) Last() (DevRecord, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if n := len(f.sent); n > 0 {
+		return f.sent[n-1], true
+	}
+	return DevRecord{}, false
 }

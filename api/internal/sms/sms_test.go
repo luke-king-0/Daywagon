@@ -14,7 +14,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
@@ -51,23 +50,17 @@ func (c *testClock) Advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-func seedBooking(t *testing.T, bs *bookings.Memory, holdID, phone string, smsUpdates bool, mut func(*bookings.Booking)) (id, tok string) {
+func seedBooking(t *testing.T, bs *bookings.Memory, holdID, phone string) (id, tok string) {
 	t.Helper()
 	ctx := context.Background()
 	b := bookings.Booking{
-		Status:            bookings.StatusPendingPayment,
-		Mode:              bookings.ModePayment,
-		HoldID:            holdID,
-		Trip:              stock.Trip{DropoffDate: "2026-12-20", DropoffWindow: "sat-am", PickupDate: "2026-12-27", PickupWindow: "sat-pm", Plan: "1w"},
-		Contact:           bookings.Contact{Name: "Pat Doe", Phone: phone, Email: "pat@example.com"},
-		Dropoff:           bookings.Address{PlaceID: "p1", Label: "1 Main St", Lat: 39.03, Lng: -84.22},
-		Quote:             pricing.Result{TotalCents: 9900, DepositCents: 2500, DueLaterCents: 7400, PricingVersion: "v1"},
-		SMSUpdates:        smsUpdates,
-		SMSConsentAt:      "2026-12-01T14:00:00Z",
-		SMSConsentVersion: ConsentVersion,
-	}
-	if mut != nil {
-		mut(&b)
+		Status:  bookings.StatusPendingPayment,
+		Mode:    bookings.ModePayment,
+		HoldID:  holdID,
+		Trip:    stock.Trip{DropoffDate: "2026-12-20", DropoffWindow: "sat-am", PickupDate: "2026-12-27", PickupWindow: "sat-pm", Plan: "1w"},
+		Contact: bookings.Contact{Name: "Pat Doe", Phone: phone, Email: "pat@example.com"},
+		Dropoff: bookings.Address{PlaceID: "p1", Label: "1 Main St", Lat: 39.03, Lng: -84.22},
+		Quote:   pricing.Result{TotalCents: 9900, DepositCents: 2500, DueLaterCents: 7400, PricingVersion: "v1"},
 	}
 	id, err := bs.Create(ctx, b, "")
 	if err != nil {
@@ -92,8 +85,8 @@ func TestSendVerifyBrowserPhoneAndBookingBinding(t *testing.T) {
 	fake := NewFake()
 	svc := NewService(st, bs, fake, clk.Now)
 
-	idA, tokA := seedBooking(t, bs, "a0000000000000000000000000000001", "5135550101", false, nil)
-	_, tokB := seedBooking(t, bs, "a0000000000000000000000000000002", "5135550102", false, nil)
+	idA, tokA := seedBooking(t, bs, "a0000000000000000000000000000001", "5135550101")
+	_, tokB := seedBooking(t, bs, "a0000000000000000000000000000002", "5135550102")
 
 	// Wrong phone on Booking A gets generic success and sends NO SMS.
 	resWrong, err := svc.SendCode(ctx, SendCodeInput{Token: tokA, Phone: "5135550199", ClientIP: "203.0.113.1"})
@@ -113,7 +106,7 @@ func TestSendVerifyBrowserPhoneAndBookingBinding(t *testing.T) {
 		t.Fatalf("sent = %d, want 1", len(fake.Sent()))
 	}
 	msg := fake.Sent()[0]
-	if msg.To != "+15135550101" || msg.Kind != KindOTP {
+	if msg.To != "+15135550101" {
 		t.Fatalf("msg = %+v", msg)
 	}
 	codeA := extractCode(t, msg.Body)
@@ -178,7 +171,7 @@ func TestResendInvalidatesOldCodeAndCapsSendsAndGuesses(t *testing.T) {
 	fake := NewFake()
 	svc := NewService(st, bs, fake, clk.Now)
 
-	_, tok := seedBooking(t, bs, "a0000000000000000000000000000003", "5135550103", false, nil)
+	_, tok := seedBooking(t, bs, "a0000000000000000000000000000003", "5135550103")
 
 	// Transient sender failure does not consume cooldown; retry succeeds cleanly.
 	fake.FailNext(1, errors.New("provider timeout"))
@@ -257,7 +250,7 @@ func TestConcurrentVerifyOnlyAllowsOneWinner(t *testing.T) {
 	fake := NewFake()
 	svc := NewService(st, bs, fake, clk.Now)
 
-	_, tok := seedBooking(t, bs, "a0000000000000000000000000000004", "5135550104", false, nil)
+	_, tok := seedBooking(t, bs, "a0000000000000000000000000000004", "5135550104")
 	res, err := svc.SendCode(ctx, SendCodeInput{Token: tok, Phone: "5135550104", ClientIP: "203.0.113.9"})
 	if err != nil {
 		t.Fatal(err)
@@ -283,6 +276,77 @@ func TestConcurrentVerifyOnlyAllowsOneWinner(t *testing.T) {
 	}
 }
 
+type countedOTP struct {
+	OTPProvider
+	checks atomic.Int32
+}
+
+func (n *countedOTP) Check(ctx context.Context, phone, reference, code string) (bool, error) {
+	n.checks.Add(1)
+	return n.OTPProvider.Check(ctx, phone, reference, code)
+}
+
+func TestNotifyChecksAreCappedEvenWithConcurrentWrongCodes(t *testing.T) {
+	ctx := t.Context()
+	clk := newClock()
+	bs := bookings.NewMemory()
+	bs.SetNow(clk.Now)
+	_, token := seedBooking(t, bs, "a000000000000000000000000000000b", "5135550110")
+	fake := NewFake()
+	otp := &countedOTP{OTPProvider: fake}
+	svc := NewService(NewMemory(), bs, otp, clk.Now)
+	challenge, err := svc.SendCode(ctx, SendCodeInput{Token: token, Phone: "5135550110"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong := "000000"
+	if extractCode(t, fake.Sent()[0].Body) == wrong {
+		wrong = "111111"
+	}
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Go(func() {
+			_, err := svc.VerifyCode(ctx, VerifyCodeInput{Token: token, Phone: "5135550110", ChallengeID: challenge.ChallengeID,
+				BrowserSecret: challenge.BrowserSecret, Code: wrong})
+			if !errors.Is(err, ErrInvalidCode) && !errors.Is(err, ErrTooManyAttempts) {
+				t.Errorf("unexpected check result: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if calls := otp.checks.Load(); calls != MaxGuessesPerChallenge {
+		t.Fatalf("managed provider got %d checks, want %d", calls, MaxGuessesPerChallenge)
+	}
+}
+
+func TestLastReservedAttemptMayConsumeAValidCode(t *testing.T) {
+	ctx := t.Context()
+	clk := newClock()
+	bs := bookings.NewMemory()
+	bs.SetNow(clk.Now)
+	_, token := seedBooking(t, bs, "a000000000000000000000000000000c", "5135550111")
+	fake := NewFake()
+	svc := NewService(NewMemory(), bs, fake, clk.Now)
+	challenge, err := svc.SendCode(ctx, SendCodeInput{Token: token, Phone: "5135550111"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, wrong := extractCode(t, fake.Sent()[0].Body), "000000"
+	if code == wrong {
+		wrong = "111111"
+	}
+	in := VerifyCodeInput{Token: token, Phone: "5135550111", ChallengeID: challenge.ChallengeID, BrowserSecret: challenge.BrowserSecret, Code: wrong}
+	for range MaxGuessesPerChallenge - 1 {
+		if _, err := svc.VerifyCode(ctx, in); !errors.Is(err, ErrInvalidCode) {
+			t.Fatal(err)
+		}
+	}
+	in.Code = code
+	if _, err := svc.VerifyCode(ctx, in); err != nil {
+		t.Fatalf("last allowed check rejected a valid code: %v", err)
+	}
+}
+
 func TestExpiredCodeRejected(t *testing.T) {
 	ctx := context.Background()
 	clk := newClock()
@@ -292,7 +356,7 @@ func TestExpiredCodeRejected(t *testing.T) {
 	fake := NewFake()
 	svc := NewService(st, bs, fake, clk.Now)
 
-	_, tok := seedBooking(t, bs, "a0000000000000000000000000000005", "5135550105", false, nil)
+	_, tok := seedBooking(t, bs, "a0000000000000000000000000000005", "5135550105")
 	res, err := svc.SendCode(ctx, SendCodeInput{Token: tok, Phone: "5135550105"})
 	if err != nil {
 		t.Fatal(err)
@@ -306,156 +370,68 @@ func TestExpiredCodeRejected(t *testing.T) {
 	}
 }
 
-func TestLookupGenericOptOutAndMultipleBookings(t *testing.T) {
-	ctx := context.Background()
+func TestVerifiedDirectoryOnlyOpensReservationsOnTheSamePhone(t *testing.T) {
+	ctx := t.Context()
 	clk := newClock()
 	bs := bookings.NewMemory()
 	bs.SetNow(clk.Now)
-	st := NewMemory()
-	fake := NewFake()
-	svc := NewService(st, bs, fake, clk.Now)
-	svc.SetSupportContact("support@readyborrowrentals.com")
-
-	_, tok1 := seedBooking(t, bs, "a0000000000000000000000000000006", "5135550106", true, nil)
-	_, tok2 := seedBooking(t, bs, "a0000000000000000000000000000007", "5135550106", true, func(b *bookings.Booking) {
-		b.Product = "party"
-		b.Trip.DropoffDate = "2026-12-22"
-		b.Trip.PickupDate = "2026-12-24"
-	})
-
-	// Unknown phone returns nil (generic success) and sends nothing.
-	if err := svc.Lookup(ctx, "5135559999", "https://rent.example.test", "203.0.113.10"); err != nil {
-		t.Fatalf("unknown lookup = %v", err)
+	state := NewMemory()
+	fake := NewDevOTP(state, clk.Now)
+	svc := NewService(state, bs, fake, clk.Now)
+	id, token := seedBooking(t, bs, "a0000000000000000000000000000008", "5135550100")
+	_, second := seedBooking(t, bs, "a0000000000000000000000000000009", "5135550100")
+	_, other := seedBooking(t, bs, "a000000000000000000000000000000a", "5135550199")
+	if _, err := svc.Directory(ctx, ""); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("private lookup read = %v", err)
 	}
-	if len(fake.Sent()) != 0 {
-		t.Fatalf("unknown lookup sent %d", len(fake.Sent()))
-	}
-
-	// Known phone sends ONE text containing both active reservation links.
-	if err := svc.Lookup(ctx, "(513) 555-0106", "https://rent.example.test", "203.0.113.10"); err != nil {
-		t.Fatalf("known lookup = %v", err)
-	}
-	if len(fake.Sent()) != 1 {
-		t.Fatalf("known lookup sent %d, want 1", len(fake.Sent()))
-	}
-	body := fake.Sent()[0].Body
-	if !strings.Contains(body, "https://rent.example.test/?manage="+tok1) || !strings.Contains(body, "https://rent.example.test/?manage="+tok2) {
-		t.Fatalf("lookup body missing links: %q", body)
-	}
-
-	// STOP opts the phone out; lookup and OTP send no texts until START.
-	reply, err := svc.HandleInboundKeyword(ctx, "5135550106", "stop")
-	if err != nil || !strings.Contains(reply, "opted out") {
-		t.Fatalf("STOP reply = %q, %v", reply, err)
-	}
-	if err := svc.Lookup(ctx, "5135550106", "https://rent.example.test", "203.0.113.11"); err != nil {
+	request, err := svc.SendCode(ctx, SendCodeInput{Phone: "5135550100"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.SendCode(ctx, SendCodeInput{Token: tok1, Phone: "5135550106", ClientIP: "203.0.113.11"}); err != nil {
+	if _, err := svc.SendCode(ctx, SendCodeInput{Phone: "5135550198"}); err != nil {
 		t.Fatal(err)
 	}
-	if len(fake.Sent()) != 1 {
-		t.Fatalf("opted-out phone still received SMS: %d", len(fake.Sent()))
+	if len(state.consents) != 1 || state.consents[0].PhoneHash != bookings.HashPhone("5135550100") ||
+		state.consents[0].Version != verificationDisclosureVersion || state.consents[0].ExpiresAt.Sub(clk.Now()) != consentTTL {
+		t.Fatal("only the matched code request should record the consent disclosure")
 	}
-
-	// HELP returns support contact.
-	help, err := svc.HandleInboundKeyword(ctx, "5135550106", "HELP")
-	if err != nil || !strings.Contains(help, "support@readyborrowrentals.com") {
-		t.Fatalf("HELP reply = %q, %v", help, err)
+	rows, err := svc.DevOutbox(ctx, 30)
+	if err != nil || len(rows) != 1 || rows[0].To != "+15135550100" || strings.Contains(rows[0].Body, token) {
+		t.Fatalf("fake code delivery = %v (%v)", rows, err)
 	}
-
-	// START opts back in.
-	start, err := svc.HandleInboundKeyword(ctx, "5135550106", "START")
-	if err != nil || !strings.Contains(start, "opted back in") {
-		t.Fatalf("START reply = %q, %v", start, err)
-	}
-	if err := svc.Lookup(ctx, "5135550106", "https://rent.example.test", "203.0.113.12"); err != nil {
+	grant, err := svc.VerifyCode(ctx, VerifyCodeInput{Phone: "5135550100", ChallengeID: request.ChallengeID,
+		BrowserSecret: request.BrowserSecret, Code: extractCode(t, rows[0].Body)})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(fake.Sent()) != 2 {
-		t.Fatalf("after START lookup sent = %d, want 2", len(fake.Sent()))
+	entries, err := svc.Directory(ctx, grant.SessionID)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("list = %v (%v)", entries, err)
+	}
+	if _, err := svc.VerifySession(ctx, grant.SessionID, token); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("directory authorized direct manage read: %v", err)
+	}
+	if _, err := svc.OpenFromDirectory(ctx, grant.SessionID, other); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("directory opened another phone's booking: %v", err)
+	}
+	opened, err := svc.OpenFromDirectory(ctx, grant.SessionID, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := svc.VerifySession(ctx, opened.SessionID, token); err != nil || b.ID != id {
+		t.Fatalf("approved session = %v (%v)", b.ID, err)
+	}
+	if _, err := svc.VerifySession(ctx, opened.SessionID, second); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("booking session authorized another booking on the same phone: %v", err)
+	}
+	if _, err := svc.Directory(ctx, opened.SessionID); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("booking session authorized directory read: %v", err)
+	}
+	if _, err := svc.Directory(ctx, grant.SessionID); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("redeemed directory grant authorized another read: %v", err)
 	}
 }
 
-func TestConsentBasedConfirmationAndDayBeforeReminders(t *testing.T) {
-	ctx := context.Background()
-	clk := newClock()
-	bs := bookings.NewMemory()
-	bs.SetNow(clk.Now)
-	st := NewMemory()
-	fake := NewFake()
-	svc := NewService(st, bs, fake, clk.Now)
-
-	idNo, _ := seedBooking(t, bs, "a0000000000000000000000000000008", "5135550108", false, nil)
-	idYes, tokYes := seedBooking(t, bs, "a0000000000000000000000000000009", "5135550109", true, func(b *bookings.Booking) {
-		b.Product = "party"
-	})
-	bNo, _ := bs.Get(ctx, idNo)
-	bYes, _ := bs.Get(ctx, idYes)
-
-	// Without consent, neither confirmation nor reminder is sent.
-	if sent, err := svc.SendConfirmation(ctx, bNo, "Sat 8–11 AM", "https://x.test/?manage=x"); err != nil || sent {
-		t.Fatalf("no-consent confirmation = %v, %v", sent, err)
-	}
-	if sent, err := svc.SendDayBeforeReminder(ctx, bNo, bookings.LegDropoff, bNo.Trip.DropoffDate, "Sat 8–11 AM", "https://x.test/?manage=x"); err != nil || sent {
-		t.Fatalf("no-consent reminder = %v, %v", sent, err)
-	}
-	if len(fake.Sent()) != 0 {
-		t.Fatalf("sent %d without consent", len(fake.Sent()))
-	}
-
-	// With consent, confirmation is sent once (idempotent on repeat), and party copy never says totes.
-	manageURL := "https://x.test/?manage=" + tokYes
-	if sent, err := svc.SendConfirmation(ctx, bYes, "Sat 8–11 AM", manageURL); err != nil || !sent {
-		t.Fatalf("consent confirmation = %v, %v", sent, err)
-	}
-	if sent, err := svc.SendConfirmation(ctx, bYes, "Sat 8–11 AM", manageURL); err != nil || sent {
-		t.Fatalf("duplicate confirmation = %v, %v", sent, err)
-	}
-	if len(fake.Sent()) != 1 || strings.Contains(strings.ToLower(fake.Sent()[0].Body), "tote") || !strings.Contains(fake.Sent()[0].Body, "party rental") {
-		t.Fatalf("confirmation body = %+v", fake.Sent())
-	}
-
-	// Reminder fails transiently on first attempt, then succeeds on retry, and deduplicates on a third run.
-	fake.FailNext(1, errors.New("throttled"))
-	if _, err := svc.SendDayBeforeReminder(ctx, bYes, bookings.LegDropoff, bYes.Trip.DropoffDate, "Sat 8–11 AM", manageURL); err == nil {
-		t.Fatal("expected error on transient reminder failure")
-	}
-	if sent, err := svc.SendDayBeforeReminder(ctx, bYes, bookings.LegDropoff, bYes.Trip.DropoffDate, "Sat 8–11 AM", manageURL); err != nil || !sent {
-		t.Fatalf("reminder retry = %v, %v", sent, err)
-	}
-	if sent, err := svc.SendDayBeforeReminder(ctx, bYes, bookings.LegDropoff, bYes.Trip.DropoffDate, "Sat 8–11 AM", manageURL); err != nil || sent {
-		t.Fatalf("duplicate reminder = %v, %v", sent, err)
-	}
-	// A rescheduled new date gets its own reminder.
-	if sent, err := svc.SendDayBeforeReminder(ctx, bYes, bookings.LegDropoff, calendar.Date("2026-12-27"), "Sun 1–4 PM", manageURL); err != nil || !sent {
-		t.Fatalf("rescheduled date reminder = %v, %v", sent, err)
-	}
-	if len(fake.Sent()) != 3 {
-		t.Fatalf("total sent = %d, want 3", len(fake.Sent()))
-	}
-}
-
-func TestDevSenderAndOutbox(t *testing.T) {
-	ctx := context.Background()
-	clk := newClock()
-	st := NewMemory()
-	ds := NewDevSender(st, clk.Now)
-	if _, err := ds.Send(ctx, Message{To: "+15135550100", Body: "code 123456", Kind: KindOTP, BookingID: "b1"}); err != nil {
-		t.Fatal(err)
-	}
-	recs, err := st.ListDevSMS(ctx, clk.Now(), 10)
-	if err != nil || len(recs) != 1 || recs[0].Body != "code 123456" {
-		t.Fatalf("dev outbox = %+v, %v", recs, err)
-	}
-	clk.Advance(DevOutboxTTL + time.Second)
-	recs, err = st.ListDevSMS(ctx, clk.Now(), 10)
-	if err != nil || len(recs) != 0 {
-		t.Fatalf("expired dev outbox = %+v, %v", recs, err)
-	}
-}
-
-// fakeSMSDDB tests the AWS DynamoDB Store implementation without hitting AWS.
 type fakeSMSDDB struct {
 	mu    sync.Mutex
 	items map[string]map[string]types.AttributeValue
@@ -548,13 +524,17 @@ func (f *fakeSMSDDB) DeleteItem(_ context.Context, in *dynamodb.DeleteItemInput,
 		}
 		if strings.Contains(*in.ConditionExpression, "#exp > :now") {
 			now := numVal(in.ExpressionAttributeValues, ":now")
-			if numVal(it, "deleteAfter") <= now || numVal(it, "guesses") >= numVal(it, "maxGuesses") {
+			if numVal(it, "deleteAfter") <= now {
 				return nil, &types.ConditionalCheckFailedException{}
 			}
 		}
 	}
 	if in.ConditionExpression != nil && *in.ConditionExpression == "deleteAfter = :until" &&
 		(!exists || numVal(it, "deleteAfter") != numVal(in.ExpressionAttributeValues, ":until")) {
+		return nil, &types.ConditionalCheckFailedException{}
+	}
+	if in.ConditionExpression != nil && strings.Contains(*in.ConditionExpression, "bookingId = :empty") &&
+		(!exists || numVal(it, "deleteAfter") <= numVal(in.ExpressionAttributeValues, ":now") || strVal(it, "bookingId") != "" || strVal(it, "tokenHash") != "") {
 		return nil, &types.ConditionalCheckFailedException{}
 	}
 	delete(f.items, k)
@@ -579,10 +559,10 @@ func TestAWSStoreSemanticsMatchMemory(t *testing.T) {
 	clk := newClock()
 	st := newAWS(newFakeSMSDDB(), "readyborrow-dev-admin")
 
-	// Challenge lifecycle: put, bump guess, exhaust & auto-delete, re-put, consume once.
+	// Challenge lifecycle: put, bump guess, exhaust, re-put, consume once.
 	chal := Challenge{
 		ChallengeIDHash: Hash("cid1"), BookingID: "b1", TokenHash: "th1", PhoneHash: "ph1", BrowserHash: "bh1",
-		CodeHash: "ch1", Guesses: 0, MaxGuesses: 2, ExpiresAt: clk.Now().Add(ChallengeTTL),
+		ProviderReference: "provider-reference", Guesses: 0, MaxGuesses: 2, ExpiresAt: clk.Now().Add(ChallengeTTL),
 	}
 	if err := st.PutChallenge(ctx, "k1", chal); err != nil {
 		t.Fatal(err)
@@ -593,8 +573,8 @@ func TestAWSStoreSemanticsMatchMemory(t *testing.T) {
 	if g, err := st.BumpChallengeGuess(ctx, "k1", chal.ChallengeIDHash, clk.Now()); err != nil || g != 2 {
 		t.Fatalf("bump 2 = %d, %v", g, err)
 	}
-	if _, err := st.GetChallenge(ctx, "k1", clk.Now()); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("exhausted challenge still present: %v", err)
+	if _, err := st.BumpChallengeGuess(ctx, "k1", chal.ChallengeIDHash, clk.Now()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("exhausted challenge allowed a further guess: %v", err)
 	}
 
 	chal.ChallengeIDHash = Hash("cid2")
@@ -620,7 +600,21 @@ func TestAWSStoreSemanticsMatchMemory(t *testing.T) {
 		t.Fatalf("expired GetSession = %v", err)
 	}
 
-	// Cooldown, attempts, opt-out, notification markers, dev outbox.
+	directory := Session{PhoneHash: "ph1", ExpiresAt: clk.Now().Add(DirectoryTTL)}
+	if err := st.PutSession(ctx, "directory", directory); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ConsumeDirectory(ctx, "sh1", clk.Now()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("booking session accepted as directory: %v", err)
+	}
+	if err := st.ConsumeDirectory(ctx, "directory", clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ConsumeDirectory(ctx, "directory", clk.Now()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("directory was not single-use: %v", err)
+	}
+
+	// Cooldown, attempts and dev outbox.
 	if ok, err := st.ClaimCooldown(ctx, "cd1", clk.Now(), clk.Now().Add(30*time.Second)); err != nil || !ok {
 		t.Fatal(err)
 	}
@@ -633,19 +627,7 @@ func TestAWSStoreSemanticsMatchMemory(t *testing.T) {
 	if n, err := st.RecordAttempt(ctx, "a1", clk.Now().Add(2*time.Minute), time.Minute); err != nil || n != 1 {
 		t.Fatalf("RecordAttempt after window = %d, %v", n, err)
 	}
-	if err := st.SetOptOut(ctx, "ph1", true, clk.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := st.IsOptedOut(ctx, "ph1"); err != nil || !ok {
-		t.Fatalf("IsOptedOut = %v, %v", ok, err)
-	}
-	if first, err := st.MarkNotificationSent(ctx, "n1", clk.Now().Add(time.Hour)); err != nil || !first {
-		t.Fatalf("MarkNotificationSent 1 = %v, %v", first, err)
-	}
-	if first, err := st.MarkNotificationSent(ctx, "n1", clk.Now().Add(time.Hour)); err != nil || first {
-		t.Fatalf("MarkNotificationSent 2 = %v, %v", first, err)
-	}
-	if err := st.RecordDevSMS(ctx, DevRecord{ID: "1", To: "+15135550100", Body: "hi", Kind: KindOTP, SentAt: "2026-12-01T14:00:00Z"}, clk.Now().Add(time.Minute)); err != nil {
+	if err := st.RecordDevSMS(ctx, DevRecord{ID: "1", To: "+15135550100", Body: "hi", SentAt: "2026-12-01T14:00:00Z"}, clk.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if recs, err := st.ListDevSMS(ctx, clk.Now(), 10); err != nil || len(recs) != 1 {

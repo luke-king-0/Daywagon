@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
-  lookupReservation,
+  getReservationDirectory,
+  openDirectoryReservation,
+  signOutDirectory,
+  type ReservationDirectoryEntry,
   RequestError,
   sendReservationCode,
   verifyReservationCode,
 } from './api';
 import { SiteHeader } from './SiteHeader';
+import { formatDay } from './dates';
 import { SMSPolicyLinks } from './SMSPolicyLinks';
 import { SITE_CONTENT } from './siteContent';
 
@@ -57,10 +61,71 @@ function smsError(err: unknown): string {
 }
 
 export function ReservationLookup(props: { oldCheckout?: boolean }) {
-  const [phone, setPhone] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [accepted, setAccepted] = useState(false);
+  const [results, setResults] = useState<ReservationDirectoryEntry[] | null>();
+  const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
+  const reads = useRef(0);
+
+  const loadDirectory = async (signal?: AbortSignal) => {
+    const sequence = ++reads.current;
+    const current = () => !signal?.aborted && sequence === reads.current;
+    try {
+      const rows = await getReservationDirectory(signal);
+      if (current()) setResults(rows);
+    } catch (err) {
+      if (!current()) return;
+      setResults(null);
+      if (!(err instanceof RequestError && err.status === 401))
+        setError(smsError(err));
+    }
+  };
+  useEffect(() => {
+    const ctrl = new AbortController();
+    void loadDirectory(ctrl.signal);
+    const onShow = () => {
+      if (document.visibilityState === 'visible')
+        void loadDirectory(ctrl.signal);
+    };
+    document.addEventListener('visibilitychange', onShow);
+    return () => {
+      ctrl.abort();
+      reads.current++;
+      document.removeEventListener('visibilitychange', onShow);
+    };
+  }, []);
+
+  const open = async (token: string) => {
+    setWorking(true);
+    setError('');
+    try {
+      await openDirectoryReservation(token);
+      reads.current++;
+      window.location.assign(`/?manage=${encodeURIComponent(token)}`);
+    } catch (err) {
+      if (err instanceof RequestError && err.status === 401) {
+        setResults(null);
+        setError('Verify your phone again to open a reservation.');
+      } else {
+        setError(smsError(err));
+      }
+      setWorking(false);
+    }
+  };
+
+  const signOut = async () => {
+    setWorking(true);
+    setError('');
+    try {
+      await signOutDirectory();
+      reads.current++;
+      setResults(null);
+    } catch (err) {
+      setError(smsError(err));
+    } finally {
+      setWorking(false);
+    }
+  };
+
   return (
     <>
       <SiteHeader />
@@ -69,71 +134,67 @@ export function ReservationLookup(props: { oldCheckout?: boolean }) {
         {props.oldCheckout && (
           <p>Use the phone number on your booking to check its status.</p>
         )}
-        <form
-          class="mp-card reservation-access"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            if (busy) return;
-            setBusy(true);
-            setError('');
-            setAccepted(false);
-            try {
-              await lookupReservation(phone);
-              setAccepted(true);
-            } catch (err) {
-              setError(smsError(err));
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          <div class="bf-field">
-            <label for="lookup-phone">Phone number on your booking</label>
-            <input
-              id="lookup-phone"
-              type="tel"
-              autoComplete="tel"
-              maxLength={32}
-              required
-              value={phone}
-              onInput={(e) => setPhone(e.currentTarget.value)}
-            />
-          </div>
-          <p>
-            By choosing “Text me my reservation link,” you request a text from
-            ReadyBorrow at this number with a sign-in link. To open your
-            reservation, request a separate code on the sign-in screen and enter
-            the code sent to the phone number on your booking.
-          </p>
-          <p>
-            Message and data rates may apply. Reply STOP to opt out or HELP for
-            help. Each request sends one message. <SMSPolicyLinks />
-          </p>
-          <button class="mp-btn" disabled={busy} type="submit">
-            Text me my reservation link
-          </button>
-          {accepted && (
-            <p role="status">
-              If there’s a reservation for that number and it can receive our
-              texts, a sign-in link will arrive shortly.
+        {results === undefined ? (
+          <p role="status">Checking verification…</p>
+        ) : results === null ? (
+          <ReservationSignIn
+            onVerified={() => {
+              setError('');
+              void loadDirectory();
+            }}
+          />
+        ) : (
+          <section
+            class="mp-card reservation-access"
+            aria-label="Verified reservations"
+          >
+            <h2>Reservations on this number</h2>
+            {results.length === 0 && (
+              <p>No available reservations on this number.</p>
+            )}
+            {results.length > 0 && (
+              <ul>
+                {results.map((b) => (
+                  <li key={b.token}>
+                    <button
+                      class="mp-btn"
+                      disabled={working}
+                      onClick={() => void open(b.token)}
+                    >
+                      {b.product === 'party' ? 'Party rental' : 'Tote rental'} ·{' '}
+                      {formatDay(b.date)}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <button
+              class="mp-btn"
+              disabled={working}
+              type="button"
+              onClick={() => void signOut()}
+            >
+              Sign out
+            </button>
+            <p>
+              <a href="/?page=reservation-help">
+                Need help with your reservation?
+              </a>
             </p>
-          )}
-          {error && (
-            <p class="error-box" role="alert">
-              {error}
-            </p>
-          )}
-        </form>
-        <p>
-          <a href="/?page=reservation-help">Need help with your reservation?</a>
-        </p>
+          </section>
+        )}
+        {error && (
+          <p class="error-box" role="alert">
+            {error}
+          </p>
+        )}
       </main>
     </>
   );
 }
 
 export function ReservationSignIn(props: {
-  token: string;
+  token?: string;
   onVerified: () => void;
 }) {
   const [phone, setPhone] = useState('');
@@ -210,11 +271,16 @@ export function ReservationSignIn(props: {
             onInput={(e) => setPhone(e.currentTarget.value)}
           />
         </div>
+        <p>
+          When you request a code, you consent to one automated verification
+          text from ReadyBorrow at this number. Message and data rates may
+          apply. Message frequency varies with your requests. Reply HELP for
+          help or STOP to cancel. <SMSPolicyLinks />
+        </p>
         {challenge ? (
           <>
             <p role="status">
-              If this link and phone number match a booking, a code will arrive
-              shortly.
+              If the details match a reservation, a code will arrive shortly.
             </p>
             <div class="bf-field">
               <label for="verify-code">One-time code</label>
@@ -256,10 +322,6 @@ export function ReservationSignIn(props: {
           </>
         ) : (
           <>
-            <p>
-              Each request sends one message. Message and data rates may apply.
-              Reply STOP to opt out or HELP for help. <SMSPolicyLinks />
-            </p>
             <button
               class="mp-btn"
               type="submit"
@@ -280,9 +342,11 @@ export function ReservationSignIn(props: {
           Can’t use the phone number on your booking?
         </a>
       </p>
-      <p>
-        <a href="/?page=reservation">Request a reservation link</a>
-      </p>
+      {props.token && (
+        <p>
+          <a href="/?page=reservation">Find a reservation without a link</a>
+        </p>
+      )}
     </section>
   );
 }

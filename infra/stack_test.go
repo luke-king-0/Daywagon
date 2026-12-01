@@ -1037,50 +1037,49 @@ func TestAlarms(t *testing.T) {
 	}))
 }
 
-func TestReservationSMSDeployModes(t *testing.T) {
+func TestReservationNotifyDeployModes(t *testing.T) {
 	const site = "https://rent.example.test"
-	const sender = "arn:aws:sms-voice:us-east-2:111122223333:phone-number/phone-fixture"
+	const sender = "arn:aws:sms-voice:us-east-2:111122223333:notify-configuration/nc-fixture"
+	const policy = "arn:aws:end-user-messaging:us-east-2:111122223333:notify-code-configuration/cc-fixture"
 	envVars := func(t *testing.T, p StackProps) map[string]any {
 		t.Helper()
 		tpl := synthProps(t, p)
 		for _, resource := range *tpl.FindResources(jsii.String("AWS::Lambda::Function"), nil) {
 			props := (*resource)["Properties"].(map[string]any)
-			if props["Handler"] != "bootstrap" {
-				continue
+			if props["Handler"] == "bootstrap" {
+				return props["Environment"].(map[string]any)["Variables"].(map[string]any)
 			}
-			return props["Environment"].(map[string]any)["Variables"].(map[string]any)
 		}
 		t.Fatal("no API lambda")
 		return nil
 	}
 	dev := envVars(t, StackProps{Stage: "dev", SiteOrigin: site})
-	if dev["FAKE_SMS_ENABLED"] != "true" || dev["PUBLIC_BASE_URL"] != site || dev["SMS_ORIGINATION_ARN"] != nil {
-		t.Fatalf("default dev SMS config = %v", dev)
+	if dev["FAKE_OTP_ENABLED"] != "true" || dev["PUBLIC_BASE_URL"] != site || dev["NOTIFY_CONFIGURATION_ARN"] != nil {
+		t.Fatalf("default dev OTP config = %v", dev)
 	}
 	prod := envVars(t, StackProps{Stage: "prod", SiteOrigin: site})
-	if prod["FAKE_SMS_ENABLED"] != nil || prod["SMS_ORIGINATION_ARN"] != nil || prod["SMS_CUSTOMER_ENABLED"] != nil {
-		t.Fatalf("default prod SMS config = %v", prod)
+	if prod["FAKE_OTP_ENABLED"] != nil || prod["NOTIFY_CONFIGURATION_ARN"] != nil || prod["NOTIFY_CODE_POLICY_ARN"] != nil {
+		t.Fatalf("default prod OTP config = %v", prod)
 	}
-	owner := envVars(t, StackProps{Stage: "dev", SiteOrigin: site, SMSOriginationARN: sender})
-	if owner["SMS_ORIGINATION_ARN"] != sender || owner["SMS_CUSTOMER_ENABLED"] != nil || owner["FAKE_SMS_ENABLED"] != nil {
-		t.Fatalf("owner-only SMS config = %v", owner)
+	partial := envVars(t, StackProps{Stage: "dev", SiteOrigin: site, NotifyConfigurationARN: sender})
+	if partial["NOTIFY_CONFIGURATION_ARN"] != nil || partial["FAKE_OTP_ENABLED"] != nil {
+		t.Fatalf("partial Notify fell back to fake: %v", partial)
 	}
-	p := StackProps{Stage: "prod", SiteOrigin: site, SMSOriginationARN: sender, SMSCustomerEnabled: true}
+	p := StackProps{Stage: "prod", SiteOrigin: site, NotifyConfigurationARN: sender, NotifyCodePolicyARN: policy}
 	live := envVars(t, p)
-	if live["SMS_CUSTOMER_ENABLED"] != "true" || live["FAKE_SMS_ENABLED"] != nil {
-		t.Fatalf("live customer SMS config = %v", live)
+	if live["NOTIFY_CONFIGURATION_ARN"] != sender || live["NOTIFY_CODE_POLICY_ARN"] != policy || live["FAKE_OTP_ENABLED"] != nil {
+		t.Fatalf("live OTP config = %v", live)
 	}
 	tpl := synthProps(t, p)
 	tpl.HasResourceProperties(jsii.String("AWS::IAM::Policy"), m(map[string]any{
 		"PolicyDocument": map[string]any{
-			"Statement": assertions.Match_ArrayWith(&[]any{map[string]any{
-				"Action": "sms-voice:SendTextMessage", "Effect": "Allow", "Resource": sender,
-			}}),
+			"Statement": assertions.Match_ArrayWith(&[]any{
+				map[string]any{"Action": "end-user-messaging:SendNotifyCodeVerification", "Effect": "Allow", "Resource": policy},
+				map[string]any{"Action": "sms-voice:SendNotifyTextMessage", "Effect": "Allow", "Resource": sender},
+				map[string]any{"Action": "end-user-messaging:ValidateNotifyCodeVerification", "Effect": "Allow", "Resource": "*",
+					"Condition": map[string]any{"StringEquals": map[string]any{"aws:RequestedRegion": "us-east-2"}}},
+			}),
 		},
 	}))
-	tpl.HasResourceProperties(jsii.String("AWS::Scheduler::Schedule"), m(map[string]any{
-		"Name":                       "ReadyBorrow-prod-reservation-reminders",
-		"ScheduleExpression":         "cron(0 16 * * ? *)",
-		"ScheduleExpressionTimezone": "America/New_York",
-	}))
+	tpl.ResourceCountIs(jsii.String("AWS::Scheduler::Schedule"), jsii.Number(1))
 }

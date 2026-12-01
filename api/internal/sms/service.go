@@ -4,42 +4,28 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 )
 
-// Service runs customer reservation lookup, phone-verified sign-in codes, session validation,
-// opt-out keyword handling, and consent-based confirmations and day-before reminders.
-// Nothing in this package logs phone numbers, codes, tokens or session ids.
+// Service binds managed verification to the requesting browser and requested reservation or directory.
 type Service struct {
-	store          Store
-	bookings       bookings.Store
-	sender         Sender
-	now            func() time.Time
-	supportContact string
+	store    Store
+	bookings bookings.Store
+	otp      OTPProvider
+	now      func() time.Time
 }
 
-// NewService creates a Service over store, bookingStore and sender. now defaults to time.Now.
-func NewService(store Store, bookingStore bookings.Store, sender Sender, now func() time.Time) *Service {
+// NewService creates a Service over store, bookingStore and a code provider. now defaults to time.Now.
+func NewService(store Store, bookingStore bookings.Store, otp OTPProvider, now func() time.Time) *Service {
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{store: store, bookings: bookingStore, sender: sender, now: now}
-}
-
-// SetSupportContact configures the contact info included in HELP replies.
-func (s *Service) SetSupportContact(contact string) { s.supportContact = contact }
-
-// SetNow overrides the clock for tests.
-func (s *Service) SetNow(now func() time.Time) {
-	if now == nil {
-		now = time.Now
-	}
-	s.now = now
+	return &Service{store: store, bookings: bookingStore, otp: otp, now: now}
 }
 
 // SendCodeInput is one request to text a verification code for a reservation link.
@@ -74,103 +60,14 @@ type VerifyResult struct {
 	ExpiresAt time.Time
 }
 
-// Lookup finds active reservations for rawPhone and texts one sign-in link message if any exist and the
-// number has not opted out. Callers always return a generic success response to prevent enumeration.
-func (s *Service) Lookup(ctx context.Context, rawPhone, baseURL, clientIP string) error {
-	normPhone, ok := bookings.NormalizePhone(rawPhone)
-	if !ok {
-		return ErrInvalidPhone
-	}
-	if s.store == nil || s.bookings == nil || s.sender == nil {
-		return ErrUnavailable
-	}
-	now := s.now()
-	phoneHash := bookings.HashPhone(normPhone)
-	scopes := lookupScopes(phoneHash, clientIP)
-	if err := s.reserveLimits(ctx, scopes, now); err != nil {
-		return err
-	}
-	optedOut, err := s.store.IsOptedOut(ctx, phoneHash)
-	if err != nil {
-		return err
-	}
-	if optedOut {
-		return nil
-	}
-	list, err := s.bookings.ListByPhone(ctx, phoneHash)
-	if err != nil {
-		return err
-	}
-	links := s.lookupLinks(ctx, list, baseURL, now)
-	if len(links) == 0 {
-		return nil
-	}
-	msg := Message{
-		To:   E164US(normPhone),
-		Body: LookupMessage(links),
-		Kind: KindLookup,
-	}
-	if _, err := s.sender.Send(ctx, msg); err != nil {
-		return ErrUnavailable
-	}
-	return nil
-}
-
-func (s *Service) lookupLinks(ctx context.Context, list []bookings.Booking, baseURL string, now time.Time) []LookupLink {
-	base := strings.TrimRight(baseURL, "/")
-	today := calendar.DefaultConfig().Today(now)
-	type candidate struct {
-		booking  bookings.Booking
-		token    string
-		upcoming bool
-	}
-	var cands []candidate
-	for _, b := range list {
-		if b.ManageTokenHash == "" || !b.ManageExpiresAt.After(now) {
-			continue
-		}
-		switch b.Status {
-		case bookings.StatusPendingPayment, bookings.StatusExpired, bookings.StatusFailed:
-			continue
-		}
-		tok, _, err := s.bookings.ManageToken(ctx, b.ID)
-		if err != nil {
-			continue
-		}
-		upcoming := b.Status != bookings.StatusCancelled && b.Status != bookings.StatusDeclined && b.Status != bookings.StatusCollected && b.Trip.PickupDate >= today
-		cands = append(cands, candidate{booking: b, token: tok, upcoming: upcoming})
-	}
-	sort.Slice(cands, func(i, j int) bool {
-		if cands[i].upcoming != cands[j].upcoming {
-			return cands[i].upcoming
-		}
-		if cands[i].upcoming {
-			return cands[i].booking.Trip.DropoffDate < cands[j].booking.Trip.DropoffDate
-		}
-		return cands[i].booking.CreatedAt > cands[j].booking.CreatedAt
-	})
-	if len(cands) > maxLookupLinks {
-		cands = cands[:maxLookupLinks]
-	}
-	links := make([]LookupLink, 0, len(cands))
-	for _, c := range cands {
-		links = append(links, LookupLink{
-			DateLabel: formatDay(c.booking.Trip.DropoffDate.String()),
-			URL:       base + "/?manage=" + c.token,
-		})
-	}
-	return links
-}
-
-// SendCode binds a new 6-digit single-use SMS code to (browser, phone, reservation) when the token and phone match
-// a live booking. Any previous challenge for that browser and booking is overwritten (invalidated). When the token
-// or phone does not match, or the number opted out, no SMS is sent and an identical generic result is returned.
+// SendCode starts a browser-bound challenge only for a matched reservation or indexed booking phone.
+// An empty token is the phone directory scope. An unmatched phone gets a decoy challenge and no text.
 func (s *Service) SendCode(ctx context.Context, in SendCodeInput) (SendCodeResult, error) {
 	normPhone, ok := bookings.NormalizePhone(in.Phone)
 	if !ok {
 		return SendCodeResult{}, ErrInvalidPhone
 	}
-	if s.store == nil || s.bookings == nil || s.sender == nil {
+	if s.store == nil || s.bookings == nil || s.otp == nil {
 		return SendCodeResult{}, ErrUnavailable
 	}
 	now := s.now()
@@ -184,7 +81,7 @@ func (s *Service) SendCode(ctx context.Context, in SendCodeInput) (SendCodeResul
 	}
 	browserHash := Hash("browser:" + browserSecret)
 	phoneHash := bookings.HashPhone(normPhone)
-	tokenHash := bookings.HashManageToken(in.Token)
+	tokenHash := reservationTokenHash(in.Token)
 
 	// Check cooldown and send caps before revealing anything about token/phone match.
 	cdScope := Hash("sms:cd:" + tokenHash + ":" + browserHash)
@@ -216,50 +113,41 @@ func (s *Service) SendCode(ctx context.Context, in SendCodeInput) (SendCodeResul
 		ResendAfter:   ResendCooldown,
 	}
 
-	b, matched, err := s.matchBookingPhone(ctx, in.Token, tokenHash, normPhone, now)
+	b, matched, err := s.eligibleSend(ctx, in.Token, tokenHash, normPhone, phoneHash, now)
 	if err != nil {
-		return SendCodeResult{}, err
+		return generic, ErrUnavailable
+	}
+
+	chalKey := challengeKey(tokenHash, browserHash)
+	chal := Challenge{
+		ChallengeIDHash:   Hash(challengeID),
+		BookingID:         b.ID,
+		TokenHash:         tokenHash,
+		PhoneHash:         phoneHash,
+		BrowserHash:       browserHash,
+		ProviderReference: fmt.Sprintf("%012d-%s", now.Unix(), Hash("notify:"+challengeID)),
+		MaxGuesses:        MaxGuessesPerChallenge,
+		ExpiresAt:         now.Add(ChallengeTTL),
+	}
+	if !matched {
+		chal.ProviderReference = ""
+	}
+	if err := s.store.PutChallenge(ctx, chalKey, chal); err != nil {
+		return generic, ErrUnavailable
 	}
 	if !matched {
 		return generic, nil
 	}
-	optedOut, err := s.store.IsOptedOut(ctx, phoneHash)
-	if err != nil {
-		return SendCodeResult{}, err
-	}
-	if optedOut {
-		return generic, nil
-	}
-
-	code, err := randomCode()
-	if err != nil {
-		return SendCodeResult{}, err
-	}
-	chalKey := challengeKey(b.ID, browserHash)
-	chal := Challenge{
-		ChallengeIDHash: Hash(challengeID),
-		BookingID:       b.ID,
-		TokenHash:       tokenHash,
-		PhoneHash:       phoneHash,
-		BrowserHash:     browserHash,
-		CodeHash:        codeDigest(challengeID, b.ID, normPhone, code),
-		Guesses:         0,
-		MaxGuesses:      MaxGuessesPerChallenge,
-		ExpiresAt:       now.Add(ChallengeTTL),
-	}
-	if err := s.store.PutChallenge(ctx, chalKey, chal); err != nil {
-		return SendCodeResult{}, err
-	}
-	msg := Message{
-		To:        E164US(normPhone),
-		Body:      OTPMessage(code),
-		Kind:      KindOTP,
-		BookingID: b.ID,
-	}
-	if _, err := s.sender.Send(ctx, msg); err != nil {
-		// The delivered status of an ambiguous send is unknown. Never accept its code.
+	if err := s.store.RecordCodeConsent(ctx, CodeConsent{
+		Reference: chal.ProviderReference, PhoneHash: phoneHash, Version: verificationDisclosureVersion,
+		RequestedAt: now, ExpiresAt: now.Add(consentTTL),
+	}); err != nil {
 		_ = s.store.DeleteChallenge(ctx, chalKey, chal.ChallengeIDHash)
-		_ = s.store.ReleaseCooldown(ctx, cdScope, until)
+		return generic, ErrUnavailable
+	}
+	if err := s.otp.Start(ctx, E164US(normPhone), chal.ProviderReference); err != nil {
+		// Fail closed on an uncertain send. Conditional cleanup cannot delete a newer challenge.
+		_ = s.store.DeleteChallenge(ctx, chalKey, chal.ChallengeIDHash)
 		return generic, ErrUnavailable
 	}
 	return generic, nil
@@ -276,12 +164,12 @@ func (s *Service) VerifyCode(ctx context.Context, in VerifyCodeInput) (VerifyRes
 	if !codeOK || strings.TrimSpace(in.ChallengeID) == "" {
 		return VerifyResult{}, ErrInvalidCode
 	}
-	if s.store == nil || s.bookings == nil {
+	if s.store == nil || s.bookings == nil || s.otp == nil {
 		return VerifyResult{}, ErrUnavailable
 	}
 	now := s.now()
 	phoneHash := bookings.HashPhone(normPhone)
-	tokenHash := bookings.HashManageToken(in.Token)
+	tokenHash := reservationTokenHash(in.Token)
 	scopes := verifyScopes(tokenHash, phoneHash, in.ClientIP)
 	if err := s.reserveLimits(ctx, scopes, now); err != nil {
 		return VerifyResult{}, err
@@ -292,16 +180,8 @@ func (s *Service) VerifyCode(ctx context.Context, in VerifyCodeInput) (VerifyRes
 	if !validBrowserSecret(in.BrowserSecret) {
 		return fail()
 	}
-	b, matched, err := s.matchBookingPhone(ctx, in.Token, tokenHash, normPhone, now)
-	if err != nil {
-		return VerifyResult{}, err
-	}
-	if !matched {
-		return fail()
-	}
-
 	browserHash := Hash("browser:" + in.BrowserSecret)
-	chalKey := challengeKey(b.ID, browserHash)
+	chalKey := challengeKey(tokenHash, browserHash)
 	chal, err := s.store.GetChallenge(ctx, chalKey, now)
 	if errors.Is(err, ErrNotFound) {
 		return fail()
@@ -309,51 +189,204 @@ func (s *Service) VerifyCode(ctx context.Context, in VerifyCodeInput) (VerifyRes
 	if err != nil {
 		return VerifyResult{}, err
 	}
-
 	cidHash := Hash(in.ChallengeID)
-	if subtle.ConstantTimeCompare([]byte(chal.ChallengeIDHash), []byte(cidHash)) != 1 ||
-		subtle.ConstantTimeCompare([]byte(chal.BookingID), []byte(b.ID)) != 1 ||
-		subtle.ConstantTimeCompare([]byte(chal.TokenHash), []byte(tokenHash)) != 1 ||
-		subtle.ConstantTimeCompare([]byte(chal.PhoneHash), []byte(phoneHash)) != 1 ||
-		subtle.ConstantTimeCompare([]byte(chal.BrowserHash), []byte(browserHash)) != 1 {
+	if chal.ProviderReference == "" ||
+		!equal(chal.ChallengeIDHash, cidHash) || !equal(chal.TokenHash, tokenHash) ||
+		!equal(chal.PhoneHash, phoneHash) || !equal(chal.BrowserHash, browserHash) {
 		return fail()
 	}
-	if chal.Guesses >= chal.MaxGuesses {
-		return VerifyResult{}, ErrTooManyAttempts
+	if in.Token != "" {
+		b, matched, err := s.matchBookingPhone(ctx, in.Token, tokenHash, normPhone, now)
+		if err != nil {
+			return VerifyResult{}, err
+		}
+		if !matched || !equal(chal.BookingID, b.ID) {
+			return fail()
+		}
 	}
-
-	wantDigest := codeDigest(in.ChallengeID, b.ID, normPhone, normCode)
-	if subtle.ConstantTimeCompare([]byte(chal.CodeHash), []byte(wantDigest)) != 1 {
-		guesses, berr := s.store.BumpChallengeGuess(ctx, chalKey, cidHash, now)
-		if berr == nil && guesses >= chal.MaxGuesses {
+	// Reserve a guess atomically before making a remote check, including retried or concurrent requests.
+	guesses, err := s.store.BumpChallengeGuess(ctx, chalKey, cidHash, now)
+	if errors.Is(err, ErrNotFound) {
+		return fail()
+	}
+	if err != nil {
+		return VerifyResult{}, err
+	}
+	valid, err := s.otp.Check(ctx, E164US(normPhone), chal.ProviderReference, normCode)
+	if err != nil {
+		return VerifyResult{}, ErrUnavailable
+	}
+	if !valid {
+		if guesses == chal.MaxGuesses {
 			return VerifyResult{}, ErrTooManyAttempts
 		}
-		return VerifyResult{}, ErrInvalidCode
+		return fail()
 	}
-
-	// Single-use atomic consumption prevents concurrent or sequential replay.
-	if err := s.store.ConsumeChallenge(ctx, chalKey, cidHash, now); err != nil {
+	// Only one caller can consume this challenge, including if the provider accepts simultaneous checks.
+	if err := s.store.ConsumeChallenge(ctx, chalKey, cidHash, s.now()); err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return fail()
 		}
 		return VerifyResult{}, err
 	}
 
-	sessionID, err := randomToken()
+	ttl := SessionTTL
+	if in.Token == "" {
+		ttl = DirectoryTTL
+	}
+	return s.issueSession(ctx, chal.BookingID, tokenHash, phoneHash, ttl)
+}
+
+func (s *Service) issueSession(ctx context.Context, bookingID, tokenHash, phoneHash string, ttl time.Duration) (VerifyResult, error) {
+	id, err := randomToken()
 	if err != nil {
 		return VerifyResult{}, err
 	}
-	expiresAt := now.Add(SessionTTL)
-	sess := Session{
-		BookingID: b.ID,
-		TokenHash: tokenHash,
-		PhoneHash: phoneHash,
-		ExpiresAt: expiresAt,
-	}
-	if err := s.store.PutSession(ctx, Hash(sessionID), sess); err != nil {
+	exp := s.now().Add(ttl)
+	if err := s.store.PutSession(ctx, Hash(id), Session{
+		BookingID: bookingID, TokenHash: tokenHash, PhoneHash: phoneHash, ExpiresAt: exp,
+	}); err != nil {
 		return VerifyResult{}, err
 	}
-	return VerifyResult{SessionID: sessionID, ExpiresAt: expiresAt}, nil
+	return VerifyResult{SessionID: id, ExpiresAt: exp}, nil
+}
+
+// DirectoryEntry lists an existing reservation for a verified phone. Selection creates its own booking session.
+type DirectoryEntry struct {
+	Token   string `json:"token"`
+	Date    string `json:"date"`
+	Product string `json:"product"`
+}
+
+// Directory returns the reservations authorized by the verified directory cookie, never by phone input alone.
+func (s *Service) Directory(ctx context.Context, sessionID string) ([]DirectoryEntry, error) {
+	sess, err := s.directorySession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return s.directoryEntries(ctx, sess.PhoneHash, s.now())
+}
+
+// OpenFromDirectory exchanges a phone-directory grant for a single reservation session after a fresh phone check.
+func (s *Service) OpenFromDirectory(ctx context.Context, sessionID, token string) (VerifyResult, error) {
+	sess, err := s.directorySession(ctx, sessionID)
+	if err != nil {
+		return VerifyResult{}, err
+	}
+	id, ok := bookings.ParseManageToken(token)
+	if !ok {
+		return VerifyResult{}, ErrUnauthorized
+	}
+	b, err := s.bookings.Get(ctx, id)
+	if errors.Is(err, bookings.ErrNotFound) {
+		return VerifyResult{}, ErrUnauthorized
+	}
+	if err != nil {
+		return VerifyResult{}, err
+	}
+	tokenHash := reservationTokenHash(token)
+	if !isDiscoverable(b, s.now()) || !equal(b.ManageTokenHash, tokenHash) || !equal(bookings.HashPhone(b.Contact.Phone), sess.PhoneHash) {
+		return VerifyResult{}, ErrUnauthorized
+	}
+	if err := s.store.ConsumeDirectory(ctx, Hash(sessionID), s.now()); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return VerifyResult{}, ErrUnauthorized
+		}
+		return VerifyResult{}, err
+	}
+	return s.issueSession(ctx, id, tokenHash, sess.PhoneHash, SessionTTL)
+}
+
+func (s *Service) directorySession(ctx context.Context, id string) (Session, error) {
+	if !validBrowserSecret(id) || s.store == nil || s.bookings == nil {
+		return Session{}, ErrUnauthorized
+	}
+	sess, err := s.store.GetSession(ctx, Hash(id), s.now())
+	if errors.Is(err, ErrNotFound) {
+		return Session{}, ErrUnauthorized
+	}
+	if err != nil {
+		return Session{}, err
+	}
+	if sess.BookingID != "" || sess.TokenHash != "" || sess.PhoneHash == "" {
+		return Session{}, ErrUnauthorized
+	}
+	return sess, nil
+}
+
+// LogoutDirectory revokes only a directory grant, never an unrelated booking session.
+func (s *Service) LogoutDirectory(ctx context.Context, sessionID string) error {
+	_, err := s.directorySession(ctx, sessionID)
+	if errors.Is(err, ErrUnauthorized) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return s.Logout(ctx, sessionID)
+}
+
+func (s *Service) directoryEntries(ctx context.Context, phoneHash string, now time.Time) ([]DirectoryEntry, error) {
+	list, err := s.bookings.ListByPhone(ctx, phoneHash)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]DirectoryEntry, 0, len(list))
+	for _, b := range list {
+		if !isDiscoverable(b, now) || !equal(bookings.HashPhone(b.Contact.Phone), phoneHash) {
+			continue
+		}
+		token, _, err := s.bookings.ManageToken(ctx, b.ID)
+		if errors.Is(err, bookings.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if equal(reservationTokenHash(token), b.ManageTokenHash) {
+			out = append(out, DirectoryEntry{Token: token, Date: b.Trip.DropoffDate.String(), Product: b.Product})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Date < out[j].Date })
+	return out, nil
+}
+
+func (s *Service) eligibleSend(ctx context.Context, token, tokenHash, normPhone, phoneHash string, now time.Time) (bookings.Booking, bool, error) {
+	if token != "" {
+		return s.matchBookingPhone(ctx, token, tokenHash, normPhone, now)
+	}
+	list, err := s.bookings.ListByPhone(ctx, phoneHash)
+	if err != nil {
+		return bookings.Booking{}, false, err
+	}
+	for _, b := range list {
+		if isDiscoverable(b, now) && equal(bookings.HashPhone(b.Contact.Phone), phoneHash) {
+			return bookings.Booking{}, true, nil
+		}
+	}
+	return bookings.Booking{}, false, nil
+}
+
+func isDiscoverable(b bookings.Booking, now time.Time) bool {
+	if b.ManageTokenHash == "" || !b.ManageExpiresAt.After(now) {
+		return false
+	}
+	switch b.Status {
+	case bookings.StatusPendingPayment, bookings.StatusExpired, bookings.StatusFailed:
+		return false
+	}
+	return true
+}
+
+func equal(a, b string) bool {
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+func reservationTokenHash(token string) string {
+	if token == "" {
+		return ""
+	}
+	return bookings.HashManageToken(token)
 }
 
 // VerifySession checks that sessionID is a live server-validated session specifically bound to token's booking
@@ -408,108 +441,6 @@ func (s *Service) Logout(ctx context.Context, sessionID string) error {
 	return s.store.DeleteSession(ctx, Hash(sessionID))
 }
 
-// HandleInboundKeyword processes carrier-mandated STOP, START and HELP keywords and returns the reply text
-// (empty when the message is not a recognized keyword).
-func (s *Service) HandleInboundKeyword(ctx context.Context, rawPhone, body string) (string, error) {
-	normPhone, ok := bookings.NormalizePhone(rawPhone)
-	if !ok {
-		return "", ErrInvalidPhone
-	}
-	if s.store == nil {
-		return "", ErrUnavailable
-	}
-	kw := strings.ToUpper(strings.TrimSpace(body))
-	phoneHash := bookings.HashPhone(normPhone)
-	switch kw {
-	case "STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT":
-		if err := s.store.SetOptOut(ctx, phoneHash, true, s.now()); err != nil {
-			return "", err
-		}
-		return StopReply(), nil
-	case "START", "UNSTOP", "YES":
-		if err := s.store.SetOptOut(ctx, phoneHash, false, s.now()); err != nil {
-			return "", err
-		}
-		return StartReply(), nil
-	case "HELP", "INFO":
-		return HelpReply(s.supportContact), nil
-	default:
-		return "", nil
-	}
-}
-
-// SendConfirmation texts a booking confirmation only if the customer explicitly opted in (b.SMSUpdates),
-// has not opted out, and no confirmation SMS was already sent for this booking.
-func (s *Service) SendConfirmation(ctx context.Context, b bookings.Booking, dropWindowLabel, manageURL string) (bool, error) {
-	if !b.SMSUpdates || s.store == nil || s.sender == nil {
-		return false, nil
-	}
-	normPhone, ok := bookings.NormalizePhone(b.Contact.Phone)
-	if !ok {
-		return false, nil
-	}
-	phoneHash := bookings.HashPhone(normPhone)
-	optedOut, err := s.store.IsOptedOut(ctx, phoneHash)
-	if err != nil || optedOut {
-		return false, err
-	}
-	now := s.now()
-	marker := Hash("confirm:" + b.ID)
-	msg := Message{
-		To:        E164US(normPhone),
-		Body:      ConfirmationMessage(b, dropWindowLabel, manageURL),
-		Kind:      KindConfirmation,
-		BookingID: b.ID,
-	}
-	return s.sendNotification(ctx, marker, now, msg)
-}
-
-// SendDayBeforeReminder texts a day-before reminder for one stop leg only when the booking opted into SMS updates,
-// the number is not opted out, and this (bookingId, leg, date) reminder has not yet been sent.
-func (s *Service) SendDayBeforeReminder(ctx context.Context, b bookings.Booking, leg string, stopDate calendar.Date, windowLabel, manageURL string) (bool, error) {
-	if !b.SMSUpdates || s.store == nil || s.sender == nil {
-		return false, nil
-	}
-	normPhone, ok := bookings.NormalizePhone(b.Contact.Phone)
-	if !ok {
-		return false, nil
-	}
-	phoneHash := bookings.HashPhone(normPhone)
-	optedOut, err := s.store.IsOptedOut(ctx, phoneHash)
-	if err != nil || optedOut {
-		return false, err
-	}
-	now := s.now()
-	marker := Hash("reminder:" + b.ID + ":" + leg + ":" + stopDate.String())
-	kind := KindReminderPickup
-	if leg == bookings.LegDropoff {
-		kind = KindReminderDropoff
-	}
-	msg := Message{
-		To:        E164US(normPhone),
-		Body:      ReminderMessage(b, leg, windowLabel, manageURL),
-		Kind:      kind,
-		BookingID: b.ID,
-	}
-	return s.sendNotification(ctx, marker, now, msg)
-}
-
-// Claim before contacting the provider so overlapping sweeps and webhook deliveries cannot double-send.
-func (s *Service) sendNotification(ctx context.Context, marker string, now time.Time, msg Message) (bool, error) {
-	claimed, err := s.store.MarkNotificationSent(ctx, marker, now.Add(NotificationMarkerTTL))
-	if err != nil || !claimed {
-		return false, err
-	}
-	if _, err := s.sender.Send(ctx, msg); err != nil {
-		// Only a definitive rejection may be retried. A timeout may already have delivered a text.
-		if errors.Is(err, ErrSendNotAccepted) {
-			_ = s.store.ReleaseNotification(ctx, marker)
-		}
-		return false, err
-	}
-	return true, nil
-}
-
 // DevOutbox lists recent fake SMS messages stored in dev/local. Callers must gate this behind admin auth
 // and non-production stage checks.
 func (s *Service) DevOutbox(ctx context.Context, limit int) ([]DevRecord, error) {
@@ -548,18 +479,10 @@ type rateScope struct {
 	limit int
 }
 
-func lookupScopes(phoneHash, clientIP string) []rateScope {
-	scopes := []rateScope{{key: Hash("sms:lookup:phone:" + phoneHash), limit: MaxLookupPerPhone}}
-	if clientIP != "" {
-		scopes = append(scopes, rateScope{key: Hash("sms:lookup:ip:" + clientIP), limit: MaxLookupPerIP})
-	}
-	return scopes
-}
-
 func sendScopes(tokenHash, phoneHash, clientIP string) []rateScope {
-	scopes := []rateScope{
-		{key: Hash("sms:send:tok:" + tokenHash), limit: MaxSendsPerBooking},
-		{key: Hash("sms:send:phone:" + phoneHash), limit: MaxSendsPerPhone},
+	scopes := []rateScope{{key: Hash("sms:send:phone:" + phoneHash), limit: MaxSendsPerPhone}}
+	if tokenHash != "" {
+		scopes = append(scopes, rateScope{key: Hash("sms:send:tok:" + tokenHash), limit: MaxSendsPerBooking})
 	}
 	if clientIP != "" {
 		scopes = append(scopes, rateScope{key: Hash("sms:send:ip:" + clientIP), limit: MaxSendsPerIP})
@@ -568,9 +491,9 @@ func sendScopes(tokenHash, phoneHash, clientIP string) []rateScope {
 }
 
 func verifyScopes(tokenHash, phoneHash, clientIP string) []rateScope {
-	scopes := []rateScope{
-		{key: Hash("sms:verify:tok:" + tokenHash), limit: MaxVerifyFailuresPerScope},
-		{key: Hash("sms:verify:phone:" + phoneHash), limit: MaxVerifyFailuresPerScope},
+	scopes := []rateScope{{key: Hash("sms:verify:phone:" + phoneHash), limit: MaxVerifyFailuresPerScope}}
+	if tokenHash != "" {
+		scopes = append(scopes, rateScope{key: Hash("sms:verify:tok:" + tokenHash), limit: MaxVerifyFailuresPerScope})
 	}
 	if clientIP != "" {
 		scopes = append(scopes, rateScope{key: Hash("sms:verify:ip:" + clientIP), limit: MaxVerifyFailuresPerScope})

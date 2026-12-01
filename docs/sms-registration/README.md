@@ -1,139 +1,91 @@
-# ReadyBorrow US SMS handoff and application draft
+# ReadyBorrow managed verification codes
 
-**Draft, not submitted.** ReadyBorrow is the working name. No AWS resources have been requested, no verification
-or customer texts have been sent, and no registration or support case has been filed for this slice.
+**Setup draft.** No AWS resource was created, no deployment was performed, and no live code was sent. ReadyBorrow
+remains the working name. The application does not text booking links, confirmations, or reminders. Owner email and
+its schedule remain separate in PR #34.
 
-## What is ready
+## What customers do
 
-- Reservation lookup and browser-bound one-time codes, with a fake sender and a private admin outbox.
-- Separate optional confirmation and reminder consent, recorded with the time and disclosure version.
-- Transactional AWS transport, scoped to one configured origination ARN. It does not require or enable customer
-  SMS for the owner integration. The transport commit is `8a33e1ec17ad3c8a6f955ff989a2d050524c8dbd`.
-- Mobile consent evidence from the built app with synthetic data. [Lookup](lookup.png),
-  [requesting a separate code](verify.png), [optional updates at checkout](updates-consent.png).
-  These are working-brand screenshots. Re-capture or confirm that they match the public site before submitting.
+- A saved or forwarded reservation link opens a sign-in screen. A customer explicitly asks for a one-time code on
+  the number on the booking. Opening the link does not text anyone or disclose booking details.
+- Without a link, the customer uses **Find my reservation**. The same explicit code request verifies their phone.
+  Only then does the browser show the verified phone's reservations. Choosing one exchanges the short-lived
+  directory grant for a session scoped to that booking. Looking up a different booking later requires verification
+  again. Manage APIs, deposit and balance access never accept the directory grant directly.
+- Neither checkout nor the verification screen subscribes a customer to texts. The verification form presents
+  the one-code disclosure beside the submit action, with Terms, Privacy, and an alternate support page.
 
-## Account, region and the two phone numbers
+The backend asks AWS to generate and validate codes. It stores the opaque request reference, not the real code.
+ReadyBorrow still owns browser/booking binding, attempt limits, resend cooldowns, and one-use exchange. The
+challenge expires after 10 minutes and permits up to five checks. The booking session lasts up to two hours.
+For matched explicit requests, the consent evidence row records the hashed phone, disclosure version
+`notify-otp-v1`, timestamp, opaque reference, and a 90-day TTL. It contains no raw phone or code. Confirm the
+retention policy before launch. The dev code inbox is separate and short-lived.
 
-| Purpose | Proposed environment | What's needed |
-| --- | --- | --- |
-| Fake rehearsal now | Local or permanent Sandbox `707729288322`, Ohio `us-east-2` | No leased number and no real recipient. Use the authenticated fake outbox. |
-| Authorized owner-only carrier rehearsal | Permanent Sandbox `707729288322`, Ohio `us-east-2` | An active, eligible US origination identity and Luke's separately verified destination mobile. Keep customer sending off. |
-| Public reservation SMS | Prod `171160171853`, Ohio `us-east-2` | Registered two-way US toll-free origination for the approved use cases, regional production SMS access, final public policies and a working support path. |
+## What we verified in Ohio
 
-The **origination number** is the AWS sending identity customers see and reply to. Luke's **destination mobile**
-receives the owner rehearsal and is not the sending number, public HELP number, or an input to customer sign-in.
-An owner test to a verified number does not itself need to move the account out of the SMS sandbox. AWS requires an
-eligible active originator to verify a real mobile. Simulator numbers cannot verify or deliver to it. Do not lease
-a number in the temporary account `542860193559`. Keep real sender resources independent of the disposable app
-stack. [AWS sandbox](https://docs.aws.amazon.com/sms-voice/latest/userguide/sandbox.html) ·
-[Verified destinations](https://docs.aws.amazon.com/sms-voice/latest/userguide/verify-destination-phone-number.html)
+- The permanent Sandbox account `707729288322` in `us-east-2` returned no Notify configurations and zero
+  code policies in a read-only check on 2026-12-01. Both the SMS Voice V2 and newer managed-code endpoints
+  answered. The live `ListNotifyCountries` response listed US SMS code verification for Basic and Advanced,
+  with `CustomerOwnedIdentityRequired: false`. Prod `171160171853` was not inspected because its SSO token
+  expired.
+- Start in permanent Sandbox, not in the disposable legacy account. Use Ohio for the eventual Prod configuration,
+  too. AWS manages the originator and pre-approved template. No sending number lease, custom message body, reminders,
+  or owner-mobile setup is needed here.
+- AWS documents a Basic ceiling of 200 messages a day and one transaction per second per configuration.
+  AWS fraud filtering is automatic. Monitor delivery and quota before seeking an Advanced-tier upgrade.
+  [Notify setup](https://docs.aws.amazon.com/end-user-messaging/latest/userguide/nx-notify.html) ·
+  [Supported countries](https://docs.aws.amazon.com/sms-voice/latest/userguide/notify-countries.html) ·
+  [Notify tiers](https://docs.aws.amazon.com/sms-voice/latest/userguide/notify-tiers.html)
 
-A read-only check on 2026-12-01 showed permanent Sandbox in the SMS sandbox tier, with no phone-number originators
-and no verified destination numbers in Ohio. Prod inventory was not checked because its SSO token had expired.
-Before any authorized purchase, confirm the chosen account's inventory and whether an existing identity covers the
-intended traffic. Ohio supports the SMS and Voice V2 API. [AWS regional endpoints](https://docs.aws.amazon.com/general/latest/gr/end-user-messaging.html)
+## Authorized setup later
 
-## Founder inputs
+1. In the [AWS End User Messaging console](https://console.aws.amazon.com/end-user-messaging/) select **Ohio**.
+   Under **Notify → Notify configurations** create a configuration with the approved display name (up to 15
+   characters), **Code verification**, and **SMS**. Select **US** as the enabled destination and the approved US/English
+   verification template (for example, `notify-code-verification-english-001` if available). Do not associate a phone
+   pool. Record the `arn:aws:sms-voice:us-east-2:…:notify-configuration/nc-…` once status is **Active**.
+   [AWS configuration steps](https://docs.aws.amazon.com/end-user-messaging/latest/userguide/nx-notify-get-set-up-create.html)
+2. Under **Notify → Code configurations** create a numeric policy with six digits, 10 minutes, and five attempts.
+   In the advanced channel settings select the same approved template for the managed Notify route, not an inline
+   text body. Record the `arn:aws:end-user-messaging:us-east-2:…:notify-code-configuration/cc-…`. The application explicitly
+   supplies those defaults per request as well. On the managed **Testing** screen, choose **Use Notify Configuration**
+   (not bring-your-own), select the policy, and verify the API Preview uses the Notify configuration as the
+   origination identity. AWS's managed API reference uses the generic `originationIdentity` field; its CLI example
+   instead shows a customer-owned phone. Confirm the actual configuration ARN form with the Sandbox API Preview and
+   a separately authorized send before activation.
+   [AWS policy setup](https://docs.aws.amazon.com/end-user-messaging/latest/userguide/nx-notify-get-set-up-policy.html) ·
+   [Managed send](https://docs.aws.amazon.com/end-user-messaging/latest/userguide/nx-features-notify-code-config-send.html)
+3. Configure deploy context `notifyConfigurationArn` and `notifyCodePolicyArn` together with the actual
+   `siteOrigin`. Both ARNs must be in the deployment account in Ohio. The Lambda receives them as
+   `NOTIFY_CONFIGURATION_ARN` and `NOTIFY_CODE_POLICY_ARN`. It calls `SendNotifyCodeVerification` with the
+   managed Notify ARN and policy ARN, and `ValidateNotifyCodeVerification` with the same reference and destination.
+   The IAM policy allows sending only with those resources. Validate is regional and has no resource scope in AWS's
+   authorization reference. The app never falls back to fake with a partial live configuration, and production
+   never enables the fake. The default dev deploy stays fake with no live ARN.
+   [AWS managed-code IAM](https://docs.aws.amazon.com/service-authorization/latest/reference/list_endusermessaging.html) ·
+   [AWS SMS IAM](https://docs.aws.amazon.com/service-authorization/latest/reference/list_pinpoint-sms-voice-v2.html)
+4. Before any public rollout, confirm the approved public brand, site origin, Terms/Privacy pages and a monitored
+   support method reachable without sign-in. AWS calls for policy links, data rates, frequency, STOP/HELP disclosure
+   and consent evidence even for Notify. The website has a support view but its actual public contact still needs
+   founder input. With shared AWS-managed senders, carrier STOP responses can be informational and AWS does not offer
+   an inbox for replies. Rehearse the actual template/reply behavior and support route, and resolve those details with
+   AWS if necessary. Capture final, unfilled versions of the Find Reservation and saved-link sign-in screens as
+   consent evidence. No earlier notification checkbox screenshot is applicable.
+   [AWS Notify compliance](https://docs.aws.amazon.com/end-user-messaging/latest/userguide/nx-notify-scale-compliance.html) ·
+   [Managed sender reply behavior](https://docs.aws.amazon.com/sms-voice/latest/userguide/notify-send-messages.html)
 
-**To request the number (after approval).** Confirm the target account, Ohio region, US message destinations,
-two-way SMS, toll-free number type, and estimated monthly volume. Select US-local headquarters if applicable.
-The request wizard permits a provisional monthly volume. Confirm price in the review step. Leasing incurs a
-recurring fee before the registration is approved and while the number cannot send, so wait to lease the public
-number until the application can be completed. [AWS request wizard](https://docs.aws.amazon.com/sms-voice/latest/userguide/phone-numbers-request.html)
+## Rehearsal and cutover
 
-**To register the company and use case.**
-
-| Form section | Input or proposed answer |
-| --- | --- |
-| Company | Exact legal name, entity type, headquarters street/suite, city, state, ZIP, country and active company website. |
-| Company identification | If not filing as a sole proprietor, the matching official registration number, type (e.g. EIN) and issuing country. Have matching registration evidence available if verification fails. Enter identification details directly in AWS. |
-| Business contact | First and last name, monitored email and phone in `+1…` format. Decide what public number or email customers can actually use for HELP or lost-phone support. |
-| Brand and website | Confirm the public brand/DBA used in message bodies and on the site. Supply final website domain, lookup URL, public Privacy URL, public Terms URL and support route. |
-| Volume and recipients | US only, people with reservations who request a message or separately opt in. Forecast the volume bracket from expected bookings, average opted-in update messages per booking, and expected lookup, verification and resend requests. No marketing. |
-| Opt-in category | Digital form. Use descriptions and screenshots below. |
-| Case category | Confirm with AWS whether one registration can cover lookup, OTP and opted-in booking notifications together. Do not file an OTP-only registration and send reminders or owner alerts under it. If separate categories/identities are required, split production routing and registrations before activation. Keep internal owner alerts separate unless expressly approved for the identity. |
-
-AWS's form lists categories separately and requires public, relevant Privacy and Terms URLs for new registrations
-submitted on or after September 15, 2026. Final brand/domain and policy URLs are therefore **submission blockers**,
-not just launch polish. [AWS registration form](https://docs.aws.amazon.com/sms-voice/latest/userguide/registrations-tfn-register.html) ·
-[AWS toll-free use-case rules](https://docs.aws.amazon.com/sms-voice/latest/userguide/registrations-tfn.html)
-
-**For the sandbox owner test.** Luke supplies a mobile he controls in E.164 form, authorizes receiving the
-verification/test text, and enters AWS's verification code himself in the console or CLI. Store the verified
-number privately for the owner reminder integration. Do not paste the number or code into a PR or chat.
-The #34 lead owns the 9 pm Eastern reminder and its integration. There is no owner HTTP endpoint in this slice.
-
-## Console steps when authorized
-
-1. Sign in as a non-root administrator to the approved AWS account. Select **Ohio (us-east-2)**. Open
-   [AWS End User Messaging SMS](https://console.aws.amazon.com/sms-voice/). Under **Configurations → Phone
-   numbers**, check for an existing number. If authorized to lease, choose **Request originator**, **United States**,
-   two-way messaging, and **Toll-free**. Review the number, capabilities and fee before **Request**. In the
-   registration prompt enter an internal friendly name and open or save the form.
-2. Under **Registrations** open the associated toll-free form. Fill company/contact, messaging purpose,
-   website/policy URLs, volume, digital opt-in description and PNG, then paste the applicable samples. Review the
-   actual registered scope and do not submit until authorized. AWS says processing can take up to 15 business days.
-   [Number request](https://docs.aws.amazon.com/sms-voice/latest/userguide/phone-numbers-request.html) ·
-   [Registration process](https://docs.aws.amazon.com/sms-voice/latest/userguide/registrations-tfn.html)
-3. For the owner rehearsal only, once there is an active eligible originator, go to **Overview → Quick start →
-   Test SMS sending** in the same test account/region. Select the active originator and **Verified number → Verify new
-   number**. Luke enters his private mobile in E.164 form, requests the AWS code once authorized, and enters the
-   received code himself before **Verify number**. Confirm `VERIFIED` before configuring the recipient. Stop there if
-   the owner test send has not separately been authorized.
-   [AWS console walkthrough](https://docs.aws.amazon.com/sms-voice/latest/userguide/getting-started-tutorial.html)
-4. Before sending to the general public, request **SMS Production Access** for the Prod account in Ohio from AWS
-   Support. Use **Account and Billing → Service Quotas → AWS End User Messaging SMS (Pinpoint)**, general limits,
-   **SMS Production Access**, requested value **1**. Complete the website, US destinations, use cases, consent
-   workflow, and templates. This is independent of number registration. No sandbox exit is requested for fake tests.
-   [AWS production access](https://docs.aws.amazon.com/sms-voice/latest/userguide/sandbox.html)
-
-## Draft copy to paste when the inputs are confirmed
-
-**Use case details.** [PUBLIC BRAND] rents moving totes and party equipment to US customers. Reservation holders can
-request one text with a reservation sign-in link. On the sign-in page they can separately request a short-lived,
-single-use code sent only to the number on that booking. Customers who separately opt in at booking can receive a
-confirmation and reminders about their scheduled rental. These messages aren't used for marketing. The public help
-page offers an alternate contact route for people who no longer have their phone. We honor carrier opt-outs and
-configure a HELP response with our monitored support details.
-
-**Digital opt-in workflow.** At `[SITE]/?page=reservation`, a visitor enters the phone number on their booking and taps
-“Text me my reservation link” below the frequency, data-rate, STOP/HELP and policy disclosures. Opening a link does
-not send a message. On the separate sign-in screen the customer enters the booking phone and chooses to request a
-code. At checkout an initially unchecked checkbox, separate from accepting the rental terms, controls confirmations
-and reminders. Terms and Privacy are linked by the checkbox and the checkout records consent only when checked.
-
-**Use three applicable samples in the AWS form.** These are templates, not usable credentials. Add reminder copy
-to the use-case details if the form is limited to three samples.
-
-- Lookup — `[PUBLIC BRAND]: Open your reservation link to sign in: [BRANDED SIGN-IN LINK] You'll verify your phone with a separate code. Msg & data rates may apply. Reply STOP to opt out, HELP for help.`
-- OTP — `[PUBLIC BRAND]: Your sign-in code is [CODE]. It expires in 10 minutes. Don't share this code. Msg & data rates may apply. Reply STOP to opt out, HELP for help.`
-- Booking confirmation — `[PUBLIC BRAND]: Your tote rental is confirmed for Sat, Dec 5 (Sat 8–11 AM). Sign in to manage: [BRANDED SIGN-IN LINK] Message frequency varies. Msg & data rates may apply. Reply STOP to opt out, HELP for help.`
-- Reminder — `[PUBLIC BRAND] reminder: Your tote delivery is tomorrow (Sat, Dec 5, Sat 8–11 AM). Sign in to manage: [BRANDED SIGN-IN LINK] Reply STOP to opt out, HELP for help.`
-- HELP — `[PUBLIC BRAND]: Need help with your booking? Contact [MONITORED SUPPORT]. Msg & data rates may apply. Reply STOP to opt out.`
-- Owner operations (separate approval) — `[PUBLIC BRAND] owner reminder: One rental handoff still needs to be recorded. Open your admin schedule.`
-
-For US toll-free, AWS documents carrier-managed STOP and resubscribe behavior. Do not configure a second STOP
-response. Arrange and rehearse HELP and alternate support before public sending. The local keyword tests are not a
-carrier integration test. [AWS required keywords](https://docs.aws.amazon.com/sms-voice/latest/userguide/keywords-required.html) ·
-[AWS opt-in checklist](https://docs.aws.amazon.com/sms-voice/latest/userguide/registration-help-quickstart.html)
-
-## Application activation and cutover
-
-- No deploy during the 19b rebuild. The dev app only enables the fake when it has a configured site origin and no
-  live ARN. After the permitted dev deployment, sign in to admin and inspect `GET /api/admin/dev/sms-outbox`.
-  The fake outbox is not a public endpoint. It keeps messages for 10 minutes at the API layer. DynamoDB TTL then
-  removes expired rows asynchronously. Use synthetic test bookings and numbers.
-- The separate switches are `smsOriginationArn` (transport and ARN-scoped IAM) and `smsCustomerEnabled` (customer
-  sending). Neither is set by the current deployment command. Keep the latter false for owner-only rehearsal.
-  The lead can use `sms.NewOwnerSender(transport, verifiedE164)` with the private recipient it owns.
-- Do not deploy the production customer cutover until the public sender, policies and support path are ready.
-  Legacy manage links still go through SMS verification. Old booking-ID-only receipt URLs go to the lookup
-  screen. Existing already-issued Stripe URLs aren't revocable by this change. Have the lead review any unexpired
-  links previously sent directly. New admin texts lead to verified manage instead of the raw Stripe URL.
-- A legacy manage link can verify without the phone index. A legacy booking without a `phoneHash` won't appear in
-  phone-only lookup until indexed. Confirm that there are no applicable existing records in a fresh environment or
-  plan a separately authorized one-off backfill in accounts with old bookings. Wait for the GSI to become active.
-- After both approvals and authorized staging, check lookup, OTP delivery/resends, confirmations and day-before
-  reminders, STOP/START/HELP, brand/links, monitored support, and Stripe return/legacy paths. Keep customer
-  sending off until that check passes. Never use the public support path to grant access without agreed recovery checks.
+- Local and permitted dev runs can use `FAKE_OTP_ENABLED=true` with the existing store. A passkey-authenticated
+  admin can inspect `GET /api/admin/dev/sms-outbox`. Fake codes are randomly generated and only available there for
+  10 minutes, with DynamoDB TTL removal afterward. Do not put fake codes in chat, logs or screenshots.
+- Use the controlled Sandbox and an agreed test recipient for the first authorized managed send. Verify the console
+  API Preview and actual app IAM path end to end, including delivery, wrong/expired code, resend, and one-use
+  directory exchange. This has not yet been done. Design approval did not authorize paid sending or provisioning.
+- Wait until the phone index is active. New bookings are indexed automatically. Existing bookings missing
+  `phoneHash` can still use a saved link, but cannot be discovered by phone until an authorized backfill indexes
+  them. Verify there are no affected active bookings or arrange the backfill before the public switch.
+- Existing booking-ID-only receipts fall back to verified lookup. Previously issued raw Stripe URLs are not revoked
+  by this change. Review any outstanding links separately. Confirm the hosted Checkout return and balance return
+  in the scheduled payment rehearsal. Keep the PR in draft until the exact head passes independent review.

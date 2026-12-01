@@ -113,7 +113,6 @@ export interface AttemptRequest {
   contact: { name: string; phone: string; email: string };
   notes?: string;
   termsVersion: string;
-  smsUpdates?: boolean;
 }
 
 export function requestDigest(r: AttemptRequest): string {
@@ -135,7 +134,6 @@ export function requestDigest(r: AttemptRequest): string {
     r.contact.email.trim().toLowerCase(),
     (r.notes ?? '').trim(),
     r.termsVersion,
-    ...(r.smsUpdates ? [true] : []),
   ];
   return sha256Hex(JSON.stringify(canonical));
 }

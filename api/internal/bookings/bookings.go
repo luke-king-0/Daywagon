@@ -117,10 +117,6 @@ type Booking struct {
 	// TermsVersion is the draft of the rental terms the customer agreed to, and AgreedAt (RFC 3339, UTC) is when.
 	TermsVersion string
 	AgreedAt     string
-	// SMSUpdates records explicit opt-in to booking confirmations and day-before reminders, separate from terms.
-	SMSUpdates        bool
-	SMSConsentAt      string
-	SMSConsentVersion string
 	// Source is the sanitized UTM and referrer host of the visit that led here. It may be empty.
 	Source attribution.Source
 	// SubmissionID and Fingerprint identify the customer attempt that created the booking: the client's per-attempt id

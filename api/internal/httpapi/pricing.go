@@ -37,7 +37,6 @@ type pricingResponse struct {
 	Plans                   []planJSON          `json:"plans"`
 	AddOns                  []addOnJSON         `json:"addOns"`
 	Version                 string              `json:"version"`
-	SMSUpdatesAvailable     bool                `json:"smsUpdatesAvailable,omitempty"`
 	TermsVersion            string              `json:"termsVersion"`
 	// SelfPickupAvailable is true only when self-pickup can be booked, so the site offers it only then.
 	SelfPickupAvailable bool `json:"selfPickupAvailable"`
@@ -46,7 +45,7 @@ type pricingResponse struct {
 }
 
 // pricingConfig publishes the price list so the site never hard-codes numbers.
-func pricingConfig(cfg config.Config, smsUpdatesAvailable bool) http.HandlerFunc {
+func pricingConfig(cfg config.Config) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		c := pricing.DefaultConfig()
 		planDays := calendarFor(cfg).PlanMaxDays
@@ -82,7 +81,6 @@ func pricingConfig(cfg config.Config, smsUpdatesAvailable bool) http.HandlerFunc
 			AddOns:                  []addOnJSON{pack("bigTotes", c.BigTotes), pack("smallTotes", c.SmallTotes), pack("dollies", c.Dollies)},
 			Version:                 c.Version,
 			TermsVersion:            c.TermsVersion,
-			SMSUpdatesAvailable:     smsUpdatesAvailable,
 			SelfPickupAvailable:     cal.Handoff.Enabled,
 			HandoffLabel:            label,
 		})
