@@ -28,6 +28,7 @@ const (
 
 // StackProps configures the ReadyBorrow stack.
 type StackProps struct {
+	Env *awscdk.Environment
 	// Stage is "dev" or "prod".
 	Stage string
 	// Version is exposed to the API as VERSION; defaults to "dev".
@@ -79,7 +80,7 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 		removal = awscdk.RemovalPolicy_RETAIN
 	}
 
-	stack := awscdk.NewStack(scope, jsii.String("ReadyBorrow-"+p.Stage), &awscdk.StackProps{})
+	stack := awscdk.NewStack(scope, jsii.String("ReadyBorrow-"+p.Stage), &awscdk.StackProps{Env: p.Env})
 
 	tablePrefix := "readyborrow-" + p.Stage
 	var tableArns []*string

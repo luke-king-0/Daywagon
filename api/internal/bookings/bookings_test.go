@@ -89,6 +89,7 @@ func testStore(t *testing.T, mk storeFactory) {
 		t.Errorf("id/createdAt = %q / %q", got.ID, got.CreatedAt)
 	}
 	got.ID, got.CreatedAt = "", ""
+	want.OperationID = id
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("round trip:\n got %+v\nwant %+v", got, want)
 	}
@@ -716,7 +717,7 @@ func TestAWSShape(t *testing.T) {
 		t.Errorf("put = %v %v", *p.TableName, *p.ConditionExpression)
 	}
 	claim := f.txs[0].TransactItems[1].Update
-	if *claim.TableName != "holds" || *claim.ConditionExpression != "#status = :pending AND expiresAt > :now AND attribute_not_exists(bookingId)" {
+	if *claim.TableName != "holds" || *claim.ConditionExpression != "#status = :pending AND expiresAt = :expiry AND attribute_not_exists(bookingId)" {
 		t.Errorf("claim = %v %q", *claim.TableName, *claim.ConditionExpression)
 	}
 	if holdRow := f.items["holds|"+b.HoldID]; strAttr(holdRow, "bookingId") != want {
@@ -740,7 +741,7 @@ func TestAWSShape(t *testing.T) {
 	if len(tx2) != 3 || tx2[1].Update == nil || tx2[2].ConditionCheck == nil {
 		t.Fatalf("replacement tx = %+v", tx2)
 	}
-	if *tx2[1].Update.ConditionExpression != "#status = :pending AND expiresAt > :now AND bookingId = :prev" {
+	if *tx2[1].Update.ConditionExpression != "#status = :pending AND expiresAt = :expiry AND bookingId = :prev" {
 		t.Errorf("takeover condition = %q", *tx2[1].Update.ConditionExpression)
 	}
 	if *tx2[2].ConditionCheck.TableName != "bookings" || *tx2[2].ConditionCheck.ConditionExpression != "#status = :failed" || strAttr(tx2[2].ConditionCheck.Key, "bookingId") != want {
@@ -759,8 +760,9 @@ func TestAWSShape(t *testing.T) {
 	if _, err := a.Get(ctx, id2); err != nil {
 		t.Fatal(err)
 	}
-	if !*f.gets[0].ConsistentRead || strAttr(f.gets[0].Key, "bookingId") != id2 {
-		t.Errorf("get = %+v", f.gets[0])
+	lastGet := f.gets[len(f.gets)-1]
+	if !*lastGet.ConsistentRead || strAttr(lastGet.Key, "bookingId") != id2 {
+		t.Errorf("get = %+v", lastGet)
 	}
 	f.ups = nil
 	if err := a.SetStatus(ctx, id2, StatusPendingPayment, StatusConfirmed); err != nil {
@@ -1030,6 +1032,7 @@ func TestAWSErrors(t *testing.T) {
 	}
 	rerr := errors.New("rand")
 	a = newPlainAWS(&fakeDDB{})
+	seedHoldIfAWS(a, sample().HoldID, sample().Trip)
 	a.randRead = func([]byte) (int, error) { return 0, rerr }
 	if _, err := a.Create(ctx, sample(), ""); !errors.Is(err, rerr) {
 		t.Errorf("rand = %v", err)

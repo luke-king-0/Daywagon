@@ -303,6 +303,24 @@ func TestStaleSweepAndBookingOwner(t *testing.T) {
 	must(t, m.ReleaseConfirmedForBooking(ctx, hid, owner))
 }
 
+func TestSweepContinuesAfterMalformedHold(t *testing.T) {
+	m := testStock(Need{"a": 2})
+	broken, err := m.Hold(ctx, req(Need{"a": 1}, clockBase.Add(time.Minute)))
+	must(t, err)
+	healthy, err := m.Hold(ctx, req(Need{"a": 1}, clockBase.Add(2*time.Minute)))
+	must(t, err)
+	delete(m.db.rows[rowKey{"holds", broken, ""}], "lines")
+	released, err := m.Sweep(ctx, clockBase.Add(2*time.Minute), 25)
+	if released != 1 || err == nil {
+		t.Fatalf("released %d, err %v", released, err)
+	}
+	hold, err := m.Get(ctx, healthy)
+	must(t, err)
+	if hold.Status != StatusReleased {
+		t.Fatalf("healthy hold has status %q", hold.Status)
+	}
+}
+
 func TestPreparedRescheduleAtomicity(t *testing.T) {
 	m := testStock(Need{"a": 1})
 	hid := mustHold(t, m, Need{"a": 1}, days3...)
@@ -452,7 +470,7 @@ func TestThirtyLineBudgetAfterGrowth(t *testing.T) {
 			h := fmt.Sprintf("%032x", i)
 			key := "2027-01-02T00:00#" + h
 			alloc[key] = object(item{"holdId": str(h), "bookingId": str(h), "startsAt": str("2027-01-01T00:00"), "endsAt": str("2027-01-02T00:00"), "quantity": numInt(1), "status": str(StatusConfirmed)})
-			if itemBytes(r) > rowBudget {
+			if inventoryBudgetBytes(r) > rowBudget {
 				delete(alloc, key)
 				break
 			}
@@ -498,8 +516,8 @@ func TestThirtyLineBudgetAfterGrowth(t *testing.T) {
 	}
 }
 
-// A row at the byte ceiling refuses a new allocation, but SetOwned and changes to an admitted allocation still commit.
-func TestRowBudgetBindsOnlyNewAllocations(t *testing.T) {
+// The budget reserves room for metadata growth, so existing allocations can still move and release.
+func TestRowBudgetReservesMetadataHeadroom(t *testing.T) {
 	m := testStock(Need{"a": 1000})
 	var logs bytes.Buffer
 	lctx := reqlog.WithLogger(ctx, slog.New(slog.NewJSONHandler(&logs, nil)))
@@ -509,20 +527,20 @@ func TestRowBudgetBindsOnlyNewAllocations(t *testing.T) {
 	must(t, m.ConfirmForBooking(ctx, hid, owner))
 	r := m.db.rows[rowKey{"inventory", "a", ""}]
 	alloc := asMap(r["allocations"])
-	// Fill to the ceiling, then pad to exactly rowBudget so any extra byte (operationId, version digit) would cross it.
+	// Fill to the budgeted ceiling while reserving the metadata bytes.
 	for i := 0; ; i++ {
 		h := fmt.Sprintf("%032x", i)
 		key := "2027-01-02T00:00#" + h
 		alloc[key] = object(item{"holdId": str(h), "bookingId": str(h), "startsAt": str("2027-01-01T00:00"), "endsAt": str("2027-01-02T00:00"), "quantity": numInt(1), "status": str(StatusConfirmed)})
-		if itemBytes(r) > rowBudget {
+		if inventoryBudgetBytes(r) > rowBudget {
 			delete(alloc, key)
 			break
 		}
 	}
 	r["pad"] = str("")
-	r["pad"] = str(strings.Repeat("x", rowBudget-itemBytes(r)))
-	if itemBytes(r) != rowBudget {
-		t.Fatal(itemBytes(r))
+	r["pad"] = str(strings.Repeat("x", rowBudget-inventoryBudgetBytes(r)))
+	if inventoryBudgetBytes(r) != rowBudget {
+		t.Fatal(inventoryBudgetBytes(r))
 	}
 	if _, err := m.Hold(lctx, req(Need{"a": 1}, clockBase.Add(time.Hour))); !errors.Is(err, ErrSoldOut) {
 		t.Fatalf("new allocation at ceiling: %v", err)
@@ -535,6 +553,9 @@ func TestRowBudgetBindsOnlyNewAllocations(t *testing.T) {
 	// A longer operationId and a version digit rollover must not push an admitted row over.
 	r["version"] = numInt(99999)
 	must(t, m.SetOwned(lctx, "a", 2000))
+	if got := itemBytes(m.db.rows[rowKey{"inventory", "a", ""}]); got > rowBudget {
+		t.Fatalf("inventory grew to %d bytes", got)
+	}
 	next := Trip{DropoffDate: "2026-12-12", PickupDate: "2026-12-13"}
 	actions, err := m.BuildReschedule(lctx, hid, owner, id(), Trip{}, next, calendar.HeldDays(next.DropoffDate, next.PickupDate, 1))
 	must(t, err)

@@ -17,6 +17,10 @@ infra/node_modules: infra/package-lock.json
 
 # deploy-dev and destroy-dev always target Sandbox.
 STAGE ?= dev
+CDK_REQUIRE_APPROVAL ?= broadening
+DEV_AWS_ACCOUNT := 707729288322
+PROD_AWS_ACCOUNT := 171160171853
+STAGE_AWS_ACCOUNT := $(if $(filter prod,$(STAGE)),$(PROD_AWS_ACCOUNT),$(DEV_AWS_ACCOUNT))
 
 test-api:
 	cd api && go test -race ./...
@@ -58,8 +62,7 @@ synth: build infra/node_modules
 
 check-aws-account:
 	@case "$(STAGE)" in \
-		dev) expected=707729288322 ;; \
-		prod) expected=171160171853 ;; \
+		dev|prod) expected="$(STAGE_AWS_ACCOUNT)" ;; \
 		*) echo "Invalid STAGE '$(STAGE)'. Use dev or prod." >&2; exit 1 ;; \
 	esac; \
 	actual=$$(aws sts get-caller-identity --query Account --output text) || exit 1; \
@@ -89,14 +92,14 @@ admin-invite: check-aws-account
 deploy-dev: build infra/node_modules
 	$(MAKE) origin-secret STAGE=dev
 	cd infra && acl="$$(sh web-acl.sh ReadyBorrow-dev)" && origin="$$(sh site-origin.sh ReadyBorrow-dev)" \
-		&& npx cdk deploy ReadyBorrow-dev -c stage=dev -c webAclArn="$$acl" -c siteOrigin="$$origin" $(CDK_DEPLOY_FLAGS)
+		&& npx cdk deploy ReadyBorrow-dev -c stage=dev -c targetAccount=$(DEV_AWS_ACCOUNT) -c webAclArn="$$acl" -c siteOrigin="$$origin" --require-approval "$(CDK_REQUIRE_APPROVAL)"
 
 # Dev teardown requires explicit founder approval.
 destroy-dev: build infra/node_modules
 	$(MAKE) check-aws-account STAGE=dev
-	cd infra && npx cdk destroy ReadyBorrow-dev -c stage=dev
+	cd infra && npx cdk destroy ReadyBorrow-dev -c stage=dev -c targetAccount=$(DEV_AWS_ACCOUNT)
 
 # Founder-run only. Deploy the budget to the account selected by STAGE.
 deploy-account: check-aws-account build infra/node_modules
 	@test -n "$(ALERT_EMAIL)" || { echo "deploy-account: ALERT_EMAIL is required, e.g. make deploy-account ALERT_EMAIL=<address>" >&2; exit 1; }
-	cd infra && npx cdk deploy ReadyBorrow-account -c stage=$(STAGE) -c alertEmail="$(ALERT_EMAIL)"
+	cd infra && npx cdk deploy ReadyBorrow-account -c stage=$(STAGE) -c targetAccount=$(STAGE_AWS_ACCOUNT) -c alertEmail="$(ALERT_EMAIL)"

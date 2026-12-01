@@ -868,7 +868,7 @@ func TestAWSRescheduleLostRequestAndLostResponse(t *testing.T) {
 		now := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
 		a.now = func() time.Time { return now }
 		b, _ := a.Get(ctx, id)
-		f.beforeTx = func(*fakeDDB) { now = now.Add(rescheduleWindow + time.Second) }
+		f.beforeTx = func(*fakeDDB) { now = now.Add(transactionTokenWindow + time.Second) }
 		f.afterTxErrs = []error{io.ErrUnexpectedEOF}
 		if err := a.Reschedule(ctx, id, Reschedule{From: DatesOf(b.Trip), To: to, Entry: HistoryEntry{Action: "moved"}, Days: days}); err != nil {
 			t.Fatalf("Reschedule = %v, want nil after reconcile", err)
@@ -886,7 +886,7 @@ func TestAWSRescheduleLostRequestAndLostResponse(t *testing.T) {
 		now := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
 		a.now = func() time.Time { return now }
 		b, _ := a.Get(ctx, id)
-		f.beforeTx = func(*fakeDDB) { now = now.Add(rescheduleWindow + time.Second) }
+		f.beforeTx = func(*fakeDDB) { now = now.Add(transactionTokenWindow + time.Second) }
 		f.txErrs = []error{io.ErrUnexpectedEOF}
 		if err := a.Reschedule(ctx, id, Reschedule{From: DatesOf(b.Trip), To: to, Entry: HistoryEntry{Action: "moved"}, Days: days}); !errors.Is(err, io.ErrUnexpectedEOF) {
 			t.Fatalf("Reschedule = %v, want io.ErrUnexpectedEOF", err)
@@ -905,17 +905,67 @@ func TestAWSRetryIsBoundedToMaxPasses(t *testing.T) {
 	t.Run("apply", func(t *testing.T) {
 		f, a, id := confirmedAWS(t, "a000000000000000000000000000000d")
 		f.txErrs = []error{fail(), fail(), fail(), fail()}
-		if err := a.Apply(ctx, id, Transition{From: StatusConfirmed, To: StatusCancelled}); err != ErrWrongStatus || len(f.txs) != maxPasses {
+		if err := a.Apply(ctx, id, Transition{From: StatusConfirmed, To: StatusCancelled}); err != ErrWriteConflict || len(f.txs) != maxPasses {
 			t.Errorf("err = %v after %d transactions", err, len(f.txs))
 		}
 	})
 	t.Run("set status", func(t *testing.T) {
 		f, a, id := confirmedAWS(t, "a000000000000000000000000000000e")
 		f.txErrs = []error{fail(), fail(), fail(), fail()}
-		if err := a.SetStatus(ctx, id, StatusConfirmed, StatusDelivered); err != ErrWrongStatus || len(f.txs) != maxPasses {
+		if err := a.SetStatus(ctx, id, StatusConfirmed, StatusDelivered); err != ErrWriteConflict || len(f.txs) != maxPasses {
 			t.Errorf("err = %v after %d transactions", err, len(f.txs))
 		}
 	})
+}
+
+func TestAWSCreateReplaysOnlyWithinHoldExpiry(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		committed bool
+		expired   bool
+		wantSends int
+		wantErr   error
+	}{
+		{name: "lost request retries", wantSends: 2},
+		{name: "expired lost request", expired: true, wantSends: 1, wantErr: ErrHoldNotPending},
+		{name: "expired lost success", committed: true, expired: true, wantSends: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeDDB{}
+			a := newPlainAWS(f)
+			now := a.now()
+			a.now = func() time.Time { return now }
+			b := sample()
+			f.seedHold(b.HoldID, stock.StatusPending, now.Add(time.Minute), b.Trip)
+			if tc.committed {
+				f.afterTxErrs = []error{io.ErrUnexpectedEOF}
+			} else {
+				f.txErrs = []error{io.ErrUnexpectedEOF}
+			}
+			if tc.expired {
+				f.beforeTx = func(*fakeDDB) { now = now.Add(time.Minute) }
+			}
+			id, err := a.Create(ctx, b, "")
+			if !errors.Is(err, tc.wantErr) || len(f.txs) != tc.wantSends {
+				t.Fatalf("Create returned %v after %d sends", err, len(f.txs))
+			}
+			if tc.wantErr != nil {
+				if _, err := a.HoldOwner(ctx, b.HoldID); !errors.Is(err, ErrNotFound) {
+					t.Fatalf("expired hold gained an owner: %v", err)
+				}
+				return
+			}
+			for _, tx := range f.txs {
+				if tx.ClientRequestToken == nil || *tx.ClientRequestToken != id {
+					t.Fatal("claim did not reuse its operation ID")
+				}
+			}
+			got, err := a.Get(ctx, id)
+			if err != nil || got.OperationID != id {
+				t.Fatalf("committed claim could not be read: %v", err)
+			}
+		})
+	}
 }
 
 func TestAWSMarkCardSavedStatusMoved(t *testing.T) {

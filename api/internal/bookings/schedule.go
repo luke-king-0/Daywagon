@@ -101,12 +101,16 @@ func ScheduleItems(b Booking) []ScheduleItem {
 }
 
 func (s ScheduleItem) times() (string, string) {
+	// Self-return selects a date. The form sends a placeholder pickup window.
+	if s.Kind == KindSelfReturn {
+		return "00:00", "00:00"
+	}
 	for _, w := range calendar.DefaultConfig().DropoffWindows(s.Kind == KindHandoffPickup) {
 		if w.ID == s.WindowID {
 			return fmt.Sprintf("%02d:%02d", w.StartMinute/60, w.StartMinute%60), fmt.Sprintf("%02d:%02d", w.EndMinute/60, w.EndMinute%60)
 		}
 	}
-	// Unspecified windows (including self returns) occupy the calendar day.
+	// Unspecified windows occupy the calendar day.
 	return "00:00", "00:00"
 }
 

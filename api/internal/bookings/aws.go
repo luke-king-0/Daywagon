@@ -131,6 +131,24 @@ func bookingItem(id string, b Booking, now time.Time) (map[string]types.Attribut
 // pending and unexpired and has no booking (or has the failed predecessor replaces, which a ConditionCheck on the
 // predecessor's status backs up in the same transaction).
 func (a *AWS) Create(ctx context.Context, b Booking, replaces string) (string, error) {
+	hold, err := a.readHold(ctx, b.HoldID)
+	if err != nil {
+		return "", err
+	}
+	if len(hold) == 0 {
+		return "", ErrHoldNotPending
+	}
+	if strAttr(hold, "bookingId") != replaces {
+		return "", ErrHoldClaimed
+	}
+	if strAttr(hold, "status") != stock.StatusPending {
+		return "", ErrHoldNotPending
+	}
+	expiry := strAttr(hold, "expiresAt")
+	deadline, err := time.Parse(time.RFC3339Nano, expiry)
+	if err != nil {
+		return "", err
+	}
 	id, err := newID(a.randRead)
 	if err != nil {
 		return "", err
@@ -139,11 +157,14 @@ func (a *AWS) Create(ctx context.Context, b Booking, replaces string) (string, e
 	if err != nil {
 		return "", err
 	}
-	cond := "#status = :pending AND expiresAt > :now AND attribute_not_exists(bookingId)"
-	vals := map[string]types.AttributeValue{":pending": str(stock.StatusPending), ":now": str(stock.ExpiryKey(a.now())), ":id": str(id)}
+	item["operationId"] = str(id)
+	cond := "#status = :pending AND expiresAt = :expiry"
+	vals := map[string]types.AttributeValue{":pending": str(stock.StatusPending), ":expiry": str(expiry), ":id": str(id)}
 	if replaces != "" {
-		cond = "#status = :pending AND expiresAt > :now AND bookingId = :prev"
+		cond += " AND bookingId = :prev"
 		vals[":prev"] = str(replaces)
+	} else {
+		cond += " AND attribute_not_exists(bookingId)"
 	}
 	items := []types.TransactWriteItem{
 		{Put: &types.Put{TableName: &a.table, Item: item, ConditionExpression: ptr("attribute_not_exists(bookingId)")}},
@@ -161,7 +182,7 @@ func (a *AWS) Create(ctx context.Context, b Booking, replaces string) (string, e
 			ExpressionAttributeValues: map[string]types.AttributeValue{":failed": str(StatusFailed)},
 		}})
 	}
-	err = a.transact(ctx, items)
+	err = a.sendClaim(ctx, id, deadline, items)
 	var tc *types.TransactionCanceledException
 	if errors.As(err, &tc) && len(tc.CancellationReasons) >= 2 {
 		failed := func(i int) bool {
@@ -183,24 +204,57 @@ func (a *AWS) Create(ctx context.Context, b Booking, replaces string) (string, e
 	return id, nil
 }
 
+// sendClaim replays an identical booking claim only before the hold expiry and token expiry.
+func (a *AWS) sendClaim(ctx context.Context, id string, deadline time.Time, items []types.TransactWriteItem) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	started := a.now()
+	if !started.Before(deadline) {
+		return ErrHoldNotPending
+	}
+	input := &dynamodb.TransactWriteItemsInput{TransactItems: items, ClientRequestToken: &id}
+	send := func() error {
+		_, err := a.c.TransactWriteItems(ctx, input, func(o *dynamodb.Options) { o.RetryMaxAttempts = 1 })
+		return err
+	}
+	err := send()
+	if err == nil {
+		return nil
+	}
+	now := a.now()
+	if ambiguous(err) && ctx.Err() == nil && now.Before(deadline) && now.Before(started.Add(transactionTokenWindow)) {
+		err = send()
+		if err == nil {
+			return nil
+		}
+	}
+	if !ambiguous(err) && !errors.Is(err, context.Canceled) {
+		return err
+	}
+	// The booking can exist only if the same transaction claimed its hold.
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	b, readErr := a.Get(readCtx, id)
+	if readErr == nil && b.OperationID == id {
+		return nil
+	}
+	if readErr != nil && !errors.Is(readErr, ErrNotFound) {
+		return errors.Join(err, readErr)
+	}
+	if !a.now().Before(deadline) {
+		return ErrHoldNotPending
+	}
+	return err
+}
+
 // whyNotClaimed tells another booking's claim from a hold that is no longer live, after the claim condition failed.
 func (a *AWS) whyNotClaimed(ctx context.Context, holdID, replaces string) error {
-	res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName:      &a.holdsTable,
-		Key:            map[string]types.AttributeValue{"holdId": str(holdID)},
-		ConsistentRead: ptr(true),
-	})
+	hold, err := a.readHold(ctx, holdID)
 	if err != nil {
 		return err
 	}
-	if len(res.Item) == 0 {
-		return ErrHoldNotPending
-	}
-	owner := ""
-	if v, ok := res.Item["bookingId"].(*types.AttributeValueMemberS); ok {
-		owner = v.Value
-	}
-	if owner != replaces {
+	if len(hold) > 0 && strAttr(hold, "bookingId") != replaces {
 		return ErrHoldClaimed
 	}
 	return ErrHoldNotPending
@@ -208,19 +262,27 @@ func (a *AWS) whyNotClaimed(ctx context.Context, holdID, replaces string) error 
 
 // HoldOwner reads the bookingId on the hold's row.
 func (a *AWS) HoldOwner(ctx context.Context, holdID string) (string, error) {
+	hold, err := a.readHold(ctx, holdID)
+	if err != nil {
+		return "", err
+	}
+	owner := strAttr(hold, "bookingId")
+	if owner == "" {
+		return "", ErrNotFound
+	}
+	return owner, nil
+}
+
+func (a *AWS) readHold(ctx context.Context, holdID string) (map[string]types.AttributeValue, error) {
 	res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{
 		TableName:      &a.holdsTable,
 		Key:            map[string]types.AttributeValue{"holdId": str(holdID)},
 		ConsistentRead: ptr(true),
 	})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	owner, _ := res.Item["bookingId"].(*types.AttributeValueMemberS)
-	if owner == nil || owner.Value == "" {
-		return "", ErrNotFound
-	}
-	return owner.Value, nil
+	return res.Item, nil
 }
 
 // Get reads a booking strongly consistently.
@@ -258,18 +320,20 @@ func (a *AWS) mutate(ctx context.Context, id string, missing error, edit func(pa
 			return err
 		}
 		next, u, err := edit(pass, b)
-		if err != nil {
+		if err != nil || u == nil {
 			return err
+		}
+		if pass == maxPasses {
+			return ErrWriteConflict
 		}
 		items, err := a.withStops(b, next, u)
 		if err != nil {
 			return err
 		}
 		err = wrongStatus(a.transact(ctx, items))
-		if (errors.Is(err, ErrWrongStatus) || onlyConflicts(err)) && pass < maxPasses-1 {
-			continue
+		if !errors.Is(err, ErrWrongStatus) && !onlyConflicts(err) {
+			return err
 		}
-		return err
 	}
 }
 
@@ -351,16 +415,13 @@ func (a *AWS) transact(ctx context.Context, items []types.TransactWriteItem) err
 // writes. The booking update is item 0, conditional on the status read, the revision and (when t.OnlyIfNoRefund is
 // set) attribute_not_exists(refundId), returning ErrWrongStatus or ErrRefundRecorded if a concurrent write moved it.
 func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
-	var sawMatch bool
-	err := a.mutate(ctx, id, ErrWrongStatus, func(_ int, b Booking) (Booking, *types.Update, error) {
-		sawMatch = false
+	return a.mutate(ctx, id, ErrWrongStatus, func(_ int, b Booking) (Booking, *types.Update, error) {
 		if b.Status != t.From {
 			return b, nil, ErrWrongStatus
 		}
 		if t.OnlyIfNoRefund && b.RefundID != "" {
 			return b, nil, ErrRefundRecorded
 		}
-		sawMatch = true
 		b.Status = t.To
 		entry, err := toAV(t.Entry)
 		if err != nil {
@@ -413,11 +474,6 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 		}
 		return b, u, nil
 	})
-	if t.OnlyIfNoRefund && sawMatch && errors.Is(err, ErrWrongStatus) {
-		// The status matched on read, so the likelier cause is a refund recorded in between.
-		return ErrRefundRecorded
-	}
-	return err
 }
 
 // paymentSets builds the SET clauses (without the SET keyword) for the payment fields that are set.
@@ -516,6 +572,9 @@ func (a *AWS) SetSession(ctx context.Context, id, sessionID, checkoutURL string)
 func (a *AWS) MarkCardSaved(ctx context.Context, id string) error {
 	var firstStatus string
 	return a.mutate(ctx, id, ErrNotFound, func(pass int, b Booking) (Booking, *types.Update, error) {
+		if b.CardSaved {
+			return b, nil, nil
+		}
 		if pass == 0 {
 			firstStatus = b.Status
 		} else if b.Status != firstStatus {
@@ -599,8 +658,11 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 		PickupWindow  string        `json:"pickupWindow"`
 		Plan          string        `json:"plan"`
 	}
-	if err := need(it, "trip", &trip); err != nil {
+	if err := needMap(it, "trip", &trip); err != nil {
 		return Booking{}, err
+	}
+	if !trip.DropoffDate.Valid() || !trip.PickupDate.Valid() || trip.PickupDate < trip.DropoffDate {
+		return Booking{}, errors.New("trip: invalid dates")
 	}
 	b.Trip = stock.Trip{DropoffDate: trip.DropoffDate, DropoffWindow: trip.DropoffWindow, PickupDate: trip.PickupDate, PickupWindow: trip.PickupWindow, Plan: trip.Plan}
 	b.SessionID, b.CheckoutURL, b.CreatedAt = s("sessionId"), s("checkoutUrl"), s("createdAt")
@@ -655,7 +717,7 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 		required["dropoff"] = &b.Dropoff
 	}
 	for k, dst := range required {
-		if err := need(it, k, dst); err != nil {
+		if err := needMap(it, k, dst); err != nil {
 			return Booking{}, err
 		}
 	}
@@ -668,14 +730,21 @@ func key(id string) map[string]types.AttributeValue {
 }
 
 func str(s string) types.AttributeValue { return &types.AttributeValueMemberS{Value: s} }
+func strAttr(it map[string]types.AttributeValue, k string) string {
+	v, _ := it[k].(*types.AttributeValueMemberS)
+	if v == nil {
+		return ""
+	}
+	return v.Value
+}
 func num(n int64) types.AttributeValue {
 	return &types.AttributeValueMemberN{Value: strconv.FormatInt(n, 10)}
 }
 func ptr[T any](v T) *T { return &v }
 
-// rescheduleWindow is how long an identical retry may reuse a ClientRequestToken: DynamoDB remembers a token for 10
+// transactionTokenWindow is how long an identical retry may reuse a ClientRequestToken: DynamoDB remembers a token for 10
 // minutes. Past it the write is reconciled by strong reads instead.
-const rescheduleWindow = 10 * time.Minute
+const transactionTokenWindow = 10 * time.Minute
 
 // reschedulePasses bounds the rebuilds of one reschedule after compare-and-swap cancellations.
 const reschedulePasses = 6
@@ -778,7 +847,7 @@ func (a *AWS) send(ctx context.Context, id, op string, target TripDates, items [
 	started := a.now()
 	input := &dynamodb.TransactWriteItemsInput{TransactItems: items, ClientRequestToken: &token}
 	for send := 0; ; send++ {
-		if send > 0 && (!a.now().Before(started.Add(rescheduleWindow)) || ctx.Err() != nil) {
+		if send > 0 && (!a.now().Before(started.Add(transactionTokenWindow)) || ctx.Err() != nil) {
 			break // the token may no longer dedupe: reconcile instead of replaying it
 		}
 		// SDK retries would bypass the window check on the next transmission.

@@ -53,7 +53,7 @@ func (m *Memory) Create(ctx context.Context, b Booking, replaces string) (string
 	b.ID = id
 	b.CreatedAt = m.now().UTC().Format(time.RFC3339)
 	b.SessionID, b.CheckoutURL = "", ""
-	b.Revision, b.StopKeys, b.OperationID = 0, nil, ""
+	b.Revision, b.StopKeys, b.OperationID = 0, nil, id
 	b.ManageTokenHash, b.manageToken, b.ManageIssuedAt, b.ManageExpiresAt = "", "", time.Time{}, time.Time{}
 	store := func() error {
 		if replaces != "" {
@@ -257,6 +257,9 @@ func (m *Memory) MarkCardSaved(_ context.Context, id string) error {
 	b, ok := m.bookings[id]
 	if !ok {
 		return ErrNotFound
+	}
+	if b.CardSaved {
+		return nil
 	}
 	next := b
 	next.CardSaved = true

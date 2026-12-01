@@ -53,6 +53,8 @@ var (
 	ErrNotFound = errors.New("booking not found")
 	// ErrWrongStatus means SetStatus or Apply found the booking in a different status than expected, or missing.
 	ErrWrongStatus = errors.New("booking is not in the expected status")
+	// ErrWriteConflict means the booking still allows the action, but concurrent writes exhausted the retries.
+	ErrWriteConflict = errors.New("booking write conflicted")
 	// ErrRefundRecorded means Apply with OnlyIfNoRefund found a refund already recorded, and wrote nothing.
 	ErrRefundRecorded = errors.New("refund already recorded")
 	// ErrTripChanged means Reschedule found the booking's dates or windows different from the ones the caller read, so

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"time"
 
@@ -141,16 +142,17 @@ func (r *inventoryRow) prune(cutoff string) {
 	}
 }
 
-// inventoryUpdate builds the versioned row write. The byte budget only vetoes a brand-new allocation: changes to an
-// already-admitted row must not fail just because a longer operationId or version digit tips it a few bytes over.
-func (a *AWS) inventoryUpdate(ctx context.Context, sku string, r inventoryRow, extra item, enforceBudget bool) (types.TransactWriteItem, error) {
-	fields := item{"allocations": object(r.alloc), "version": numInt(r.version + 1)}
-	maps.Copy(fields, extra)
-	row := maps.Clone(r.raw)
-	maps.Copy(row, fields)
-	size := itemBytes(row)
-	// Admit each pending line with room for its eventual 32-hex booking claim and longer confirmed status.
-	for _, v := range r.alloc {
+// inventoryBudgetBytes reserves room for stock changes and confirmation before admitting an allocation.
+func inventoryBudgetBytes(row item) int {
+	budgeted := maps.Clone(row)
+	for _, name := range []string{"owned", "version"} {
+		budgeted[name] = numInt(math.MaxInt)
+	}
+	if row["operationId"] == nil {
+		budgeted["operationId"] = str("00000000000000000000000000000000")
+	}
+	size := itemBytes(budgeted)
+	for _, v := range asMap(row["allocations"]) {
 		m := asMap(v)
 		if field(m, "status") == StatusPending {
 			size += len(StatusConfirmed) - len(StatusPending)
@@ -159,7 +161,15 @@ func (a *AWS) inventoryUpdate(ctx context.Context, sku string, r inventoryRow, e
 			}
 		}
 	}
-	if enforceBudget && size > rowBudget {
+	return size
+}
+
+func (a *AWS) inventoryUpdate(ctx context.Context, sku string, r inventoryRow, extra item) (types.TransactWriteItem, error) {
+	fields := item{"allocations": object(r.alloc), "version": numInt(r.version + 1)}
+	maps.Copy(fields, extra)
+	row := maps.Clone(r.raw)
+	maps.Copy(row, fields)
+	if size := inventoryBudgetBytes(row); size > rowBudget {
 		reqlog.Logger(ctx).WarnContext(ctx, "inventory row budget reached", "event", "stock.row_budget", "item_id", sku, "bytes", size)
 		return types.TransactWriteItem{}, ErrSoldOut
 	}
@@ -215,7 +225,7 @@ func (a *AWS) allocations(ctx context.Context, hid string, old, next Info) (writ
 		if oldKey != "" && oldKey != newKey && (next.Status != StatusReleased || old.EndsAt > cutoff) {
 			items = append(items, types.TransactWriteItem{Delete: &types.Delete{TableName: &a.reservations, Key: mirrorKey(sku, oldKey), ConditionExpression: ptr("holdId = :hold"), ExpressionAttributeValues: item{":hold": str(hid)}}})
 		}
-		change, err := a.inventoryUpdate(ctx, sku, r, nil, oldKey == "" && newKey != "")
+		change, err := a.inventoryUpdate(ctx, sku, r, nil)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -244,7 +254,7 @@ func (a *AWS) SetOwned(ctx context.Context, sku string, owned int) error {
 		if p > owned {
 			return mutation{}, ErrSoldOut
 		}
-		u, err := a.inventoryUpdate(ctx, sku, r, item{"owned": numInt(owned), "operationId": str(op)}, false)
+		u, err := a.inventoryUpdate(ctx, sku, r, item{"owned": numInt(owned), "operationId": str(op)})
 		if err != nil {
 			return mutation{}, err
 		}

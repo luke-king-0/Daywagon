@@ -11,14 +11,6 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
-func strAttr(it map[string]types.AttributeValue, k string) string {
-	v, _ := it[k].(*types.AttributeValueMemberS)
-	if v == nil {
-		return ""
-	}
-	return v.Value
-}
-
 // writes splits transaction items into deleted stop ids and put rows keyed by stop id.
 func writes(items []types.TransactWriteItem) (dels []string, puts map[string]map[string]types.AttributeValue) {
 	puts = map[string]map[string]types.AttributeValue{}
@@ -95,7 +87,7 @@ func TestStopWritesStatusOnlyRewritesAndLeavingIndexDeletes(t *testing.T) {
 func TestStopsSelfPickupAndSelfReturn(t *testing.T) {
 	b := confirmed()
 	b.SelfPickup, b.SelfReturn = true, true
-	b.Trip.DropoffWindow, b.Trip.PickupWindow = "pickup-sat-am", ""
+	b.Trip.DropoffWindow, b.Trip.PickupWindow = "pickup-sat-am", "sat-am"
 	got := StopKeys(Stops(b))
 	want := []StopKey{
 		{"2026-12", "2026-12-05#09:00#handoff_pickup#bk1"},

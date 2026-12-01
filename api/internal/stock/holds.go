@@ -264,21 +264,27 @@ func (a *AWS) Sweep(ctx context.Context, cutoff time.Time, limit int) (int, erro
 		return 0, err
 	}
 	released := 0
+	var failures []error
 	for _, row := range out.Items {
 		observed, err := time.Parse(time.RFC3339Nano, field(row, "expiresAt"))
 		if err != nil {
-			return released, err
+			failures = append(failures, err)
+			continue
 		}
 		op := id()
 		changed, err := a.run(ctx, func() (mutation, error) {
 			return a.buildChange(ctx, field(row, "holdId"), op, change{status: "sweep", observed: observed, cutoff: cutoff})
 		})
 		if err != nil {
-			return released, err
+			failures = append(failures, err)
+			if ctx.Err() != nil {
+				break
+			}
+			continue
 		}
 		if changed {
 			released++
 		}
 	}
-	return released, nil
+	return released, errors.Join(failures...)
 }

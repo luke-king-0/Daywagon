@@ -81,11 +81,10 @@ func avToGeneric(av types.AttributeValue) any {
 	return nil
 }
 
-// need is fromAV for an attribute that must be present.
-func need(it map[string]types.AttributeValue, k string, dst any) error {
-	av, ok := it[k]
-	if !ok {
-		return fmt.Errorf("%s: missing", k)
+func needMap(it map[string]types.AttributeValue, k string, dst any) error {
+	av, ok := it[k].(*types.AttributeValueMemberM)
+	if !ok || av == nil {
+		return fmt.Errorf("%s: expected a map", k)
 	}
 	return fromAV(av, dst)
 }

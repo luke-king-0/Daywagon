@@ -21,13 +21,20 @@ func main() {
 	version, _ := app.Node().TryGetContext(jsii.String("version")).(string)
 	webACLArn, _ := app.Node().TryGetContext(jsii.String("webAclArn")).(string)
 	siteOrigin, _ := app.Node().TryGetContext(jsii.String("siteOrigin")).(string)
+	targetAccount, _ := app.Node().TryGetContext(jsii.String("targetAccount")).(string)
 
 	if err := ValidateStage(stage); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 
+	// Make binds writes to the account checked by STS. Offline synth stays environment-agnostic.
+	var env *awscdk.Environment
+	if targetAccount != "" {
+		env = &awscdk.Environment{Account: jsii.String(targetAccount), Region: jsii.String("us-east-2")}
+	}
 	NewSiteStack(app, StackProps{
+		Env:          env,
 		Stage:        stage,
 		Version:      version,
 		WebACLArn:    webACLArn,
@@ -41,7 +48,7 @@ func main() {
 	if alertEmail == "" {
 		alertEmail = "alertEmail-context-not-set"
 	}
-	NewAccountStack(app, AccountStackProps{AlertEmail: alertEmail})
+	NewAccountStack(app, AccountStackProps{Env: env, AlertEmail: alertEmail})
 
 	app.Synth(nil)
 }
