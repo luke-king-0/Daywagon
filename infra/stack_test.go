@@ -479,7 +479,7 @@ for (const uri of ['/', '/index.html', '/assets/index-abc123.js', '/fonts/x.woff
   out[uri] = r.statusCode ? { status: r.statusCode, csp: !!(r.headers['content-security-policy']), type: r.headers['content-type'].value, hasBody: r.body.indexOf('find that page') > 0 } : 'passthrough';
 }
 console.log(JSON.stringify(out));`
-	res, err := exec.Command(node, "-e", script).Output()
+	res, err := exec.Command(node, "-e", script).Output() //nolint:gosec // node from LookPath, script from our own synthesized function code
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, res)
 	}

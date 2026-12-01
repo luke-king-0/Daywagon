@@ -85,7 +85,7 @@ func (d *DevFake) save(ctx context.Context, bookingID string) error {
 		}
 	}
 	d.mu.Unlock()
-	data, err := json.Marshal(mine)
+	data, err := json.Marshal(mine) //nolint:gosec // dev fake intents with fake client secrets, never a real Stripe value
 	if err != nil {
 		return err
 	}
