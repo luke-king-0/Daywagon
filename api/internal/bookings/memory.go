@@ -132,6 +132,9 @@ func (m *Memory) put(prev, next Booking) {
 	for _, s := range sched {
 		m.schedule[StopKey{s.PK(), s.SK()}] = s
 	}
+	if clearHandoffReminder(prev, next) {
+		next.HandoffReminder = false
+	}
 	next.StopKeys = StopKeys(sched)
 	next.Revision = prev.Revision + 1
 	m.bookings[next.ID] = next

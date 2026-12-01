@@ -42,7 +42,9 @@ function Section(props: { title: string; children: ComponentChildren }) {
 }
 
 export function TermsPage({ version }: { version: string | null }) {
-  if (version !== null && version !== TERMS_VERSION) {
+  // The only change in draft.2 is the balance paragraph.
+  const previous = version === '2026-12-01.draft';
+  if (version !== null && version !== TERMS_VERSION && !previous) {
     return (
       <LegalPage title="Rental terms">
         <p role="alert">
@@ -66,10 +68,16 @@ export function TermsPage({ version }: { version: string | null }) {
       <Section title="Deposit and balance">
         <p>
           You pay a deposit when you book. The amount is shown before you pay.
-          We normally charge any remaining rental balance within one business day
-          after we drop off your equipment or you pick it up. If we record the
-          handoff late or your payment needs another attempt, the charge may
-          appear later.
+          {previous ? (
+            <>The rest of the total is due {TBC}.</>
+          ) : (
+            <>
+              We normally charge any remaining rental balance within one
+              business day after we drop off your equipment or you pick it up.
+              If we record the handoff late or your payment needs another
+              attempt, the charge may appear later.
+            </>
+          )}
         </p>
       </Section>
       <Section title="Delivery and collection windows">

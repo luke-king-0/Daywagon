@@ -33,6 +33,9 @@ describe('terms page', () => {
       'Rental terms',
     );
     expect(screen.getByText('Draft')).toBeTruthy();
+    expect(
+      screen.getByText(/within one business day after we drop off/),
+    ).toBeTruthy();
     expect(screen.getByText('Last updated: 2026-12-01')).toBeTruthy();
     for (const h of [
       "What's included",
@@ -52,6 +55,12 @@ describe('terms page', () => {
     ).toBeGreaterThan(3);
     expect(screen.getByText(/at least 72 hours before delivery/)).toBeTruthy();
     expect(screen.queryByText('Pick your dates')).toBeNull();
+  });
+
+  it('serves the original wording under the previously accepted version', () => {
+    visit('?page=terms&version=2026-12-01.draft');
+    expect(screen.getByText(/The rest of the total is due/)).toBeTruthy();
+    expect(screen.queryByText(/within one business day/)).toBeNull();
   });
 
   it('does not display a different revision under a versioned terms link', () => {

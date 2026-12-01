@@ -38,6 +38,7 @@ const (
 
 // Summary counts the outcomes of one run.
 type Summary struct {
+	Reminders      int `json:"reminders"`
 	Considered     int `json:"considered"`
 	Paid           int `json:"paid"`
 	Declined       int `json:"declined"`
@@ -79,8 +80,7 @@ func (j *Job) Run(ctx context.Context) (Summary, error) {
 			level = slog.LevelError
 			sum.Errors++
 		}
-		log.Log(ctx, level, "balance run skipped", "event", "balance.skipped", "reason", "no_payments")
-		return sum, nil
+		log.Log(ctx, level, "balance payments skipped", "event", "balance.skipped", "reason", "no_payments")
 	}
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, runBudget)
@@ -89,18 +89,40 @@ func (j *Job) Run(ctx context.Context) (Summary, error) {
 	if j.Now != nil {
 		now = j.Now
 	}
-	today := j.Cal.Today(now())
-	candidates, truncated, storeErr := j.candidates(ctx, start, today)
+	at := now()
+	today := j.Cal.Today(at)
+	candidates, truncated, storeErr := j.candidates(ctx, start, at)
 	sum.Truncated = truncated
 	if storeErr != nil {
 		sum.Errors++
 		log.ErrorContext(ctx, "balance candidates unavailable", "event", "balance.run", "outcome", "failed", "kind", errorKind(storeErr))
 	}
-	engine := Engine{Store: j.Store, Pay: j.Pay, Notifier: j.Notifier}
-	for i, b := range candidates {
+	// Record owner tasks before calling Stripe so a slow payment cannot
+	// consume the reminder pass. Each write is independent of money state.
+	for _, b := range candidates {
+		if !handoffReminderDue(b, j.Cal, at) {
+			continue
+		}
 		if time.Since(start) >= startWorkBudget || ctx.Err() != nil {
-			sum.Truncated += len(candidates) - i
-			break
+			sum.Truncated++
+			continue
+		}
+		opened, err := j.Store.FlagHandoffReminder(ctx, b)
+		if err != nil {
+			sum.Errors++
+			log.ErrorContext(ctx, "owner handoff reminder failed", "event", "balance.run", "kind", errorKind(err))
+		} else if opened {
+			sum.Reminders++
+		}
+	}
+	engine := Engine{Store: j.Store, Pay: j.Pay, Notifier: j.Notifier}
+	for _, b := range candidates {
+		if j.Pay == nil || !needsMoneyWork(b) {
+			continue
+		}
+		if time.Since(start) >= startWorkBudget || ctx.Err() != nil {
+			sum.Truncated++
+			continue
 		}
 		// Mark the booking before starting provider work so slow or broken payments yield to older work.
 		next := b.Money()
@@ -114,11 +136,9 @@ func (j *Job) Run(ctx context.Context) (Summary, error) {
 			}
 			continue
 		}
-		if dueNow(b, today) && (bookings.EffectiveBalanceStatus(b) != bookings.BalanceNone || b.BalancePaymentIntentID != "") ||
-			(b.Status == bookings.StatusCancelled && b.BalancePaymentIntentID != "") {
+		if balanceWork(b) {
 			sum.Considered++
-			eligible := func(fresh bookings.Booking) bool { return dueNow(fresh, today) }
-			res, _, err := engine.run(ctx, b.ID, target{}, work{confirm: true, limit: MaxAttempts, eligible: eligible, reconcile: true, autoDate: today})
+			res, _, err := engine.run(ctx, b.ID, target{}, work{confirm: true, limit: MaxAttempts, reconcile: true, revokeUnhanded: true, autoDate: today})
 			if err != nil {
 				sum.Errors++
 			}
@@ -158,11 +178,12 @@ func (j *Job) Run(ctx context.Context) (Summary, error) {
 	log.LogAttrs(ctx, level, "balance run", slog.String("event", "balance.run"), slog.String("outcome", "done"),
 		slog.Int("considered", sum.Considered), slog.Int("paid", sum.Paid), slog.Int("declined", sum.Declined),
 		slog.Int("action_required", sum.ActionRequired), slog.Int("ambiguous", sum.Ambiguous), slog.Int("skipped", sum.Skipped),
-		slog.Int("exhausted", sum.Exhausted), slog.Int("errors", sum.Errors), slog.Int("truncated", sum.Truncated))
+		slog.Int("reminders", sum.Reminders), slog.Int("exhausted", sum.Exhausted), slog.Int("errors", sum.Errors), slog.Int("truncated", sum.Truncated))
 	return sum, nil
 }
 
-func (j *Job) candidates(ctx context.Context, start time.Time, today calendar.Date) ([]bookings.Booking, int, error) {
+func (j *Job) candidates(ctx context.Context, start, at time.Time) ([]bookings.Booking, int, error) {
+	today := j.Cal.Today(at)
 	// Separate deadlines, so a long pending queue can't starve the schedule sweep.
 	queueCtx, cancelQueue := context.WithDeadline(ctx, start.Add(startWorkBudget/8))
 	defer cancelQueue()
@@ -201,7 +222,7 @@ func (j *Job) candidates(ctx context.Context, start time.Time, today calendar.Da
 			}
 			continue
 		}
-		if needsWork(b, today) {
+		if needsMoneyWork(b) || handoffReminderDue(b, j.Cal, at) {
 			candidates = append(candidates, b)
 		} else if i < queued && !b.HasPendingMoney() {
 			if err := j.Store.SaveMoney(ctx, b, b.Money()); err != nil && !errors.Is(err, bookings.ErrMoneyChanged) && firstErr == nil {
@@ -215,32 +236,33 @@ func (j *Job) candidates(ctx context.Context, start time.Time, today calendar.Da
 	return candidates, truncated, firstErr
 }
 
-func needsWork(b bookings.Booking, today calendar.Date) bool {
-	if b.Status == bookings.StatusCancelled {
-		switch b.BalanceRefundStatus {
-		case bookings.BalanceRefundOwed, bookings.BalanceRefundPending, bookings.BalanceRefundFailed:
-			return true
-		}
-	}
-	if dueNow(b, today) && (bookings.EffectiveBalanceStatus(b) != bookings.BalanceNone || b.BalancePaymentIntentID != "") {
+func balanceWork(b bookings.Booking) bool {
+	return (!b.BalanceBlocked() && bookings.EffectiveBalanceStatus(b) != bookings.BalanceNone) ||
+		(b.BalancePaymentIntentID != "" && (bookings.BalanceChargeable(b.Status) || b.Status == bookings.StatusCancelled))
+}
+
+func needsMoneyWork(b bookings.Booking) bool {
+	if balanceWork(b) {
 		return true
 	}
 	return slices.ContainsFunc(b.Extras, func(e bookings.ExtraCharge) bool { return e.Status == bookings.ExtraCharging })
 }
 
-// dueNow is true when the job should charge b: it was delivered or collected, or (for tote rentals) it is confirmed
-// with a drop-off date before today. Party rentals wait for delivery counts, and short deliveries pause until settled.
-func dueNow(b bookings.Booking, today calendar.Date) bool {
-	if b.BalanceBlocked() {
+// Same-day reminders wait until both the evening sweep time and the end of the
+// selected window. Unknown windows are treated as occupying the whole day.
+func handoffReminderDue(b bookings.Booking, cal calendar.Config, at time.Time) bool {
+	date := b.Trip.DropoffDate
+	if b.Status != bookings.StatusConfirmed || b.HandoffReminder || !date.Valid() {
 		return false
 	}
-	switch b.Status {
-	case bookings.StatusDelivered, bookings.StatusCollected:
-		return true
-	case bookings.StatusConfirmed:
-		return b.Trip.DropoffDate < today
+	local := at.In(calendar.NewYork())
+	today := cal.Today(at)
+	if date != today {
+		return date < today
 	}
-	return false
+	window, ok := cal.FindWindow(b.Trip.DropoffWindow, b.SelfPickup)
+	minute := local.Hour()*60 + local.Minute()
+	return ok && window.EndMinute > window.StartMinute && minute >= max(19*60, window.EndMinute)
 }
 
 // errorKind names an error without its message.

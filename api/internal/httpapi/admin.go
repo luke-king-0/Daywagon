@@ -74,6 +74,7 @@ func adminRoutes(svc *admin.Service, cfg config.Config, store bookings.Store, ho
 			r.Delete("/devices/{id}", removeDevice(svc))
 			r.Get("/day", adminDay(cfg, store))
 			r.Get("/upcoming", adminUpcoming(cfg, store))
+			r.Get("/handoff-reminders", adminHandoffReminders(store))
 			r.Get("/bookings/{id}", adminBooking(cfg, store))
 			r.Post("/bookings/{id}/delivered", adminDelivered(store, pay, notifier))
 			r.Post("/bookings/{id}/collected", adminCollected(cfg, store, holdStore))

@@ -99,7 +99,7 @@ describe('balance charge day', () => {
   it('says delivery day for a doorstep quote and pick-up day for self-pickup', () => {
     const doorstep = render(<PriceHeadline quote={quote} reviewMiles={30} />);
     expect(doorstep.container.textContent).toContain(
-      '$130 charged on delivery day',
+      '$130 normally charged within one business day after we deliver',
     );
     cleanup();
     const selfPickup: Quote = {
@@ -118,7 +118,9 @@ describe('balance charge day', () => {
       <PriceHeadline quote={selfPickup} reviewMiles={30} />,
     );
     expect(pickup.container.textContent).not.toContain('delivery day');
-    expect(pickup.container.textContent).toMatch(/charged on pick-up day/i);
+    expect(pickup.container.textContent).toMatch(
+      /normally charged within one business day after you pick up your equipment/i,
+    );
   });
 });
 

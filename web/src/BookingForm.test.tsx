@@ -276,7 +276,9 @@ describe('booking form', () => {
     stub();
     await openForm();
     expect(
-      screen.getByText('$132.00, charged to this card on delivery day'),
+      screen.getByText(
+        '$132.00, normally charged to this card within one business day after we deliver',
+      ),
     ).toBeTruthy();
   });
 
@@ -296,7 +298,9 @@ describe('booking form', () => {
       },
     });
     expect(
-      screen.getByText('$132.00, charged to this card on pick-up day'),
+      screen.getByText(
+        '$132.00, normally charged to this card within one business day after you pick up your equipment',
+      ),
     ).toBeTruthy();
     expect(screen.queryByText(/charged to this card on delivery/)).toBeNull();
   });

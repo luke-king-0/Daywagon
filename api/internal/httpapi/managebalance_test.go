@@ -40,6 +40,9 @@ func (e *balanceManageEnv) charge(id, outcome string) bookings.Booking {
 	e.t.Helper()
 	ctx := context.Background()
 	e.paid(id)
+	if err := e.store.SetStatus(ctx, id, bookings.StatusConfirmed, bookings.StatusDelivered); err != nil {
+		e.t.Fatal(err)
+	}
 	e.pay.QueueIntentOutcomes(outcome)
 	if _, err := balance.Charge(ctx, e.store, e.pay, nil, bookings.Booking{ID: id}, 0); err != nil {
 		e.t.Fatal(err)
@@ -99,6 +102,9 @@ func TestManageFakeBalanceFormConfirmsAndSettlesTheSameIntent(t *testing.T) {
 	e := newBalanceManageEnv(t)
 	id := e.seed(bookings.StatusConfirmed, 0, nil)
 	e.paid(id)
+	if err := e.store.SetStatus(context.Background(), id, bookings.StatusConfirmed, bookings.StatusDelivered); err != nil {
+		t.Fatal(err)
+	}
 	fake := payments.NewDevFake()
 	e.h = NewRouter(config.Config{Stage: "local"}, nil, nil, nil, nil, newMem(), fake, e.store, nil, nil, nil)
 	ctx := context.Background()
@@ -138,7 +144,7 @@ func TestBalanceWebhooksRetrieveCurrentStateAndIgnoreUnpinnedEvents(t *testing.T
 	wantStatus(t, e.webhook(ev), http.StatusOK, "")
 	got, _ := e.store.Get(context.Background(), id)
 	if got.BalanceStatus != bookings.BalancePaid || got.BalancePaidAt == "" || got.MoneyVersion != paid.MoneyVersion ||
-		got.Status != bookings.StatusConfirmed {
+		got.Status != bookings.StatusDelivered {
 		t.Fatalf("webhook state = %s, %s, version %d", got.Status, got.BalanceStatus, got.MoneyVersion)
 	}
 }
@@ -146,7 +152,24 @@ func TestBalanceWebhooksRetrieveCurrentStateAndIgnoreUnpinnedEvents(t *testing.T
 func TestCustomerCancelRefundsTheBalanceAndDepositIndependently(t *testing.T) {
 	e := newBalanceManageEnv(t)
 	id := e.seed(bookings.StatusConfirmed, 30, nil)
-	b := e.charge(id, "")
+	// Model a balance already paid by the old date-based collection path.
+	e.paid(id)
+	ctx := context.Background()
+	b, _ := e.store.Get(ctx, id)
+	pi, err := e.pay.CreateIntent(ctx, payments.IntentInput{BookingID: id, Purpose: payments.PurposeBalance,
+		AmountCents: bookings.BalanceCents(b.Quote), CustomerID: b.StripeCustomerID, IdempotencyKey: "legacy-balance-" + id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := b.Money()
+	next.IntentID = pi.ID
+	if err := e.store.SaveMoney(ctx, b, next); err != nil {
+		t.Fatal(err)
+	}
+	b.BalancePaymentIntentID = pi.ID
+	if _, err := e.pay.PayFakeIntent(ctx, pi.ID); err != nil {
+		t.Fatal(err)
+	}
 	token := e.token(id)
 	e.pay.LoseNextRefundResponse()
 	out := decode(t, e.post(token, "cancel", `{"confirm":true}`))
@@ -166,5 +189,38 @@ func TestCustomerCancelRefundsTheBalanceAndDepositIndependently(t *testing.T) {
 		if r.IdempotencyKey == "refund:"+id+":balance" && r.PaymentIntentID != b.BalancePaymentIntentID {
 			t.Fatal("balance refund used a different PaymentIntent")
 		}
+	}
+}
+
+func TestConfirmedLegacyBalanceCannotBePaidFromManageLink(t *testing.T) {
+	e := newBalanceManageEnv(t)
+	id := e.seed(bookings.StatusConfirmed, 30, nil)
+	e.paid(id)
+	ctx := context.Background()
+	b, err := e.store.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pi, err := e.pay.CreateIntent(ctx, payments.IntentInput{BookingID: id, Purpose: payments.PurposeBalance,
+		AmountCents: bookings.BalanceCents(b.Quote), CustomerID: b.StripeCustomerID, IdempotencyKey: "legacy-open-" + id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := b.Money()
+	next.IntentID, next.Status = pi.ID, bookings.BalanceFailed
+	if err := e.store.SaveMoney(ctx, b, next); err != nil {
+		t.Fatal(err)
+	}
+	token := e.token(id)
+	if out := decode(t, e.get(token)); out["balanceStatus"] != "awaiting_handoff" || out["canPayBalance"] != false {
+		t.Fatalf("unhanded balance = %v", out)
+	}
+	wantStatus(t, e.post(token, "pay-balance", "{}"), http.StatusConflict, "wrong_status")
+	job := balance.Job{Store: e.store, Pay: e.pay, Cal: defaultCalendar()}
+	if sum, err := job.Run(ctx); err != nil || sum.Errors != 0 || len(e.pay.Confirmations()) != 0 {
+		t.Fatalf("sweep = %+v, %v", sum, err)
+	}
+	if got, err := e.pay.RetrieveIntent(ctx, pi.ID); err != nil || got.Status != payments.IntentCanceled {
+		t.Fatalf("legacy link was not invalidated: %s, %v", got.Status, err)
 	}
 }

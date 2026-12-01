@@ -388,6 +388,12 @@ func (a *AWS) withStops(b, next Booking, u *types.Update) ([]types.TransactWrite
 	}
 	expr, removes, _ := strings.Cut(*u.UpdateExpression, " REMOVE ")
 	expr += ", stopKeys = :sk, #rev = #rev + :one"
+	if clearHandoffReminder(b, next) {
+		if removes != "" {
+			removes += ", "
+		}
+		removes += "handoffReminder"
+	}
 	if removes != "" {
 		expr += " REMOVE " + removes
 	}
@@ -845,6 +851,7 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	b.DepositRefundID, b.DepositRefundedAt = s("refundId"), s("refundedAt")
 	b.PaySessionID, b.PayLinkAttempt, b.PayLinkExpiresAt = s("paySessionId"), s("payLinkAttempt"), s("payLinkExpiresAt")
 	b.DepositRefundAttempt = s("refundAttempt")
+	b.HandoffReminder = s("handoffReminder") == "open"
 	b.BalanceStatus, b.BalanceAttempts, b.BalanceErrorKind = s("balanceStatus"), int(n("balanceAttempts")), s("balanceErrorKind")
 	b.BalanceLastAttemptDate, b.BalanceIntentGeneration = calendar.Date(s("balanceLastAttemptDate")), int(n("balanceIntentGeneration"))
 	b.BalanceRefundAttempt = int(n("balanceRefundAttempt"))

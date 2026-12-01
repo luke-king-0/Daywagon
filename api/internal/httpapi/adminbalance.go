@@ -126,7 +126,7 @@ func adminAddCharge(store bookings.Store, pay payments.Checkout) http.HandlerFun
 		if !ok {
 			return
 		}
-		if !bookings.BalanceChargeable(b.Status) {
+		if !b.HandoffConfirmed() {
 			wrongStatus(w)
 			return
 		}

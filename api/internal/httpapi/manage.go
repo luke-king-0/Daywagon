@@ -271,6 +271,9 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 	out.BalanceCents = bookings.BalanceCents(b.Quote)
 	if bookings.BalanceChargeable(b.Status) {
 		out.BalanceStatus = bookings.EffectiveBalanceStatus(b)
+		if b.Status == bookings.StatusConfirmed && out.BalanceStatus != bookings.BalancePaid && out.BalanceStatus != bookings.BalanceNone {
+			out.BalanceStatus = "awaiting_handoff"
+		}
 		if b.IsShortDelivery() && out.BalanceStatus != bookings.BalancePaid && out.BalanceStatus != bookings.BalanceNone {
 			out.BalanceStatus = "held"
 		}

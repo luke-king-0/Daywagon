@@ -3,7 +3,7 @@ import type { Pricing, Quote, QuoteTrip } from './api';
 import { formatMoney } from './money';
 import { prefersReducedMotion } from './motion';
 import { dollars } from './pricing';
-import { balanceDay, quoteIsSelfPickup } from './wording';
+import { balanceTiming, quoteIsSelfPickup } from './wording';
 
 export type QuoteStatus = 'idle' | 'loading' | 'ready' | 'error';
 
@@ -202,8 +202,8 @@ export function PriceHeadline({
             <strong>{dollars(quote.depositCents)} deposit today</strong>
           </p>
           <p class="due">
-            <strong>{dollars(quote.dueLaterCents)}</strong> charged on{' '}
-            {balanceDay(quoteIsSelfPickup(quote.lines))}
+            <strong>{dollars(quote.dueLaterCents)}</strong> normally charged{' '}
+            {balanceTiming(quoteIsSelfPickup(quote.lines))}
           </p>
         </div>
       )}

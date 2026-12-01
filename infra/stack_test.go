@@ -115,6 +115,10 @@ func TestTableIndexes(t *testing.T) {
 		"IndexName": "pending-money", "KeySchema": keySchema("moneyQueue", "moneyCheckedAt"),
 		"Projection": map[string]any{"ProjectionType": "ALL"},
 	}}
+	wantMoney = append(wantMoney, map[string]any{
+		"IndexName": "handoff-reminders", "KeySchema": keySchema("handoffReminder", ""),
+		"Projection": map[string]any{"ProjectionType": "ALL"},
+	})
 	if !reflect.DeepEqual(bookings["GlobalSecondaryIndexes"], wantMoney) {
 		t.Errorf("bookings GSIs = %v", bookings["GlobalSecondaryIndexes"])
 	}

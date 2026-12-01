@@ -122,6 +122,7 @@ const ME = {
 
 const signedIn = (extra: Record<string, Handler> = {}) => ({
   'GET /api/admin/me': json(ME),
+  'GET /api/admin/handoff-reminders': json({ reminders: [] }),
   'GET /api/admin/upcoming': json({
     from: '2026-12-05',
     to: '2026-12-18',
@@ -1103,7 +1104,8 @@ describe('more enrol paths', () => {
       ...signedOut(),
       'POST /api/admin/enrol/begin': json(CHALLENGE),
       'POST /api/admin/enrol/finish': res500,
-      'GET /api/admin/me': json(ME), // 10 codes remain: not a first enrolment
+      'GET /api/admin/me': json(ME),
+      'GET /api/admin/handoff-reminders': json({ reminders: [] }), // 10 codes remain: not a first enrolment
     });
     stubCredentials();
     open('#/admin/enrol?token=t');
@@ -1377,4 +1379,30 @@ describe('more device paths', () => {
       screen.getByRole('button', { name: 'Add a backup phone' }),
     ).toBeTruthy();
   });
+});
+
+it('shows older owner handoff reminders as actionable booking links', async () => {
+  window.location.hash = '#/admin';
+  stub(
+    signedIn({
+      'GET /api/admin/handoff-reminders': json({
+        reminders: [
+          {
+            bookingId: 'old',
+            date: '2026-12-01',
+            customerName: 'Pat Doe',
+            selfPickup: true,
+          },
+        ],
+      }),
+    }),
+  );
+  render(<App />);
+  const section = await screen.findByRole('region', {
+    name: 'Handoffs to confirm',
+  });
+  const link = within(section).getByRole('link', {
+    name: /Pat Doe.*Customer pick-up/,
+  });
+  expect(link.getAttribute('href')).toBe('#/admin/booking/old');
 });

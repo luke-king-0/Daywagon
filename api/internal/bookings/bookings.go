@@ -114,6 +114,8 @@ type Booking struct {
 	Dropoff    Address
 	Pickup     *Address
 	Quote      pricing.Result
+	// HandoffReminder is set by the evening sweep and cleared when the outbound stop changes or closes.
+	HandoffReminder bool
 	// TermsVersion is the draft of the rental terms the customer agreed to, and AgreedAt (RFC 3339, UTC) is when.
 	TermsVersion string
 	AgreedAt     string
@@ -370,6 +372,10 @@ type Store interface {
 	ManageToken(ctx context.Context, id string) (string, time.Time, error)
 	// Schedule lists the schedule items whose date is from..to inclusive, in any order.
 	Schedule(ctx context.Context, from, to calendar.Date) ([]ScheduleItem, error)
+	// FlagHandoffReminder opens an owner task if the outbound stop still matches before and has no reminder.
+	FlagHandoffReminder(ctx context.Context, before Booking) (bool, error)
+	// HandoffReminders lists current open outbound handoff tasks.
+	HandoffReminders(ctx context.Context) ([]Booking, error)
 	// PendingMoney lists bookings with unsettled payments, oldest check first, reading up to pageSize per query.
 	PendingMoney(ctx context.Context, pageSize int32) ([]string, error)
 	// SaveMoney compares the booking status, trip revision and money version before storing a new snapshot.

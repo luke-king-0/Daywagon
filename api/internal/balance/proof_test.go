@@ -159,6 +159,7 @@ func TestMoneyProof(t *testing.T) {
 					}
 					continue
 				}
+				e.markDelivered(t, id)
 				_, err := Charge(ctx, store, e.pay, nil, bookings.Booking{ID: id}, MaxAttempts)
 				if err != nil {
 					t.Fatal(err)
@@ -169,7 +170,7 @@ func TestMoneyProof(t *testing.T) {
 					}
 					b := e.get(t, id)
 					pi, err := e.pay.RetrieveIntent(ctx, b.BalancePaymentIntentID)
-					if err != nil || b.Status != bookings.StatusConfirmed || pi.Status != payments.IntentCanceled {
+					if err != nil || b.Status != bookings.StatusDelivered || pi.Status != payments.IntentCanceled {
 						t.Fatalf("failed cancellation did not leave a canceled pin: %s, %s, %v", b.Status, pi.Status, err)
 					}
 				}
@@ -256,7 +257,7 @@ type pausedConfirm struct {
 func TestFailedCancelApplyAllowsOneReplacement(t *testing.T) {
 	ctx := quietContext()
 	e := newEnv()
-	id := e.confirmed(t, yesterday, nil)
+	id := e.delivered(t, yesterday, nil)
 	e.pay.QueueIntentOutcomes(payments.FakeDecline)
 	if result, err := Charge(ctx, e.store, e.pay, nil, bookings.Booking{ID: id}, 0); err != nil || result != ResultDeclined {
 		t.Fatalf("first charge: %s, %v", result, err)
@@ -273,7 +274,7 @@ func TestFailedCancelApplyAllowsOneReplacement(t *testing.T) {
 	}
 	after := e.get(t, id)
 	if after.BalanceIntentGeneration != 1 || after.BalancePaymentIntentID == before.BalancePaymentIntentID ||
-		after.BalanceAttempts != 2 || after.Status != bookings.StatusConfirmed {
+		after.BalanceAttempts != 2 || after.Status != bookings.StatusDelivered {
 		t.Fatalf("replacement: %s, generation %d, attempts %d, status %s", after.BalancePaymentIntentID,
 			after.BalanceIntentGeneration, after.BalanceAttempts, after.Status)
 	}
@@ -304,7 +305,7 @@ func (p *pausedConfirm) ConfirmIntent(ctx context.Context, in payments.ConfirmIn
 func TestSharedIntentSurvivesPayPageRacingSavedCard(t *testing.T) {
 	ctx := quietContext()
 	e := newEnv()
-	id := e.confirmed(t, yesterday, nil)
+	id := e.delivered(t, yesterday, nil)
 	e.pay.QueueIntentOutcomes(payments.FakeDecline)
 	if _, err := Charge(ctx, e.store, e.pay, nil, bookings.Booking{ID: id}, 0); err != nil {
 		t.Fatal(err)
@@ -340,7 +341,7 @@ func TestSharedIntentSurvivesPayPageRacingSavedCard(t *testing.T) {
 func TestCancelWhileOffSessionConfirmIsInFlight(t *testing.T) {
 	ctx := quietContext()
 	e := newEnv()
-	id := e.confirmed(t, yesterday, nil)
+	id := e.delivered(t, yesterday, nil)
 	p := &pausedConfirm{Checkout: e.pay, entered: make(chan struct{}), resume: make(chan struct{})}
 	done := make(chan error, 1)
 	go func() {
@@ -363,7 +364,7 @@ func TestCancelWhileOffSessionConfirmIsInFlight(t *testing.T) {
 func TestCancelProcessingPersistsRefundAndFindsItAfterLostResponseAndPruning(t *testing.T) {
 	ctx := quietContext()
 	e := newEnv()
-	id := e.confirmed(t, yesterday, nil)
+	id := e.delivered(t, yesterday, nil)
 	engine := newEngine(e)
 	e.pay.QueueIntentOutcomes(payments.FakeProcessing)
 	_, err := Charge(ctx, e.store, e.pay, nil, bookings.Booking{ID: id}, 0)
@@ -423,7 +424,7 @@ func (p *losePaidRead) RetrieveIntent(ctx context.Context, id string) (payments.
 func TestDailyRetryAfterStripePrunesCreateAndConfirmKeys(t *testing.T) {
 	ctx := quietContext()
 	e := newEnv()
-	id := e.confirmed(t, yesterday, nil)
+	id := e.delivered(t, yesterday, nil)
 	b := e.get(t, id)
 	store := &loseIntentPin{Store: e.store, lose: true}
 	if res, _ := Charge(ctx, store, e.pay, nil, b, MaxAttempts); res != ResultAmbiguous {
@@ -465,7 +466,7 @@ func (p pausedList) ListIntents(ctx context.Context, id string) ([]payments.Inte
 func TestAnIntentCreatedAfterTheKeyExpiresCannotReplaceThePin(t *testing.T) {
 	ctx := quietContext()
 	e := newEnv()
-	id := e.confirmed(t, yesterday, nil)
+	id := e.delivered(t, yesterday, nil)
 	b := e.get(t, id)
 	p := pausedList{Checkout: e.pay, entered: make(chan struct{}), resume: make(chan struct{})}
 	done := make(chan error, 1)
