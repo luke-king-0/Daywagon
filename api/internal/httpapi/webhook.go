@@ -105,6 +105,9 @@ func processEvent(ctx context.Context, ev payments.Event, pay payments.Checkout,
 		RequestLogger(ctx).WarnContext(ctx, "webhook for unknown booking", "event", "payment.webhook", "operation", "process", "outcome", "unknown_booking")
 		return nil
 	}
+	if ev.Purpose == payments.PurposeBalance {
+		return balanceEvent(ctx, ev, b, pay, store)
+	}
 	switch ev.Type {
 	case payments.EventCompleted:
 		return completed(ctx, ev, b, pay, store, holds, notifier)
@@ -405,4 +408,34 @@ func markNeedsAttention(ctx context.Context, store bookings.Store, b bookings.Bo
 		logOperation(ctx, "booking.transition", "confirm", "needs_attention")
 	}
 	return err
+}
+
+// balanceEvent handles a Checkout session that pays a booking's balance. A paid session marks the balance paid, once
+// (repeat deliveries and the event marker both make it idempotent). It never changes the booking's status. A balance
+// paid after the booking was cancelled is refunded in full, and a second payment of an already paid balance (the job
+// charged the card while the customer used the link) refunds the newer payment.
+func balanceEvent(ctx context.Context, ev payments.Event, b bookings.Booking, pay payments.Checkout, store bookings.Store) error {
+	if ev.Type != payments.EventCompleted || ev.PaymentStatus != "paid" || ev.PaymentIntentID == "" {
+		return nil // an expired link, or one not paid yet: nothing to record
+	}
+	if b.BalanceStatus == bookings.BalancePaid && b.BalancePaymentIntentID != "" && b.BalancePaymentIntentID != ev.PaymentIntentID {
+		RequestLogger(ctx).WarnContext(ctx, "balance paid twice", "event", "payment.webhook", "operation", "refund", "outcome", "duplicate_balance")
+		_, err := pay.Refund(ctx, payments.RefundInput{PaymentIntentID: ev.PaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":dup:" + ev.PaymentIntentID})
+		return err
+	}
+	if err := store.MarkBalancePaid(ctx, b.ID, ev.PaymentIntentID, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		return err
+	}
+	logOperation(ctx, "payment.balance", "pay_link", "paid")
+	if b.Status != bookings.StatusCancelled {
+		return nil
+	}
+	cur, err := store.Get(ctx, b.ID)
+	if err != nil {
+		return err
+	}
+	if !refundBalance(ctx, store, pay, cur) {
+		return errors.New("balance refund failed")
+	}
+	return nil
 }

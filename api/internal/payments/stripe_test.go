@@ -101,6 +101,32 @@ func TestCreateSessionPaymentMode(t *testing.T) {
 	}
 }
 
+func TestCreateSessionBalancePurpose(t *testing.T) {
+	var c capture
+	srv := newStripeServer(t, &c)
+	s := NewStripe(testSecretKey, testWebhookSecret, WithBaseURL(srv.URL))
+	in := baseInput(ModePayment)
+	in.Purpose, in.IdempotencyKey = PurposeBalance, "balance-pay:b0b1:1"
+	if _, err := s.CreateSession(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"metadata[purpose]": "balance", "metadata[bookingId]": "b0b1", "payment_intent_data[metadata][bookingId]": "b0b1",
+		"line_items[0][price_data][product_data][name]": "ReadyBorrow balance",
+	}
+	for k, v := range want {
+		if c.form.Get(k) != v {
+			t.Errorf("form[%s] = %q, want %q", k, c.form.Get(k), v)
+		}
+	}
+	if c.form.Has("payment_intent_data[setup_future_usage]") {
+		t.Error("a balance link must not ask to keep the card")
+	}
+	if c.idem != "balance-pay:b0b1:1" {
+		t.Errorf("idempotency key = %q", c.idem)
+	}
+}
+
 func TestCreateSessionSetupMode(t *testing.T) {
 	var c capture
 	srv := newStripeServer(t, &c)
@@ -183,6 +209,8 @@ func TestParse(t *testing.T) {
 			Event{ID: "evt_6", Type: EventCompleted, BookingID: "b6", SessionID: "cs_6", PaymentStatus: "no_payment_required"}, nil},
 		{"expired", eventJSON(EventExpired, "evt_2", "cs_2", `{"bookingId":"b2"}`),
 			Event{ID: "evt_2", Type: EventExpired, BookingID: "b2", SessionID: "cs_2", PaymentStatus: "paid"}, nil},
+		{"balance purpose", eventJSON(EventCompleted, "evt_7", "cs_7", `{"bookingId":"b7","purpose":"balance"}`),
+			Event{ID: "evt_7", Type: EventCompleted, BookingID: "b7", SessionID: "cs_7", PaymentStatus: "paid", Purpose: PurposeBalance}, nil},
 		{"other type", eventJSON("payment_intent.succeeded", "evt_3", "pi_3", `{"bookingId":"b3"}`), Event{}, ErrIgnored},
 		{"no booking metadata", eventJSON(EventCompleted, "evt_4", "cs_4", `{}`), Event{}, ErrIgnored},
 	}

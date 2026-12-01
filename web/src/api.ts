@@ -408,6 +408,11 @@ export interface ManageBooking {
   cancelPolicyText: string;
   // The hours before drop-off that the free-change and full-refund cutoff sits at.
   cancelFreeHours?: number;
+  // The balance (total minus deposit) and where it stands: none, due, charging, paid, failed or action_required. The
+  // status is empty until the booking is confirmed. canPayBalance is true when the customer may pay it now.
+  balanceCents: number;
+  balanceStatus: string;
+  canPayBalance: boolean;
 }
 
 export interface RescheduleRequest {
@@ -468,6 +473,20 @@ export function cancelManage(
   return postJSON<ManageCancelled>(
     `${manageUrl(token)}/cancel`,
     { confirm: true },
+    signal,
+    MONEY_TIMEOUT_MS,
+  );
+}
+
+// Starts a Checkout payment of the balance and answers the page to send the customer to. 409 wrong_status (not payable
+// now), 503 or 502 payments_unavailable.
+export function payBalanceManage(
+  token: string,
+  signal?: AbortSignal,
+): Promise<{ url: string }> {
+  return postJSON<{ url: string }>(
+    `${manageUrl(token)}/pay-balance`,
+    {},
     signal,
     MONEY_TIMEOUT_MS,
   );

@@ -4,6 +4,7 @@ import {
   cancelManage,
   getAvailability,
   getManage,
+  payBalanceManage,
   RequestError,
   rescheduleManage,
   type AvailabilityDay,
@@ -144,8 +145,33 @@ function Trip({ b }: { b: ManageBooking }) {
   );
 }
 
-function Money({ b }: { b: ManageBooking }) {
+export function payBalanceMessage(err: unknown): string {
+  if (err instanceof RequestError) {
+    if (err.status === 429) return TOO_MANY;
+    if (err.status === 404) return NOT_VALID;
+    if (err.code === 'wrong_status')
+      return "There's nothing to pay right now. Refresh the page.";
+  }
+  return `We couldn't start the payment. Try again in a moment, or text us.`;
+}
+
+function Money({ b, token }: { b: ManageBooking; token: string }) {
   const day = b.selfPickup ? 'pick-up day' : 'delivery day';
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const pay = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const r = await payBalanceManage(token);
+      window.location.assign(r.url);
+    } catch (err) {
+      setError(payBalanceMessage(err));
+      setBusy(false);
+    }
+  };
+  const needsYou =
+    b.balanceStatus === 'failed' || b.balanceStatus === 'action_required';
   return (
     <section class="mp-card" aria-labelledby="mp-pay">
       <h2 id="mp-pay">Payment</h2>
@@ -153,12 +179,34 @@ function Money({ b }: { b: ManageBooking }) {
         <Row label={b.depositPaid ? 'Deposit paid' : 'Deposit'}>
           {dollars(b.depositCents)}
         </Row>
-        {b.status !== 'cancelled' && (
-          <Row label={`Balance due on ${day}`}>
-            {formatMoney(b.dueLaterCents)}
-          </Row>
-        )}
+        {b.status !== 'cancelled' &&
+          (b.balanceStatus === 'paid' ? (
+            <Row label="Balance paid">{formatMoney(b.balanceCents)}</Row>
+          ) : (
+            <Row label={needsYou ? 'Balance' : `Balance due on ${day}`}>
+              {formatMoney(b.dueLaterCents)}
+            </Row>
+          ))}
       </dl>
+      {needsYou && (
+        <p class="error-box" role="alert">
+          {b.balanceStatus === 'action_required'
+            ? 'Your bank needs you to approve the balance payment. Pay it now to finish.'
+            : "We couldn't charge the card we have on file for the balance. Pay it now with another card, or text us."}
+        </p>
+      )}
+      {b.canPayBalance && (
+        <button type="button" class="mp-btn" disabled={busy} onClick={pay}>
+          {busy
+            ? 'Opening payment…'
+            : `Pay balance ${formatMoney(b.balanceCents)}`}
+        </button>
+      )}
+      {error && (
+        <p class="error-box" role="alert">
+          {error}
+        </p>
+      )}
     </section>
   );
 }
@@ -608,7 +656,7 @@ export function ManagePage({ token }: { token: string }) {
         </p>
       )}
       <Trip b={b} />
-      <Money b={b} />
+      <Money b={b} token={token} />
       {mode === 'change' && (
         <Reschedule
           token={token}

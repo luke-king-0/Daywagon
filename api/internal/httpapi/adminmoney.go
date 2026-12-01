@@ -377,7 +377,41 @@ func finishCancel(ctx context.Context, w http.ResponseWriter, store bookings.Sto
 	} else if b.RefundFailed {
 		res.refundFailed = true
 	}
+	if balanceRefundDue(b) && !refundBalance(ctx, store, pay, b) {
+		res.refundFailed = true
+	}
 	return res, true
+}
+
+// balanceRefundDue is true for a paid balance with no refund recorded. A cancel refunds it in full, whatever the owner
+// chose for the deposit.
+func balanceRefundDue(b bookings.Booking) bool {
+	return b.BalanceStatus == bookings.BalancePaid && b.BalancePaymentIntentID != "" && b.BalanceRefundID == ""
+}
+
+// refundBalance refunds a paid balance under the key "refund:<id>:balance", so a retry replays the same refund, and
+// records the refund id. On a Stripe failure it sets refundFailed for the owner and reports false. Repeating the
+// cancel retries it.
+func refundBalance(ctx context.Context, store bookings.Store, pay payments.Checkout, b bookings.Booking) bool {
+	yes := true
+	if pay == nil {
+		_ = store.SetPayment(ctx, b.ID, bookings.PaymentFields{RefundFailed: &yes})
+		return false
+	}
+	res, err := pay.Refund(ctx, payments.RefundInput{PaymentIntentID: b.BalancePaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":balance"})
+	if err != nil {
+		logOperationError(ctx, "payment.refund", "balance", "balance refund failed", err)
+		if serr := store.SetPayment(ctx, b.ID, bookings.PaymentFields{RefundFailed: &yes}); serr != nil {
+			logOperationError(ctx, "payment.refund", "balance", "balance refund flag failed", serr)
+		}
+		return false
+	}
+	if err := store.SetPayment(ctx, b.ID, bookings.PaymentFields{BalanceRefundID: res.RefundID}); err != nil {
+		logOperationError(ctx, "payment.refund", "balance", "balance refund save failed", err)
+		return false
+	}
+	logOperation(ctx, "payment.refund", "balance", "refunded")
+	return true
 }
 
 // releaseBookingStock gives a booking's stock back after it is declined or cancelled, writing the 503 itself on

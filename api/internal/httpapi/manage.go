@@ -95,6 +95,12 @@ type manageViewJSON struct {
 	CanCancel         bool         `json:"canCancel"`
 	CancelRefundCents int64        `json:"cancelRefundCents"`
 	CancelPolicyText  string       `json:"cancelPolicyText"`
+	// BalanceCents is the part of the total not covered by the deposit. BalanceStatus is where it stands (none, due,
+	// charging, paid, failed or action_required), empty until the booking is confirmed. CanPayBalance is true when the
+	// customer may pay it now from the manage page.
+	BalanceCents  int64  `json:"balanceCents"`
+	BalanceStatus string `json:"balanceStatus"`
+	CanPayBalance bool   `json:"canPayBalance"`
 	// CancelFreeHours is the cutoff for a free cancel and for a date change: hours before the current drop-off.
 	CancelFreeHours int `json:"cancelFreeHours"`
 }
@@ -221,6 +227,11 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 		CanCancel:        canCancelStatus(b.Status),
 		CancelPolicyText: policy.Text(b.Quote.DepositCents), CancelFreeHours: policy.FullRefundHours,
 	}
+	out.BalanceCents = bookings.BalanceCents(b.Quote)
+	if bookings.BalanceChargeable(b.Status) {
+		out.BalanceStatus = bookings.EffectiveBalanceStatus(b)
+	}
+	out.CanPayBalance = canPayBalance(b, calendar.DefaultConfig().Today(now))
 	out.CanReschedule = canRescheduleStatus(b.Status) && used < bookings.MaxReschedules &&
 		bookings.AtLeastHoursBefore(cal, b, now, policy.FullRefundHours)
 	if !b.SelfPickup {

@@ -54,6 +54,9 @@ const view = (over: Partial<ManageBooking> = {}): ManageBooking => ({
   depositCents: 2500,
   depositPaid: true,
   dueLaterCents: 13200,
+  balanceCents: 13200,
+  balanceStatus: 'due',
+  canPayBalance: false,
   reschedulesUsed: 0,
   reschedulesLeft: 2,
   canReschedule: true,
@@ -174,6 +177,62 @@ describe('manage page', () => {
     // the footer carries Terms and Privacy
     expect(screen.getByRole('link', { name: 'Terms' })).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Privacy' })).toBeTruthy();
+  });
+
+  it('shows a paid balance without a pay button', async () => {
+    stub({
+      [`GET ${MANAGE}`]: json(
+        view({ balanceStatus: 'paid', balanceCents: 13200 }),
+      ),
+    });
+    open();
+    await screen.findByText('Hi Dana');
+    expect(screen.getByText('Balance paid')).toBeTruthy();
+    expect(screen.queryByText('Balance due on delivery day')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Pay balance/ })).toBeNull();
+  });
+
+  it('offers to pay a failed balance and sends the customer to Checkout', async () => {
+    const assign = vi.fn();
+    window.history.replaceState(null, '', `/?manage=${TOKEN}`);
+    vi.stubGlobal('location', { ...window.location, assign });
+    const { calls } = stub({
+      [`GET ${MANAGE}`]: json(
+        view({ balanceStatus: 'failed', canPayBalance: true }),
+      ),
+      [`POST ${MANAGE}/pay-balance`]: json({
+        url: 'https://checkout.test/c/1',
+      }),
+    });
+    open();
+    await screen.findByText('Hi Dana');
+    expect(screen.getByRole('alert').textContent).toMatch(/couldn't charge/);
+    click('Pay balance $132.00');
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith('https://checkout.test/c/1'),
+    );
+    expect(calls.filter((c) => c.url.endsWith('/pay-balance'))).toHaveLength(1);
+  });
+
+  it('says so when the balance payment cannot start', async () => {
+    stub({
+      [`GET ${MANAGE}`]: json(
+        view({ balanceStatus: 'action_required', canPayBalance: true }),
+      ),
+      [`POST ${MANAGE}/pay-balance`]: json(
+        { error: 'payments_unavailable' },
+        502,
+      ),
+    });
+    open();
+    await screen.findByText('Hi Dana');
+    expect(screen.getByRole('alert').textContent).toMatch(/bank needs you/);
+    click(/Pay balance/);
+    expect(await screen.findByText(/couldn't start the payment/)).toBeTruthy();
+    expect(
+      (screen.getByRole('button', { name: /Pay balance/ }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
   });
 
   it('keeps the token in the URL', async () => {

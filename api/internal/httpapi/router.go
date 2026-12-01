@@ -67,6 +67,7 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		r.Get("/manage/{token}", manageView(cfg, bookingStore, o.manageLimiter))
 		r.Post("/manage/{token}/reschedule", manageReschedule(cfg, bookingStore, holdStore, o.blocks, o.manageLimiter))
 		r.Post("/manage/{token}/cancel", manageCancel(cfg, bookingStore, holdStore, pay, o.manageLimiter))
+		r.Post("/manage/{token}/pay-balance", managePayBalance(cfg, bookingStore, pay, o.manageLimiter))
 		r.Post("/events", recordEvent(funnelCounter))
 		r.Post("/waitlist", joinWaitlist(waitlistStore))
 		r.Post("/csp-report", cspReport())

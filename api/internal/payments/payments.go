@@ -53,7 +53,12 @@ type SessionInput struct {
 	ExpiresAt      time.Time
 	SuccessURL     string
 	CancelURL      string
+	// Purpose is PurposeBalance for a balance pay link, and empty for a deposit. It goes into the session's metadata.
+	Purpose string
 }
+
+// PurposeBalance marks a Checkout session that pays a booking's balance, not its deposit.
+const PurposeBalance = "balance"
 
 // Session is a created Checkout session.
 type Session struct {
@@ -71,6 +76,8 @@ type Event struct {
 	PaymentStatus string
 	// Mode is the session's mode: "payment" or "setup".
 	Mode string
+	// Purpose is the session's metadata purpose: PurposeBalance, or empty for a deposit or card setup.
+	Purpose string
 	// PaymentIntentID and CustomerID are set on a payment-mode session, SetupIntentID and CustomerID on a setup-mode
 	// one. All are Stripe ids, never card data. Any may be empty.
 	PaymentIntentID string
