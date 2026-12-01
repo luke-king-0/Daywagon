@@ -96,11 +96,31 @@ func TestRefundForOtherCases(t *testing.T) {
 	}
 }
 
+func TestCancelPolicyTextSelfPickup(t *testing.T) {
+	want := "Cancel 72+ hours before pick-up for a full $25 refund. Inside 72 hours the deposit is kept."
+	if got := DefaultCancelPolicy().Text(2500, true); got != want {
+		t.Errorf("text = %q, want %q", got, want)
+	}
+}
+
+func TestCancelPolicyDeadline(t *testing.T) {
+	cal, p := calendar.DefaultConfig(), DefaultCancelPolicy()
+	got, ok := p.Deadline(cal, paidBooking())
+	if want := nyTime(t, "2026-12-02 08:00"); !ok || !got.Equal(want) {
+		t.Errorf("Deadline = %v %v, want %v", got, ok, want)
+	}
+	b := paidBooking()
+	b.Trip.DropoffWindow = "nope"
+	if _, ok := p.Deadline(cal, b); ok {
+		t.Error("an unknown window has no deadline")
+	}
+}
+
 func TestCancelPolicyText(t *testing.T) {
-	if got, want := DefaultCancelPolicy().Text(2500), "Cancel 72+ hours before delivery for a full $25 refund. Inside 72 hours the deposit is kept."; got != want {
+	if got, want := DefaultCancelPolicy().Text(2500, false), "Cancel 72+ hours before delivery for a full $25 refund. Inside 72 hours the deposit is kept."; got != want {
 		t.Errorf("text = %q", got)
 	}
-	got := CancelPolicy{FullRefundHours: 48, LateRefundCents: 1250}.Text(2550)
+	got := CancelPolicy{FullRefundHours: 48, LateRefundCents: 1250}.Text(2550, false)
 	if !strings.Contains(got, "48+ hours") || !strings.Contains(got, "$25.50") || !strings.Contains(got, "$12.50") {
 		t.Errorf("text = %q", got)
 	}

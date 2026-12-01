@@ -355,6 +355,11 @@ export interface Booking {
   pickupWindow: string;
   pickupWindowLabel: string;
   depositCents: number;
+  // The total and what is left after the deposit. Absent from an older API.
+  totalCents?: number;
+  balanceCents?: number;
+  // When a free cancel or date change ends (ISO, New York time). Absent from an older API.
+  cancelDeadline?: string;
   // Self-pickup bookings only: the dropoff* fields are then the pickup appointment.
   selfPickup?: boolean;
   // True when the customer returns the kit, so the pickup date is a return-by day.
@@ -408,6 +413,11 @@ export interface ManageBooking {
   cancelPolicyText: string;
   // The hours before drop-off that the free-change and full-refund cutoff sits at.
   cancelFreeHours?: number;
+  // The cutoff as a moment (ISO, New York time). Absent from an older API.
+  cancelDeadline?: string;
+  // Cancelled bookings with a paid deposit: how the deposit ended. cents were refunded (or are being refunded), kept
+  // is true when the late-cancel policy kept it, failed when the automatic refund didn't go through.
+  refund?: { cents: number; kept: boolean; failed: boolean };
   // The balance (total minus deposit) and where it stands: none, due, charging, paid, failed or action_required. The
   // status is empty until the booking is confirmed. canPayBalance is true when the customer may pay it now.
   balanceCents: number;

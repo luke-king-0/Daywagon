@@ -789,6 +789,13 @@ func TestGetBooking(t *testing.T) {
 		"status": "pending_payment", "dropoffDate": sat.String(), "dropoffWindow": "sat-am", "dropoffWindowLabel": "Sat 8–11 AM",
 		"pickupDate": sat.AddDays(1).String(), "pickupWindow": "sun-pm", "pickupWindowLabel": "Sun 1–4 PM", "depositCents": float64(2500),
 	}
+	// 18b: the money and the cancel deadline for the confirmation page (their values are checked in manageoutcome_test.go).
+	for _, k := range []string{"totalCents", "balanceCents", "cancelDeadline"} {
+		if got[k] == nil {
+			t.Errorf("%s missing from %v", k, got)
+		}
+		want[k] = got[k]
+	}
 	if len(got) != len(want) {
 		t.Errorf("fields = %v, want exactly %v", got, want)
 	}

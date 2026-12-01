@@ -19,10 +19,23 @@ import {
   pickupOptions,
   type Choice,
 } from './DatePicker';
-import { addDays, formatDay, shortLabel, todayInNewYork } from './dates';
+import {
+  addDays,
+  formatDay,
+  formatDeadline,
+  shortLabel,
+  todayInNewYork,
+} from './dates';
 import { formatMoney } from './money';
 import { dollars, planWeeks } from './pricing';
 import { SiteHeader } from './SiteHeader';
+import {
+  balanceChargeText,
+  balanceDay,
+  firstStopLabel,
+  handedOverWord,
+  stopName,
+} from './wording';
 import {
   clearBalanceManage,
   loadBalanceStripe,
@@ -48,20 +61,23 @@ const STATUS_TEXT: Record<string, string> = {
   awaiting_payment: 'Waiting for your deposit',
   pending_review: "We're reviewing your trip. We'll confirm within a day.",
   needs_attention: "We'll be in touch about your dates.",
-  delivered: 'Delivered',
+  delivered: 'Delivered', // self-pickup bookings say handed over instead: see statusWords
   collected: 'All done. Thanks for renting with ReadyBorrow.',
   cancelled: 'Cancelled',
   declined: "We couldn't take this trip.",
 };
 
-export const statusWords = (status: string) =>
-  STATUS_TEXT[status] ?? 'Not completed';
+export const statusWords = (status: string, selfPickup?: boolean) =>
+  status === 'delivered'
+    ? handedOverWord(selfPickup)
+    : (STATUS_TEXT[status] ?? 'Not completed');
 
 // The sentence for a failed reschedule. too_late and too_many_changes also change what the page offers, so the
 // caller refreshes after them.
 export function rescheduleMessage(
   err: unknown,
   hours = DEFAULT_FREE_HOURS,
+  selfPickup?: boolean,
 ): string {
   if (err instanceof RequestError) {
     if (err.status === 429) return TOO_MANY;
@@ -72,7 +88,7 @@ export function rescheduleMessage(
       case 'date_blocked':
         return "We're not available that day. Pick another.";
       case 'too_late':
-        return `It's now less than ${hours} hours before your delivery, so dates can't be changed online. ${TEXT_US}`;
+        return `It's now less than ${hours} hours before your ${stopName(selfPickup)}, so dates can't be changed online. ${TEXT_US}`;
       case 'too_many_changes':
         return `You've used all your free date changes. ${TEXT_US}`;
       case 'wrong_status':
@@ -130,7 +146,7 @@ function Trip({ b }: { b: ManageBooking }) {
     <section class="mp-card" aria-labelledby="mp-trip">
       <h2 id="mp-trip">Your trip</h2>
       <dl>
-        <Row label={b.selfPickup ? 'Pick-up' : 'Delivery'}>
+        <Row label={firstStopLabel(b.selfPickup)}>
           {formatDay(b.dropoffDate)}, {shortLabel(b.dropoffWindowLabel)}
         </Row>
         {b.selfPickup && b.handoff && (
@@ -276,6 +292,33 @@ function BalanceForm(props: {
   );
 }
 
+// How a cancelled booking's deposit ended: refunded, kept under the late-cancel policy, or a refund that needs us.
+export function RefundLine(props: {
+  refund: NonNullable<ManageBooking['refund']>;
+  deposit: number;
+}) {
+  const { refund } = props;
+  if (refund.kept)
+    return (
+      <p class="mp-refund">
+        Your {dollars(props.deposit)} deposit was kept, because the booking was
+        cancelled inside the free-cancellation window.
+      </p>
+    );
+  if (refund.failed)
+    return (
+      <p class="error-box" role="alert">
+        We couldn't refund your {dollars(refund.cents)} automatically. {TEXT_US}
+      </p>
+    );
+  return (
+    <p class="mp-refund">
+      {dollars(refund.cents)} refunded to your original card. It can take 5–10
+      business days to show up.
+    </p>
+  );
+}
+
 function Money({
   b,
   token,
@@ -285,7 +328,7 @@ function Money({
   token: string;
   refresh: () => void;
 }) {
-  const day = b.selfPickup ? 'pick-up day' : 'delivery day';
+  const day = balanceDay(b.selfPickup);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [submitted, setSubmitted] = useState(false);
@@ -316,6 +359,13 @@ function Money({
   }, [b.balanceStatus]);
   const needsYou =
     b.balanceStatus === 'failed' || b.balanceStatus === 'action_required';
+  // Confirmed, not yet paid, and nothing wrong: the card on file is charged on the day.
+  const collecting =
+    b.status === 'confirmed' &&
+    b.dueLaterCents > 0 &&
+    b.balanceStatus !== 'paid' &&
+    !needsYou &&
+    !b.canPayBalance;
   return (
     <section class="mp-card" aria-labelledby="mp-pay">
       <h2 id="mp-pay">Payment</h2>
@@ -332,6 +382,13 @@ function Money({
             </Row>
           ))}
       </dl>
+      {b.refund && <RefundLine refund={b.refund} deposit={b.depositCents} />}
+      {collecting && (
+        <p>
+          {balanceChargeText(b.dueLaterCents, b.selfPickup)}, to the card you
+          paid the deposit with. You don't need to do anything before then.
+        </p>
+      )}
       {needsYou && (
         <p class="error-box" role="alert">
           {b.balanceStatus === 'action_required'
@@ -362,6 +419,12 @@ function Money({
           }}
         />
       )}
+      {submitted && b.balanceStatus === 'paid' && (
+        <p class="mp-done" role="status">
+          Balance paid. We charged {formatMoney(b.balanceCents)}. You're all
+          set, and nothing more is due.
+        </p>
+      )}
       {submitted && b.balanceStatus !== 'paid' && (
         <p role="status">
           Payment submitted. Refresh in a moment to check its status.
@@ -379,7 +442,7 @@ function Money({
 // Why the dates can't be changed here, in the order a customer would wonder: the booking's state, then the limit,
 // then the 72-hour cutoff.
 export function whyNoReschedule(b: ManageBooking): string {
-  const stop = b.selfPickup ? 'pick-up' : 'delivery';
+  const stop = stopName(b.selfPickup);
   if (b.status === 'cancelled') return '';
   if (b.status === 'pending_review')
     return `We're still reviewing your trip, so dates can't be changed yet. ${TEXT_US}`;
@@ -487,7 +550,7 @@ function tripText(
   pick: Choice,
 ): [string, string] {
   return [
-    `${b.selfPickup ? 'Pick-up' : 'Delivery'} ${formatDay(drop.date)}, ${drop.label}`,
+    `${firstStopLabel(b.selfPickup)} ${formatDay(drop.date)}, ${drop.label}`,
     b.selfReturn
       ? `Return by ${formatDay(pick.date)}`
       : `Collection ${formatDay(pick.date)}, ${pick.label}`,
@@ -534,7 +597,7 @@ function Reschedule(props: {
         props.onFail(err); // the page changes: it shows the message and what is still possible
         return;
       }
-      setError(rescheduleMessage(err, freeHours(b)));
+      setError(rescheduleMessage(err, freeHours(b), b.selfPickup));
       if (code === 'sold_out' || code === 'date_blocked')
         setReload((r) => r + 1);
     } finally {
@@ -549,7 +612,7 @@ function Reschedule(props: {
         Change dates
       </h2>
       <p class="mp-note">
-        Pick a new {b.selfPickup ? 'pick-up' : 'delivery'} and{' '}
+        Pick a new {stopName(b.selfPickup)} and{' '}
         {b.selfReturn ? 'return-by day' : 'collection'}. Your current days are
         open for you to keep.
       </p>
@@ -610,7 +673,7 @@ export function CancelOutcome({ b }: { b: ManageBooking }) {
       </p>
     );
   }
-  const stop = b.selfPickup ? 'pick-up' : 'delivery';
+  const stop = stopName(b.selfPickup);
   return (
     <>
       <p>
@@ -734,12 +797,17 @@ export function ManagePage({ token }: { token: string }) {
     [],
   );
 
-  const refresh = async (signal?: AbortSignal) => {
+  // Reads the booking again and shows it. Returns it, or undefined when the read failed.
+  const refresh = async (
+    signal?: AbortSignal,
+  ): Promise<ManageBooking | undefined> => {
     try {
       const b = await getManage(token, signal);
       if (alive.current && !signal?.aborted) setLoad({ kind: 'ok', b });
+      return b;
     } catch (err) {
       if (alive.current && !signal?.aborted) setLoad(loadFailure(err));
+      return undefined;
     }
   };
   useEffect(() => {
@@ -747,6 +815,29 @@ export function ManagePage({ token }: { token: string }) {
     void refresh(ctrl.signal);
     return () => ctrl.abort();
   }, [token]);
+  // A tab left open goes stale: coming back to it reads the booking again.
+  useEffect(() => {
+    const onShow = () => {
+      if (document.visibilityState === 'visible') void refresh();
+    };
+    document.addEventListener('visibilitychange', onShow);
+    return () => document.removeEventListener('visibilitychange', onShow);
+  }, [token]);
+  // Opens change or cancel only if the booking, read just now, still allows it.
+  const openAction = async (next: 'change' | 'cancel') => {
+    setProblem('');
+    setDone('');
+    const fresh = await refresh();
+    if (!alive.current || !fresh) return;
+    const ok = next === 'change' ? fresh.canReschedule : fresh.canCancel;
+    if (ok) setMode(next);
+    else
+      setProblem(
+        fresh.status === 'cancelled'
+          ? 'This booking has been cancelled, so nothing more can be changed.'
+          : 'Your booking changed since this page loaded. Check the details below.',
+      );
+  };
 
   const fail = (err: unknown, cancelling: boolean) => {
     setMode('view');
@@ -762,6 +853,7 @@ export function ManagePage({ token }: { token: string }) {
         : rescheduleMessage(
             err,
             freeHours(load.kind === 'ok' ? load.b : undefined),
+            load.kind === 'ok' ? load.b.selfPickup : undefined,
           ),
     );
     void refresh();
@@ -805,12 +897,13 @@ export function ManagePage({ token }: { token: string }) {
 
   const b = load.b;
   const gone = b.status === 'cancelled';
+  const deadline = formatDeadline(b.cancelDeadline);
   return (
     <Shell>
       <p class="mp-hi">Hi {b.firstName}</p>
       <p class="mp-status">
         <span class="sr-only">Status: </span>
-        <strong>{statusWords(b.status)}</strong>
+        <strong>{statusWords(b.status, b.selfPickup)}</strong>
       </p>
       <div role="status" aria-live="polite">
         {done && <p class="mp-done">{done}</p>}
@@ -866,18 +959,19 @@ export function ManagePage({ token }: { token: string }) {
               <p>
                 Free. You can change dates {b.reschedulesLeft} more{' '}
                 {b.reschedulesLeft === 1 ? 'time' : 'times'}, up to{' '}
-                {freeHours(b)} hours before{' '}
-                {b.selfPickup ? 'pick-up' : 'delivery'}. Your deposit moves with
-                you.
+                {freeHours(b)} hours before {stopName(b.selfPickup)}
+                {deadline && (
+                  <>
+                    {' '}
+                    (until <strong>{deadline}</strong>)
+                  </>
+                )}
+                . Your deposit moves with you.
               </p>
               <button
                 type="button"
                 class="mp-btn"
-                onClick={() => {
-                  setProblem('');
-                  setDone('');
-                  setMode('change');
-                }}
+                onClick={() => void openAction('change')}
               >
                 Change dates
               </button>
@@ -887,15 +981,19 @@ export function ManagePage({ token }: { token: string }) {
           )}
           {b.canCancel && (
             <>
-              <p class="mp-policy">{b.cancelPolicyText}</p>
+              <p class="mp-policy">
+                {b.cancelPolicyText}
+                {deadline && (
+                  <>
+                    {' '}
+                    Free cancellation ends <strong>{deadline}</strong>.
+                  </>
+                )}
+              </p>
               <button
                 type="button"
                 class="mp-btn mp-btn--danger"
-                onClick={() => {
-                  setProblem('');
-                  setDone('');
-                  setMode('cancel');
-                }}
+                onClick={() => void openAction('cancel')}
               >
                 Cancel booking
               </button>
