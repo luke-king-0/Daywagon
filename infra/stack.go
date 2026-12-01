@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-cdk-go/awscdk/v2/awslogs"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awss3"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awss3deployment"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awsscheduler"
 	"github.com/aws/constructs-go/constructs/v10"
 	"github.com/aws/jsii-runtime-go"
 )
@@ -331,6 +332,7 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	shell.Node().AddDependency(fonts)
 
 	addAlarms(stack, p.Stage, fn, api, logGroup)
+	addBalanceSchedule(stack, p.Stage, fn)
 
 	awscdk.NewCfnOutput(stack, jsii.String("SiteUrl"), &awscdk.CfnOutputProps{
 		Value: jsii.String("https://" + *dist.DistributionDomainName()),
@@ -340,6 +342,36 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	})
 
 	return stack
+}
+
+func addBalanceSchedule(stack awscdk.Stack, stage string, fn awslambda.Function) {
+	role := awsiam.NewRole(stack, jsii.String("BalanceScheduleRole"), &awsiam.RoleProps{
+		AssumedBy: awsiam.NewServicePrincipal(jsii.String("scheduler.amazonaws.com"), &awsiam.ServicePrincipalOpts{
+			Conditions: &map[string]any{
+				"StringEquals": map[string]any{"aws:SourceAccount": stack.Account()},
+			},
+		}),
+		InlinePolicies: &map[string]awsiam.PolicyDocument{
+			"InvokeApiFunction": awsiam.NewPolicyDocument(&awsiam.PolicyDocumentProps{
+				Statements: &[]awsiam.PolicyStatement{awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+					Actions:   &[]*string{jsii.String("lambda:InvokeFunction")},
+					Resources: &[]*string{fn.FunctionArn()},
+				})},
+			}),
+		},
+	})
+	awsscheduler.NewCfnSchedule(stack, jsii.String("BalanceSchedule"), &awsscheduler.CfnScheduleProps{
+		Name:                       jsii.String("ReadyBorrow-" + stage + "-balance"),
+		ScheduleExpression:         jsii.String("cron(0 7,13,19 * * ? *)"),
+		ScheduleExpressionTimezone: jsii.String("America/New_York"),
+		FlexibleTimeWindow:         &awsscheduler.CfnSchedule_FlexibleTimeWindowProperty{Mode: jsii.String("OFF")},
+		Target: &awsscheduler.CfnSchedule_TargetProperty{
+			Arn:         fn.FunctionArn(),
+			RoleArn:     role.RoleArn(),
+			Input:       jsii.String(`{"job":"balance"}`),
+			RetryPolicy: &awsscheduler.CfnSchedule_RetryPolicyProperty{MaximumRetryAttempts: jsii.Number(2)},
+		},
+	})
 }
 
 // gsiSpec is a global secondary index; every index projects ALL attributes.

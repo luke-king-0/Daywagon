@@ -778,11 +778,63 @@ func TestStackEnv(t *testing.T) {
 	}
 }
 
+func TestBalanceSchedule(t *testing.T) {
+	for _, stage := range []string{"dev", "prod"} {
+		t.Run(stage, func(t *testing.T) {
+			tpl := synth(t, stage)
+			fnID := tpl.GetResourceId(jsii.String("AWS::Lambda::Function"), m(map[string]any{
+				"Properties": map[string]any{"Handler": "bootstrap"},
+			}))
+			fnArn := map[string]any{"Fn::GetAtt": []any{*fnID, "Arn"}}
+			roleID := tpl.GetResourceId(jsii.String("AWS::IAM::Role"), m(map[string]any{
+				"Properties": assertions.Match_Exact(map[string]any{
+					"AssumeRolePolicyDocument": map[string]any{
+						"Version": "2012-10-17",
+						"Statement": []any{map[string]any{
+							"Action":    "sts:AssumeRole",
+							"Effect":    "Allow",
+							"Principal": map[string]any{"Service": "scheduler.amazonaws.com"},
+							"Condition": map[string]any{"StringEquals": map[string]any{
+								"aws:SourceAccount": map[string]any{"Ref": "AWS::AccountId"},
+							}},
+						}},
+					},
+					"Policies": []any{map[string]any{
+						"PolicyName": "InvokeApiFunction",
+						"PolicyDocument": map[string]any{
+							"Version": "2012-10-17",
+							"Statement": []any{map[string]any{
+								"Action": "lambda:InvokeFunction", "Effect": "Allow", "Resource": fnArn,
+							}},
+						},
+					}},
+				}),
+			}))
+			tpl.ResourcePropertiesCountIs(jsii.String("AWS::IAM::Policy"), m(map[string]any{
+				"Roles": assertions.Match_ArrayWith(&[]any{map[string]any{"Ref": *roleID}}),
+			}), jsii.Number(0))
+			tpl.ResourceCountIs(jsii.String("AWS::Scheduler::Schedule"), jsii.Number(1))
+			tpl.HasResourceProperties(jsii.String("AWS::Scheduler::Schedule"), m(map[string]any{
+				"Name":                       "ReadyBorrow-" + stage + "-balance",
+				"ScheduleExpression":         "cron(0 7,13,19 * * ? *)",
+				"ScheduleExpressionTimezone": "America/New_York",
+				"FlexibleTimeWindow":         map[string]any{"Mode": "OFF"},
+				"Target": map[string]any{
+					"Arn":         fnArn,
+					"RoleArn":     map[string]any{"Fn::GetAtt": []any{*roleID, "Arn"}},
+					"Input":       `{"job":"balance"}`,
+					"RetryPolicy": map[string]any{"MaximumRetryAttempts": 2},
+				},
+			}))
+		})
+	}
+}
+
 func TestAlarms(t *testing.T) {
 	tpl := synth(t, "dev")
-	tpl.ResourceCountIs(jsii.String("AWS::CloudWatch::Alarm"), jsii.Number(5))
-	tpl.ResourceCountIs(jsii.String("AWS::Logs::MetricFilter"), jsii.Number(2))
-	for _, name := range []string{"lambda-errors", "lambda-throttles", "http-5xx", "dynamodb-throttles", "hold-sweep-failed"} {
+	tpl.ResourceCountIs(jsii.String("AWS::CloudWatch::Alarm"), jsii.Number(6))
+	tpl.ResourceCountIs(jsii.String("AWS::Logs::MetricFilter"), jsii.Number(3))
+	for _, name := range []string{"lambda-errors", "lambda-throttles", "http-5xx", "dynamodb-throttles", "hold-sweep-failed", "balance-charge-failed"} {
 		alarms := tpl.FindResources(jsii.String("AWS::CloudWatch::Alarm"), m(map[string]any{
 			"Properties": map[string]any{"AlarmName": "ReadyBorrow-dev-" + name},
 		}))
@@ -802,5 +854,19 @@ func TestAlarms(t *testing.T) {
 	}
 	tpl.HasResourceProperties(jsii.String("AWS::Logs::MetricFilter"), m(map[string]any{
 		"FilterPattern": `{ $.level = "ERROR" && $.operation = "sweep_expired" }`,
+	}))
+	tpl.HasResourceProperties(jsii.String("AWS::Logs::MetricFilter"), m(map[string]any{
+		"FilterPattern": `{ $.level = "ERROR" && $.event = "balance.charge" }`,
+		"MetricTransformations": []any{map[string]any{
+			"MetricName": "ReadyBorrow-dev-balance-charge-failed", "MetricNamespace": "ReadyBorrow", "MetricValue": "1",
+		}},
+	}))
+	tpl.HasResourceProperties(jsii.String("AWS::CloudWatch::Alarm"), m(map[string]any{
+		"AlarmName":        "ReadyBorrow-dev-balance-charge-failed",
+		"AlarmDescription": "Balance or extra charge failed at least once in 5 min",
+		"MetricName":       "ReadyBorrow-dev-balance-charge-failed",
+		"Namespace":        "ReadyBorrow",
+		"Period":           300,
+		"Threshold":        1,
 	}))
 }
