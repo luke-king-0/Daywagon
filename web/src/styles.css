@@ -3178,3 +3178,134 @@ label,
 .restart-notice p {
   margin: 0;
 }
+
+.step-band {
+  width: 100%;
+}
+
+.customer-shell:has(.sticky-bar) .site-footer {
+  padding-bottom: calc(96px + env(safe-area-inset-bottom));
+}
+
+@media (min-width: 700px) {
+  .customer-shell:has(.sticky-bar) .site-footer {
+    padding-bottom: var(--space-24);
+  }
+
+  .page.has-bar.quote-step {
+    padding-bottom: var(--space-16);
+  }
+
+  /* On tablet and desktop quote screens, dock the summary bar inside .step-band so it never floats over controls or landing sections. */
+  .step-band:has(.quote-step) > .sticky-bar {
+    position: static;
+    width: min(40rem, calc(100% - 4rem));
+    margin: 0 auto var(--space-24);
+  }
+}
+
+@media (min-width: 1024px) {
+  /* Keep the quote column pinned to the left grid edge in every state so toggling both self-service switches never jumps horizontally. */
+  .quote-flow {
+    max-width: 28rem;
+    margin: 0;
+  }
+
+  .quote-flow:has(.price-section) {
+    display: grid;
+    grid-template-columns: minmax(24rem, 28rem) minmax(0, 1fr);
+    column-gap: var(--space-32);
+    row-gap: 0;
+    align-content: start;
+    align-items: start;
+    max-width: none;
+    padding-top: var(--space-16);
+  }
+
+  .quote-flow:has(.price-section) .price-section,
+  .quote-flow:has(.price-section) .price-section .quote {
+    display: contents;
+  }
+
+  .quote-flow:has(.price-section) > :not(.price-section),
+  .quote-flow:has(.price-section) .price-section > :not(.quote),
+  .quote-flow:has(.price-section) .price-section .quote > :not(.route-map) {
+    grid-column: 1;
+    margin-bottom: var(--space-16);
+  }
+
+  .step-band:has(.quote-step) > .sticky-bar {
+    position: static;
+    width: 28rem;
+    max-width: calc(100% - 4rem);
+    margin: 0 auto var(--space-24)
+      max(
+        var(--space-32),
+        calc((100% - var(--page-max-wide)) / 2 + var(--space-32))
+      );
+  }
+}
+
+/* Phone landscape / short viewports: keep a phone-friendly layout where the action bar never covers the date picker or map. */
+@media (max-height: 500px) {
+  .sticky-bar,
+  .step-band:has(.quote-step) > .sticky-bar {
+    position: static;
+    left: auto;
+    right: auto;
+    bottom: auto;
+    margin: var(--space-16) auto var(--space-16);
+    box-shadow: none;
+  }
+
+  .page.has-bar,
+  .customer-shell:has(.sticky-bar) .site-footer {
+    padding-bottom: var(--space-24);
+  }
+
+  .step-panel {
+    padding-top: var(--space-12);
+    gap: var(--space-8);
+  }
+
+  .dates {
+    padding: var(--space-16);
+  }
+
+  .dp-strip {
+    display: flex;
+    gap: var(--space-16);
+    overflow-x: auto;
+    padding-bottom: var(--space-8);
+  }
+
+  .dp-wkd,
+  .dp-wkd + .dp-wkd {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .dp-wkd + .dp-wkd {
+    padding-left: var(--space-16);
+    border-left: 1px solid var(--hairline);
+  }
+
+  .dp-chips {
+    flex-wrap: nowrap;
+  }
+
+  .dp-chips .dp-chip {
+    flex: none;
+  }
+
+  .map-box {
+    aspect-ratio: auto;
+    height: clamp(180px, 55svh, 280px);
+  }
+
+  .map-box--expanded {
+    aspect-ratio: auto;
+    height: clamp(220px, 70svh, 340px);
+  }
+}

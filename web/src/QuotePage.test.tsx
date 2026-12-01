@@ -240,8 +240,11 @@ describe('quote screen, pricing and revealed', () => {
     ).toHaveLength(1);
   });
 
-  it('moves focus to "Your price" and scrolls it into view, smoothly unless reduced motion is asked for', async () => {
-    const scrollIntoView = vi.fn();
+  it('moves focus to "Your price" and scrolls the quote flow into view (keeping addresses visible), smoothly unless reduced motion is asked for', async () => {
+    const targets: Element[] = [];
+    const scrollIntoView = vi.fn(function (this: Element) {
+      targets.push(this);
+    });
     Element.prototype.scrollIntoView = scrollIntoView;
     try {
       stub();
@@ -254,9 +257,12 @@ describe('quote screen, pricing and revealed', () => {
         behavior: 'smooth',
         block: 'start',
       });
+      expect(targets[0]).toBe(document.getElementById('quote'));
+      expect(targets[0].querySelectorAll('.addr-row')).toHaveLength(2);
 
       cleanup();
       scrollIntoView.mockClear();
+      targets.length = 0;
       vi.stubGlobal('matchMedia', () => ({ matches: true }));
       stub();
       render(<App />);
@@ -267,10 +273,29 @@ describe('quote screen, pricing and revealed', () => {
         behavior: 'auto',
         block: 'start',
       });
+      expect(targets[0]).toBe(document.getElementById('quote'));
     } finally {
       // @ts-expect-error jsdom has none; remove the stub again
       delete Element.prototype.scrollIntoView;
     }
+  });
+
+  it('keeps the summary bar inside step-band before landing, not nested inside main', async () => {
+    stub();
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    const main = screen.getByRole('main');
+    const aside = screen.getByRole('complementary', {
+      name: 'Booking summary',
+    });
+    const band = main.closest('.step-band');
+    const landing = document.querySelector('.landing')!;
+    expect(band).toBeTruthy();
+    expect(band!.contains(aside)).toBe(true);
+    expect(main.contains(aside)).toBe(false);
+    expect(follows(band!, landing)).toBe(true);
   });
 
   it('has no header Get a quote button on the quote step, keeping the section links', async () => {
