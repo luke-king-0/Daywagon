@@ -246,6 +246,12 @@ interface SavedQuote {
   savedAt: number;
 }
 
+// True while a snapshot taken at savedAt is still young enough to restore.
+function snapshotFresh(savedAt: number): boolean {
+  const now = Date.now();
+  return now - savedAt <= QUOTE_SNAPSHOT_TTL_MS && savedAt <= now + 60_000;
+}
+
 function readSavedQuote(): SavedQuote | null {
   try {
     const raw = window.sessionStorage?.getItem(QUOTE_STORAGE_KEY);
@@ -254,14 +260,15 @@ function readSavedQuote(): SavedQuote | null {
     if (
       !parsed ||
       typeof parsed.savedAt !== 'number' ||
-      Date.now() - parsed.savedAt > QUOTE_SNAPSHOT_TTL_MS ||
-      parsed.savedAt > Date.now() + 60_000 ||
+      !snapshotFresh(parsed.savedAt) ||
       !parsed.result ||
       typeof parsed.result.totalCents !== 'number' ||
       !Array.isArray(parsed.result.lines) ||
       (parsed.plan !== '4d' && parsed.plan !== '1w' && parsed.plan !== '2w') ||
       !parsed.addOns
     ) {
+      // An expired or unusable snapshot is deleted, not just ignored.
+      window.sessionStorage?.removeItem(QUOTE_STORAGE_KEY);
       return null;
     }
     return {
@@ -285,13 +292,19 @@ function readSavedQuote(): SavedQuote | null {
   }
 }
 
-function writeSavedQuote(saved: Omit<SavedQuote, 'savedAt'> | null): void {
+// Saves the snapshot with the time its quote last landed (quotedAt), never the time of this write: a restored quote
+// keeps its original age, so reopening the page can't keep a price alive for ever. An expired quote is deleted.
+function writeSavedQuote(
+  saved: Omit<SavedQuote, 'savedAt'> | null,
+  quotedAt = 0,
+): void {
   try {
-    if (!saved) window.sessionStorage?.removeItem(QUOTE_STORAGE_KEY);
+    if (!saved || !snapshotFresh(quotedAt))
+      window.sessionStorage?.removeItem(QUOTE_STORAGE_KEY);
     else
       window.sessionStorage?.setItem(
         QUOTE_STORAGE_KEY,
-        JSON.stringify({ ...saved, savedAt: Date.now() }),
+        JSON.stringify({ ...saved, savedAt: quotedAt }),
       );
   } catch {
     // private mode or quota errors must not break quoting
@@ -351,6 +364,8 @@ export function QuotePage() {
         })
       : null,
   );
+  // When the quote on screen last landed from the API (ms since the epoch), or its saved time when restored.
+  const quotedAt = useRef(saved?.savedAt ?? 0);
   // Set once the page leaves for checkout: nothing is saved after that.
   const leaving = useRef(false);
   // A quote has landed for these addresses. It survives a failed re-price, so the options stay on screen to retry.
@@ -481,6 +496,7 @@ export function QuotePage() {
         (q) => {
           // the signal check also covers a fetch that ignores abort, so only the latest response lands.
           if (ctrl.signal.aborted) return;
+          quotedAt.current = Date.now();
           setResult(q);
           setResultKey(inputKey);
           if (!selfReturn && pickup) {
@@ -558,17 +574,20 @@ export function QuotePage() {
       return;
     }
     if (status !== 'ready') return;
-    writeSavedQuote({
-      dropoff,
-      pickup,
-      selfReturn,
-      selfPickupOn,
-      plan,
-      addOns: { bigTotes, smallTotes, dollies },
-      result,
-      spots,
-      pricing,
-    });
+    writeSavedQuote(
+      {
+        dropoff,
+        pickup,
+        selfReturn,
+        selfPickupOn,
+        plan,
+        addOns: { bigTotes, smallTotes, dollies },
+        result,
+        spots,
+        pricing,
+      },
+      quotedAt.current,
+    );
   }, [
     result,
     dropoff,
@@ -764,16 +783,12 @@ export function QuotePage() {
     savedEdit.current = null;
     setEditing(null);
   };
-  // Edit on a collapsed address closes again when focus leaves its input with an address still confirmed.
-  const closeEdit = (which: 'drop' | 'pickup', e: FocusEvent) => {
-    const inputEl = e.currentTarget as HTMLElement;
-    const slot = inputEl.closest('.slot');
-    const to = e.relatedTarget as Node | null;
+  // Edit on a collapsed address closes again when focus leaves the whole editor (the input and its Cancel button)
+  // with an address still confirmed.
+  const closeEdit = (which: 'drop' | 'pickup') => {
     if (editing === which && (which === 'drop' ? dropoff : pickup)) {
-      if (!to || !slot?.contains(to)) {
-        savedEdit.current = null;
-        setEditing(null);
-      }
+      savedEdit.current = null;
+      setEditing(null);
     }
   };
 
@@ -912,10 +927,8 @@ export function QuotePage() {
                           setEditing(null);
                         }
                       }}
-                      onBlur={
-                        editing === 'drop'
-                          ? (e) => closeEdit('drop', e)
-                          : undefined
+                      onLeave={
+                        editing === 'drop' ? () => closeEdit('drop') : undefined
                       }
                       onCancel={
                         editing === 'drop'
@@ -951,9 +964,9 @@ export function QuotePage() {
                           setEditing(null);
                         }
                       }}
-                      onBlur={
+                      onLeave={
                         editing === 'pickup'
-                          ? (e) => closeEdit('pickup', e)
+                          ? () => closeEdit('pickup')
                           : undefined
                       }
                       onCancel={

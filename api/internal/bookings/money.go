@@ -178,6 +178,14 @@ func checkTransition(b Booking, t Transition) error {
 	return nil
 }
 
+// depositTaken is true when t asks for OnlyIfNoDeposit and b already records another deposit PaymentIntent.
+func depositTaken(b Booking, t Transition) bool {
+	if !t.OnlyIfNoDeposit || b.DepositPaymentIntentID == "" {
+		return false
+	}
+	return t.Payment == nil || t.Payment.DepositPaymentIntentID != b.DepositPaymentIntentID
+}
+
 func moneyVersionGuard(version int, vals map[string]types.AttributeValue) string {
 	if version == 0 {
 		return " AND attribute_not_exists(moneyVersion)"

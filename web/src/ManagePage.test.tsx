@@ -697,6 +697,25 @@ describe('stale tabs', () => {
     ).toBeTruthy();
   });
 
+  it('drops a superseded action read, so a slow Cancel click never replaces a newer Change dates form', async () => {
+    const { pending } = heldReads();
+    open();
+    await screen.findByText('Hi Dana');
+    click('Cancel booking');
+    await waitFor(() => expect(pending).toHaveLength(1));
+    click('Change dates');
+    await waitFor(() => expect(pending).toHaveLength(2));
+    // The newer read answers first and opens its form; the older answer arrives late.
+    pending[1]!(json(view()));
+    await screen.findByRole('heading', { name: 'Change dates' });
+    pending[0]!(json(view()));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByRole('heading', { name: 'Change dates' })).toBeTruthy();
+    expect(
+      screen.queryByRole('button', { name: 'Yes, cancel my booking' }),
+    ).toBeNull();
+  });
+
   it('starts one read for rapid tab switches', async () => {
     const { pending, reads } = heldReads();
     open();

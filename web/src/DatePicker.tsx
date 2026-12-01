@@ -6,6 +6,7 @@ import {
   useState,
 } from 'preact/hooks';
 import { prefersReducedMotion } from './motion';
+import { firstStopLabel, stopName } from './wording';
 import {
   createHold,
   getAvailability,
@@ -41,8 +42,8 @@ const WINDOW_FULL = 'That time window just filled up. Pick another time.';
 const EXPIRED = 'Your hold ran out. Pick your dates again.';
 const HOLD_FAILED =
   "We couldn't hold those dates right now. Try again in a moment.";
-const NO_PICKUPS =
-  'No collection days fit this plan. Try the 2-week plan or another delivery day.';
+const noPickups = (selfPickup?: boolean) =>
+  `No collection days fit this plan. Try the 2-week plan or another ${stopName(selfPickup)} day.`;
 const LOAD_FAILED =
   "We couldn't load open dates right now. Try again in a moment.";
 
@@ -764,7 +765,7 @@ export function DayChoices({ sel }: { sel: DayChoicesSel }) {
               )}
             </>
           ) : (
-            <p class="dp-note">{NO_PICKUPS}</p>
+            <p class="dp-note">{noPickups(selfPickup)}</p>
           )}
           {pick && <p class="dp-summary">{sel.summary}</p>}
         </div>
@@ -777,7 +778,11 @@ export function DayChoices({ sel }: { sel: DayChoicesSel }) {
 export function DatePicker({ sel }: { sel: DateSelection }) {
   const { days, hold, status, loadFailed } = sel;
   return (
-    <section class="dates" id="dates" aria-label="Delivery dates">
+    <section
+      class="dates"
+      id="dates"
+      aria-label={`${firstStopLabel(sel.selfPickup)} dates`}
+    >
       {days === null && !loadFailed && !hold && (
         <p class="dp-note">Loading dates…</p>
       )}

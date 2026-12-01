@@ -86,7 +86,7 @@ func TestWebhookNeverIndexesExpiredOrFailed(t *testing.T) {
 	for _, dropoff := range []string{"near", "far"} {
 		e := newWebhookEnv()
 		id, _ := e.book(t, dropoff)
-		e.event("evt_1", payments.EventExpired, id)
+		e.expiredEvent(t, "evt_1", id)
 		e.hook("{}")
 		if got := scheduleFor(t, e.bookings, id); len(got) != 0 {
 			t.Errorf("%s expired: %+v", dropoff, got)

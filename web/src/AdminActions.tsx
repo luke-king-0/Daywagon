@@ -9,6 +9,7 @@ import {
 } from './adminApi';
 import { CopyButton } from './CopyButton';
 import { dollars } from './pricing';
+import { stopName } from './wording';
 
 export function actionError(e: unknown): string {
   if (e instanceof AdminError) {
@@ -301,8 +302,8 @@ function CancelForm(props: {
         <strong>Cancel this booking?</strong>
       </p>
       <p class="due">
-        Our terms: full deposit back if cancelled 72+ hours before delivery, or
-        if we can't serve the booking.
+        Our terms: full deposit back if cancelled 72+ hours before{' '}
+        {stopName(props.b.selfPickup)}, or if we can't serve the booking.
       </p>
       {paid ? (
         <fieldset class="admin-choice">

@@ -358,7 +358,7 @@ describe('quote screen, pricing and revealed', () => {
       screen.getByRole('button', { name: 'Edit collection address' }),
     );
     const field = screen.getByLabelText(PICK);
-    fireEvent.blur(field, { relatedTarget: null });
+    fireEvent.focusOut(field, { relatedTarget: null });
     await waitFor(() => expect(screen.queryByLabelText(PICK)).toBeNull());
     expect(
       screen.getByRole('button', { name: 'Edit collection address' }),
@@ -558,7 +558,7 @@ describe('quote screen, step action and edit focus', () => {
       screen.getByRole('button', { name: 'Edit collection address' }),
     );
     fireEvent.input(screen.getByLabelText(PICK), { target: { value: '' } });
-    fireEvent.blur(screen.getByLabelText(PICK), { relatedTarget: null });
+    fireEvent.focusOut(screen.getByLabelText(PICK), { relatedTarget: null });
     await new Promise((r) => setTimeout(r, 30));
     expect(screen.getByLabelText(PICK)).toBeTruthy();
   });
@@ -596,6 +596,33 @@ describe('quote screen, step action and edit focus', () => {
     const field = screen.getByLabelText(DROP) as HTMLInputElement;
     expect(field).toBeTruthy();
     expect(document.activeElement).toBe(field);
+  });
+
+  it('leaves edit mode when focus Tabs from the unchanged address to Cancel and then out', async () => {
+    stub();
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Edit delivery address' }),
+    );
+    const field = screen.getByLabelText(DROP);
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    const outside = screen.getByRole('button', {
+      name: 'Edit collection address',
+    });
+    // Tab from the input to Cancel stays inside the editor.
+    field.focus();
+    fireEvent.focusOut(field, { relatedTarget: cancel });
+    cancel.focus();
+    expect(screen.getByLabelText(DROP)).toBeTruthy();
+    // Tab on out of Cancel closes the editor, with the address unchanged.
+    fireEvent.focusOut(cancel, { relatedTarget: outside });
+    await waitFor(() => expect(screen.queryByLabelText(DROP)).toBeNull());
+    expect(document.querySelector('.addr-value')?.textContent).toBe(
+      PLACES.d1.label,
+    );
   });
 
   it('Cancel while editing restores the previous address and closes the field', async () => {
@@ -717,6 +744,8 @@ describe('quote screen, saved snapshot', () => {
     stub();
     render(<App />);
     await screen.findByText(/Your quote stays in the tab where you started/);
+    // The expired entry is deleted, not just ignored.
+    expect(sessionStorage.getItem('rb.quote.v1')).toBeNull();
     // A fresh one is restored.
     cleanup();
     window.history.replaceState(null, '', '/?step=dates');
@@ -726,5 +755,28 @@ describe('quote screen, saved snapshot', () => {
     );
     render(<App />);
     expect(await screen.findByText('Step 2 of 3 · Dates')).toBeTruthy();
+  });
+
+  it('keeps the original timestamp of a restored quote, so it still expires 30 minutes after it was quoted', async () => {
+    stub();
+    const first = render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    await waitFor(() => expect(saved()).not.toBeNull());
+    const quotedAt = Date.now() - 25 * 60 * 1000;
+    sessionStorage.setItem(
+      'rb.quote.v1',
+      JSON.stringify({ ...saved(), savedAt: quotedAt }),
+    );
+    first.unmount();
+    cleanup();
+    window.history.replaceState(null, '', '/?step=dates');
+    stub();
+    render(<App />);
+    expect(await screen.findByText('Step 2 of 3 · Dates')).toBeTruthy();
+    // Restoring and re-saving (pricing lands, the page re-renders) never re-stamps it with the current time.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(saved()?.savedAt).toBe(quotedAt);
   });
 });

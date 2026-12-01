@@ -3,6 +3,7 @@ import { getMapConfig, type LatLng, type Quote, type QuoteTrip } from './api';
 import type { MapHandle, TripDraw, TripsDraw } from './map';
 import { formatMoney } from './money';
 import { prefersReducedMotion } from './motion';
+import { firstStopLabel } from './wording';
 
 // What the quote was priced for. The pins use the addresses, the paths come from the quote.
 export interface QuotedSpots {
@@ -45,7 +46,8 @@ export function summaryText(
   const drop = q.trips.find((t) => t.kind === 'dropoff');
   const pick = q.trips.find((t) => t.kind === 'pickup');
   if (drop) part('Delivery', drop);
-  else if (selfPickup) parts.push('Delivery: you pick it up at our spot.');
+  else if (selfPickup)
+    parts.push(`${firstStopLabel(selfPickup)}: you pick it up at our spot.`);
   if (pick) part('Collection', pick);
   else if (selfReturn) parts.push('Collection: you return it to our spot.');
   return parts.join(' ');

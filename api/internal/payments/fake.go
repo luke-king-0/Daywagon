@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"strings"
 	"sync"
 	"time"
 )
@@ -16,6 +18,16 @@ type Fake struct {
 	// LoseCreateReply makes CreateSession create the session (recorded by its idempotency key) and still return an
 	// ambiguous error, like a Stripe timeout after the session exists. A retry with the same key returns that session.
 	LoseCreateReply bool
+	// CreateErrDefaultKey fails CreateSession for a booking's default idempotency key ("checkout-<BookingID>"), like
+	// Stripe replaying a cached 5xx under that key. Any other key works.
+	CreateErrDefaultKey error
+	// LoseReplyErr is the error a lost create reply returns. Nil means a plain timeout. Set it to a *stripe.Error with a
+	// 5xx status to model Stripe's indeterminate 500: the session exists, and the caller never got its id.
+	LoseReplyErr error
+	// ListErr is returned by ListSessions.
+	ListErr error
+	// RetrieveErr is returned by RetrieveSession.
+	RetrieveErr error
 	// ParseEvent and ParseErr are the result of Parse. A nil ParseErr with a zero ParseEvent is a zero Event.
 	ParseEvent Event
 	ParseErr   error
@@ -37,14 +49,24 @@ type Fake struct {
 	refunds         []RefundInput
 	chargeBy        map[string]Charge       // by idempotency key, like Stripe's replay of a first result
 	refundBy        map[string]RefundResult // by idempotency key
+	refundedPI      map[string]bool         // PaymentIntents with a refund the fake created
 	expired         []string
+	sessionStatus   map[string]string
+	retrieved       []string
 	inputs          []SessionInput
 	sessionBy       map[string]Session // by idempotency key, like Stripe's replay of a first result
+	made            []madeSession      // every session ever created, in order
 	payloads        [][]byte
 	sigs            []string
 }
 
 var _ Checkout = (*Fake)(nil)
+
+// madeSession is a session the fake created: what ListSessions reports.
+type madeSession struct {
+	Session
+	mode, key string
+}
 
 // CreateSession records the input and returns a fake session.
 func (f *Fake) CreateSession(_ context.Context, in SessionInput) (Session, error) {
@@ -58,19 +80,110 @@ func (f *Fake) CreateSession(_ context.Context, in SessionInput) (Session, error
 	if key == "" {
 		key = "checkout-" + in.BookingID
 	}
+	if f.CreateErrDefaultKey != nil && key == "checkout-"+in.BookingID {
+		return Session{}, f.CreateErrDefaultKey
+	}
 	sess, ok := f.sessionBy[key]
 	if !ok {
 		id := "cs_fake_" + in.BookingID
+		// A rotated key ("checkout-<booking>-<n>") makes a different session, as on Stripe. Every other key keeps the
+		// booking's one fake id.
+		if suffix, ok := strings.CutPrefix(key, "checkout-"+in.BookingID+"-"); ok {
+			id += "-" + suffix
+		}
 		sess = Session{ID: id, URL: "https://checkout.example.test/" + id}
 		if f.sessionBy == nil {
 			f.sessionBy = map[string]Session{}
 		}
 		f.sessionBy[key] = sess
+		listed := sess
+		listed.BookingID, listed.Mode, listed.Created = in.BookingID, string(in.Mode), time.Now().UTC()
+		f.made = append(f.made, madeSession{Session: listed, mode: string(in.Mode), key: key})
 	}
 	if f.LoseCreateReply {
+		if f.LoseReplyErr != nil {
+			return Session{}, f.LoseReplyErr
+		}
 		return Session{}, errors.New("payments: stripe timeout")
 	}
 	return sess, nil
+}
+
+// ListSessions lists every session the fake made at or after createdFrom, with the status SetSessionStatus gave it
+// (open by default), or ListErr.
+func (f *Fake) ListSessions(_ context.Context, createdFrom time.Time) ([]Session, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ListErr != nil {
+		return nil, f.ListErr
+	}
+	var out []Session
+	for _, m := range f.made {
+		if m.Created.Before(createdFrom) {
+			continue
+		}
+		sess := m.Session
+		sess.Status = f.sessionStatus[sess.ID]
+		if sess.Status == "" {
+			sess.Status = SessionOpen
+		}
+		if sess.Status == SessionComplete {
+			sess.PaymentStatus = "paid"
+			sess.PaymentIntentID = "pi_" + sess.ID
+		}
+		out = append(out, sess)
+	}
+	return out, nil
+}
+
+// OpenSessions returns the ids of the booking's sessions that are still open, so a test can assert that never more
+// than one is payable.
+func (f *Fake) OpenSessions(bookingID string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, m := range f.made {
+		if m.BookingID == bookingID && (f.sessionStatus[m.ID] == "" || f.sessionStatus[m.ID] == SessionOpen) {
+			out = append(out, m.ID)
+		}
+	}
+	return out
+}
+
+// SetSessionStatus sets the status RetrieveSession reports for a session (open when never set).
+func (f *Fake) SetSessionStatus(id, status string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sessionStatus == nil {
+		f.sessionStatus = map[string]string{}
+	}
+	f.sessionStatus[id] = status
+}
+
+// RetrieveSession returns the session's configured state, open by default, or RetrieveErr.
+func (f *Fake) RetrieveSession(_ context.Context, sessionID string) (Session, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.retrieved = append(f.retrieved, sessionID)
+	if f.RetrieveErr != nil {
+		return Session{}, f.RetrieveErr
+	}
+	st := f.sessionStatus[sessionID]
+	if st == "" {
+		st = SessionOpen
+	}
+	sess := Session{ID: sessionID, URL: "https://checkout.example.test/" + sessionID, Status: st}
+	if st == SessionComplete {
+		sess.PaymentStatus = "paid"
+	}
+	return sess, nil
+}
+
+// RetrievedSessions returns the session ids RetrieveSession received, in order.
+func (f *Fake) RetrievedSessions() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.retrieved...)
 }
 
 // SessionsCreated returns how many distinct sessions exist, one per idempotency key.
@@ -169,6 +282,10 @@ func (f *Fake) Refund(_ context.Context, in RefundInput) (RefundResult, error) {
 		f.refundBy, f.refundAt = map[string]RefundResult{}, map[string]time.Time{}
 	}
 	f.refundBy[in.IdempotencyKey], f.refundAt[in.IdempotencyKey] = r, f.clock
+	if f.refundedPI == nil {
+		f.refundedPI = map[string]bool{}
+	}
+	f.refundedPI[in.PaymentIntentID] = true
 	if f.loseRefundReply {
 		f.loseRefundReply = false
 		return RefundResult{}, context.DeadlineExceeded
@@ -188,6 +305,13 @@ func (f *Fake) Refunds() []RefundInput {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]RefundInput(nil), f.refunds...)
+}
+
+// RefundedIntents returns the PaymentIntent ids the fake created a refund for, even when the reply was lost.
+func (f *Fake) RefundedIntents() map[string]bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.refundedPI)
 }
 
 // CreatedRefunds returns how many distinct refunds exist (replays of a key count once).
@@ -212,7 +336,18 @@ func (f *Fake) ExpireSession(_ context.Context, sessionID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.expired = append(f.expired, sessionID)
-	return f.ExpireErr
+	if f.ExpireErr != nil {
+		return f.ExpireErr
+	}
+	// Like Stripe, only an open session can be expired.
+	if st := f.sessionStatus[sessionID]; st == SessionComplete {
+		return errors.New("payments: session is complete")
+	}
+	if f.sessionStatus == nil {
+		f.sessionStatus = map[string]string{}
+	}
+	f.sessionStatus[sessionID] = SessionExpired
+	return nil
 }
 
 // ExpiredSessions returns the session ids ExpireSession received, in order.

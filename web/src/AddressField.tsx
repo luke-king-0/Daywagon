@@ -23,8 +23,9 @@ interface Props {
   // Focus the input when the field mounts, for Edit on a collapsed address.
   autoFocus?: boolean;
   placeholder?: string;
-  // Called when focus leaves the input itself (never from an unmounted Edit button).
-  onBlur?: (e: FocusEvent) => void;
+  // Called when focus leaves the editor as a whole: the input and its Cancel button. Moving between those two does
+  // not count, so Tab from the unchanged address to Cancel and on out reports it once, at the end.
+  onLeave?: () => void;
   // When editing an existing quoted address, lets the user cancel back to it.
   onCancel?: () => void;
 }
@@ -38,7 +39,7 @@ export function AddressField({
   onChange,
   autoFocus,
   placeholder,
-  onBlur,
+  onLeave,
   onCancel,
 }: Props) {
   // Starts from the picked address, so the field comes back as it was when the page returns to the quote step.
@@ -54,6 +55,20 @@ export function AddressField({
   const pickSeq = useRef(0);
   const lastSuggestion = useRef<Suggestion | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const editor = useRef<HTMLDivElement>(null);
+  // The latest callback, so the listener below, added once, never calls a stale one.
+  const leave = useRef(onLeave);
+  leave.current = onLeave;
+  useEffect(() => {
+    const el = editor.current;
+    if (!el) return;
+    const onFocusOut = (e: FocusEvent) => {
+      const to = e.relatedTarget as Node | null;
+      if (!to || !el.contains(to)) leave.current?.();
+    };
+    el.addEventListener('focusout', onFocusOut);
+    return () => el.removeEventListener('focusout', onFocusOut);
+  }, []);
   const listId = `${id}-list`;
   const hintId = `${id}-hint`;
 
@@ -195,7 +210,7 @@ export function AddressField({
     pick === 'unavailable' && lastSuggestion.current !== null;
 
   return (
-    <div class="address">
+    <div class="address" ref={editor}>
       <label for={id}>{label}</label>
       <div class="field">
         <input
@@ -220,10 +235,9 @@ export function AddressField({
             setOpen(true);
             setBlurred(false);
           }}
-          onBlurCapture={(e) => {
+          onBlurCapture={() => {
             setOpen(false);
             setBlurred(true);
-            onBlur?.(e);
           }}
           onKeyDown={onKeyDown}
         />

@@ -94,7 +94,7 @@ afterEach(() => {
 describe('summaryText', () => {
   it('says the drop-off is picked up by the customer when only the pickup trip remains', () => {
     const text = summaryText(quote({ trips: [pick] }), false, true);
-    expect(text).toContain('Delivery: you pick it up at our spot.');
+    expect(text).toContain('Pick-up: you pick it up at our spot.');
     expect(text).toContain('Collection 21 road miles');
   });
 

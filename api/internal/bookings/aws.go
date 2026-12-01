@@ -446,6 +446,9 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 		if t.OnlyIfNoRefund && b.DepositRefundID != "" {
 			return b, nil, ErrRefundRecorded
 		}
+		if depositTaken(b, t) {
+			return b, nil, ErrDepositRecorded
+		}
 		b.Status = t.To
 		entry, err := toAV(t.Entry)
 		if err != nil {
@@ -523,6 +526,16 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 			cond := *u.ConditionExpression + " AND attribute_not_exists(refundId)"
 			u.ConditionExpression = &cond
 		}
+		if t.OnlyIfNoDeposit {
+			// A concurrent write of another intent fails the condition, and the retry then reads it and returns
+			// ErrDepositRecorded. The same intent again is allowed, so a repeat delivery still passes.
+			cond := *u.ConditionExpression + " AND (attribute_not_exists(depositPaymentIntentId)"
+			if t.Payment != nil && t.Payment.DepositPaymentIntentID != "" {
+				cond += " OR depositPaymentIntentId = :p_depositPaymentIntentId"
+			}
+			cond += ")"
+			u.ConditionExpression = &cond
+		}
 		balanceInit(b, u)
 		if err := a.tokenWrites(b, u); err != nil {
 			return b, nil, err
@@ -558,6 +571,11 @@ func paymentSets(p PaymentFields) (expr string, names map[string]string, vals ma
 	add("payLinkAttempt", p.PayLinkAttempt)
 	add("payLinkExpiresAt", p.PayLinkExpiresAt)
 	add("balanceRefundStatus", p.BalanceRefundStatus)
+	if p.CheckoutKeysBurned > 0 {
+		parts = append(parts, "#p_keysBurned = :p_keysBurned")
+		names["#p_keysBurned"] = "checkoutKeysBurned"
+		vals[":p_keysBurned"] = num(int64(p.CheckoutKeysBurned))
+	}
 	if p.DepositRefundFailed != nil {
 		parts = append(parts, "#p_refundFailed = :p_refundFailed")
 		names["#p_refundFailed"] = "refundFailed"
@@ -779,6 +797,7 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	b.TermsVersion, b.AgreedAt = s("termsVersion"), s("agreedAt")
 	b.SubmissionID, b.Fingerprint = s("submissionId"), s("fingerprint")
 	b.CheckoutExpiresAt, b.CheckoutBase = s("checkoutExpiresAt"), s("checkoutBase")
+	b.CheckoutKeysBurned = int(n("checkoutKeysBurned"))
 	b.CardSaved, b.MissingItems, b.SelfReturn, b.DepositRefundFailed = flag("cardSaved"), flag("missingItems"), flag("selfReturn"), flag("refundFailed")
 	b.SelfPickup = flag("selfPickup")
 	b.Trip.SelfPickup = b.SelfPickup

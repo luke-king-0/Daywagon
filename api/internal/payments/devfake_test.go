@@ -184,3 +184,42 @@ type alwaysConflict struct{ *memIntentStore }
 func (alwaysConflict) SaveDevIntents(context.Context, string, []byte, int64) (bool, error) {
 	return false, nil
 }
+
+// On one instance, a cancel that runs between a pay's change and its save must neither see the pay's unsaved change nor
+// be undone by it: each operation works on its own snapshot, and the shared state changes only when its write wins.
+func TestDevFakeSameInstancePayAndCancelUseOwnSnapshots(t *testing.T) {
+	ctx := context.Background()
+	store := newMemIntentStore()
+	d := NewDevFake().withStore(store)
+	pi, err := d.CreateIntent(ctx, IntentInput{BookingID: "bk1", CustomerID: "cus_dev_bk1", AmountCents: 9136,
+		Purpose: PurposeBalance, IdempotencyKey: "k1", PaymentMethodID: "pm_dev_x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cancelErr error
+	var sharedDuring string
+	store.beforeSave = func() {
+		d.mu.Lock()
+		sharedDuring = d.intents[pi.ID].Status
+		d.mu.Unlock()
+		_, cancelErr = d.CancelIntent(ctx, pi.ID)
+	}
+	if _, err := d.PayFakeIntent(ctx, pi.ID); err == nil {
+		t.Error("the pay of an intent cancelled meanwhile succeeded")
+	}
+	if cancelErr != nil {
+		t.Fatalf("cancel: %v", cancelErr)
+	}
+	if sharedDuring != IntentNeedsConfirm {
+		t.Errorf("shared state during the pay's save = %q, want it untouched (%q)", sharedDuring, IntentNeedsConfirm)
+	}
+	if got, err := d.RetrieveIntent(ctx, pi.ID); err != nil || got.Status != IntentCanceled {
+		t.Errorf("same instance: %+v %v, want canceled", got, err)
+	}
+	if got, err := NewDevFake().withStore(store).RetrieveIntent(ctx, pi.ID); err != nil || got.Status != IntentCanceled {
+		t.Errorf("other instance: %+v %v, want canceled", got, err)
+	}
+	if store.conflicts != 1 {
+		t.Errorf("conflicts = %d, want 1", store.conflicts)
+	}
+}

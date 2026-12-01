@@ -1,10 +1,14 @@
 package payments
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
+	"time"
 )
 
 // DevFake is a Checkout for testing end-to-end on dev before Stripe keys are configured.
@@ -58,18 +62,15 @@ func bookingOfCustomer(id string) string {
 	return rest
 }
 
-// load replaces the booking's in-memory intents with the saved ones and returns the saved version.
+// load overlays the booking's saved intents on the shared in-memory ones and returns the saved version. Only Refund
+// uses it, to see an intent before the shared fake refunds it. Intent transitions work on snapshots instead.
 func (d *DevFake) load(ctx context.Context, bookingID string) (int64, error) {
 	if d.store == nil || bookingID == "" {
 		return 0, nil
 	}
-	data, version, err := d.store.LoadDevIntents(ctx, bookingID)
-	if err != nil || len(data) == 0 {
+	saved, version, err := d.loadSaved(ctx, bookingID)
+	if err != nil || len(saved) == 0 {
 		return version, err
-	}
-	var saved []Intent
-	if err := json.Unmarshal(data, &saved); err != nil {
-		return 0, err
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -82,19 +83,56 @@ func (d *DevFake) load(ctx context.Context, bookingID string) (int64, error) {
 	return version, nil
 }
 
-// save writes the booking's in-memory intents if the saved version is still version, and reports whether it did.
-func (d *DevFake) save(ctx context.Context, bookingID string, version int64) (bool, error) {
+func (d *DevFake) loadSaved(ctx context.Context, bookingID string) ([]Intent, int64, error) {
+	data, version, err := d.store.LoadDevIntents(ctx, bookingID)
+	if err != nil || len(data) == 0 {
+		return nil, version, err
+	}
+	var saved []Intent
+	if err := json.Unmarshal(data, &saved); err != nil {
+		return nil, 0, err
+	}
+	return saved, version, nil
+}
+
+// snapshot returns a private Fake with the shared fake's settings and a copy of its intents, with the booking's saved
+// intents laid over them, and the saved version. An operation changes only this copy, so a concurrent operation on
+// the same instance never sees a change that has not won its conditional write. Without a store it is the shared fake.
+func (d *DevFake) snapshot(ctx context.Context, bookingID string) (*Fake, int64, error) {
 	if d.store == nil || bookingID == "" {
-		return true, nil
+		return &d.Fake, 0, nil
+	}
+	saved, version, err := d.loadSaved(ctx, bookingID)
+	if err != nil {
+		return nil, 0, err
 	}
 	d.mu.Lock()
+	defer d.mu.Unlock()
+	f := &Fake{ChargeErr: d.ChargeErr, clock: d.clock, intents: maps.Clone(d.intents), intentBy: maps.Clone(d.intentBy),
+		outcomes: slices.Clone(d.outcomes)}
+	if f.intents == nil {
+		f.intents, f.intentBy = map[string]Intent{}, map[string]fakeIntentReply{}
+	}
+	if f.intentBy == nil {
+		f.intentBy = map[string]fakeIntentReply{}
+	}
+	for _, pi := range saved {
+		f.intents[pi.ID] = pi
+	}
+	return f, version, nil
+}
+
+// save writes the snapshot's intents of the booking if the saved version is still version, and reports whether it did.
+func (d *DevFake) save(ctx context.Context, snap *Fake, bookingID string, version int64) (bool, error) {
 	var mine []Intent
-	for _, pi := range d.intents {
+	snap.mu.Lock()
+	for _, pi := range snap.intents {
 		if pi.BookingID == bookingID {
 			mine = append(mine, pi)
 		}
 	}
-	d.mu.Unlock()
+	snap.mu.Unlock()
+	slices.SortFunc(mine, func(a, b Intent) int { return cmp.Compare(a.ID, b.ID) })
 	data, err := json.Marshal(mine) //nolint:gosec // dev fake intents with fake client secrets, never a real Stripe value
 	if err != nil {
 		return false, err
@@ -102,24 +140,55 @@ func (d *DevFake) save(ctx context.Context, bookingID string, version int64) (bo
 	return d.store.SaveDevIntents(ctx, bookingID, data, version)
 }
 
-// withIntents runs op between a load and a conditional save of the booking's intents. When another writer saved in
-// between, the saved state is loaded again and op runs again against it, so the later transition sees the earlier
-// one (a payment of an intent that was cancelled meanwhile fails, as on Stripe) instead of overwriting it.
-func withIntents[T any](ctx context.Context, d *DevFake, bookingID string, op func() (T, error)) (T, error) {
+// commit folds a snapshot whose save won into the shared fake: the booking's intents, the idempotent replies, the
+// confirmations made and the queued outcomes consumed (outcomesBefore is how many the snapshot started with).
+func (d *DevFake) commit(snap *Fake, bookingID string, outcomesBefore int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.intents == nil {
+		d.intents, d.intentBy = map[string]Intent{}, map[string]fakeIntentReply{}
+	}
+	if d.intentBy == nil {
+		d.intentBy = map[string]fakeIntentReply{}
+	}
+	for id, pi := range snap.intents {
+		if pi.BookingID == bookingID {
+			d.intents[id] = pi
+		}
+	}
+	maps.Copy(d.intentBy, snap.intentBy)
+	d.confirmations = append(d.confirmations, snap.confirmations...)
+	if used := min(outcomesBefore-len(snap.outcomes), len(d.outcomes)); used > 0 {
+		d.outcomes = d.outcomes[used:]
+	}
+}
+
+// withIntents runs op on a snapshot of the booking's saved intents and writes the result back only if the saved
+// version has not moved. When another writer saved in between, the snapshot is dropped and op runs again on the newer
+// saved state, so the later transition sees the earlier one (a payment of an intent that was cancelled meanwhile
+// fails, as on Stripe) instead of overwriting it. The shared in-memory state changes only after the write wins.
+func withIntents[T any](ctx context.Context, d *DevFake, bookingID string, op func(f *Fake) (T, error)) (T, error) {
 	var zero T
+	if d.store == nil || bookingID == "" {
+		return op(&d.Fake)
+	}
 	for range maxIntentPasses {
-		version, err := d.load(ctx, bookingID)
+		snap, version, err := d.snapshot(ctx, bookingID)
 		if err != nil {
 			return zero, err
 		}
-		out, opErr := op()
-		saved, serr := d.save(ctx, bookingID, version)
+		outcomesBefore := len(snap.outcomes)
+		out, opErr := op(snap)
+		saved, serr := d.save(ctx, snap, bookingID, version)
 		switch {
 		case serr != nil && opErr == nil:
 			return zero, serr
-		case serr == nil && !saved:
+		case serr != nil:
+			return out, opErr
+		case !saved:
 			continue
 		}
+		d.commit(snap, bookingID, outcomesBefore)
 		return out, opErr
 	}
 	return zero, ErrIntentsConflict
@@ -127,39 +196,50 @@ func withIntents[T any](ctx context.Context, d *DevFake, bookingID string, op fu
 
 // CreateIntent implements Checkout, keeping the intent for other instances.
 func (d *DevFake) CreateIntent(ctx context.Context, in IntentInput) (Intent, error) {
-	return withIntents(ctx, d, in.BookingID, func() (Intent, error) { return d.Fake.CreateIntent(ctx, in) })
+	return withIntents(ctx, d, in.BookingID, func(f *Fake) (Intent, error) { return f.CreateIntent(ctx, in) })
 }
 
 // RetrieveIntent implements Checkout, reading what other instances saved.
 func (d *DevFake) RetrieveIntent(ctx context.Context, id string) (Intent, error) {
-	if _, err := d.load(ctx, bookingOfIntent(id)); err != nil {
+	snap, _, err := d.snapshot(ctx, bookingOfIntent(id))
+	if err != nil {
 		return Intent{}, err
 	}
-	return d.Fake.RetrieveIntent(ctx, id)
+	return snap.RetrieveIntent(ctx, id)
 }
 
 // ListIntents implements Checkout, reading what other instances saved.
 func (d *DevFake) ListIntents(ctx context.Context, customer string) ([]Intent, error) {
-	if _, err := d.load(ctx, bookingOfCustomer(customer)); err != nil {
+	snap, _, err := d.snapshot(ctx, bookingOfCustomer(customer))
+	if err != nil {
 		return nil, err
 	}
-	return d.Fake.ListIntents(ctx, customer)
+	return snap.ListIntents(ctx, customer)
 }
 
 // CancelIntent implements Checkout, keeping the result for other instances.
 func (d *DevFake) CancelIntent(ctx context.Context, id string) (Intent, error) {
-	return withIntents(ctx, d, bookingOfIntent(id), func() (Intent, error) { return d.Fake.CancelIntent(ctx, id) })
+	return withIntents(ctx, d, bookingOfIntent(id), func(f *Fake) (Intent, error) { return f.CancelIntent(ctx, id) })
 }
 
 // PayFakeIntent completes an on-session fake payment, keeping the result for other instances.
 func (d *DevFake) PayFakeIntent(ctx context.Context, id string) (Intent, error) {
-	return withIntents(ctx, d, bookingOfIntent(id), func() (Intent, error) { return d.Fake.PayFakeIntent(ctx, id) })
+	return withIntents(ctx, d, bookingOfIntent(id), func(f *Fake) (Intent, error) { return f.PayFakeIntent(ctx, id) })
 }
 
 // CreateSession returns a dev session whose URL sends the customer directly to SuccessURL.
 func (d *DevFake) CreateSession(_ context.Context, in SessionInput) (Session, error) {
 	return Session{ID: "cs_dev_" + in.BookingID, URL: in.SuccessURL}, nil
 }
+
+// RetrieveSession reports a dev session as complete: the dev flow confirms the booking inline, so the customer
+// never has an open page.
+func (d *DevFake) RetrieveSession(_ context.Context, sessionID string) (Session, error) {
+	return Session{ID: sessionID, Status: SessionComplete, PaymentStatus: "paid"}, nil
+}
+
+// ListSessions reports no open sessions: a dev session is complete the moment it is made.
+func (d *DevFake) ListSessions(_ context.Context, _ time.Time) ([]Session, error) { return nil, nil }
 
 // Parse always fails closed with ErrInvalidSignature so forged webhook requests are rejected with 400.
 func (d *DevFake) Parse(_ []byte, _ string) (Event, error) {
@@ -184,6 +264,10 @@ func (d *DevFake) ChargeOffSession(_ context.Context, in ChargeInput) (Charge, e
 // Refund returns a deterministic dev refund id.
 func (d *DevFake) Refund(ctx context.Context, in RefundInput) (RefundResult, error) {
 	if _, err := d.RetrieveIntent(ctx, in.PaymentIntentID); err == nil {
+		// The shared fake refunds against the intent's saved state, so lay it over the shared one first.
+		if _, err := d.load(ctx, bookingOfIntent(in.PaymentIntentID)); err != nil {
+			return RefundResult{}, err
+		}
 		return d.Fake.Refund(ctx, in)
 	}
 	return RefundResult{RefundID: "re_dev_" + in.PaymentIntentID, Status: RefundSucceeded}, nil
@@ -191,8 +275,8 @@ func (d *DevFake) Refund(ctx context.Context, in RefundInput) (RefundResult, err
 
 // ConfirmIntent exercises the customer fallback for balances on the fake provider.
 func (d *DevFake) ConfirmIntent(ctx context.Context, in ConfirmIntentInput) (Intent, error) {
-	return withIntents(ctx, d, bookingOfIntent(in.IntentID), func() (Intent, error) {
-		pi, err := d.Fake.RetrieveIntent(ctx, in.IntentID)
+	return withIntents(ctx, d, bookingOfIntent(in.IntentID), func(f *Fake) (Intent, error) {
+		pi, err := f.RetrieveIntent(ctx, in.IntentID)
 		if err != nil {
 			return Intent{}, err
 		}
@@ -200,7 +284,7 @@ func (d *DevFake) ConfirmIntent(ctx context.Context, in ConfirmIntentInput) (Int
 		if pi.Purpose == PurposeBalance {
 			fallback = FakeAuthenticate
 		}
-		return d.confirmIntent(ctx, in, fallback, false)
+		return f.confirmIntent(ctx, in, fallback, false)
 	})
 }
 
