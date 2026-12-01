@@ -239,6 +239,7 @@ function StopCard(props: {
       <p class="admin-packs">{packsText(stop.packs)}</p>
       <QuickAction
         bookingId={stop.bookingId}
+        revision={stop.revision}
         kind={stop.kind}
         status={stop.status}
         name={stop.customerName}

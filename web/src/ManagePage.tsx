@@ -2,6 +2,8 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   cancelManage,
+  confirmFakeBalance,
+  type BalancePayment,
   getAvailability,
   getManage,
   payBalanceManage,
@@ -21,6 +23,13 @@ import { addDays, formatDay, shortLabel, todayInNewYork } from './dates';
 import { formatMoney } from './money';
 import { dollars, planWeeks } from './pricing';
 import { SiteHeader } from './SiteHeader';
+import {
+  clearBalanceManage,
+  loadBalanceStripe,
+  paymentReturnURL,
+  type StripeClient,
+  type Elements,
+} from './balancePayment';
 
 const SPAN_DAYS = 61;
 // The cutoff comes from the server (cancelFreeHours); this is used only if an older API omits it.
@@ -155,21 +164,154 @@ export function payBalanceMessage(err: unknown): string {
   return `We couldn't start the payment. Try again in a moment, or text us.`;
 }
 
-function Money({ b, token }: { b: ManageBooking; token: string }) {
+type OpenPayment = BalancePayment & {
+  stripe?: StripeClient;
+  returnURL?: string;
+};
+
+function BalanceForm(props: {
+  payment: OpenPayment;
+  token: string;
+  cents: number;
+  onPaid: () => void;
+  onDismiss: () => void;
+}) {
+  const { payment } = props;
+  const mount = useRef<HTMLDivElement>(null);
+  const elements = useRef<Elements | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const action = payment.status === 'requires_action';
+  useEffect(() => {
+    if (!mount.current || !payment.stripe || action) return;
+    try {
+      elements.current = payment.stripe.elements({
+        clientSecret: payment.clientSecret,
+      });
+      const form = elements.current.create('payment', {
+        wallets: { applePay: 'never', googlePay: 'never' },
+      });
+      form.mount(mount.current);
+      return () => {
+        form.destroy();
+        elements.current = undefined;
+      };
+    } catch {
+      setError('The card form could not load. Close it and try again.');
+    }
+  }, [payment, action]);
+
+  const submit = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      if (payment.fake) {
+        await confirmFakeBalance(props.token);
+      } else if (payment.stripe && payment.returnURL) {
+        const result = action
+          ? await payment.stripe.handleNextAction({
+              clientSecret: payment.clientSecret,
+            })
+          : elements.current &&
+            (await payment.stripe.confirmPayment({
+              elements: elements.current,
+              confirmParams: { return_url: payment.returnURL },
+              redirect: 'if_required',
+            }));
+        if (
+          result?.error ||
+          !['succeeded', 'processing'].includes(
+            result?.paymentIntent?.status ?? '',
+          )
+        ) {
+          throw new Error('Payment incomplete');
+        }
+      }
+      props.onPaid();
+    } catch {
+      setError(
+        "The payment hasn't been confirmed. Try again or refresh to check its status.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form
+      class="mp-actions"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
+      }}
+    >
+      {payment.fake && <p>Test payment. No card details needed.</p>}
+      {!payment.fake && !action && (
+        <div ref={mount} aria-label="Card details" />
+      )}
+      {error && (
+        <p class="error-box" role="alert">
+          {error}
+        </p>
+      )}
+      <button type="submit" class="mp-btn" disabled={busy}>
+        {busy
+          ? 'Confirming…'
+          : action && !payment.fake
+            ? 'Approve saved card'
+            : `Pay ${formatMoney(props.cents)}`}
+      </button>
+      <button
+        type="button"
+        class="link-button"
+        disabled={busy}
+        onClick={props.onDismiss}
+      >
+        Close payment
+      </button>
+    </form>
+  );
+}
+
+function Money({
+  b,
+  token,
+  refresh,
+}: {
+  b: ManageBooking;
+  token: string;
+  refresh: () => void;
+}) {
   const day = b.selfPickup ? 'pick-up day' : 'delivery day';
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [submitted, setSubmitted] = useState(false);
+  const [payment, setPayment] = useState<OpenPayment>();
   const pay = async () => {
     setBusy(true);
     setError('');
     try {
-      const r = await payBalanceManage(token);
-      window.location.assign(r.url);
+      const reply = await payBalanceManage(token);
+      if (reply.fake) {
+        setPayment(reply);
+      } else {
+        const returnURL = paymentReturnURL(token);
+        setPayment({
+          ...reply,
+          returnURL,
+          stripe: await loadBalanceStripe(reply.publishableKey),
+        });
+      }
     } catch (err) {
       setError(payBalanceMessage(err));
+    } finally {
       setBusy(false);
     }
   };
+  useEffect(() => {
+    if (b.balanceStatus === 'paid') clearBalanceManage();
+  }, [b.balanceStatus]);
   const needsYou =
     b.balanceStatus === 'failed' || b.balanceStatus === 'action_required';
   return (
@@ -195,12 +337,30 @@ function Money({ b, token }: { b: ManageBooking; token: string }) {
             : "We couldn't charge the card we have on file for the balance. Pay it now with another card, or text us."}
         </p>
       )}
-      {b.canPayBalance && (
+      {b.canPayBalance && !payment && !submitted && (
         <button type="button" class="mp-btn" disabled={busy} onClick={pay}>
           {busy
             ? 'Opening payment…'
             : `Pay balance ${formatMoney(b.balanceCents)}`}
         </button>
+      )}
+      {payment && (
+        <BalanceForm
+          payment={payment}
+          cents={b.balanceCents}
+          token={token}
+          onDismiss={() => setPayment(undefined)}
+          onPaid={() => {
+            setPayment(undefined);
+            setSubmitted(true);
+            refresh();
+          }}
+        />
+      )}
+      {submitted && b.balanceStatus !== 'paid' && (
+        <p role="status">
+          Payment submitted. Refresh in a moment to check its status.
+        </p>
       )}
       {error && (
         <p class="error-box" role="alert">
@@ -656,7 +816,13 @@ export function ManagePage({ token }: { token: string }) {
         </p>
       )}
       <Trip b={b} />
-      <Money b={b} token={token} />
+      <Money
+        b={b}
+        token={token}
+        refresh={() => {
+          void refresh();
+        }}
+      />
       {mode === 'change' && (
         <Reschedule
           token={token}

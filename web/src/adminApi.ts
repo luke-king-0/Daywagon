@@ -73,6 +73,7 @@ export type StopKind = 'dropoff' | 'handoff_pickup' | 'pickup' | 'self_return';
 
 export interface Stop {
   bookingId: string;
+  revision: number;
   kind: StopKind;
   windowId: string;
   windowLabel: string;
@@ -104,6 +105,7 @@ export interface AdminPlace {
 
 export interface BookingDetail {
   id: string;
+  revision: number;
   status: string;
   mode: string;
   plan: string;
@@ -161,6 +163,7 @@ export interface BalanceInfo {
   errorKind?: string;
   paidAt?: string;
   refunded: boolean;
+  refundStatus?: string;
   // True when "Charge balance now" would make an attempt.
   canCharge: boolean;
 }
@@ -222,6 +225,8 @@ export interface ActionResult {
   payLink?: string;
   refunded?: boolean;
   refundFailed?: boolean;
+  balanceRefundFailed?: boolean;
+  balanceRefundStatus?: string;
   missingItems?: boolean;
   // How charging the balance ended on a delivered mark or "Charge balance now": paid, failed, action_required,
   // ambiguous (no answer from Stripe) or none.
@@ -270,7 +275,8 @@ export const adminApi = {
     ),
   booking: (id: string) =>
     call<BookingDetail>('GET', `/bookings/${encodeURIComponent(id)}`),
-  delivered: (id: string) => act(id, 'delivered'),
+  delivered: (id: string, revision: number) =>
+    act(id, 'delivered', { revision }),
   collected: (id: string, counts: Counts) => act(id, 'collected', counts),
   decline: (id: string, reason?: string) =>
     act(id, 'decline', reason ? { reason } : {}),
@@ -278,10 +284,16 @@ export const adminApi = {
   cancel: (id: string, refund: boolean, reason?: string) =>
     act(id, 'cancel', reason ? { refund, reason } : { refund }),
   refund: (id: string) => act(id, 'refund'),
+  refundBalance: (id: string) => act(id, 'refund-balance'),
   chargeBalance: (id: string) => act(id, 'charge-balance'),
   addCharge: (
     id: string,
-    charge: { kind: ExtraKind; amountCents: number; note?: string },
+    charge: {
+      submissionId: string;
+      kind: ExtraKind;
+      amountCents: number;
+      note?: string;
+    },
   ) =>
     call<ExtraCharge>(
       'POST',

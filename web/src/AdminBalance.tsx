@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useRef, useState } from 'preact/hooks';
 import {
   adminApi,
   type ActionResult,
@@ -67,10 +67,16 @@ function BalanceStatusRows({ bal }: { bal: BalanceInfo }) {
           <dd>{bal.errorKind.replace(/_/g, ' ')}</dd>
         </div>
       )}
-      {bal.refunded && (
+      {(bal.refunded || bal.refundStatus) && (
         <div class="admin-row">
-          <dt>Refunded</dt>
-          <dd>Yes</dd>
+          <dt>Balance refund</dt>
+          <dd>
+            {bal.refunded
+              ? 'Refunded'
+              : bal.refundStatus === 'failed'
+                ? 'Failed'
+                : 'Pending'}
+          </dd>
         </div>
       )}
     </dl>
@@ -79,6 +85,22 @@ function BalanceStatusRows({ bal }: { bal: BalanceInfo }) {
 
 // The booking's balance and the owner's extra charges: charge the balance now, and add extension, late or damage
 // charges to the saved card.
+type ExtraSubmission = {
+  submissionId: string;
+  kind: ExtraKind;
+  amountCents: number;
+  note?: string;
+};
+
+function readPendingExtra(key: string): ExtraSubmission | undefined {
+  try {
+    const saved = sessionStorage.getItem(key);
+    return saved ? (JSON.parse(saved) as ExtraSubmission) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function BalanceCard(props: {
   b: BookingDetail;
   busy: boolean;
@@ -89,12 +111,37 @@ export function BalanceCard(props: {
 }) {
   const { b, busy, run } = props;
   const bal = b.balance;
-  const [mode, setMode] = useState<'charge' | 'extra' | null>(null);
-  const [kind, setKind] = useState<ExtraKind>('late');
-  const [amount, setAmount] = useState('');
-  const [note, setNote] = useState('');
+  const [mode, setMode] = useState<'charge' | 'extra' | 'refund' | null>(null);
+  const storageKey = `readyborrow.extra.${b.id}`;
+  const [pending, setPending] = useState<ExtraSubmission | undefined>(() =>
+    readPendingExtra(storageKey),
+  );
+  const pendingRef = useRef(pending);
+  const [kind, setKind] = useState<ExtraKind>(pending?.kind ?? 'late');
+  const [amount, setAmount] = useState(() =>
+    pending ? (pending.amountCents / 100).toFixed(2) : '',
+  );
+  const [note, setNote] = useState(pending?.note ?? '');
   const [problem, setProblem] = useState('');
   if (!bal) return null;
+  const recovered =
+    pending &&
+    b.extras.some(
+      (extra) =>
+        extra.id === pending.submissionId && extra.status !== 'charging',
+    );
+  const active = recovered ? undefined : pending;
+  const remember = (submission: ExtraSubmission | undefined) => {
+    pendingRef.current = submission;
+    setPending(submission);
+    try {
+      if (submission)
+        sessionStorage.setItem(storageKey, JSON.stringify(submission));
+      else sessionStorage.removeItem(storageKey);
+    } catch {
+      // The open form still preserves the submission ID.
+    }
+  };
   const canExtra = ['confirmed', 'delivered', 'collected'].includes(b.status);
   if (bal.status === 'none' && !canExtra && b.extras.length === 0) return null;
 
@@ -105,26 +152,31 @@ export function BalanceCard(props: {
       return;
     }
     setProblem('');
+    const submission = (recovered ? undefined : pendingRef.current) ?? {
+      submissionId: crypto.randomUUID(),
+      kind,
+      amountCents: cents,
+      note: note.trim() || undefined,
+    };
+    remember(submission);
     run(
       async () => {
-        const e = await adminApi.addCharge(b.id, {
-          kind,
-          amountCents: cents,
-          note: note.trim() || undefined,
-        });
-        // Adapt the reply to the shared notice shape.
+        const e = await adminApi.addCharge(b.id, submission);
+        if (e.status !== 'charging') {
+          remember(undefined);
+          setMode(null);
+          setAmount('');
+          setNote('');
+        }
         return { id: b.id, status: e.status };
       },
       (r) =>
         r.status === 'paid'
-          ? `${EXTRA_LABEL[kind]} charged ${formatMoney(cents)}.`
+          ? `${EXTRA_LABEL[submission.kind]} charged ${formatMoney(submission.amountCents)}.`
           : r.status === 'charging'
-            ? 'No answer from Stripe yet. Check it before charging again.'
-            : `The ${EXTRA_LABEL[kind].toLowerCase()} charge didn't go through. Handle it by phone.`,
+            ? 'The charge is still pending. Check its status here.'
+            : `The ${EXTRA_LABEL[submission.kind].toLowerCase()} charge didn't go through. Handle it by phone.`,
     );
-    setMode(null);
-    setAmount('');
-    setNote('');
   };
 
   return (
@@ -143,6 +195,16 @@ export function BalanceCard(props: {
               Charge balance now
             </button>
           )}
+          {bal.refundStatus === 'failed' && (
+            <button
+              type="button"
+              class="admin-btn"
+              disabled={busy}
+              onClick={() => setMode('refund')}
+            >
+              Retry balance refund
+            </button>
+          )}
           {canExtra && (
             <button
               type="button"
@@ -150,7 +212,7 @@ export function BalanceCard(props: {
               disabled={busy}
               onClick={() => setMode('extra')}
             >
-              Add an extra charge
+              {active ? 'Check extra charge' : 'Add an extra charge'}
             </button>
           )}
         </div>
@@ -173,10 +235,30 @@ export function BalanceCard(props: {
           onNo={() => setMode(null)}
         />
       )}
+      {mode === 'refund' && (
+        <Confirm
+          question="Retry the balance refund?"
+          yes="Retry balance refund"
+          busy={busy}
+          onNo={() => setMode(null)}
+          onYes={() => {
+            setMode(null);
+            run(
+              () => adminApi.refundBalance(b.id),
+              (r) =>
+                r.balanceRefundStatus === 'refunded'
+                  ? 'Balance refunded.'
+                  : r.balanceRefundStatus === 'failed'
+                    ? 'The balance refund failed. Try again later.'
+                    : 'The balance refund is pending.',
+            );
+          }}
+        />
+      )}
       {mode === 'extra' && (
         <Confirm
           question="Charge the saved card an extra amount?"
-          yes="Charge now"
+          yes={active ? 'Check charge' : 'Charge now'}
           busy={busy}
           onYes={submitExtra}
           onNo={() => {
@@ -189,6 +271,7 @@ export function BalanceCard(props: {
             <select
               id="extra-kind"
               value={kind}
+              disabled={!!active || busy}
               onChange={(e) =>
                 setKind((e.target as HTMLSelectElement).value as ExtraKind)
               }
@@ -205,6 +288,7 @@ export function BalanceCard(props: {
               type="text"
               inputMode="decimal"
               value={amount}
+              disabled={!!active || busy}
               onInput={(e) => setAmount((e.target as HTMLInputElement).value)}
             />
           </div>
@@ -217,6 +301,7 @@ export function BalanceCard(props: {
               type="text"
               maxLength={200}
               value={note}
+              disabled={!!active || busy}
               onInput={(e) => setNote((e.target as HTMLInputElement).value)}
             />
           </div>

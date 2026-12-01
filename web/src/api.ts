@@ -423,6 +423,7 @@ export interface RescheduleRequest {
 }
 
 export interface ManageCancelled {
+  balanceRefundFailed?: boolean;
   status: 'cancelled';
   refundCents: number;
   message: string;
@@ -478,16 +479,30 @@ export function cancelManage(
   );
 }
 
-// Starts a Checkout payment of the balance and answers the page to send the customer to. 409 wrong_status (not payable
-// now), 503 or 502 payments_unavailable.
+export interface BalancePayment {
+  clientSecret: string;
+  publishableKey: string;
+  status: 'requires_payment_method' | 'requires_action';
+  fake: boolean;
+}
+
 export function payBalanceManage(
   token: string,
   signal?: AbortSignal,
-): Promise<{ url: string }> {
-  return postJSON<{ url: string }>(
+): Promise<BalancePayment> {
+  return postJSON<BalancePayment>(
     `${manageUrl(token)}/pay-balance`,
     {},
     signal,
+    MONEY_TIMEOUT_MS,
+  );
+}
+
+export function confirmFakeBalance(token: string): Promise<{ status: string }> {
+  return postJSON(
+    `${manageUrl(token)}/pay-balance/fake`,
+    {},
+    undefined,
     MONEY_TIMEOUT_MS,
   );
 }

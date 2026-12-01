@@ -463,7 +463,7 @@ export function BookingActions(props: {
       );
       break;
     case 'cancelled':
-      if (b.refundFailed) buttons = btn('refund', 'Retry refund');
+      if (b.refundFailed) buttons = btn('refund', 'Retry deposit refund');
       break;
   }
   if (b.status === 'awaiting_payment' && b.payLink)
@@ -478,7 +478,7 @@ export function BookingActions(props: {
         busy={busy}
         onYes={() =>
           run(
-            () => adminApi.delivered(b.id),
+            () => adminApi.delivered(b.id, b.revision),
             (r) => del.done + balanceNote(r),
           )
         }
@@ -606,6 +606,7 @@ export function quickKind(
 
 export function QuickAction(props: {
   bookingId: string;
+  revision: number;
   kind: string;
   status: string;
   name: string;
@@ -650,7 +651,7 @@ export function QuickAction(props: {
         busy={props.busy}
         onYes={() =>
           props.run(
-            () => adminApi.delivered(props.bookingId),
+            () => adminApi.delivered(props.bookingId, props.revision),
             (r) => who + del.done + balanceNote(r),
           )
         }

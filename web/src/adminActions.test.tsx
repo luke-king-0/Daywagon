@@ -77,6 +77,7 @@ const base = (extra: Record<string, Handler> = {}) => ({
 
 const BOOKING = {
   id: 'abc',
+  revision: 12,
   status: 'confirmed',
   mode: 'live',
   plan: 'standard',
@@ -155,6 +156,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  sessionStorage.clear();
   window.history.replaceState(null, '', '/');
 });
 
@@ -434,7 +436,7 @@ describe('cancel', () => {
     expect(
       await screen.findByText('Refund failed', { selector: '.badge' }),
     ).toBeTruthy();
-    click('Retry refund');
+    click('Retry deposit refund');
     set({ ...failed, refundFailed: false, refunded: true });
     click(screen.getByRole('button', { name: 'Yes, retry the refund' }));
     expect(await screen.findByText('Refund sent.')).toBeTruthy();
@@ -451,7 +453,7 @@ describe('cancel', () => {
         refundFailed: true,
       }),
     });
-    click(await find('Retry refund'));
+    click(await find('Retry deposit refund'));
     click(screen.getByRole('button', { name: 'Yes, retry the refund' }));
     expect(
       await screen.findByText('The refund failed again. Try again later.'),
@@ -593,7 +595,7 @@ describe('action errors', () => {
         }),
       },
     );
-    click(await find('Retry refund'));
+    click(await find('Retry deposit refund'));
     spy.mockClear();
     click(screen.getByRole('button', { name: 'Yes, retry the refund' }));
     await screen.findByText('Refund sent.');
@@ -653,6 +655,34 @@ describe('action errors', () => {
     ).toHaveLength(1);
   });
 
+  it('reuses the same extra submission after an unanswered request', async () => {
+    let sends = 0;
+    const { calls } = openBooking(BOOKING, {
+      'POST /api/admin/bookings/abc/charges': (body) => {
+        sends++;
+        return sends === 1
+          ? json({ error: 'booking_unavailable' }, 503)(body)
+          : json({ id: body.submissionId, status: 'paid' }, 201)(body);
+      },
+    });
+    click(await find('Add an extra charge'));
+    fireEvent.input(screen.getByLabelText('Amount in dollars'), {
+      target: { value: '25' },
+    });
+    click('Charge now');
+    const retry = await find('Check charge');
+    await waitFor(() =>
+      expect((retry as HTMLButtonElement).disabled).toBe(false),
+    );
+    click(retry);
+    await screen.findByText('Late return charged $25.00.');
+    const submitted = calls.filter(
+      (c) => c.key === 'POST /api/admin/bookings/abc/charges',
+    );
+    expect(submitted).toHaveLength(2);
+    expect(submitted[0].body).toEqual(submitted[1].body);
+  });
+
   it('adds an extra charge, validates the amount and lists the charges', async () => {
     const { calls } = openBooking(
       {
@@ -695,6 +725,7 @@ describe('action errors', () => {
       (c) => c.key === 'POST /api/admin/bookings/abc/charges',
     );
     expect(post?.body).toEqual({
+      submissionId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       kind: 'extension',
       amountCents: 2550,
       note: 'One more week',
@@ -817,6 +848,7 @@ describe('history and payment fields', () => {
 
 const STOP = {
   bookingId: 'abc',
+  revision: 12,
   windowId: 'am',
   windowLabel: 'Sat 8–11 AM',
   customerName: 'Ann Lee',

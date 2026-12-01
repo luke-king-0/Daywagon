@@ -1,6 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { track } from './api';
+import { restoreBalanceManage } from './balancePayment';
 import { PrivacyPage, TermsPage } from './LegalPages';
 import { QuotePage } from './QuotePage';
 import { SiteFooter } from './SiteFooter';
@@ -48,15 +49,19 @@ function Lazy<M>(props: {
   );
 }
 
-function View() {
+function View({ manage }: { manage: string | null }) {
   const params = new URLSearchParams(window.location.search);
   const page = params.get('page');
   if (page === 'terms') return <TermsPage version={params.get('version')} />;
   if (page === 'privacy') return <PrivacyPage />;
-  const manage = params.get('manage');
   if (manage) {
     return (
       <Lazy load={loadManage}>{(m) => <m.ManagePage token={manage} />}</Lazy>
+    );
+  }
+  if (params.has('balanceReturn')) {
+    return (
+      <p role="alert">Open your original manage link to check your payment.</p>
     );
   }
   const booking = params.get('booking');
@@ -83,18 +88,25 @@ export function App() {
   // Admin views (#/admin...) and the manage link (?manage=<token>, a returning customer, not a visitor) fire no
   // funnel events. track() posts only step names, so the token in the URL never leaves for analytics.
   const admin = hash.startsWith('#/admin');
-  const manage = new URLSearchParams(window.location.search).has('manage');
+  const [manage] = useState(
+    () =>
+      new URLSearchParams(window.location.search).get('manage') ??
+      restoreBalanceManage(),
+  );
+  const isManage =
+    !!manage ||
+    new URLSearchParams(window.location.search).has('balanceReturn');
   useEffect(() => {
-    if (admin || manage) return;
+    if (admin || isManage) return;
     captureSource();
     track('page_view');
-  }, [admin, manage]);
+  }, [admin, isManage]);
   if (admin) {
     return <Lazy load={loadAdmin}>{(m) => <m.Admin hash={hash} />}</Lazy>;
   }
   return (
     <div class="customer-shell">
-      <View />
+      <View manage={manage} />
       <SiteFooter />
     </div>
   );
