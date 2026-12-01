@@ -11,18 +11,48 @@ import { Honeypot } from './Honeypot';
 import { formatMoney } from './money';
 import { dollars, TERMS_VERSION } from './pricing';
 import { SITE_CONTENT } from './siteContent';
+import { clearSubmission, submissionIdFor } from './submission';
+import { balanceDay, quoteIsSelfPickup } from './wording';
+
+// The body of one booking attempt: the request without its submission id and honeypot.
+type AttemptBody = Omit<BookingRequest, 'submissionId' | 'website'>;
+
+// Codes that say the server refused the request before any booking existed or ended the attempt for good. Anything else
+// (a timeout, a 5xx, payments_unavailable) is unclear: the booking may exist.
+const DEFINITE = new Set([
+  'hold_expired',
+  'hold_mismatch',
+  'hold_in_use',
+  'date_blocked',
+  'terms_changed',
+  'terms_not_accepted',
+  'invalid_contact',
+  'invalid_hold',
+  'invalid_location',
+  'invalid_submission',
+]);
+const HOLD_LOST = new Set([
+  'hold_expired',
+  'hold_mismatch',
+  'hold_in_use',
+  'date_blocked',
+]);
 
 const MAX_NAME = 80;
 const MAX_NOTES = 500;
 const MAX_EMAIL = 254;
 
 export const HOLD_EXPIRED = 'Your hold ran out. Pick your dates again.';
+export const HOLD_IN_USE =
+  'Those dates are being booked already. Pick your dates again.';
 export const HOLD_MISMATCH = 'Your selection changed. Pick your dates again.';
 export const DATE_BLOCKED =
   'Those dates are no longer available. Pick another day.';
 const PAYMENTS_UNAVAILABLE = SITE_CONTENT.bookingPhone
   ? `Online booking opens soon. Text us at ${SITE_CONTENT.bookingPhone} to book.`
   : 'Online booking opens soon.';
+const ORIGINAL_OPEN =
+  'Your first checkout attempt may still be open. Retry it below, or wait about half an hour for it to expire, then send your changes.';
 const GENERIC = "We couldn't start checkout. Try again in a moment.";
 const TERMS_CHANGED =
   'Our rental terms have changed. Reload this page and review the current terms before booking.';
@@ -78,7 +108,13 @@ const FIELD_ORDER: (keyof Contact)[] = ['name', 'phone', 'email', 'notes'];
 interface Props {
   request: Omit<
     BookingRequest,
-    'contact' | 'notes' | 'agreedTerms' | 'termsVersion' | 'source' | 'website'
+    | 'contact'
+    | 'notes'
+    | 'agreedTerms'
+    | 'termsVersion'
+    | 'source'
+    | 'website'
+    | 'submissionId'
   >;
   summary: string;
   quote: Quote;
@@ -168,6 +204,9 @@ export function BookingForm(props: Props) {
   const [termsRejected, setTermsRejected] = useState(false);
   const [tickError, setTickError] = useState(false);
   const [website, setWebsite] = useState('');
+  // The first attempt that got no clear answer, kept in memory only (never in storage) so it can be retried unchanged.
+  const original = useRef<{ body: AttemptBody; id: string } | null>(null);
+  const [hasOriginal, setHasOriginal] = useState(false);
   // False once the form has been left (Back, browser back): a booking that finishes after that must not redirect.
   const mounted = useRef(true);
   // A layout effect, so its cleanup is registered at once rather than after the next paint.
@@ -226,21 +265,32 @@ export function BookingForm(props: Props) {
       document.getElementById(first ? `bf-${first}` : 'bf-terms')?.focus();
       return;
     }
+    const notes = c.notes.trim();
+    const body = {
+      ...props.request,
+      contact: {
+        name: c.name.trim(),
+        phone: c.phone.trim(),
+        email: c.email.trim(),
+      },
+      ...(notes ? { notes } : {}),
+      agreedTerms: true as const,
+      termsVersion: agreedVersion!,
+    };
+    // The same request keeps its id through retries, so a lost answer is recovered instead of booked twice.
+    await send(body, submissionIdFor(body));
+  };
+
+  const send = async (body: AttemptBody, id: string) => {
     setSending(true);
     try {
-      const notes = c.notes.trim();
       const { checkoutUrl } = await createBooking({
-        ...props.request,
-        contact: {
-          name: c.name.trim(),
-          phone: c.phone.trim(),
-          email: c.email.trim(),
-        },
-        ...(notes ? { notes } : {}),
+        ...body,
         ...(website ? { website } : {}),
-        agreedTerms: true,
-        termsVersion: agreedVersion,
+        submissionId: id,
       });
+      original.current = null;
+      setHasOriginal(false);
       // The customer left this step while the request was out: don't send them to Stripe from a page they left.
       if (!stillOnForm()) return;
       // Stay disabled: the page is on its way to Stripe.
@@ -251,8 +301,30 @@ export function BookingForm(props: Props) {
       if (!stillOnForm()) return;
       setSending(false);
       const code = err instanceof RequestError ? err.code : '';
+      // An answer that does not say the booking was refused may hide one that was made. Keep the first such attempt,
+      // so it can be sent again as it was, even after the customer edits their details.
+      if (!DEFINITE.has(code) && !original.current) {
+        original.current = { body, id };
+        setHasOriginal(true);
+      }
+      if (
+        code === 'hold_in_use' &&
+        original.current &&
+        original.current.id !== id
+      ) {
+        // The first attempt may still be open, so these changes wait for it: no new submission is started here.
+        setFailure(ORIGINAL_OPEN);
+        return;
+      }
+      if (HOLD_LOST.has(code)) {
+        // The attempt is over: the next one starts with a new id.
+        original.current = null;
+        setHasOriginal(false);
+        clearSubmission();
+      }
       if (code === 'hold_expired') props.onHoldLost(HOLD_EXPIRED);
       else if (code === 'hold_mismatch') props.onHoldLost(HOLD_MISMATCH);
+      else if (code === 'hold_in_use') props.onHoldLost(HOLD_IN_USE);
       else if (code === 'date_blocked') props.onHoldLost(DATE_BLOCKED);
       else if (code === 'terms_changed') {
         setAgreedVersion(null);
@@ -262,6 +334,14 @@ export function BookingForm(props: Props) {
         setFailure(PAYMENTS_UNAVAILABLE);
       else setFailure(GENERIC);
     }
+  };
+
+  // Sends the first unanswered attempt again exactly as it was, with its own id.
+  const retryOriginal = async () => {
+    const o = original.current;
+    if (!o || sending || termsUnavailable || !stillOnForm()) return;
+    setFailure('');
+    await send(o.body, o.id);
   };
 
   return (
@@ -331,6 +411,15 @@ export function BookingForm(props: Props) {
           <dt>Deposit due today</dt>
           <dd>{formatMoney(quote.depositCents)}</dd>
         </div>
+        {quote.dueLaterCents > 0 && (
+          <div>
+            <dt>Balance</dt>
+            <dd>
+              {formatMoney(quote.dueLaterCents)}, charged to this card on{' '}
+              {balanceDay(quoteIsSelfPickup(quote.lines))}
+            </dd>
+          </div>
+        )}
       </dl>
       <div class="bf-field">
         <label class="bf-agree" for="bf-terms">
@@ -368,6 +457,16 @@ export function BookingForm(props: Props) {
         <p class="error-box" role="alert">
           {message}
         </p>
+      )}
+      {hasOriginal && !termsUnavailable && (
+        <button
+          type="button"
+          class="link-button"
+          disabled={sending}
+          onClick={retryOriginal}
+        >
+          Retry original checkout
+        </button>
       )}
     </form>
   );

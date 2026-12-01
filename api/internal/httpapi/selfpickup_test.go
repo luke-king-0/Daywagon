@@ -68,7 +68,7 @@ func (e *bookingEnv) holdWith(t *testing.T, win string, selfPickup bool, weeks i
 
 // pickupBookBody builds a booking request; the drop-off and pickup places are included only when given.
 func pickupBookBody(holdID string, selfPickup, selfReturn bool, dropID string) string {
-	b := `{"holdId":"` + holdID + `","plan":"1w","addOns":{"bigTotes":0,"smallTotes":0,"dollies":0},"contact":` + goodContact +
+	b := `{"submissionId":"` + testSubmissionID + `","holdId":"` + holdID + `","plan":"1w","addOns":{"bigTotes":0,"smallTotes":0,"dollies":0},"contact":` + goodContact +
 		`,"agreedTerms":true,"termsVersion":"` + pricing.DefaultConfig().TermsVersion + `"`
 	if selfPickup {
 		b += `,"selfPickup":true`

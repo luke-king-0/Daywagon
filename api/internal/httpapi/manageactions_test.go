@@ -600,6 +600,53 @@ func TestCancelRepeatRefundsOnce(t *testing.T) {
 	}
 }
 
+// staleFirstGet answers the first Get with a snapshot, as a request that read the booking just before a parallel
+// cancel finished.
+type staleFirstGet struct {
+	bookings.Store
+	snap *bookings.Booking
+}
+
+func (s *staleFirstGet) Get(ctx context.Context, id string) (bookings.Booking, error) {
+	if s.snap != nil {
+		b := *s.snap
+		s.snap = nil
+		return b, nil
+	}
+	return s.Store.Get(ctx, id)
+}
+
+// A cancel that lost the race to a parallel cancel of the same booking succeeds like the winner, with no second
+// refund and no second stock release effect.
+func TestCancelLosingARaceStillSucceeds(t *testing.T) {
+	e := newActEnv(t, true)
+	s := nextSaturday(10)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	tok := e.token(id)
+	before, err := e.store.Get(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	winner := decode(t, e.post(tok, "cancel", map[string]bool{"confirm": true}))
+	if winner["status"] != "cancelled" {
+		t.Fatalf("winner = %v", winner)
+	}
+	e.h = NewRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil, e.flaky, e.pay,
+		&staleFirstGet{Store: e.store, snap: &before}, nil, nil, nil, WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
+	w := e.post(tok, "cancel", map[string]bool{"confirm": true})
+	wantStatus(t, w, http.StatusOK, "")
+	loser := decode(t, w)
+	if loser["refundCents"] != winner["refundCents"] || loser["message"] != winner["message"] || loser["status"] != "cancelled" {
+		t.Errorf("loser = %v, winner = %v", loser, winner)
+	}
+	if e.pay.CreatedRefunds() != 1 {
+		t.Errorf("refunds = %v", e.pay.Refunds())
+	}
+	if n := len(e.actionsOf(id)); n != 2 {
+		t.Errorf("history = %v", e.actionsOf(id))
+	}
+}
+
 func TestCancelInsideTheWindowKeepsTheDeposit(t *testing.T) {
 	e := newActEnv(t, true)
 	id, _ := e.seedTrip(bookings.StatusConfirmed, today().AddDays(1), today().AddDays(8), "sat-am", true)

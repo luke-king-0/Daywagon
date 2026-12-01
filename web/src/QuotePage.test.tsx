@@ -240,8 +240,11 @@ describe('quote screen, pricing and revealed', () => {
     ).toHaveLength(1);
   });
 
-  it('moves focus to "Your price" and scrolls it into view, smoothly unless reduced motion is asked for', async () => {
-    const scrollIntoView = vi.fn();
+  it('moves focus to "Your price" and scrolls the quote flow into view (keeping addresses visible), smoothly unless reduced motion is asked for', async () => {
+    const targets: Element[] = [];
+    const scrollIntoView = vi.fn(function (this: Element) {
+      targets.push(this);
+    });
     Element.prototype.scrollIntoView = scrollIntoView;
     try {
       stub();
@@ -254,9 +257,12 @@ describe('quote screen, pricing and revealed', () => {
         behavior: 'smooth',
         block: 'start',
       });
+      expect(targets[0]).toBe(document.getElementById('quote'));
+      expect(targets[0].querySelectorAll('.addr-row')).toHaveLength(2);
 
       cleanup();
       scrollIntoView.mockClear();
+      targets.length = 0;
       vi.stubGlobal('matchMedia', () => ({ matches: true }));
       stub();
       render(<App />);
@@ -267,10 +273,29 @@ describe('quote screen, pricing and revealed', () => {
         behavior: 'auto',
         block: 'start',
       });
+      expect(targets[0]).toBe(document.getElementById('quote'));
     } finally {
       // @ts-expect-error jsdom has none; remove the stub again
       delete Element.prototype.scrollIntoView;
     }
+  });
+
+  it('keeps the summary bar inside step-band before landing, not nested inside main', async () => {
+    stub();
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    const main = screen.getByRole('main');
+    const aside = screen.getByRole('complementary', {
+      name: 'Booking summary',
+    });
+    const band = main.closest('.step-band');
+    const landing = document.querySelector('.landing')!;
+    expect(band).toBeTruthy();
+    expect(band!.contains(aside)).toBe(true);
+    expect(main.contains(aside)).toBe(false);
+    expect(follows(band!, landing)).toBe(true);
   });
 
   it('has no header Get a quote button on the quote step, keeping the section links', async () => {
@@ -333,7 +358,7 @@ describe('quote screen, pricing and revealed', () => {
       screen.getByRole('button', { name: 'Edit collection address' }),
     );
     const field = screen.getByLabelText(PICK);
-    fireEvent.blur(field, { relatedTarget: null });
+    fireEvent.focusOut(field, { relatedTarget: null });
     await waitFor(() => expect(screen.queryByLabelText(PICK)).toBeNull());
     expect(
       screen.getByRole('button', { name: 'Edit collection address' }),
@@ -533,7 +558,7 @@ describe('quote screen, step action and edit focus', () => {
       screen.getByRole('button', { name: 'Edit collection address' }),
     );
     fireEvent.input(screen.getByLabelText(PICK), { target: { value: '' } });
-    fireEvent.blur(screen.getByLabelText(PICK), { relatedTarget: null });
+    fireEvent.focusOut(screen.getByLabelText(PICK), { relatedTarget: null });
     await new Promise((r) => setTimeout(r, 30));
     expect(screen.getByLabelText(PICK)).toBeTruthy();
   });
@@ -552,5 +577,206 @@ describe('quote screen, step action and edit focus', () => {
       screen.getByText('Choose the new address to update your price.'),
     ).toBeTruthy();
     expect(screen.queryByText('Updating price…')).toBeNull();
+  });
+
+  it('keeps the edited field open even if blur fires from the removed Edit button', async () => {
+    stub();
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    const editBtn = screen.getByRole('button', {
+      name: 'Edit delivery address',
+    });
+    const slot = editBtn.closest('.slot')!;
+    editBtn.focus();
+    fireEvent.click(editBtn);
+    // Simulate Chromium firing a capture-phase blur with relatedTarget=null when .addr-edit unmounts.
+    slot.dispatchEvent(new FocusEvent('blur', { relatedTarget: null }));
+    const field = screen.getByLabelText(DROP) as HTMLInputElement;
+    expect(field).toBeTruthy();
+    expect(document.activeElement).toBe(field);
+  });
+
+  it('leaves edit mode when focus Tabs from the unchanged address to Cancel and then out', async () => {
+    stub();
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Edit delivery address' }),
+    );
+    const field = screen.getByLabelText(DROP);
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    const outside = screen.getByRole('button', {
+      name: 'Edit collection address',
+    });
+    // Tab from the input to Cancel stays inside the editor.
+    field.focus();
+    fireEvent.focusOut(field, { relatedTarget: cancel });
+    cancel.focus();
+    expect(screen.getByLabelText(DROP)).toBeTruthy();
+    // Tab on out of Cancel closes the editor, with the address unchanged.
+    fireEvent.focusOut(cancel, { relatedTarget: outside });
+    await waitFor(() => expect(screen.queryByLabelText(DROP)).toBeNull());
+    expect(document.querySelector('.addr-value')?.textContent).toBe(
+      PLACES.d1.label,
+    );
+  });
+
+  it('Cancel while editing restores the previous address and closes the field', async () => {
+    stub();
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Edit delivery address' }),
+    );
+    fireEvent.input(screen.getByLabelText(DROP), { target: { value: 'typo' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByLabelText(DROP)).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Edit delivery address' }),
+    ).toBeTruthy();
+    expect(document.querySelector('.addr-value')?.textContent).toBe(
+      PLACES.d1.label,
+    );
+  });
+
+  it('offers a working Try again button when a quote fails transiently', async () => {
+    let n = 0;
+    const bodies = stub(() =>
+      ++n === 1 ? json({ error: 'route_unavailable' }, 502) : json(QUOTE),
+    );
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    expect(
+      await screen.findByText(
+        "We couldn't price that route right now. Try again in a moment.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await priceHeading();
+    expect(bodies).toHaveLength(2);
+  });
+
+  it('shows an error and Retry button when /api/pricing fails, restoring self-pickup on retry', async () => {
+    let pricingFails = true;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        if (url === '/api/events')
+          return Promise.resolve(new Response(null, { status: 204 }));
+        if (url === '/api/pricing') {
+          if (pricingFails)
+            return Promise.resolve(json({ error: 'down' }, 500));
+          return Promise.resolve(
+            json({
+              ...PRICING,
+              selfPickupAvailable: true,
+              selfPickupDiscountCents: 1000,
+              handoffLabel: 'Amelia lot',
+            }),
+          );
+        }
+        return Promise.reject(new Error(`unexpected ${url}`));
+      }),
+    );
+    render(<App />);
+    expect(
+      await screen.findByText(/couldn't load live pricing or self-pickup/),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole('switch', { name: /pick it up myself/ }),
+    ).toBeNull();
+    pricingFails = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(
+      await screen.findByRole('switch', { name: /pick it up myself/ }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText(/couldn't load live pricing or self-pickup/),
+    ).toBeNull();
+  });
+});
+
+describe('quote screen, saved snapshot', () => {
+  const saved = () => {
+    const raw = sessionStorage.getItem('rb.quote.v1');
+    return raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+  };
+
+  it('saves only a settled quote for the current inputs, never one priced for another plan', async () => {
+    let hold: ((r: Response) => void) | undefined;
+    let n = 0;
+    stub(() => {
+      if (++n === 1) return json(QUOTE);
+      return new Promise<Response>((r) => (hold = r));
+    });
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    await waitFor(() => expect(saved()?.plan).toBe('1w'));
+    // The plan is switched and its price is in flight: the old plan's snapshot must not be restorable.
+    fireEvent.click(screen.getByRole('radio', { name: '2 weeks (+$50)' }));
+    await waitFor(() => expect(hold).toBeDefined());
+    await waitFor(() => expect(saved()).toBeNull());
+    hold!(json({ ...QUOTE, totalCents: 15000 }));
+    await waitFor(() => expect(saved()?.plan).toBe('2w'));
+    expect((saved()?.result as { totalCents: number }).totalCents).toBe(15000);
+  });
+
+  it('does not restore a snapshot older than 30 minutes', async () => {
+    stub();
+    const first = render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    await waitFor(() => expect(saved()).not.toBeNull());
+    const old = { ...saved(), savedAt: Date.now() - 31 * 60 * 1000 };
+    sessionStorage.setItem('rb.quote.v1', JSON.stringify(old));
+    first.unmount();
+    window.history.replaceState(null, '', '/?step=dates');
+    stub();
+    render(<App />);
+    await screen.findByText(/Your quote stays in the tab where you started/);
+    // The expired entry is deleted, not just ignored.
+    expect(sessionStorage.getItem('rb.quote.v1')).toBeNull();
+    // A fresh one is restored.
+    cleanup();
+    window.history.replaceState(null, '', '/?step=dates');
+    sessionStorage.setItem(
+      'rb.quote.v1',
+      JSON.stringify({ ...old, savedAt: Date.now() - 5 * 60 * 1000 }),
+    );
+    render(<App />);
+    expect(await screen.findByText('Step 2 of 3 · Dates')).toBeTruthy();
+  });
+
+  it('keeps the original timestamp of a restored quote, so it still expires 30 minutes after it was quoted', async () => {
+    stub();
+    const first = render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    await waitFor(() => expect(saved()).not.toBeNull());
+    const quotedAt = Date.now() - 25 * 60 * 1000;
+    sessionStorage.setItem(
+      'rb.quote.v1',
+      JSON.stringify({ ...saved(), savedAt: quotedAt }),
+    );
+    first.unmount();
+    cleanup();
+    window.history.replaceState(null, '', '/?step=dates');
+    stub();
+    render(<App />);
+    expect(await screen.findByText('Step 2 of 3 · Dates')).toBeTruthy();
+    // Restoring and re-saving (pricing lands, the page re-renders) never re-stamps it with the current time.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(saved()?.savedAt).toBe(quotedAt);
   });
 });

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stripe/stripe-go/v87"
+
 	"github.com/luke-king-0/ReadyBorrow/api/internal/attribution"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/blocks"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
@@ -128,8 +130,14 @@ func bookBody(holdID, dropID, pickID, contact, extra string) string {
 	return bookBodyWithFields(holdID, dropID, pickID, contact, terms+extra)
 }
 
+// definiteStripeErr is a 4xx refusal from Stripe: the request did not happen, so the booking is failed.
+func definiteStripeErr() error { return &stripe.Error{HTTPStatusCode: http.StatusBadRequest} }
+
+// testSubmissionID is the submission id every helper body carries: one customer attempt.
+const testSubmissionID = "5f0c1d7e-3b1a-4c8e-9a41-2d6f0b7c9e11"
+
 func bookBodyWithFields(holdID, dropID, pickID, contact, fields string) string {
-	return `{"holdId":"` + holdID + `","plan":"1w","selfReturn":false,"addOns":{"bigTotes":0,"smallTotes":0,"dollies":0},` +
+	return `{"submissionId":"` + testSubmissionID + `","holdId":"` + holdID + `","plan":"1w","selfReturn":false,"addOns":{"bigTotes":0,"smallTotes":0,"dollies":0},` +
 		`"dropoff":{"placeId":"` + dropID + `"},"pickup":{"placeId":"` + pickID + `"},"contact":` + contact + fields + `}`
 }
 
@@ -413,7 +421,7 @@ func TestBookingHoldDatesMustMatch(t *testing.T) {
 func TestBookingSessionFailureMarksFailed(t *testing.T) {
 	for _, dropoff := range []string{"near", "far"} { // payment mode, then setup mode
 		e := newBookingEnv()
-		e.pay.CreateErr = errors.New("stripe down")
+		e.pay.CreateErr = definiteStripeErr()
 		holdID, _ := e.hold(t)
 		w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, dropoff, "near", goodContact, ""))
 		if w.Code != http.StatusBadGateway || errCode(t, w) != "payments_unavailable" {
@@ -514,8 +522,8 @@ func TestBookingRepeatForOtherStates(t *testing.T) {
 		t.Errorf("pending review repeat: %d %s", w.Code, w.Body)
 	}
 
-	// No saved page yet (the save failed or is in flight), or a booking past waiting: hold_mismatch.
-	for _, st := range []string{bookings.StatusConfirmed, bookings.StatusExpired, bookings.StatusNeedsAttention} {
+	// A booking past waiting is not served again.
+	for _, st := range []string{bookings.StatusExpired, bookings.StatusNeedsAttention} {
 		e, holdID, id = setup(t, "near")
 		if err := e.bookings.SetStatus(context.Background(), id, bookings.StatusPendingPayment, st); err != nil {
 			t.Fatal(err)
@@ -524,22 +532,41 @@ func TestBookingRepeatForOtherStates(t *testing.T) {
 			t.Errorf("%s repeat: %d %s", st, w.Code, w.Body)
 		}
 	}
+	// A confirmed booking, on a hold that is still pending, gets the confirmation page, not the Stripe page.
+	e, holdID, id = setup(t, "near")
+	if err := e.bookings.SetStatus(context.Background(), id, bookings.StatusPendingPayment, bookings.StatusConfirmed); err != nil {
+		t.Fatal(err)
+	}
+	var conf bookingResp
+	w := repeat(e, holdID, "near")
+	_ = json.Unmarshal(w.Body.Bytes(), &conf)
+	if w.Code != http.StatusOK || conf.BookingID != id || conf.CheckoutURL != "https://rent.example.test/?booking="+id+"&status=success" {
+		t.Errorf("confirmed repeat: %d %s", w.Code, w.Body)
+	}
+
+	// The session was never saved (the save failed): the same attempt finds the one session Stripe made, and one exists.
 	e = newBookingEnv()
 	holdID, _ = e.hold(t)
-	e.bookings = &failBookings{Store: e.bookings, setSessionErr: errBoom}
-	e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, ""))
-	if w := repeat(e, holdID, "near"); w.Code != http.StatusConflict || errCode(t, w) != "hold_mismatch" {
+	fb := &failBookings{Store: e.bookings, setSessionErr: errBoom}
+	e.bookings = fb
+	first := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, ""))
+	w = repeat(e, holdID, "near")
+	if w.Code != http.StatusOK || w.Body.String() != first.Body.String() {
 		t.Errorf("no saved page repeat: %d %s", w.Code, w.Body)
 	}
-	if len(e.pay.Inputs()) != 1 {
-		t.Errorf("sessions = %d, want 1", len(e.pay.Inputs()))
+	if got := e.pay.SessionsCreated(); got != 1 {
+		t.Errorf("sessions = %d, want 1", got)
+	}
+	// The retry listed the sessions, found the one the first attempt made, and returned it without creating another.
+	if ins := e.pay.Inputs(); len(ins) != 1 {
+		t.Errorf("retry created another session: %+v", ins)
 	}
 }
 
 func TestBookingFailedBookingGivesUpTheHold(t *testing.T) {
 	e := newBookingEnv()
 	holdID, _ := e.hold(t)
-	e.pay.CreateErr = errors.New("stripe down")
+	e.pay.CreateErr = definiteStripeErr()
 	body := bookBody(holdID, "near", "near", goodContact, "")
 	if w := e.do(http.MethodPost, "/api/bookings", body); w.Code != http.StatusBadGateway {
 		t.Fatalf("first: %d %s", w.Code, w.Body)
@@ -728,8 +755,9 @@ func TestBookingExtendFailures(t *testing.T) {
 		if len(fb.created) != 1 {
 			t.Fatalf("%v: bookings created = %d", c.err, len(fb.created))
 		}
-		if b := fb.mustGet(t, fb.created[0]); b.Status != bookings.StatusFailed {
-			t.Errorf("%v: booking status = %q, want failed", c.err, b.Status)
+		// A failed extension never marks the booking failed: another request may have opened its session.
+		if b := fb.mustGet(t, fb.created[0]); b.Status != bookings.StatusPendingPayment {
+			t.Errorf("%v: booking status = %q, want pending_payment", c.err, b.Status)
 		}
 	}
 }
@@ -789,6 +817,13 @@ func TestGetBooking(t *testing.T) {
 		"status": "pending_payment", "dropoffDate": sat.String(), "dropoffWindow": "sat-am", "dropoffWindowLabel": "Sat 8–11 AM",
 		"pickupDate": sat.AddDays(1).String(), "pickupWindow": "sun-pm", "pickupWindowLabel": "Sun 1–4 PM", "depositCents": float64(2500),
 	}
+	// 18b: the money and the cancel deadline for the confirmation page (their values are checked in manageoutcome_test.go).
+	for _, k := range []string{"totalCents", "balanceCents", "cancelDeadline"} {
+		if got[k] == nil {
+			t.Errorf("%s missing from %v", k, got)
+		}
+		want[k] = got[k]
+	}
 	if len(got) != len(want) {
 		t.Errorf("fields = %v, want exactly %v", got, want)
 	}
@@ -817,9 +852,9 @@ func TestGetBooking(t *testing.T) {
 // play a concurrent update), and created records the ids Create returned.
 type failBookings struct {
 	bookings.Store
-	createErr, getErr, setStatusErr, setSessionErr, holdOwnerErr, hasEventErr, markEventErr error
-	beforeSetStatus                                                                         func()
-	created                                                                                 []string
+	createErr, getErr, setStatusErr, setSessionErr, setSessionURLErr, holdOwnerErr, hasEventErr, markEventErr error
+	beforeSetStatus                                                                                           func()
+	created                                                                                                   []string
 }
 
 func (f *failBookings) Create(ctx context.Context, b bookings.Booking, replaces string) (string, error) {
@@ -859,9 +894,25 @@ func (f *failBookings) SetStatus(ctx context.Context, id, from, to string) error
 	return f.Store.SetStatus(ctx, id, from, to)
 }
 
+// Apply fails or hooks the deposit confirmation the way SetStatus does: it is the one write that confirms a booking.
+func (f *failBookings) Apply(ctx context.Context, id string, t bookings.Transition) error {
+	if t.From == bookings.StatusPendingPayment && t.To == bookings.StatusConfirmed {
+		if f.beforeSetStatus != nil {
+			f.beforeSetStatus()
+		}
+		if f.setStatusErr != nil {
+			return f.setStatusErr
+		}
+	}
+	return f.Store.Apply(ctx, id, t)
+}
+
 func (f *failBookings) SetSession(ctx context.Context, id, sessionID, url string) error {
 	if f.setSessionErr != nil {
 		return f.setSessionErr
+	}
+	if f.setSessionURLErr != nil && url != "" {
+		return f.setSessionURLErr
 	}
 	return f.Store.SetSession(ctx, id, sessionID, url)
 }
@@ -1090,6 +1141,44 @@ func TestDevFakeBookingEndToEnd(t *testing.T) {
 		}
 	})
 
+	t.Run("a retry after the booking was created returns it, not hold_expired", func(t *testing.T) {
+		h, ops, n := setup("dev", true)
+		hid := hold(t, h)
+		body := bookBody(hid, "near", "near", goodContact, "")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, postBooking(body))
+		if w.Code != http.StatusCreated {
+			t.Fatalf("status = %d %s", w.Code, w.Body)
+		}
+		var first bookingResp
+		_ = json.Unmarshal(w.Body.Bytes(), &first)
+		for i := 0; i < 2; i++ {
+			rw := httptest.NewRecorder()
+			h.ServeHTTP(rw, postBooking(body))
+			var again bookingResp
+			_ = json.Unmarshal(rw.Body.Bytes(), &again)
+			if rw.Code != http.StatusOK || again != first {
+				t.Fatalf("retry %d = %d %s, want 200 %+v", i, rw.Code, rw.Body, first)
+			}
+		}
+		if n.n != 1 {
+			t.Errorf("notifications = %d, want 1", n.n)
+		}
+		if got := scheduleFor(t, ops.store, first.BookingID); len(got) != 2 {
+			t.Errorf("schedule = %+v", got)
+		}
+		if info, err := ops.stock.Get(ctx, hid); err != nil || info.Status != stock.StatusConfirmed {
+			t.Errorf("hold = %+v, err=%v", info, err)
+		}
+		// Once the booking is cancelled the hold is gone: a retry is hold_expired again.
+		wantStatus(t, ops.act(first.BookingID, "cancel", map[string]any{"refund": true, "reason": "test"}), http.StatusOK, "")
+		rw := httptest.NewRecorder()
+		h.ServeHTTP(rw, postBooking(body))
+		if rw.Code != http.StatusConflict || errCode(t, rw) != "hold_expired" {
+			t.Errorf("after cancel = %d %s", rw.Code, rw.Body)
+		}
+	})
+
 	t.Run("review booking saves card immediately and admin can approve", func(t *testing.T) {
 		h, ops, n := setup("dev", true)
 		hid := hold(t, h)
@@ -1188,6 +1277,13 @@ func (f *failConfirmOnly) Create(ctx context.Context, b bookings.Booking, replac
 	id, err := f.Store.Create(ctx, b, replaces)
 	f.id = id
 	return id, err
+}
+
+func (f *failConfirmOnly) Apply(ctx context.Context, id string, t bookings.Transition) error {
+	if t.To == bookings.StatusConfirmed {
+		return errBoom
+	}
+	return f.Store.Apply(ctx, id, t)
 }
 
 func (f *failConfirmOnly) SetStatus(ctx context.Context, id, from, to string) error {

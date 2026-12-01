@@ -177,7 +177,8 @@ type adminReq struct {
 	body          any
 	cookie        string
 	ip            string
-	origin        string
+	origin        string // sent as the Origin header; a state-changing request defaults to adminTestOrigin
+	noOrigin      bool   // send no Origin header at all
 	noContentType bool
 }
 
@@ -203,8 +204,12 @@ func (e *adminEnv) do(q adminReq) *httptest.ResponseRecorder {
 	if q.ip != "" {
 		r.Header.Set(viewerIPHeader, q.ip)
 	}
-	if q.origin != "" {
+	switch {
+	case q.noOrigin:
+	case q.origin != "":
 		r.Header.Set("Origin", q.origin)
+	case q.method != http.MethodGet:
+		r.Header.Set("Origin", adminTestOrigin)
 	}
 	w := httptest.NewRecorder()
 	e.h.ServeHTTP(w, r)
@@ -377,7 +382,7 @@ func TestAdminEnrolAndLoginEndToEnd(t *testing.T) {
 	}
 	// Sign-in recorded the sign count and last-used time.
 	devs := decode(t, e.do(adminReq{method: http.MethodGet, path: "/devices", cookie: lc.Value}))["devices"].([]any)
-	if d := devs[0].(map[string]any); d["lastUsedAt"] == nil || d["createdAt"] == nil || len(d) != 3 {
+	if d := devs[0].(map[string]any); d["lastUsedAt"] == nil || d["createdAt"] == nil || d["current"] != true || len(d) != 4 {
 		t.Errorf("device = %v", d)
 	}
 }
@@ -585,10 +590,21 @@ func TestAdminRejectsForeignOrigin(t *testing.T) {
 	wantStatus(t, e.do(adminReq{method: http.MethodPost, path: "/login/begin", origin: adminTestOrigin}), http.StatusOK, "")
 }
 
+// A state-changing admin request with no Origin header is refused, on a public route and a session-guarded one;
+// reads need none.
+func TestAdminRejectsMissingOrigin(t *testing.T) {
+	e := newAdminEnv(t)
+	wantStatus(t, e.do(adminReq{method: http.MethodPost, path: "/login/begin", noOrigin: true}), http.StatusForbidden, "forbidden")
+	wantStatus(t, e.do(adminReq{method: http.MethodPost, path: "/blocks", body: map[string]string{"date": "2030-01-05"}, noOrigin: true, cookie: "x"}), http.StatusForbidden, "forbidden")
+	wantStatus(t, e.do(adminReq{method: http.MethodDelete, path: "/blocks/2030-01-05", noOrigin: true, cookie: "x"}), http.StatusForbidden, "forbidden")
+	wantStatus(t, e.do(adminReq{method: http.MethodGet, path: "/blocks", noOrigin: true}), http.StatusUnauthorized, "")
+}
+
 func TestAdminRequiresJSON(t *testing.T) {
 	e := newAdminEnv(t)
 	r := httptest.NewRequest(http.MethodPost, "/api/admin/login/recovery", strings.NewReader(`code=x`))
 	r.Header.Set("Content-Type", "text/plain")
+	r.Header.Set("Origin", adminTestOrigin)
 	w := httptest.NewRecorder()
 	e.h.ServeHTTP(w, r)
 	wantStatus(t, w, http.StatusUnsupportedMediaType, "unsupported_media_type")
@@ -870,6 +886,17 @@ func TestAdminRemovingDeviceEndsItsSessions(t *testing.T) {
 	recoveryCookie := sessionCookie(t, rw).Value
 
 	devs := decode(t, e.do(adminReq{method: http.MethodGet, path: "/devices", cookie: secondCookie}))["devices"].([]any)
+	if devs[0].(map[string]any)["current"] != false || devs[1].(map[string]any)["current"] != true {
+		t.Errorf("secondCookie current flags = %+v", devs)
+	}
+	firstDevs := decode(t, e.do(adminReq{method: http.MethodGet, path: "/devices", cookie: firstLogin}))["devices"].([]any)
+	if firstDevs[0].(map[string]any)["current"] != true || firstDevs[1].(map[string]any)["current"] != false {
+		t.Errorf("firstLogin current flags = %+v", firstDevs)
+	}
+	recDevs := decode(t, e.do(adminReq{method: http.MethodGet, path: "/devices", cookie: recoveryCookie}))["devices"].([]any)
+	if recDevs[0].(map[string]any)["current"] != false || recDevs[1].(map[string]any)["current"] != false {
+		t.Errorf("recoveryCookie current flags = %+v", recDevs)
+	}
 	firstID := devs[0].(map[string]any)["id"].(string) // oldest
 	wantStatus(t, e.do(adminReq{method: http.MethodDelete, path: "/devices/" + firstID, cookie: secondCookie}), http.StatusOK, "")
 

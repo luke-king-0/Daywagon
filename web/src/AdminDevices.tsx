@@ -46,7 +46,8 @@ export function AdminDevices(props: { onExpired: () => void }) {
     setConfirming('');
     try {
       await adminApi.removeDevice(d.id);
-      state.reload();
+      if (d.current) props.onExpired();
+      else void state.reload();
     } catch (e) {
       fail(e, "Couldn't remove that device. Try again.");
     }
@@ -89,33 +90,56 @@ export function AdminDevices(props: { onExpired: () => void }) {
         <ul class="admin-list">
           {state.data?.devices.map((d, i) => (
             <li class="admin-stop" key={d.id}>
-              <strong>Phone {i + 1}</strong>
+              <div class="admin-stop-head">
+                <strong>Phone {i + 1}</strong>
+                {d.current && <span class="badge">This phone</span>}
+              </div>
               <p class="admin-packs">
                 Added {formatWhen(d.createdAt)}. Last used{' '}
                 {formatWhen(d.lastUsedAt)}.
               </p>
               {confirming === d.id ? (
-                <div class="admin-actions">
-                  <button
-                    type="button"
-                    class="admin-btn admin-btn--danger"
-                    onClick={() => remove(d)}
-                  >
-                    Yes, remove it
-                  </button>
-                  <button
-                    type="button"
-                    class="link-button"
-                    onClick={() => setConfirming('')}
-                  >
-                    Cancel
-                  </button>
+                <div
+                  class="admin-confirm"
+                  role="group"
+                  aria-label={`Remove phone ${i + 1}`}
+                >
+                  <p>
+                    <strong>
+                      Remove Phone {i + 1}
+                      {d.current ? ' (this phone)' : ''}?
+                    </strong>
+                  </p>
+                  {d.current && (
+                    <p class="admin-warn">
+                      This is the phone you are signed in with. Removing it will
+                      sign you out right away.
+                    </p>
+                  )}
+                  <div class="admin-actions">
+                    <button
+                      type="button"
+                      class="admin-btn admin-btn--danger"
+                      onClick={() => remove(d)}
+                    >
+                      {d.current
+                        ? 'Yes, remove and sign out'
+                        : 'Yes, remove it'}
+                    </button>
+                    <button
+                      type="button"
+                      class="link-button"
+                      onClick={() => setConfirming('')}
+                    >
+                      Cancel
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <button
                   type="button"
                   class="admin-btn"
-                  aria-label={`Remove phone ${i + 1}`}
+                  aria-label={`Remove phone ${i + 1}${d.current ? ' (this phone)' : ''}`}
                   onClick={() => setConfirming(d.id)}
                 >
                   Remove

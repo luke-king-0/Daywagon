@@ -14,6 +14,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
 )
 
 // manageNow is the clock manage handlers use for expiry and rate-limit windows; tests replace it.
@@ -103,6 +104,32 @@ type manageViewJSON struct {
 	CanPayBalance bool   `json:"canPayBalance"`
 	// CancelFreeHours is the cutoff for a free cancel and for a date change: hours before the current drop-off.
 	CancelFreeHours int `json:"cancelFreeHours"`
+	// CancelDeadline is that cutoff as a moment (RFC 3339, New York time), so the page can name the date. Omitted when
+	// the drop-off is unknown.
+	CancelDeadline string `json:"cancelDeadline,omitempty"`
+	// Refund is how a cancelled booking's deposit ended. Present only on a cancelled booking whose deposit was paid.
+	Refund *manageRefundJSON `json:"refund,omitempty"`
+}
+
+// manageRefundJSON is the outcome of a cancelled booking's deposit: Cents refunded (or being refunded), Kept when the
+// customer's own late cancel kept it under the policy, Failed when the automatic refund did not go through and the
+// owner finishes it by hand.
+type manageRefundJSON struct {
+	Cents  int64 `json:"cents"`
+	Kept   bool  `json:"kept"`
+	Failed bool  `json:"failed"`
+}
+
+// refundOutcome reads how a cancelled booking's deposit ended from its record.
+func refundOutcome(b bookings.Booking) *manageRefundJSON {
+	if b.Status != bookings.StatusCancelled || b.DepositPaymentIntentID == "" {
+		return nil
+	}
+	cents := customerRefundCents(b)
+	if cents == 0 && b.DepositRefundID != "" {
+		cents = b.Quote.DepositCents // an admin cancel that refunded the whole deposit
+	}
+	return &manageRefundJSON{Cents: cents, Kept: keptByPolicy(b), Failed: b.DepositRefundFailed && b.DepositRefundID == ""}
 }
 
 // firstName is the first word of a name.
@@ -183,6 +210,7 @@ func manageBooking(w http.ResponseWriter, r *http.Request, store bookings.Store,
 	if !ok {
 		return miss()
 	}
+	reqlog.SetBookingID(ctx, id)
 	b, err := store.Get(ctx, id)
 	if errors.Is(err, bookings.ErrNotFound) {
 		return miss()
@@ -225,7 +253,11 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 		DepositCents: b.Quote.DepositCents, DepositPaid: b.DepositPaymentIntentID != "", DueLaterCents: b.Quote.DueLaterCents,
 		ReschedulesUsed: used, ReschedulesLeft: max(0, bookings.MaxReschedules-used),
 		CanCancel:        canCancelStatus(b.Status),
-		CancelPolicyText: policy.Text(b.Quote.DepositCents), CancelFreeHours: policy.FullRefundHours,
+		CancelPolicyText: policy.Text(b.Quote.DepositCents, b.SelfPickup), CancelFreeHours: policy.FullRefundHours,
+		Refund: refundOutcome(b),
+	}
+	if at, ok := policy.Deadline(cal, b); ok {
+		out.CancelDeadline = at.Format(time.RFC3339)
 	}
 	out.BalanceCents = bookings.BalanceCents(b.Quote)
 	if bookings.BalanceChargeable(b.Status) {

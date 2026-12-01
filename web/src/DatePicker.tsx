@@ -6,6 +6,7 @@ import {
   useState,
 } from 'preact/hooks';
 import { prefersReducedMotion } from './motion';
+import { firstStopLabel, stopName } from './wording';
 import {
   createHold,
   getAvailability,
@@ -39,8 +40,8 @@ const TAKEN = 'Those dates just got taken. Pick another day.';
 const EXPIRED = 'Your hold ran out. Pick your dates again.';
 const HOLD_FAILED =
   "We couldn't hold those dates right now. Try again in a moment.";
-const NO_PICKUPS =
-  'No collection days fit this plan. Try the 2-week plan or another delivery day.';
+const noPickups = (selfPickup?: boolean) =>
+  `No collection days fit this plan. Try the 2-week plan or another ${stopName(selfPickup)} day.`;
 const LOAD_FAILED =
   "We couldn't load open dates right now. Try again in a moment.";
 
@@ -120,42 +121,137 @@ export function DayStrip(props: {
     const key = weekStart(o.day.date);
     weekends.set(key, [...(weekends.get(key) ?? []), o]);
   }
-  return (
-    <div class="dp-strip" role="group" aria-label={props.label}>
-      {[...weekends].map(([start, opts]) => {
-        const hid = `${props.id}-${start}`;
-        return (
-          <div class="dp-wkd" role="group" aria-labelledby={hid} key={start}>
-            <span class="dp-wkd-h" id={hid}>
-              Weekend of {formatMonthDay(addDays(start, 5))}
-            </span>
-            <div class="dp-chips">
-              {opts.map(({ day, enabled }) => {
-                const p = chipParts(day.date);
-                const on = props.selected === day.date;
-                return (
-                  <button
-                    type="button"
-                    key={day.date}
-                    class={on ? 'dp-chip on' : 'dp-chip'}
-                    disabled={!enabled}
-                    aria-pressed={on}
-                    onClick={() => props.onSelect(day.date)}
-                  >
-                    <span class="dp-chip-wd">{p.weekday}</span>
-                    <span class="dp-chip-day">{p.day}</span>
-                    <span class="dp-chip-mo">{p.month}</span>
-                    <span class="sr-only">, {formatLongDay(day.date)}</span>
-                    {!enabled && (
-                      <span class="dp-unavail">{unavailableText(day)}</span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+  const entries = [...weekends];
+  const stripRef = useRef<HTMLDivElement>(null);
+  const scrolledToOpen = useRef(false);
+  const [canLeft, setCanLeft] = useState(false);
+  const [canRight, setCanRight] = useState(entries.length > 1);
+
+  const syncScroll = () => {
+    const el = stripRef.current;
+    if (!el) return;
+    const overflow = el.scrollWidth - el.clientWidth;
+    setCanLeft(el.scrollLeft > 2);
+    setCanRight(overflow > 2 && el.scrollLeft < overflow - 2);
+  };
+
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    if (!scrolledToOpen.current && !props.selected && entries.length > 1) {
+      const firstHasOpen = entries[0]?.[1].some((o) => o.enabled);
+      if (!firstHasOpen) {
+        const openEl = el.querySelector<HTMLElement>(
+          '.dp-wkd[data-has-open="true"]',
         );
-      })}
+        if (openEl) {
+          el.scrollLeft = openEl.offsetLeft;
+        }
+      }
+      scrolledToOpen.current = true;
+    }
+    syncScroll();
+    window.addEventListener('resize', syncScroll);
+    return () => window.removeEventListener('resize', syncScroll);
+  }, [entries.length]);
+
+  const scrollStrip = (dir: -1 | 1) => {
+    const el = stripRef.current;
+    if (!el) return;
+    const step = Math.max(160, Math.round(el.clientWidth * 0.85));
+    const next = Math.max(0, el.scrollLeft + dir * step);
+    if (typeof el.scrollTo === 'function') {
+      el.scrollTo({
+        left: next,
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      });
+    } else {
+      el.scrollLeft = next;
+    }
+  };
+
+  return (
+    <div class="dp-strip-outer">
+      {entries.length > 1 && (
+        <div class="dp-strip-nav">
+          <span class="dp-scroll-hint">Swipe for more weekends</span>
+          <div class="dp-strip-btns">
+            <button
+              type="button"
+              class="dp-scroll-btn"
+              aria-label={`Earlier ${props.label.toLowerCase()}s`}
+              disabled={!canLeft}
+              onClick={() => scrollStrip(-1)}
+            >
+              ‹
+            </button>
+            <button
+              type="button"
+              class="dp-scroll-btn"
+              aria-label={`More ${props.label.toLowerCase()}s`}
+              disabled={!canRight}
+              onClick={() => scrollStrip(1)}
+            >
+              ›
+            </button>
+          </div>
+        </div>
+      )}
+      <div
+        class="dp-strip-wrap"
+        data-can-left={canLeft ? 'true' : undefined}
+        data-can-right={canRight ? 'true' : undefined}
+      >
+        <div
+          class="dp-strip"
+          role="group"
+          aria-label={props.label}
+          ref={stripRef}
+          onScroll={syncScroll}
+        >
+          {entries.map(([start, opts]) => {
+            const hid = `${props.id}-${start}`;
+            const hasOpen = opts.some((o) => o.enabled);
+            return (
+              <div
+                class="dp-wkd"
+                role="group"
+                aria-labelledby={hid}
+                data-has-open={hasOpen ? 'true' : 'false'}
+                key={start}
+              >
+                <span class="dp-wkd-h" id={hid}>
+                  Weekend of {formatMonthDay(addDays(start, 5))}
+                </span>
+                <div class="dp-chips">
+                  {opts.map(({ day, enabled }) => {
+                    const p = chipParts(day.date);
+                    const on = props.selected === day.date;
+                    return (
+                      <button
+                        type="button"
+                        key={day.date}
+                        class={on ? 'dp-chip on' : 'dp-chip'}
+                        disabled={!enabled}
+                        aria-pressed={on}
+                        onClick={() => props.onSelect(day.date)}
+                      >
+                        <span class="dp-chip-wd">{p.weekday}</span>
+                        <span class="dp-chip-day">{p.day}</span>
+                        <span class="dp-chip-mo">{p.month}</span>
+                        <span class="sr-only">, {formatLongDay(day.date)}</span>
+                        {!enabled && (
+                          <span class="dp-unavail">{unavailableText(day)}</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 }
@@ -617,7 +713,7 @@ export function DayChoices({ sel }: { sel: DayChoicesSel }) {
               )}
             </>
           ) : (
-            <p class="dp-note">{NO_PICKUPS}</p>
+            <p class="dp-note">{noPickups(selfPickup)}</p>
           )}
           {pick && <p class="dp-summary">{sel.summary}</p>}
         </div>
@@ -630,7 +726,11 @@ export function DayChoices({ sel }: { sel: DayChoicesSel }) {
 export function DatePicker({ sel }: { sel: DateSelection }) {
   const { days, hold, status, loadFailed } = sel;
   return (
-    <section class="dates" id="dates" aria-label="Delivery dates">
+    <section
+      class="dates"
+      id="dates"
+      aria-label={`${firstStopLabel(sel.selfPickup)} dates`}
+    >
       {days === null && !loadFailed && !hold && (
         <p class="dp-note">Loading dates…</p>
       )}

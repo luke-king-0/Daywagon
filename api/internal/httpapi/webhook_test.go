@@ -59,6 +59,14 @@ func (e *webhookEnv) event(id, typ, bookingID string) {
 	e.pay.ParseErr = nil
 }
 
+// expiredEvent is the expiry of the booking's saved (active) Checkout session.
+func (e *webhookEnv) expiredEvent(t *testing.T, evtID, bookingID string) {
+	t.Helper()
+	e.event(evtID, payments.EventExpired, bookingID)
+	e.pay.ParseEvent.SessionID = e.booking(t, bookingID).SessionID
+	e.pay.ParseEvent.PaymentStatus = ""
+}
+
 func (e *webhookEnv) booking(t *testing.T, id string) bookings.Booking {
 	t.Helper()
 	b, err := e.bookings.Get(context.Background(), id)
@@ -377,7 +385,7 @@ func TestWebhookExpired(t *testing.T) {
 	for _, dropoff := range []string{"near", "far"} {
 		e := newWebhookEnv()
 		id, holdID := e.book(t, dropoff)
-		e.event("evt_1", payments.EventExpired, id)
+		e.expiredEvent(t, "evt_1", id)
 		if w := e.hook("{}"); w.Code != http.StatusOK {
 			t.Fatalf("%s: status = %d", dropoff, w.Code)
 		}
@@ -395,7 +403,7 @@ func TestWebhookExpiredAfterConfirmedIsNoop(t *testing.T) {
 	id, holdID := e.book(t, "near")
 	e.event("evt_1", payments.EventCompleted, id)
 	e.hook("{}")
-	e.event("evt_2", payments.EventExpired, id)
+	e.expiredEvent(t, "evt_2", id)
 	if w := e.hook("{}"); w.Code != http.StatusOK {
 		t.Fatalf("status = %d", w.Code)
 	}
@@ -611,7 +619,7 @@ func TestWebhookExpiredAfterCardSavedIsNoop(t *testing.T) {
 	id, holdID := e.book(t, "far")
 	e.event("evt_1", payments.EventCompleted, id)
 	e.hook("{}")
-	e.event("evt_2", payments.EventExpired, id)
+	e.expiredEvent(t, "evt_2", id)
 	if w := e.hook("{}"); w.Code != http.StatusOK {
 		t.Fatalf("status = %d", w.Code)
 	}
@@ -651,7 +659,7 @@ func TestWebhookSetSessionFailureRetriesWithoutMarker(t *testing.T) {
 func TestWebhookExpiredReleaseFailure(t *testing.T) {
 	e := newWebhookEnv()
 	id, holdID := e.book(t, "near")
-	e.event("evt_1", payments.EventExpired, id)
+	e.expiredEvent(t, "evt_1", id)
 	fs := &failStore{Store: e.stock, releaseErr: errBoom}
 	e.stock = fs
 	if w := e.hook("{}"); w.Code != http.StatusInternalServerError {
@@ -676,7 +684,7 @@ func TestWebhookExpiredReleaseFailure(t *testing.T) {
 // hold the second one is paying for.
 func TestWebhookExpiredLeavesAnotherBookingsHold(t *testing.T) {
 	e := newWebhookEnv()
-	e.pay.CreateErr = errors.New("stripe down")
+	e.pay.CreateErr = definiteStripeErr()
 	holdID, _ := e.hold(t)
 	if w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, "")); w.Code != http.StatusBadGateway {
 		t.Fatalf("first booking: %d %s", w.Code, w.Body)
@@ -690,7 +698,7 @@ func TestWebhookExpiredLeavesAnotherBookingsHold(t *testing.T) {
 	var second bookingResp
 	_ = json.Unmarshal(w.Body.Bytes(), &second)
 
-	e.event("evt_1", payments.EventExpired, first)
+	e.expiredEvent(t, "evt_1", first)
 	if w := e.hook("{}"); w.Code != http.StatusOK {
 		t.Fatalf("status = %d", w.Code)
 	}
@@ -705,7 +713,7 @@ func TestWebhookExpiredLeavesAnotherBookingsHold(t *testing.T) {
 	}
 
 	// Its own session expiring does release it.
-	e.event("evt_2", payments.EventExpired, second.BookingID)
+	e.expiredEvent(t, "evt_2", second.BookingID)
 	e.hook("{}")
 	if got := e.holdStatus(t, holdID); got != stock.StatusReleased {
 		t.Errorf("hold = %q", got)
@@ -715,7 +723,7 @@ func TestWebhookExpiredLeavesAnotherBookingsHold(t *testing.T) {
 // A late paid event for the failed predecessor, after a replacement claimed the hold, must change nothing.
 func TestWebhookLateCompletionOfPredecessorChangesNothing(t *testing.T) {
 	e := newWebhookEnv()
-	e.pay.CreateErr = errors.New("stripe down")
+	e.pay.CreateErr = definiteStripeErr()
 	holdID, _ := e.hold(t)
 	if w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, "")); w.Code != http.StatusBadGateway {
 		t.Fatalf("first booking: %d %s", w.Code, w.Body)
@@ -1030,13 +1038,36 @@ func TestWebhookSecondPaymentIsRefunded(t *testing.T) {
 		t.Errorf("refunds = %+v", e.pay.Refunds())
 	}
 
-	// A refund that fails is flagged.
+	// A refund the API refuses fails the delivery, so Stripe redelivers it. It is no longer flagged on the booking, and
+	// the redelivery refunds once.
 	e.pay.RefundErr = errors.New("down")
 	e.event("evt_5", payments.EventCompleted, id)
 	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = "payment", "pi_third"
-	e.hook("{}")
-	if b := e.booking(t, id); !b.DepositRefundFailed || b.History[len(b.History)-1].Action != "refund_failed" {
+	if w := e.hook("{}"); w.Code != http.StatusInternalServerError {
+		t.Fatalf("failed refund status = %d, want 500", w.Code)
+	}
+	if has, _ := e.bookings.HasEvent(context.Background(), "evt_5"); has {
+		t.Error("an event whose refund failed was marked handled")
+	}
+	if b := e.booking(t, id); b.DepositRefundFailed || b.History[len(b.History)-1].Action != "refunded_duplicate" {
 		t.Errorf("booking = %+v", b)
+	}
+	e.pay.RefundErr = nil
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("redelivery status = %d", w.Code)
+	}
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("second redelivery status = %d", w.Code)
+	}
+	var thirds int
+	for _, r := range e.pay.Refunds() {
+		if r.PaymentIntentID == "pi_third" && r.IdempotencyKey == "refund:"+id+":dup:pi_third" {
+			thirds++
+		}
+	}
+	// One failed attempt, one success; the marked event is not processed again.
+	if thirds != 2 || e.pay.CreatedRefunds() != 2 {
+		t.Errorf("third refunds = %d, created = %d", thirds, e.pay.CreatedRefunds())
 	}
 }
 

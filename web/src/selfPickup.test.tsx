@@ -328,6 +328,9 @@ describe('self-pickup dates and booking', () => {
       'true',
     );
     expect(screen.getByRole('heading', { name: '1. Pick-up' })).toBeTruthy();
+    // The region is named for the first stop, never "Delivery".
+    expect(screen.getByRole('region', { name: 'Pick-up dates' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Delivery dates' })).toBeNull();
     expect(screen.getByText('Pick-up at Amelia Library lot')).toBeTruthy();
     fireEvent.click(
       screen.getByRole('button', { name: /Saturday, December 5$/ }),

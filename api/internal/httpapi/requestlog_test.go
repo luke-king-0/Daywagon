@@ -16,7 +16,9 @@ import (
 	"github.com/awslabs/aws-lambda-go-api-proxy/httpadapter"
 	"github.com/go-chi/chi/v5"
 
+	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
 )
 
 func requestLogBuffer(t *testing.T) *bytes.Buffer {
@@ -175,4 +177,37 @@ func TestRequestLogsRecoverWithoutLoggingPanicOrChangingStartedResponse(t *testi
 			t.Fatalf("aborted logs = %v", records)
 		}
 	})
+}
+
+// A 4xx or 5xx request line carries the API's error code, and the booking id once a handler knows it. A success line
+// has no error_code.
+func TestRequestLogCarriesErrorCodeAndBookingID(t *testing.T) {
+	buf := new(bytes.Buffer)
+	old := slog.Default()
+	slog.SetDefault(slog.New(reqlog.NewHandler(slog.NewJSONHandler(buf, nil))))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	router := NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, bookings.NewMemory(), nil, nil, nil)
+
+	id := strings.Repeat("a", 32)
+	for _, path := range []string{"/api/bookings/not-an-id", "/api/bookings/" + id, "/api/health"} {
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
+	}
+	var lines []map[string]any
+	for _, rec := range readRequestLogs(t, buf) {
+		if rec["event"] == "http.request" {
+			lines = append(lines, rec)
+		}
+	}
+	if len(lines) != 3 {
+		t.Fatalf("request lines = %v", lines)
+	}
+	if lines[0]["status"] != float64(400) || lines[0]["error_code"] != "invalid_booking" || lines[0]["booking_id"] != nil {
+		t.Errorf("invalid id line = %v", lines[0])
+	}
+	if lines[1]["status"] != float64(404) || lines[1]["error_code"] != "not_found" || lines[1]["booking_id"] != id {
+		t.Errorf("unknown booking line = %v", lines[1])
+	}
+	if lines[2]["status"] != float64(200) || lines[2]["error_code"] != nil || lines[2]["booking_id"] != nil {
+		t.Errorf("health line = %v", lines[2])
+	}
 }

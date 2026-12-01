@@ -105,7 +105,9 @@ describe('return page', () => {
       () => json(booking({ status: 'confirmed' })),
     ]);
     await flush();
-    expect(screen.getByText(/Payment received, confirming…/)).toBeTruthy();
+    expect(
+      screen.getByText(/Payment received\. We're still confirming/),
+    ).toBeTruthy();
     expect(screen.queryByText('Booking confirmed')).toBeNull();
     await advance(2000);
     expect(screen.getByText('Booking confirmed')).toBeTruthy();
@@ -142,6 +144,55 @@ describe('return page', () => {
       'page_view',
       'booking_confirmed_view',
     ]);
+  });
+
+  it('shows the total, deposit, balance, charge day, cancel-by date and the manage-link note', async () => {
+    vi.useFakeTimers();
+    visit('?booking=b1&status=success', [
+      () =>
+        json(
+          booking({
+            totalCents: 15700,
+            balanceCents: 13200,
+            cancelDeadline: '2026-12-02T09:00:00-05:00',
+          }),
+        ),
+    ]);
+    await flush();
+    const text = document.body.textContent ?? '';
+    expect(text).toMatch(/Total\$157\.00/);
+    expect(text).toMatch(/Deposit paid\$25\.00/);
+    expect(text).toMatch(/Balance\$132\.00/);
+    expect(text).toMatch(/charged to the card you paid with on delivery day/);
+    expect(text).toMatch(/Wed Dec 2, 9 AM/);
+    expect(text).toMatch(/Keep your manage link/);
+  });
+
+  it('says pick-up day and Picked up for a self-pickup booking, never delivery', async () => {
+    vi.useFakeTimers();
+    visit('?booking=b1&status=success', [
+      () =>
+        json(
+          booking({
+            selfPickup: true,
+            totalCents: 11636,
+            balanceCents: 9136,
+            cancelDeadline: '2026-12-02T09:00:00-05:00',
+          }),
+        ),
+    ]);
+    await flush();
+    const text = document.body.textContent ?? '';
+    expect(text).toMatch(/on pick-up day/);
+    expect(text).not.toMatch(/delivery/i);
+    cleanup();
+    vi.unstubAllGlobals();
+    visit('?booking=b1&status=success', [
+      () => json(booking({ selfPickup: true, status: 'delivered' })),
+    ]);
+    await flush();
+    expect(screen.getByText('Picked up')).toBeTruthy();
+    expect(screen.queryByText('Delivered')).toBeNull();
   });
 
   it('shows the handoff spot, address and instructions for a self-pickup booking', async () => {
@@ -229,13 +280,27 @@ describe('return page', () => {
     await advance(60_000);
     expect(f.mock.calls.length).toBeLessThanOrEqual(16);
     expect(
-      screen.getByText(
-        'Payment received, confirming… Check back here shortly.',
-      ),
+      screen.getByText(/We're still confirming your booking/),
     ).toBeTruthy();
+    expect(screen.getByText(/Don't pay a second time/)).toBeTruthy();
     const n = f.mock.calls.length;
     await advance(10_000);
     expect(f).toHaveBeenCalledTimes(n);
+  });
+
+  it('Check again on the slow state looks now and shows the confirmed booking', async () => {
+    vi.useFakeTimers();
+    let settled = false;
+    visit('?booking=b1&status=success', [
+      () =>
+        json(booking({ status: settled ? 'confirmed' : 'pending_payment' })),
+    ]);
+    await flush();
+    await advance(60_000);
+    settled = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    await advance(100);
+    expect(screen.getByText('Booking confirmed')).toBeTruthy();
   });
 
   it('keeps polling through a failed poll', async () => {
@@ -291,9 +356,11 @@ describe('return page', () => {
   });
 
   it('shows the cancel message without polling', async () => {
-    const f = visit('?booking=b1&status=cancel', [() => json(booking())]);
+    const f = visit('?booking=b1&status=cancel', [
+      () => json(booking({ status: 'pending_payment' })),
+    ]);
     expect(
-      screen.getByText(
+      await screen.findByText(
         'Checkout cancelled. Your dates are held until the timer runs out.',
       ),
     ).toBeTruthy();
@@ -309,6 +376,18 @@ describe('return page', () => {
       ),
     ).toBeTruthy();
   });
+
+  it.each(['confirmed', 'cancelled'] as const)(
+    'after a cancelled checkout never says the dates are held on a %s booking',
+    async (status) => {
+      visit('?booking=b1&status=cancel', [() => json(booking({ status }))]);
+      await screen.findByRole('heading', {
+        name: status === 'confirmed' ? 'Booking confirmed' : /Booking/,
+      });
+      expect(document.body.textContent).not.toMatch(/dates are held/);
+      expect(document.body.textContent).not.toMatch(/Checkout cancelled/);
+    },
+  );
 
   it('after a cancelled pay link, offers the link while payment is awaited', async () => {
     visit('?booking=b1&status=cancel', [

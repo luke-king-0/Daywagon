@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/luke-king-0/ReadyBorrow/api/internal/balance"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/blocks"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
@@ -225,13 +226,7 @@ func manageCancel(cfg config.Config, store bookings.Store, holdStore stock.Store
 
 		refundCents, reason := int64(0), ""
 		kept := false
-		if repeat {
-			kept = keptByPolicy(b)
-			refundCents = customerRefundCents(b)
-			if refundCents == 0 && b.DepositRefundID != "" {
-				refundCents = b.Quote.DepositCents // an admin cancel that refunded the whole deposit
-			}
-		} else {
+		if !repeat {
 			refundCents, reason = policy.RefundFor(calendarFor(cfg), b, now)
 			kept = reason == bookings.RefundLate && b.DepositPaymentIntentID != ""
 			if refundCents > 0 && pay == nil {
@@ -240,8 +235,31 @@ func manageCancel(cfg config.Config, store bookings.Store, holdStore stock.Store
 			}
 			entry := nowEntry(actionCancelledByCustomer, bookings.HistoryDetails{RefundCents: &refundCents, Reason: reason})
 			t := bookings.Transition{From: b.Status, To: bookings.StatusCancelled, Entry: entry}
-			if !cancelOrFail(ctx, w, store, pay, b.ID, t) {
-				return
+			err := (balance.Engine{Store: store, Pay: pay}).Cancel(ctx, b.ID, t)
+			if errors.Is(err, bookings.ErrWrongStatus) || errors.Is(err, bookings.ErrTripChanged) {
+				// A parallel or double-tapped cancel won the race. If the booking ended up cancelled this caller
+				// succeeds too, answering as a repeat from the winner's record. The deposit refund is keyed by the
+				// booking, so it is never made twice.
+				if cur, gerr := store.Get(ctx, b.ID); gerr == nil && cur.Status == bookings.StatusCancelled {
+					b, repeat, err = cur, true, nil
+				}
+			}
+			if !repeat {
+				if errors.Is(err, balance.ErrProviderUnavailable) {
+					unavailable(w, http.StatusServiceUnavailable)
+					return
+				}
+				if !applyResult(ctx, w, err, t.Entry.Action) {
+					return
+				}
+				logTransition(ctx, t.Entry.Action)
+			}
+		}
+		if repeat {
+			kept = keptByPolicy(b)
+			refundCents = customerRefundCents(b)
+			if refundCents == 0 && b.DepositRefundID != "" {
+				refundCents = b.Quote.DepositCents // an admin cancel that refunded the whole deposit
 			}
 		}
 		refundNeeded := refundCents > 0 && b.DepositPaymentIntentID != "" && b.DepositRefundID == ""

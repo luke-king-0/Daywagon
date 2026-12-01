@@ -19,6 +19,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
@@ -41,6 +42,7 @@ func bookingForAction(ctx context.Context, w http.ResponseWriter, r *http.Reques
 		storeUnavailable(w, "booking_unavailable")
 		return bookings.Booking{}, false
 	}
+	reqlog.SetBookingID(ctx, id)
 	b, err := store.Get(ctx, id)
 	if errors.Is(err, bookings.ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})

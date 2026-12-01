@@ -357,6 +357,16 @@ describe('cancel', () => {
     }),
   });
 
+  it('says pick-up, not delivery, in the cancel terms of a self-pickup booking', async () => {
+    openBooking({ ...BOOKING, selfPickup: true });
+    click(await find('Cancel booking'));
+    expect(
+      screen.getByText(
+        "Our terms: full deposit back if cancelled 72+ hours before pick-up, or if we can't serve the booking.",
+      ),
+    ).toBeTruthy();
+  });
+
   it('is disabled until a choice is made, and neither is preselected', async () => {
     openBooking(BOOKING);
     click(await find('Cancel booking'));
@@ -515,12 +525,26 @@ describe('action errors', () => {
     }
   });
 
-  it('no reply says the action may have gone through and reloads', async () => {
-    const { calls } = openBooking(BOOKING, {
-      'POST /api/admin/bookings/abc/delivered': () => {
-        throw new TypeError('network');
-      },
-    });
+  it('no reply says the action may have gone through, reloads, and clears once refreshed', async () => {
+    let releaseReload!: () => void;
+    let gets = 0;
+    const calls = stub(
+      base({
+        'GET /api/admin/bookings/abc': () => {
+          gets++;
+          if (gets === 1) return json(BOOKING)({});
+          return new Promise<Response>((resolve) => {
+            releaseReload = () =>
+              resolve(json({ ...BOOKING, status: 'delivered' })({}));
+          }) as unknown as Response;
+        },
+        'POST /api/admin/bookings/abc/delivered': () => {
+          throw new TypeError('network');
+        },
+      }),
+    );
+    window.history.replaceState(null, '', '/#/admin/booking/abc');
+    render(<App />);
     click(await find('Mark delivered'));
     click(screen.getByRole('button', { name: 'Yes, mark delivered' }));
     expect((await screen.findByRole('alert')).textContent).toBe(
@@ -530,6 +554,15 @@ describe('action errors', () => {
       expect(
         calls.filter((c) => c.key === 'GET /api/admin/bookings/abc'),
       ).toHaveLength(2),
+    );
+    releaseReload();
+    expect(await find('Mark collected')).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        screen.queryByText(
+          'No reply. The action may have gone through. Refreshing…',
+        ),
+      ).toBeNull(),
     );
   });
 
@@ -940,6 +973,54 @@ describe('history and payment fields', () => {
     expect(screen.getByText('Refunded')).toBeTruthy();
   });
 
+  it('shows paid deposit and Card saved Yes on a paid payment-mode booking', async () => {
+    openBooking({
+      ...BOOKING,
+      cardSaved: false,
+      hasSavedCard: true,
+      hasSession: true,
+      depositPaid: true,
+      depositPaidAt: '2026-12-01T15:09:00Z',
+      balance: {
+        ...BOOKING.balance,
+        status: 'paid',
+        attempts: 1,
+        canCharge: false,
+      },
+    });
+    expect(await screen.findByText('$25.00 (paid)')).toBeTruthy();
+    expect(screen.queryByText(/checkout started/)).toBeNull();
+    const cardRow = screen.getByText('Card saved').closest('.admin-kv')!;
+    expect(within(cardRow as HTMLElement).getByText('Yes')).toBeTruthy();
+    // Paid balance does not show automatic attempt counters.
+    expect(screen.queryByText(/automatic/)).toBeNull();
+  });
+
+  it('shows checkout started and Card saved No on an unpaid checkout session', async () => {
+    openBooking({
+      ...BOOKING,
+      status: 'pending_payment',
+      cardSaved: false,
+      hasSavedCard: false,
+      hasSession: true,
+      depositPaid: false,
+      depositPaidAt: undefined,
+      balance: {
+        ...BOOKING.balance,
+        status: 'action_required',
+        attempts: 1,
+        errorKind: 'authentication_required',
+        canCharge: false,
+      },
+    });
+    expect(await screen.findByText('$25.00 (checkout started)')).toBeTruthy();
+    const cardRow = screen.getByText('Card saved').closest('.admin-kv')!;
+    expect(within(cardRow as HTMLElement).getByText('No')).toBeTruthy();
+    expect(
+      screen.getByText(/Text the customer their manage link/),
+    ).toBeTruthy();
+  });
+
   it('labels the payment history entries', () => {
     expect(historyText({ at: '', action: 'paid', details: {} })).toBe(
       'Deposit paid',
@@ -1081,6 +1162,32 @@ describe('day view quick actions', () => {
     );
     expect(screen.queryByText('Ann Lee: Marked delivered.')).toBeNull();
   });
+
+  it('shows when the day is blocked, with its reason and a link to manage blocks', async () => {
+    const calls = openDay([], {
+      'GET /api/admin/blocks': json({
+        from: '2026-12-05',
+        to: '2026-12-05',
+        blocks: [
+          { date: '2026-12-05', reason: 'Truck in the shop', createdAt: '' },
+        ],
+      }),
+    });
+    expect(await screen.findByText('Blocked')).toBeTruthy();
+    expect(
+      screen.getByText(
+        'This day is blocked for new bookings: Truck in the shop',
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('link', { name: 'Manage blocks' }).getAttribute('href'),
+    ).toBe('#/admin/blocks');
+    expect(
+      calls.some(
+        (c) => c.key === 'GET /api/admin/blocks?from=2026-12-05&to=2026-12-05',
+      ),
+    ).toBe(true);
+  });
 });
 
 describe('blocked dates', () => {
@@ -1098,7 +1205,7 @@ describe('blocked dates', () => {
     window.history.replaceState(null, '', '/#/admin');
     render(<App />);
     const row = await screen.findByRole('link', {
-      name: /Monday, December 7.*blocked/,
+      name: /Mon Dec 7.*Blocked/,
     });
     expect(within(row).getByText('Blocked')).toBeTruthy();
     expect(calls.some((c) => c.key === 'GET /api/admin/blocks')).toBe(true);
@@ -1115,7 +1222,7 @@ describe('blocked dates', () => {
       await screen.findByText("Couldn't check blocked dates"),
     ).toBeTruthy();
     expect(
-      screen.getAllByRole('link', { name: /Saturday|Sunday/ }).length,
+      screen.getAllByRole('link', { name: /^(Sat|Sun) / }).length,
     ).toBeGreaterThan(0);
     expect(calls.some((c) => c.key === 'GET /api/admin/blocks')).toBe(true);
   });
@@ -1261,6 +1368,73 @@ describe('blocked dates', () => {
         "You have 1 stop that day. It's still booked. Cancel it from the booking if needed.",
       ),
     ).toBeTruthy();
+  });
+
+  it('does not warn about bookings already collected when blocking a day', async () => {
+    stub(
+      base({
+        'GET /api/admin/blocks': blocks([]),
+        'POST /api/admin/blocks': json(
+          {
+            block: { date: '2099-01-04', reason: '', createdAt: '' },
+            existingStops: [{ ...STOP, kind: 'dropoff', status: 'collected' }],
+          },
+          201,
+        ),
+      }),
+    );
+    window.history.replaceState(null, '', '/#/admin/blocks');
+    render(<App />);
+    await screen.findByText('No blocked dates.');
+    fireEvent.input(screen.getByLabelText('Date'), {
+      target: { value: '2099-01-04' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add block' }));
+    expect(await screen.findByText(/^Blocked /)).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    cleanup();
+
+    stub(
+      base({
+        'GET /api/admin/blocks': blocks([]),
+        'POST /api/admin/blocks': json(
+          {
+            block: { date: '2099-01-05', reason: '', createdAt: '' },
+            existingStops: [
+              {
+                ...STOP,
+                bookingId: 'done',
+                kind: 'dropoff',
+                status: 'collected',
+                customerName: 'Done Customer',
+              },
+              {
+                ...STOP,
+                bookingId: 'active',
+                kind: 'pickup',
+                status: 'confirmed',
+                customerName: 'Active Customer',
+              },
+            ],
+          },
+          201,
+        ),
+      }),
+    );
+    window.history.replaceState(null, '', '/#/admin/blocks');
+    render(<App />);
+    await screen.findByText('No blocked dates.');
+    fireEvent.input(screen.getByLabelText('Date'), {
+      target: { value: '2099-01-05' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add block' }));
+    expect(
+      await screen.findByText(
+        "You have 1 stop that day. It's still booked. Cancel it from the booking if needed.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Active Customer/ })).toBeTruthy();
+    expect(screen.queryByText(/Done Customer/)).toBeNull();
   });
 
   it.each([
@@ -1448,5 +1622,39 @@ describe('customer manage link', () => {
         details: { refundCents: 0 },
       }),
     ).toBe('Customer cancelled · deposit kept');
+    expect(
+      historyText({
+        action: 'cancelled_by_customer',
+        at: 'x',
+        details: { refundCents: 0, reason: 'no_deposit_paid' },
+      }),
+    ).toBe('Customer cancelled · no deposit paid');
+  });
+
+  it('renders human text instead of raw codes for customer cancel reasons and updates settled manage link copy', async () => {
+    openBooking({
+      ...link,
+      status: 'cancelled',
+      history: [
+        {
+          at: '2026-12-02T15:00:00Z',
+          action: 'cancelled_by_customer',
+          details: { refundCents: 2500, reason: 'full_refund' },
+        },
+        {
+          at: '2026-12-02T16:00:00Z',
+          action: 'cancelled_by_customer',
+          details: { refundCents: 0, reason: 'late_cancel' },
+        },
+      ],
+    });
+    expect(
+      await screen.findByText('Full refund (72+ hours before delivery)'),
+    ).toBeTruthy();
+    expect(screen.getByText('Inside 72-hour cutoff')).toBeTruthy();
+    expect(screen.queryByText(/full_refund|late_cancel/)).toBeNull();
+    expect(
+      screen.getByText(/can no longer be changed or cancelled/),
+    ).toBeTruthy();
   });
 });

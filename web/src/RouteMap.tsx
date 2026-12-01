@@ -2,6 +2,8 @@ import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import { getMapConfig, type LatLng, type Quote, type QuoteTrip } from './api';
 import type { MapHandle, TripDraw, TripsDraw } from './map';
 import { formatMoney } from './money';
+import { prefersReducedMotion } from './motion';
+import { firstStopLabel } from './wording';
 
 // What the quote was priced for. The pins use the addresses, the paths come from the quote.
 export interface QuotedSpots {
@@ -44,7 +46,8 @@ export function summaryText(
   const drop = q.trips.find((t) => t.kind === 'dropoff');
   const pick = q.trips.find((t) => t.kind === 'pickup');
   if (drop) part('Delivery', drop);
-  else if (selfPickup) parts.push('Delivery: you pick it up at our spot.');
+  else if (selfPickup)
+    parts.push(`${firstStopLabel(selfPickup)}: you pick it up at our spot.`);
   if (pick) part('Collection', pick);
   else if (selfReturn) parts.push('Collection: you return it to our spot.');
   return parts.join(' ');
@@ -74,7 +77,8 @@ export function buildTrips(
       paidPath: drop.paidPath,
       pill: `Delivery · ${drop.needsReview ? "We'll confirm" : feeText(drop)}`,
       pinTone: 'drop',
-      pillMuted: drop.needsReview,
+      pillMuted: false,
+      ...(drop.needsReview ? { pillReview: true } : {}),
     };
   }
   if (pick && spots.pickup) {
@@ -85,7 +89,8 @@ export function buildTrips(
       paidPath: pick.paidPath,
       pill: `Collection · ${confirm ? "We'll confirm" : feeText(pick)}`,
       pinTone: 'pickup',
-      pillMuted: confirm,
+      pillMuted: false,
+      ...(confirm ? { pillReview: true } : {}),
     };
   } else if (!pick && spots.selfReturn && spots.pickup) {
     const grey: TripDraw = {
@@ -103,6 +108,7 @@ export function buildTrips(
 
 export function RouteMap({ quote, spots, freeMiles }: Props) {
   const mapId = useId();
+  const wrapRef = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const handle = useRef<MapHandle | null>(null);
   const hubRef = useRef<LatLng | null>(null);
@@ -141,8 +147,16 @@ export function RouteMap({ quote, spots, freeMiles }: Props) {
     h.fitToContent();
   }, [ready, quote, spots, freeMiles]);
 
+  useEffect(() => {
+    if (!expanded) return;
+    wrapRef.current?.scrollIntoView?.({
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      block: 'nearest',
+    });
+  }, [expanded]);
+
   return (
-    <div class="route-map">
+    <div class="route-map" ref={wrapRef}>
       {ready && !failed && (
         <button
           type="button"

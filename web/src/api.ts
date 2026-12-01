@@ -295,6 +295,9 @@ export function createHold(
 }
 
 export interface BookingRequest {
+  // A UUID v4 for this booking attempt, kept across retries of the same request. The server replays a booking only
+  // for the same id and the same request.
+  submissionId: string;
   holdId: string;
   plan: QuoteRequest['plan'];
   selfReturn: boolean;
@@ -322,8 +325,9 @@ export interface BookingCreated {
 }
 
 // A failure rejects with a RequestError: 400 invalid_contact, invalid_hold, invalid_location or terms_not_accepted,
-// 409 hold_expired, hold_mismatch, date_blocked or terms_changed, 502 or 503 payments_unavailable, 503 hold_unavailable or
-// booking_unavailable, plus the quote error codes. A repeat request for a booking already waiting on payment returns 200 with the same body.
+// 409 hold_expired, hold_mismatch, hold_in_use, date_blocked or terms_changed, 400 invalid_submission, 502 or 503 payments_unavailable, 503 hold_unavailable or
+// booking_unavailable, plus the quote error codes. A repeat of the same attempt and request returns 200: the Checkout page of a booking waiting on payment, or the
+// confirmation page of one already paid.
 export function createBooking(
   req: BookingRequest,
   signal?: AbortSignal,
@@ -355,6 +359,11 @@ export interface Booking {
   pickupWindow: string;
   pickupWindowLabel: string;
   depositCents: number;
+  // The total and what is left after the deposit. Absent from an older API.
+  totalCents?: number;
+  balanceCents?: number;
+  // When a free cancel or date change ends (ISO, New York time). Absent from an older API.
+  cancelDeadline?: string;
   // Self-pickup bookings only: the dropoff* fields are then the pickup appointment.
   selfPickup?: boolean;
   // True when the customer returns the kit, so the pickup date is a return-by day.
@@ -408,6 +417,11 @@ export interface ManageBooking {
   cancelPolicyText: string;
   // The hours before drop-off that the free-change and full-refund cutoff sits at.
   cancelFreeHours?: number;
+  // The cutoff as a moment (ISO, New York time). Absent from an older API.
+  cancelDeadline?: string;
+  // Cancelled bookings with a paid deposit: how the deposit ended. cents were refunded (or are being refunded), kept
+  // is true when the late-cancel policy kept it, failed when the automatic refund didn't go through.
+  refund?: { cents: number; kept: boolean; failed: boolean };
   // The balance (total minus deposit) and where it stands: none, due, charging, paid, failed or action_required. The
   // status is empty until the booking is confirmed. canPayBalance is true when the customer may pay it now.
   balanceCents: number;

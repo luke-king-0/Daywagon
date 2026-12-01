@@ -65,6 +65,7 @@ export interface Device {
   id: string;
   createdAt: string;
   lastUsedAt: string | null;
+  current?: boolean;
 }
 
 // "pickup" is the owner collecting the kit (Collection); "handoff_pickup" is the customer collecting it at the handoff
@@ -133,6 +134,7 @@ export interface BookingDetail {
   depositCents: number;
   dueLaterCents: number;
   cardSaved: boolean;
+  hasSavedCard?: boolean;
   hasSession: boolean;
   createdAt: string;
   // countsOut, countsReturned and missingItems are set once the kit is collected.
@@ -263,11 +265,14 @@ export const adminApi = {
   devices: () => call<{ devices: Device[] }>('GET', '/devices'),
   removeDevice: (id: string) =>
     call<{ status: string }>('DELETE', `/devices/${encodeURIComponent(id)}`),
-  upcoming: (days = 14) =>
-    call<{ from: string; to: string; days: DayCounts[] }>(
+  upcoming: (days = 14, from?: string) => {
+    const q = new URLSearchParams({ days: String(days) });
+    if (from) q.set('from', from);
+    return call<{ from: string; to: string; days: DayCounts[] }>(
       'GET',
-      `/upcoming?days=${days}`,
-    ),
+      `/upcoming?${q.toString()}`,
+    );
+  },
   day: (date: string) =>
     call<{ date: string; stops: Stop[] }>(
       'GET',

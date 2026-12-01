@@ -210,16 +210,57 @@ describe('createMap', () => {
     expect(gl.state.fitBounds).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
-        padding: { top: 100, bottom: 40, left: 92, right: 124 },
+        padding: { top: 100, bottom: 72, left: 92, right: 140 },
         duration: 0,
       }),
     );
 
     gl.state.project
       .mockReturnValueOnce({ x: 0, y: 0 })
-      .mockReturnValueOnce({ x: 180, y: 0 });
+      .mockReturnValueOnce({ x: 180, y: 0 })
+      .mockReturnValueOnce({ x: 90, y: 90 });
     fire('zoom');
     expect(gl.state.setOffset).toHaveBeenLastCalledWith([0, -36]);
+  });
+
+  it('separates co-located delivery and collection pins and nudges a pin off the hub', () => {
+    const map = createMap(document.createElement('div'), 'style', HUB, vi.fn());
+    fire('load');
+    gl.state.project
+      .mockReturnValueOnce({ x: 50, y: 50 })
+      .mockReturnValueOnce({ x: 52, y: 51 })
+      .mockReturnValueOnce({ x: 200, y: 200 });
+    map.setTrips(draw({ pickup: trip({ pinTone: 'pickup' }) }));
+    expect(gl.state.setOffset).toHaveBeenCalledWith([-10, 0]);
+    expect(gl.state.setOffset).toHaveBeenCalledWith([10, 0]);
+
+    gl.state.setOffset.mockClear();
+    gl.state.project
+      .mockReturnValueOnce({ x: 100, y: 100 })
+      .mockReturnValueOnce({ x: 102, y: 100 });
+    map.setTrips(draw({ pickup: null }));
+    expect(gl.state.setOffset).toHaveBeenCalledWith([14, 0]);
+  });
+
+  it('styles review pills with map-pill--review and their stop tone instead of map-pill--muted', () => {
+    const map = createMap(document.createElement('div'), 'style', HUB, vi.fn());
+    fire('load');
+    map.setTrips(
+      draw({
+        pickup: trip({
+          pinTone: 'pickup',
+          pill: "Collection · We'll confirm",
+          pillMuted: false,
+          pillReview: true,
+        }),
+      }),
+    );
+    const review = gl.state.markers.find(
+      (m) => m.element.textContent === "Collection · We'll confirm",
+    )!;
+    expect(review.element.classList.contains('map-pill--review')).toBe(true);
+    expect(review.element.classList.contains('map-pill--pickup')).toBe(true);
+    expect(review.element.classList.contains('map-pill--muted')).toBe(false);
   });
 
   it('calls onFail for an error before load, but not for a tile error or after load', () => {

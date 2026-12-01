@@ -63,7 +63,10 @@ func (s *Stripe) CreateSession(ctx context.Context, in SessionInput) (Session, e
 		SuccessURL: stripe.String(in.SuccessURL),
 		CancelURL:  stripe.String(in.CancelURL),
 		ExpiresAt:  stripe.Int64(in.ExpiresAt.Unix()),
-		Metadata:   map[string]string{metaBookingID: in.BookingID},
+		// The reference and metadata let a retry find every session a booking ever made (ListSessions), even one whose
+		// create reply was lost.
+		ClientReferenceID: stripe.String(in.BookingID),
+		Metadata:          map[string]string{metaBookingID: in.BookingID, metaPurpose: PurposeDeposit},
 	}
 	if in.Email != "" {
 		params.CustomerEmail = stripe.String(in.Email)
@@ -190,6 +193,46 @@ func (s *Stripe) IntentPaymentMethod(ctx context.Context, paymentIntentID string
 		return "", errors.New("payments: payment intent has no payment method")
 	}
 	return pi.PaymentMethod.ID, nil
+}
+
+// RetrieveSession reads a Checkout session's status and payment status.
+func (s *Stripe) RetrieveSession(ctx context.Context, sessionID string) (Session, error) {
+	cs, err := s.client.V1CheckoutSessions.Retrieve(ctx, sessionID, nil)
+	if err != nil {
+		return Session{}, fmt.Errorf("retrieve checkout session: %w", err)
+	}
+	return Session{ID: cs.ID, URL: cs.URL, Status: string(cs.Status), PaymentStatus: string(cs.PaymentStatus)}, nil
+}
+
+// maxListedSessions bounds one ListSessions call, so a runaway account cannot hold a webhook or booking request open.
+const maxListedSessions = 2000
+
+// ListSessions lists the Checkout sessions created at or after createdFrom, following every page. A session without
+// our booking reference is returned with an empty BookingID. More than maxListedSessions is an error: the caller must
+// not decide anything from a partial list.
+func (s *Stripe) ListSessions(ctx context.Context, createdFrom time.Time) ([]Session, error) {
+	params := &stripe.CheckoutSessionListParams{CreatedRange: &stripe.RangeQueryParams{GreaterThanOrEqual: createdFrom.Unix()}}
+	params.Limit = stripe.Int64(100)
+	var out []Session
+	for cs, err := range s.client.V1CheckoutSessions.List(ctx, params).All(ctx) {
+		if err != nil {
+			return nil, fmt.Errorf("list checkout sessions: %w", err)
+		}
+		if len(out) >= maxListedSessions {
+			return nil, errors.New("payments: too many checkout sessions to list")
+		}
+		id := cs.ClientReferenceID
+		if id == "" {
+			id = cs.Metadata[metaBookingID]
+		}
+		sess := Session{ID: cs.ID, URL: cs.URL, Status: string(cs.Status), PaymentStatus: string(cs.PaymentStatus),
+			BookingID: id, Mode: string(cs.Mode), Created: time.Unix(cs.Created, 0).UTC()}
+		if cs.PaymentIntent != nil {
+			sess.PaymentIntentID = cs.PaymentIntent.ID
+		}
+		out = append(out, sess)
+	}
+	return out, nil
 }
 
 // ExpireSession expires an open Checkout session.

@@ -26,7 +26,7 @@ interface Loaded<T> {
   data?: T;
   failed: boolean;
   loading: boolean;
-  reload: () => void;
+  reload: () => Promise<void>;
 }
 
 // Loads admin data. A 401 means the session ended, so it hands control to onExpired instead of showing an error.
@@ -41,22 +41,40 @@ export function useAdminData<T>(
     loading: boolean;
   }>({ failed: false, loading: true });
   const [n, setN] = useState(0);
+  const waitersRef = useRef<(() => void)[]>([]);
   useEffect(() => {
+    const waiters = waitersRef.current;
+    waitersRef.current = [];
     let live = true;
+    const settle = () => {
+      for (const w of waiters) w();
+    };
     setState({ failed: false, loading: true });
     load().then(
-      (data) => live && setState({ data, failed: false, loading: false }),
+      (data) => {
+        if (!live) return;
+        setState({ data, failed: false, loading: false });
+        settle();
+      },
       (e) => {
         if (!live) return;
         if (e instanceof AdminError && e.status === 401) onExpired();
         else setState({ failed: true, loading: false });
+        settle();
       },
     );
     return () => {
       live = false;
     };
   }, [...deps, n]);
-  return { ...state, reload: () => setN((v) => v + 1) };
+  return {
+    ...state,
+    reload: () =>
+      new Promise<void>((resolve) => {
+        waitersRef.current.push(resolve);
+        setN((v) => v + 1);
+      }),
+  };
 }
 
 export function LoadState(props: {

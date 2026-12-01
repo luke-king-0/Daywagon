@@ -102,6 +102,12 @@ func bookingItem(id string, b Booking, now time.Time) (map[string]types.Attribut
 		"stopKeys":     empty,
 		"history":      &types.AttributeValueMemberL{Value: []types.AttributeValue{}},
 	}
+	for k, v := range map[string]string{"submissionId": b.SubmissionID, "fingerprint": b.Fingerprint,
+		"checkoutExpiresAt": b.CheckoutExpiresAt, "checkoutBase": b.CheckoutBase} {
+		if v != "" {
+			item[k] = str(v)
+		}
+	}
 	nested := map[string]any{"addOns": b.AddOns, "contact": b.Contact, "quote": b.Quote}
 	if !b.Source.IsZero() {
 		nested["source"] = b.Source
@@ -440,6 +446,9 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 		if t.OnlyIfNoRefund && b.DepositRefundID != "" {
 			return b, nil, ErrRefundRecorded
 		}
+		if depositTaken(b, t) {
+			return b, nil, ErrDepositRecorded
+		}
 		b.Status = t.To
 		entry, err := toAV(t.Entry)
 		if err != nil {
@@ -517,6 +526,16 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 			cond := *u.ConditionExpression + " AND attribute_not_exists(refundId)"
 			u.ConditionExpression = &cond
 		}
+		if t.OnlyIfNoDeposit {
+			// A concurrent write of another intent fails the condition, and the retry then reads it and returns
+			// ErrDepositRecorded. The same intent again is allowed, so a repeat delivery still passes.
+			cond := *u.ConditionExpression + " AND (attribute_not_exists(depositPaymentIntentId)"
+			if t.Payment != nil && t.Payment.DepositPaymentIntentID != "" {
+				cond += " OR depositPaymentIntentId = :p_depositPaymentIntentId"
+			}
+			cond += ")"
+			u.ConditionExpression = &cond
+		}
 		balanceInit(b, u)
 		if err := a.tokenWrites(b, u); err != nil {
 			return b, nil, err
@@ -552,6 +571,11 @@ func paymentSets(p PaymentFields) (expr string, names map[string]string, vals ma
 	add("payLinkAttempt", p.PayLinkAttempt)
 	add("payLinkExpiresAt", p.PayLinkExpiresAt)
 	add("balanceRefundStatus", p.BalanceRefundStatus)
+	if p.CheckoutKeysBurned > 0 {
+		parts = append(parts, "#p_keysBurned = :p_keysBurned")
+		names["#p_keysBurned"] = "checkoutKeysBurned"
+		vals[":p_keysBurned"] = num(int64(p.CheckoutKeysBurned))
+	}
 	if p.DepositRefundFailed != nil {
 		parts = append(parts, "#p_refundFailed = :p_refundFailed")
 		names["#p_refundFailed"] = "refundFailed"
@@ -679,6 +703,57 @@ func (a *AWS) HasEvent(ctx context.Context, eventID string) (bool, error) {
 	return len(res.Item) > 0, nil
 }
 
+// LoadDevIntents reads the dev fake PaymentIntents saved for a booking and their version (payments.IntentStore). It
+// returns nil data and version 0 when there are none. The marker lives in the webhooks table beside the event markers
+// and expires with them.
+func (a *AWS) LoadDevIntents(ctx context.Context, bookingID string) ([]byte, int64, error) {
+	res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName:      &a.webhookTable,
+		Key:            map[string]types.AttributeValue{"eventId": str(devIntentsKey + bookingID)},
+		ConsistentRead: ptr(true),
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	var version int64
+	if v, ok := res.Item["intentsVersion"].(*types.AttributeValueMemberN); ok {
+		version, _ = strconv.ParseInt(v.Value, 10, 64)
+	}
+	v, _ := res.Item["intents"].(*types.AttributeValueMemberS)
+	if v == nil {
+		return nil, version, nil
+	}
+	return []byte(v.Value), version, nil
+}
+
+// SaveDevIntents replaces the dev fake PaymentIntents saved for a booking, only if their version is still the one the
+// caller loaded (payments.IntentStore), so a concurrent pay and cancel cannot overwrite each other. It returns
+// saved=false, writing nothing, when another writer got there first.
+func (a *AWS) SaveDevIntents(ctx context.Context, bookingID string, data []byte, version int64) (bool, error) {
+	cond := "(attribute_not_exists(eventId) OR attribute_not_exists(intentsVersion))"
+	var vals map[string]types.AttributeValue
+	if version > 0 {
+		cond = "intentsVersion = :v"
+		vals = map[string]types.AttributeValue{":v": num(version)}
+	}
+	_, err := a.c.PutItem(ctx, &dynamodb.PutItemInput{
+		TableName: &a.webhookTable,
+		Item: map[string]types.AttributeValue{
+			"eventId":        str(devIntentsKey + bookingID),
+			"intents":        str(string(data)),
+			"intentsVersion": num(version + 1),
+			"deleteAfter":    num(a.now().Add(eventTTL).Unix()),
+		},
+		ConditionExpression:       &cond,
+		ExpressionAttributeValues: vals,
+	})
+	var ccf *types.ConditionalCheckFailedException
+	if errors.As(err, &ccf) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func decode(it map[string]types.AttributeValue) (Booking, error) {
 	var b Booking
 	s := func(k string) string {
@@ -720,6 +795,9 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	b.Trip = stock.Trip{DropoffDate: trip.DropoffDate, DropoffWindow: trip.DropoffWindow, PickupDate: trip.PickupDate, PickupWindow: trip.PickupWindow, Plan: trip.Plan}
 	b.SessionID, b.CheckoutURL, b.CreatedAt = s("sessionId"), s("checkoutUrl"), s("createdAt")
 	b.TermsVersion, b.AgreedAt = s("termsVersion"), s("agreedAt")
+	b.SubmissionID, b.Fingerprint = s("submissionId"), s("fingerprint")
+	b.CheckoutExpiresAt, b.CheckoutBase = s("checkoutExpiresAt"), s("checkoutBase")
+	b.CheckoutKeysBurned = int(n("checkoutKeysBurned"))
 	b.CardSaved, b.MissingItems, b.SelfReturn, b.DepositRefundFailed = flag("cardSaved"), flag("missingItems"), flag("selfReturn"), flag("refundFailed")
 	b.SelfPickup = flag("selfPickup")
 	b.Trip.SelfPickup = b.SelfPickup

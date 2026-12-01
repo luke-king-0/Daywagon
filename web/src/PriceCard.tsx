@@ -3,6 +3,7 @@ import type { Pricing, Quote, QuoteTrip } from './api';
 import { formatMoney } from './money';
 import { prefersReducedMotion } from './motion';
 import { dollars } from './pricing';
+import { balanceDay, quoteIsSelfPickup } from './wording';
 
 export type QuoteStatus = 'idle' | 'loading' | 'ready' | 'error';
 
@@ -16,16 +17,37 @@ const NO_ROUTE_ERROR =
 
 const OUT_OF_AREA_ERROR = 'That address is outside our delivery area.';
 
+const INVALID_LOCATION_ERROR =
+  'Check your addresses and pick each one from the list.';
+
+const SELF_PICKUP_UNAVAILABLE_ERROR =
+  "Self-pickup isn't available right now. Turn it off or enter a delivery address.";
+
+const RATE_LIMITED_ERROR =
+  'Too many quote requests right now. Wait a moment and try again.';
+
 // A null or '' code (network failure, non-JSON body) or a 5xx is an outage, so the advice is to retry.
 export function quoteErrorMessage(code: string | null, status = 0): string {
   if (code === 'no_route') return NO_ROUTE_ERROR;
   if (code === 'out_of_area') return OUT_OF_AREA_ERROR;
+  if (code === 'invalid_location') return INVALID_LOCATION_ERROR;
+  if (code === 'self_pickup_unavailable') return SELF_PICKUP_UNAVAILABLE_ERROR;
+  if (status === 429 || code === 'too_many_requests') return RATE_LIMITED_ERROR;
   return code === null ||
     code === '' ||
     code === 'route_unavailable' ||
     status >= 500
     ? ROUTE_ERROR
     : OTHER_ERROR;
+}
+
+export function isRetryableQuoteError(code: string | null): boolean {
+  return (
+    code !== 'out_of_area' &&
+    code !== 'no_route' &&
+    code !== 'invalid_location' &&
+    code !== 'self_pickup_unavailable'
+  );
 }
 
 function tripDetail(t: QuoteTrip): string {
@@ -176,8 +198,8 @@ export function PriceHeadline({
             <strong>{dollars(quote.depositCents)} deposit today</strong>
           </p>
           <p class="due">
-            <strong>{dollars(quote.dueLaterCents)}</strong> charged on delivery
-            day
+            <strong>{dollars(quote.dueLaterCents)}</strong> charged on{' '}
+            {balanceDay(quoteIsSelfPickup(quote.lines))}
           </p>
         </div>
       )}
@@ -252,10 +274,20 @@ export function PricingSkeleton() {
 export function PriceError(props: {
   errorCode: string | null;
   errorStatus: number;
+  onRetry?: () => void;
 }) {
+  const showRetry =
+    Boolean(props.onRetry) && isRetryableQuoteError(props.errorCode);
   return (
-    <p class="error-box" role="alert">
-      {quoteErrorMessage(props.errorCode, props.errorStatus)}
-    </p>
+    <div class="error-stack">
+      <p class="error-box" role="alert">
+        {quoteErrorMessage(props.errorCode, props.errorStatus)}
+      </p>
+      {showRetry && (
+        <button type="button" class="dp-secondary" onClick={props.onRetry}>
+          Try again
+        </button>
+      )}
+    </div>
   );
 }

@@ -86,7 +86,7 @@ func TestWebhookNeverIndexesExpiredOrFailed(t *testing.T) {
 	for _, dropoff := range []string{"near", "far"} {
 		e := newWebhookEnv()
 		id, _ := e.book(t, dropoff)
-		e.event("evt_1", payments.EventExpired, id)
+		e.expiredEvent(t, "evt_1", id)
 		e.hook("{}")
 		if got := scheduleFor(t, e.bookings, id); len(got) != 0 {
 			t.Errorf("%s expired: %+v", dropoff, got)
@@ -385,6 +385,55 @@ func TestAdminBookingDetail(t *testing.T) {
 
 	wantStatus(t, e.do(adminReq{method: http.MethodGet, path: "/bookings/not-an-id", cookie: e.cookie}), http.StatusBadRequest, "invalid_booking")
 	wantStatus(t, e.do(adminReq{method: http.MethodGet, path: "/bookings/ffffffffffffffffffffffffffffffff", cookie: e.cookie}), http.StatusNotFound, "not_found")
+}
+
+func TestAdminBookingDetailHasSavedCard(t *testing.T) {
+	e := newDayEnv(t)
+	ctx := context.Background()
+
+	// Payment-mode booking with saved Stripe customer + payment method (b.CardSaved stays false).
+	paid := e.seed("a0000000000000000000000000000010", bookings.StatusConfirmed, nil)
+	if err := e.store.SetPayment(ctx, paid, bookings.PaymentFields{
+		StripeCustomerID:       "cus_secret_pay",
+		PaymentMethodID:        "pm_secret_pay",
+		DepositPaymentIntentID: "pi_secret_pay",
+		DepositPaidAt:          "2026-12-01T15:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := e.do(adminReq{method: http.MethodGet, path: "/bookings/" + paid, cookie: e.cookie})
+	wantStatus(t, w, http.StatusOK, "")
+	for _, secret := range []string{"cus_secret_pay", "pm_secret_pay", "pi_secret_pay"} {
+		if strings.Contains(w.Body.String(), secret) {
+			t.Errorf("stripe id %q leaked", secret)
+		}
+	}
+	v := decode(t, w)
+	if v["cardSaved"] != false || v["hasSavedCard"] != true || v["depositPaid"] != true || v["depositPaidAt"] != "2026-12-01T15:00:00Z" {
+		t.Errorf("paid payment-mode detail = %+v", v)
+	}
+
+	// Payment-mode booking without a payment method has hasSavedCard=false.
+	noPM := e.seed("a0000000000000000000000000000011", bookings.StatusConfirmed, nil)
+	if err := e.store.SetPayment(ctx, noPM, bookings.PaymentFields{StripeCustomerID: "cus_only"}); err != nil {
+		t.Fatal(err)
+	}
+	v = decode(t, e.do(adminReq{method: http.MethodGet, path: "/bookings/" + noPM, cookie: e.cookie}))
+	if v["hasSavedCard"] != false {
+		t.Errorf("missing payment method: hasSavedCard = %v", v["hasSavedCard"])
+	}
+
+	// Setup-mode booking marked CardSaved has both cardSaved and hasSavedCard true.
+	setup := e.seed("a0000000000000000000000000000012", bookings.StatusPendingReview, func(b *bookings.Booking) {
+		b.Mode = bookings.ModeSetup
+	})
+	if err := e.store.MarkCardSaved(ctx, setup); err != nil {
+		t.Fatal(err)
+	}
+	v = decode(t, e.do(adminReq{method: http.MethodGet, path: "/bookings/" + setup, cookie: e.cookie}))
+	if v["cardSaved"] != true || v["hasSavedCard"] != true {
+		t.Errorf("setup-mode detail = %+v", v)
+	}
 }
 
 func TestAdminDayLogsNoPersonalData(t *testing.T) {

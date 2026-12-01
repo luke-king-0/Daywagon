@@ -3099,3 +3099,519 @@ label,
     column-span: all;
   }
 }
+
+/* 18b-W3 */
+.addr-cancel {
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 var(--space-8);
+  border: 0;
+  background: none;
+  color: var(--green);
+  font-size: var(--fs-15);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hint-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4) var(--space-10);
+}
+
+.hint-row .hint {
+  flex: 1 1 auto;
+}
+
+.hint-action {
+  flex: none;
+  min-height: 44px;
+  padding: 0 var(--space-8);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-8);
+  background: var(--surface);
+  color: var(--green);
+  font-size: var(--fs-13);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.error-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-8);
+}
+
+.pricing-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8) var(--space-12);
+  background: var(--notice-bg);
+  border: 1px solid var(--notice-border);
+  color: var(--notice-fg);
+  border-radius: var(--radius-10);
+  padding: var(--space-10) var(--space-12);
+  font-size: var(--fs-13);
+  line-height: 1.4;
+}
+
+.pricing-error p {
+  margin: 0;
+  flex: 1 1 12rem;
+}
+
+.restart-notice {
+  background: var(--notice-bg);
+  border: 1px solid var(--notice-border);
+  color: var(--notice-fg);
+  border-radius: var(--radius-10);
+  padding: var(--space-10) var(--space-12);
+  font-size: var(--fs-13);
+  line-height: 1.4;
+}
+
+.restart-notice p {
+  margin: 0;
+}
+
+.step-band {
+  width: 100%;
+}
+
+.customer-shell:has(.sticky-bar) .site-footer {
+  padding-bottom: calc(96px + env(safe-area-inset-bottom));
+}
+
+@media (min-width: 700px) {
+  .customer-shell:has(.sticky-bar) .site-footer {
+    padding-bottom: var(--space-24);
+  }
+
+  .page.has-bar.quote-step {
+    padding-bottom: var(--space-16);
+  }
+
+  /* On tablet and desktop quote screens, dock the summary bar inside .step-band so it never floats over controls or landing sections. */
+  .step-band:has(.quote-step) > .sticky-bar {
+    position: static;
+    width: min(40rem, calc(100% - 4rem));
+    margin: 0 auto var(--space-24);
+  }
+}
+
+@media (min-width: 1024px) {
+  /* Keep the quote column pinned to the left grid edge in every state so toggling both self-service switches never jumps horizontally. */
+  .quote-flow {
+    max-width: 28rem;
+    margin: 0;
+  }
+
+  .quote-flow:has(.price-section) {
+    display: grid;
+    grid-template-columns: minmax(24rem, 28rem) minmax(0, 1fr);
+    column-gap: var(--space-32);
+    row-gap: 0;
+    align-content: start;
+    align-items: start;
+    max-width: none;
+    padding-top: var(--space-16);
+  }
+
+  .quote-flow:has(.price-section) .price-section,
+  .quote-flow:has(.price-section) .price-section .quote {
+    display: contents;
+  }
+
+  .quote-flow:has(.price-section) > :not(.price-section),
+  .quote-flow:has(.price-section) .price-section > :not(.quote),
+  .quote-flow:has(.price-section) .price-section .quote > :not(.route-map) {
+    grid-column: 1;
+    margin-bottom: var(--space-16);
+  }
+
+  .step-band:has(.quote-step) > .sticky-bar {
+    position: static;
+    width: 28rem;
+    max-width: calc(100% - 4rem);
+    margin: 0 auto var(--space-24)
+      max(
+        var(--space-32),
+        calc((100% - var(--page-max-wide)) / 2 + var(--space-32))
+      );
+  }
+}
+
+/* Phone landscape / short viewports: keep a phone-friendly layout where the action bar never covers the date picker or map. */
+@media (max-height: 500px) {
+  .sticky-bar,
+  .step-band:has(.quote-step) > .sticky-bar {
+    position: static;
+    left: auto;
+    right: auto;
+    bottom: auto;
+    margin: var(--space-16) auto var(--space-16);
+    box-shadow: none;
+  }
+
+  .page.has-bar,
+  .customer-shell:has(.sticky-bar) .site-footer {
+    padding-bottom: var(--space-24);
+  }
+
+  .step-panel {
+    padding-top: var(--space-12);
+    gap: var(--space-8);
+  }
+
+  .dates {
+    padding: var(--space-16);
+  }
+
+  .dp-strip {
+    display: flex;
+    gap: var(--space-16);
+    overflow-x: auto;
+    padding-bottom: var(--space-8);
+  }
+
+  .dp-wkd,
+  .dp-wkd + .dp-wkd {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .dp-wkd + .dp-wkd {
+    padding-left: var(--space-16);
+    border-left: 1px solid var(--hairline);
+  }
+
+  .dp-chips {
+    flex-wrap: nowrap;
+  }
+
+  .dp-chips .dp-chip {
+    flex: none;
+  }
+
+  .map-box {
+    aspect-ratio: auto;
+    height: clamp(180px, 55svh, 280px);
+  }
+
+  .map-box--expanded {
+    aspect-ratio: auto;
+    height: clamp(220px, 70svh, 340px);
+  }
+}
+
+/* Map review pills: distinct amber badge keeping its stop colour cue */
+.map-pill--review {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  background: var(--notice-bg);
+  color: var(--notice-fg);
+  border: 2px solid var(--notice-border);
+}
+
+.map-pill--review::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-circle);
+  flex: none;
+}
+
+.map-pill--review.map-pill--drop {
+  border-color: var(--drop);
+}
+
+.map-pill--review.map-pill--drop::before {
+  background: var(--drop);
+}
+
+.map-pill--review.map-pill--pickup {
+  border-color: var(--pickup);
+}
+
+.map-pill--review.map-pill--pickup::before {
+  background: var(--pickup);
+}
+
+/* Date strip scroll affordance & edge fades on horizontal strips */
+.dp-strip-outer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.dp-strip-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.dp-scroll-hint {
+  font-size: var(--fs-13);
+  font-weight: 600;
+  color: var(--subtle);
+}
+
+.dp-strip-btns {
+  display: flex;
+  gap: var(--space-6);
+}
+
+.dp-scroll-btn {
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-10);
+  background: var(--surface);
+  color: var(--fg);
+  font-size: var(--fs-22);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dp-scroll-btn:disabled {
+  color: var(--gray-500);
+  background: var(--hairline);
+  cursor: default;
+}
+
+.dp-strip-wrap {
+  position: relative;
+}
+
+.dp-strip-wrap[data-can-left='true']::before,
+.dp-strip-wrap[data-can-right='true']::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: var(--space-8);
+  width: 28px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.dp-strip-wrap[data-can-left='true']::before {
+  left: 0;
+  background: linear-gradient(to right, var(--surface), transparent);
+}
+
+.dp-strip-wrap[data-can-right='true']::after {
+  right: 0;
+  background: linear-gradient(to left, var(--surface), transparent);
+}
+
+/* On narrow phones (<= 420px), snap one full weekend per page so weekend headings and chips never clip mid-word. */
+@media (max-width: 420px) {
+  .dp-strip {
+    scroll-snap-type: x mandatory;
+    gap: var(--space-12);
+  }
+
+  .dp-wkd,
+  .dp-wkd + .dp-wkd {
+    min-width: 100%;
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .dp-chips .dp-chip {
+    flex: 1 1 0;
+  }
+}
+
+/* On tablet/desktop grid (except short landscape viewports), all weekends wrap so the horizontal nav isn't needed. */
+@media (min-width: 700px) and (min-height: 501px) {
+  .dp-strip-nav {
+    display: none;
+  }
+
+  .dp-strip-wrap::before,
+  .dp-strip-wrap::after {
+    display: none;
+  }
+}
+
+/* E3: tap targets >= 44px, scrollable keyboard suggestions, expanded map clearance, tablet alignment & desktop landing polish */
+/* .map-box scoping beats MapLibre's lazy-loaded stylesheet (.maplibregl-ctrl-group button { width: 29px; height: 29px }). */
+.map-box .maplibregl-ctrl-group button {
+  width: 44px;
+  height: 44px;
+}
+
+.footer-links a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: var(--space-8) var(--space-4);
+}
+
+.suggestions {
+  max-height: min(14rem, 42vh);
+  max-height: min(14rem, 42dvh);
+  overflow-y: auto;
+  margin-top: var(--space-4);
+}
+
+.faq {
+  max-width: 46rem;
+}
+
+@media (max-width: 1023px) {
+  .map-box--expanded {
+    max-height: min(62svh, 420px);
+  }
+}
+
+@media (min-width: 700px) and (max-width: 1023px) {
+  .quote-flow {
+    margin: 0;
+  }
+
+  .step-band:has(.quote-step) > .sticky-bar {
+    margin-left: var(--space-16);
+    margin-right: auto;
+  }
+}
+
+@media (min-width: 900px) {
+  .included {
+    align-items: start;
+  }
+}
+
+@media (min-width: 900px) and (max-width: 1023px) {
+  .step-band:has(.quote-step) > .sticky-bar {
+    margin-left: var(--space-32);
+  }
+}
+
+@media (min-width: 1024px) {
+  /* Show only one kit illustration on desktop when the hero illustration is visible. */
+  .customer-shell:has(.hero-art) .included .kit-art {
+    display: none;
+  }
+
+  .customer-shell:has(.hero-art) .included {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hero-art {
+    align-self: start;
+    max-height: 28rem;
+  }
+}
+
+/* 18b-W4 */
+.admin-jump {
+  gap: var(--space-8);
+}
+
+.admin-jump-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  align-items: stretch;
+}
+
+.admin-jump-row input[type='date'] {
+  flex: 1 1 10rem;
+  min-width: 0;
+  min-height: 44px;
+}
+
+.admin-later-summary {
+  margin: 0;
+  padding: var(--space-10) var(--space-14);
+  background: var(--green-tint);
+  border-radius: var(--radius-12);
+  font-size: var(--fs-15);
+  font-weight: 600;
+}
+
+.admin-later-summary a {
+  display: inline-block;
+  min-height: 44px;
+  line-height: 44px;
+  color: var(--green);
+}
+
+.admin-later {
+  margin-top: var(--space-8);
+}
+
+.admin-day-block {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.admin-day-block a {
+  color: inherit;
+  font-weight: 600;
+}
+
+/* 18b-W2 */
+.rp-money {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  margin: 0 0 var(--space-12);
+  padding: var(--space-12);
+  background: var(--green-tint);
+  border-radius: var(--radius-12);
+}
+
+.rp-card .rp-money h2 {
+  margin: 0;
+  font-family: var(--display);
+  font-weight: 800;
+  font-size: var(--fs-18);
+}
+
+.rp-card .rp-money p {
+  margin: 0;
+}
+
+.rp-money-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin: 0;
+}
+
+.rp-money-list > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-12);
+}
+
+.rp-money-list dt {
+  color: var(--muted);
+}
+
+.rp-money-list dd {
+  margin: 0;
+  font-weight: 700;
+}
+
+.mp-refund {
+  margin: 0;
+  padding: var(--space-10) var(--space-12);
+  background: var(--green-tint);
+  border-radius: var(--radius-10);
+}

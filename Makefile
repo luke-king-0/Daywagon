@@ -18,6 +18,9 @@ infra/node_modules: infra/package-lock.json
 # deploy-dev and destroy-dev always target Sandbox.
 STAGE ?= dev
 STRIPE_ENABLED ?=
+# The short commit becomes the API's VERSION env, so /api/health names the build. A tree with uncommitted changes
+# gets "-dirty"; outside git the value is empty and the stack falls back to "dev".
+GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)$(shell git diff --quiet HEAD 2>/dev/null || echo -dirty)
 CDK_REQUIRE_APPROVAL ?= broadening
 DEV_AWS_ACCOUNT := 707729288322
 PROD_AWS_ACCOUNT := 171160171853
@@ -59,7 +62,7 @@ lint-infra:
 
 # Offline: no AWS credentials or lookups needed.
 synth: build infra/node_modules
-	cd infra && npx cdk synth -c stage=$(STAGE) -c stripeEnabled=$(or $(STRIPE_ENABLED),false) --quiet
+	cd infra && npx cdk synth -c stage=$(STAGE) -c version=$(GIT_COMMIT) -c stripeEnabled=$(or $(STRIPE_ENABLED),false) --quiet
 
 check-aws-account:
 	@case "$(STAGE)" in \
@@ -103,7 +106,7 @@ deploy-dev: build infra/node_modules
 		fi; \
 	fi; \
 	cd infra && acl="$$(sh web-acl.sh ReadyBorrow-dev)" && origin="$$(sh site-origin.sh ReadyBorrow-dev)" \
-		&& npx cdk deploy ReadyBorrow-dev -c stage=dev -c stripeEnabled="$$stripe_enabled" -c targetAccount=$(DEV_AWS_ACCOUNT) -c webAclArn="$$acl" -c siteOrigin="$$origin" --require-approval "$(CDK_REQUIRE_APPROVAL)"
+		&& npx cdk deploy ReadyBorrow-dev -c stage=dev -c version=$(GIT_COMMIT) -c stripeEnabled="$$stripe_enabled" -c targetAccount=$(DEV_AWS_ACCOUNT) -c webAclArn="$$acl" -c siteOrigin="$$origin" --require-approval "$(CDK_REQUIRE_APPROVAL)"
 
 # Dev teardown requires explicit founder approval.
 destroy-dev: build infra/node_modules

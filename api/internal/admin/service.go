@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/url"
 	"slices"
 	"time"
@@ -277,7 +276,7 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, keepSessionID str
 		return nil, err
 	}
 	if err := s.store.DeleteSessionsExcept(ctx, keep); err != nil {
-		reqlog.Logger(ctx).ErrorContext(ctx, "session sweep after recovery code rotation failed", "event", "admin.session_sweep_failed", "kind", fmt.Sprintf("%T", err))
+		reqlog.Logger(ctx).ErrorContext(ctx, "session sweep after recovery code rotation failed", "event", "admin.session_sweep_failed", "kind", reqlog.TypeName(err))
 	}
 	return codes, nil
 }
@@ -481,6 +480,14 @@ type Device struct {
 func deviceID(credID string) string {
 	h := sha256.Sum256([]byte("device:" + credID))
 	return hex.EncodeToString(h[:8])
+}
+
+// DeviceID is the opaque device id of the passkey this session signed in with, or "" for a recovery session.
+func (s Session) DeviceID() string {
+	if s.CredID == "" {
+		return ""
+	}
+	return deviceID(s.CredID)
 }
 
 // Devices lists the credentials, oldest first.

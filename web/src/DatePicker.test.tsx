@@ -62,7 +62,13 @@ function stub(opts: {
     if (url === '/api/holds')
       return Promise.resolve(
         opts.hold?.(JSON.parse(init!.body as string)) ??
-          json({ holdId: 'h1', expiresAt: '2026-12-01T15:42:00Z' }, 201),
+          json(
+            {
+              holdId: 'h1',
+              expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+            },
+            201,
+          ),
       );
     return Promise.reject(new Error(`unexpected ${url}`));
   });
@@ -133,6 +139,8 @@ const pickSat12 = () => {
 
 afterEach(() => {
   cleanup();
+  sessionStorage.clear();
+  window.history.replaceState(null, '', '/');
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -449,7 +457,13 @@ describe('date picker', () => {
       if (url.startsWith('/api/availability'))
         return Promise.resolve(json({ days: makeDays() }));
       return Promise.resolve(
-        json({ holdId: 'h1', expiresAt: '2026-12-01T15:42:00Z' }, 201),
+        json(
+          {
+            holdId: 'h1',
+            expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+          },
+          201,
+        ),
       );
     });
     const { rerender } = render(
@@ -570,6 +584,47 @@ describe('date picker', () => {
     ok = true;
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await btn(/Saturday, December 5$/);
+  });
+
+  it('shows a scroll hint and auto-scrolls to the first open weekend when early weekends are sold out', async () => {
+    stub({
+      days: () =>
+        makeDays({
+          '2026-12-05': { available: false, fits: false },
+          '2026-12-06': { available: false, fits: false },
+        }),
+    });
+    const origOffsetLeft = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'offsetLeft',
+    );
+    Object.defineProperty(HTMLElement.prototype, 'offsetLeft', {
+      configurable: true,
+      get() {
+        return this.getAttribute?.('data-has-open') === 'true' ? 320 : 0;
+      },
+    });
+    try {
+      picker();
+      await btn(/Saturday, December 12$/);
+      expect(screen.getByText('Swipe for more weekends')).toBeTruthy();
+      expect(
+        screen.getByRole('button', { name: 'More delivery days' }),
+      ).toBeTruthy();
+      const strip = screen.getByRole('group', { name: 'Delivery day' });
+      await waitFor(() => expect(strip.scrollLeft).toBe(320));
+    } finally {
+      if (origOffsetLeft) {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          'offsetLeft',
+          origOffsetLeft,
+        );
+      } else {
+        // @ts-expect-error restore jsdom default
+        delete HTMLElement.prototype.offsetLeft;
+      }
+    }
   });
 });
 

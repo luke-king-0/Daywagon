@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -368,8 +369,9 @@ func TestSecurityHeaders(t *testing.T) {
 			tpl := synth(t, stage)
 			// The CloudFront Free plan rejects custom response headers policies, so there must be none.
 			tpl.ResourceCountIs(jsii.String("AWS::CloudFront::ResponseHeadersPolicy"), jsii.Number(0))
-			// The response-headers function, plus the viewer-IP request function (TestViewerIPFunction).
-			tpl.ResourceCountIs(jsii.String("AWS::CloudFront::Function"), jsii.Number(2))
+			// The response-headers function, the viewer-IP request function (TestViewerIPFunction) and the unknown-path
+			// 404 function (TestUnknownSitePathsGetFriendly404).
+			tpl.ResourceCountIs(jsii.String("AWS::CloudFront::Function"), jsii.Number(3))
 			headersFn := m(map[string]any{
 				"FunctionConfig": assertions.Match_ObjectLike(m(map[string]any{"Runtime": "cloudfront-js-2.0", "Comment": "Security response headers"})),
 			})
@@ -379,7 +381,7 @@ func TestSecurityHeaders(t *testing.T) {
 			assocWith := func(a []any) any { return assertions.Match_ArrayWith(&a) }
 			tpl.HasResourceProperties(jsii.String("AWS::CloudFront::Distribution"), m(map[string]any{
 				"DistributionConfig": map[string]any{
-					"DefaultCacheBehavior": assertions.Match_ObjectLike(m(map[string]any{"FunctionAssociations": assoc})),
+					"DefaultCacheBehavior": assertions.Match_ObjectLike(m(map[string]any{"FunctionAssociations": assocWith(assoc)})),
 					"CacheBehaviors": []any{assertions.Match_ObjectLike(m(map[string]any{
 						"PathPattern": "/api/*", "FunctionAssociations": assocWith(assoc),
 					}))},
@@ -417,6 +419,82 @@ func TestSecurityHeaders(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An unknown site path (no extension, not "/") is answered by a viewer-request function on the default behavior with
+// a generated 404 page carrying the security headers. The API behavior must not get it, and the distribution must
+// keep no error-response mapping (TestDistribution), because that would rewrite the API's own 403 and 404.
+func TestUnknownSitePathsGetFriendly404(t *testing.T) {
+	for _, stage := range []string{"dev", "prod"} {
+		t.Run(stage, func(t *testing.T) {
+			tpl := synth(t, stage)
+			fn := m(map[string]any{"FunctionConfig": assertions.Match_ObjectLike(m(map[string]any{"Comment": "Friendly 404 for unknown site paths"}))})
+			tpl.HasResourceProperties(jsii.String("AWS::CloudFront::Function"), fn)
+			arn := map[string]any{"Fn::GetAtt": []any{*tpl.GetResourceId(jsii.String("AWS::CloudFront::Function"), m(map[string]any{"Properties": fn})), "FunctionARN"}}
+			want := []any{map[string]any{"EventType": "viewer-request", "FunctionARN": arn}}
+			tpl.HasResourceProperties(jsii.String("AWS::CloudFront::Distribution"), m(map[string]any{
+				"DistributionConfig": map[string]any{
+					"DefaultCacheBehavior": assertions.Match_ObjectLike(m(map[string]any{"FunctionAssociations": assertions.Match_ArrayWith(&want)})),
+					"CustomErrorResponses": assertions.Match_Absent(),
+				},
+			}))
+			tpl.HasResourceProperties(jsii.String("AWS::CloudFront::Distribution"), m(map[string]any{
+				"DistributionConfig": map[string]any{
+					"CacheBehaviors": []any{assertions.Match_ObjectLike(m(map[string]any{
+						"PathPattern":          "/api/*",
+						"FunctionAssociations": assertions.Match_Not(assertions.Match_ArrayWith(&want)),
+					}))},
+				},
+			}))
+			code := functionCodeFor(t, tpl, "Friendly 404 for unknown site paths")
+			for _, w := range []string{"statusCode: 404", "'content-security-policy']", "'strict-transport-security']", "default-src 'self'", "text/html"} {
+				if !strings.Contains(code, w) {
+					t.Errorf("not-found function is missing %q:\n%s", w, code)
+				}
+			}
+			for _, bad := range []string{"<style", "<script", "style=", "unsafe-inline"} {
+				if strings.Contains(code, bad) {
+					t.Errorf("not-found page must not use %q: the CSP forbids it", bad)
+				}
+			}
+			runNotFoundFunction(t, code)
+		})
+	}
+}
+
+// runNotFoundFunction runs the function in Node (when available) over real paths: "/" and files go on to S3
+// unchanged; anything else is a 404 page with the security headers.
+func runNotFoundFunction(t *testing.T, code string) {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Log("node not found: skipping the behavioural check")
+		return
+	}
+	script := code + `
+const out = {};
+for (const uri of ['/', '/index.html', '/assets/index-abc123.js', '/fonts/x.woff2', '/favicon.svg', '/terms', '/terms/', '/privacy', '/a/b/c', '/some.dir/page']) {
+  const r = handler({ request: { uri, headers: {} } });
+  out[uri] = r.statusCode ? { status: r.statusCode, csp: !!(r.headers['content-security-policy']), type: r.headers['content-type'].value, hasBody: r.body.indexOf('find that page') > 0 } : 'passthrough';
+}
+console.log(JSON.stringify(out));`
+	res, err := exec.Command(node, "-e", script).Output() //nolint:gosec // node from LookPath, script from our own synthesized function code
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, res)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(res, &got); err != nil {
+		t.Fatal(err)
+	}
+	page := map[string]any{"status": float64(404), "csp": true, "type": "text/html; charset=utf-8", "hasBody": true}
+	for uri, want := range map[string]any{
+		"/": "passthrough", "/index.html": "passthrough", "/assets/index-abc123.js": "passthrough", "/fonts/x.woff2": "passthrough",
+		"/favicon.svg": "passthrough", "/terms": page, "/terms/": page, "/privacy": page, "/a/b/c": page, "/some.dir/page": page,
+	} {
+		if !reflect.DeepEqual(got[uri], want) {
+			t.Errorf("%s: got %v, want %v", uri, got[uri], want)
+		}
 	}
 }
 
@@ -510,6 +588,12 @@ func TestDescribeKeyPolicy(t *testing.T) {
 // functionCode returns the headers function's code, flattened (the Location host's region becomes <region>).
 func functionCode(t *testing.T, tpl assertions.Template) string {
 	t.Helper()
+	return functionCodeFor(t, tpl, "Security response headers")
+}
+
+// functionCodeFor returns the code of the CloudFront function with the given comment, with every token as <region>.
+func functionCodeFor(t *testing.T, tpl assertions.Template, comment string) string {
+	t.Helper()
 	var doc map[string]any
 	raw, err := json.Marshal(tpl.ToJSON())
 	if err != nil {
@@ -540,12 +624,12 @@ func functionCode(t *testing.T, tpl assertions.Template) string {
 			continue
 		}
 		props := res["Properties"].(map[string]any)
-		if props["FunctionConfig"].(map[string]any)["Comment"] == "Security response headers" {
+		if props["FunctionConfig"].(map[string]any)["Comment"] == comment {
 			walk(props["FunctionCode"])
 			return out
 		}
 	}
-	t.Fatal("no CloudFront function found")
+	t.Fatalf("no CloudFront function with comment %q", comment)
 	return ""
 }
 
@@ -562,35 +646,72 @@ func statements(tpl assertions.Template) []map[string]any {
 	return out
 }
 
-func TestDynamoPolicyIsScoped(t *testing.T) {
+// wantTableActions is the DynamoDB calls the API Lambda makes on each table, read from the stores in api/internal (a
+// transaction's Put, Update, Delete and ConditionCheck items count as the matching action). Kept apart from
+// tableSpecs on purpose: a change to either has to be made twice. A table's index is covered only where it has one.
+var wantTableActions = map[string][]string{
+	"inventory":    {"GetItem", "UpdateItem"},
+	"reservations": {"PutItem", "UpdateItem", "DeleteItem", "Query"},
+	"holds":        {"GetItem", "PutItem", "UpdateItem", "ConditionCheckItem", "Query"},
+	"bookings":     {"GetItem", "PutItem", "UpdateItem", "ConditionCheckItem", "Query"},
+	"schedule":     {"PutItem", "UpdateItem", "DeleteItem", "Query"},
+	"admin":        {"GetItem", "PutItem", "UpdateItem", "DeleteItem", "Query"},
+	"webhooks":     {"GetItem", "PutItem"},
+	"analytics":    {"PutItem", "UpdateItem"},
+}
+
+func TestDynamoPolicyIsScopedPerTable(t *testing.T) {
 	tpl := synth(t, "dev")
-	var found int
+	got := map[string]map[string]any{} // table name -> statement
 	for _, stmt := range statements(tpl) {
 		if !strings.Contains(fmt.Sprint(stmt["Action"]), "dynamodb:") {
 			continue
 		}
-		found++
-		wantActions := []any{"dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"}
-		if stmt["Effect"] != "Allow" || !reflect.DeepEqual(stmt["Action"], wantActions) {
-			t.Fatalf("dynamodb statement = %v", stmt)
-		}
-		// Each of the 8 tables appears as its ARN and as <arn>/index/*.
 		res, ok := stmt["Resource"].([]any)
-		if !ok || len(res) != 16 {
-			t.Fatalf("Resource = %v, want 16 entries", stmt["Resource"])
+		if !ok || len(res) == 0 {
+			// a lone resource is serialised as a bare value
+			res = []any{stmt["Resource"]}
 		}
 		for _, spec := range tableSpecs {
 			id := tpl.GetResourceId(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{"Properties": map[string]any{"TableName": "readyborrow-dev-" + spec.name}}))
 			arn := map[string]any{"Fn::GetAtt": []any{*id, "Arn"}}
+			if !slices.ContainsFunc(res, func(r any) bool { return reflect.DeepEqual(r, arn) }) {
+				continue
+			}
+			if got[spec.name] != nil {
+				t.Fatalf("%s appears in two dynamodb statements", spec.name)
+			}
+			got[spec.name] = stmt
 			idx := map[string]any{"Fn::Join": []any{"", []any{arn, "/index/*"}}}
-			if !slices.ContainsFunc(res, func(r any) bool { return reflect.DeepEqual(r, arn) }) ||
-				!slices.ContainsFunc(res, func(r any) bool { return reflect.DeepEqual(r, idx) }) {
-				t.Errorf("%s: ARN or index ARN missing from %v", spec.name, res)
+			hasIdx := slices.ContainsFunc(res, func(r any) bool { return reflect.DeepEqual(r, idx) })
+			if want := len(spec.gsis) > 0; hasIdx != want {
+				t.Errorf("%s: index ARN present = %v, want %v (resources %v)", spec.name, hasIdx, want, res)
+			}
+			wantLen := 1
+			if hasIdx {
+				wantLen = 2
+			}
+			if len(res) != wantLen {
+				t.Errorf("%s: %d resources, want %d: %v", spec.name, len(res), wantLen, res)
 			}
 		}
 	}
-	if found != 1 {
-		t.Fatalf("found %d dynamodb statements, want 1", found)
+	for _, spec := range tableSpecs {
+		stmt := got[spec.name]
+		if stmt == nil {
+			t.Errorf("%s: no dynamodb statement", spec.name)
+			continue
+		}
+		var want []any
+		for _, a := range wantTableActions[spec.name] {
+			want = append(want, "dynamodb:"+a)
+		}
+		if stmt["Effect"] != "Allow" || !reflect.DeepEqual(stmt["Action"], want) {
+			t.Errorf("%s: statement = %v, want actions %v", spec.name, stmt, want)
+		}
+	}
+	if len(got) != len(wantTableActions) || len(tableSpecs) != len(wantTableActions) {
+		t.Errorf("tables with a statement = %d, specs = %d, want %d", len(got), len(tableSpecs), len(wantTableActions))
 	}
 	raw, err := json.Marshal(tpl.ToJSON())
 	if err != nil {
@@ -746,8 +867,9 @@ func TestViewerIPFunction(t *testing.T) {
 		if got := viewerRequestFns(api); len(got) != 1 || !strings.Contains(got[0], fnID) {
 			t.Errorf("/api/* viewer-request functions = %v, want %s", got, fnID)
 		}
-		if got := viewerRequestFns(cfg["DefaultCacheBehavior"].(map[string]any)); len(got) != 0 {
-			t.Errorf("default behaviour has viewer-request functions: %v", got)
+		// The default behaviour has only the unknown-path 404 function (TestUnknownSitePathsGetFriendly404), never this one.
+		if got := viewerRequestFns(cfg["DefaultCacheBehavior"].(map[string]any)); len(got) != 1 || strings.Contains(got[0], fnID) || !strings.Contains(got[0], "SiteNotFoundFn") {
+			t.Errorf("default behaviour viewer-request functions = %v, want only SiteNotFoundFn", got)
 		}
 		// The existing response-headers function stays on both behaviours.
 		for _, b := range []map[string]any{api, cfg["DefaultCacheBehavior"].(map[string]any)} {

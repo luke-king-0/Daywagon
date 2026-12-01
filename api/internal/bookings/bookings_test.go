@@ -1114,6 +1114,50 @@ func TestAWSEventShape(t *testing.T) {
 	}
 }
 
+func TestAWSDevIntentsRoundTrip(t *testing.T) {
+	f := &fakeDDB{}
+	a := newTestAWS(f)
+	if got, v, err := a.LoadDevIntents(ctx, "bk1"); err != nil || got != nil || v != 0 {
+		t.Fatalf("load before save = %q, %d, %v", got, v, err)
+	}
+	if ok, err := a.SaveDevIntents(ctx, "bk1", []byte(`[{"ID":"pi_fake_bk1_1"}]`), 0); err != nil || !ok {
+		t.Fatalf("first save = %v, %v", ok, err)
+	}
+	// A second writer that loaded version 0 too loses, and writes nothing.
+	if ok, err := a.SaveDevIntents(ctx, "bk1", []byte(`[{"ID":"stale"}]`), 0); err != nil || ok {
+		t.Fatalf("stale save = %v, %v, want a lost race", ok, err)
+	}
+	if ok, err := a.SaveDevIntents(ctx, "bk1", []byte(`[{"ID":"pi_fake_bk1_1"},{"ID":"pi_fake_bk1_2"}]`), 1); err != nil || !ok {
+		t.Fatalf("second save = %v, %v", ok, err)
+	}
+	got, v, err := a.LoadDevIntents(ctx, "bk1")
+	if err != nil || v != 2 || string(got) != `[{"ID":"pi_fake_bk1_1"},{"ID":"pi_fake_bk1_2"}]` {
+		t.Fatalf("load = %q, %d, %v", got, v, err)
+	}
+	p := f.puts[len(f.puts)-1]
+	if *p.TableName != "webhooks" || strAttr(p.Item, "eventId") != "devfake_intents#bk1" || p.ConditionExpression == nil || *p.ConditionExpression != "intentsVersion = :v" {
+		t.Errorf("put = %+v", p)
+	}
+	if _, ok := p.Item["deleteAfter"].(*types.AttributeValueMemberN); !ok {
+		t.Error("devfake intents item has no TTL")
+	}
+}
+
+// An item saved before versions existed (no version attribute) reads as version 0 and is replaced once.
+func TestAWSDevIntentsWithoutVersion(t *testing.T) {
+	f := &fakeDDB{}
+	a := newTestAWS(f)
+	f.ensure()
+	k := f.keyOf("webhooks", map[string]types.AttributeValue{"eventId": str("devfake_intents#bk2")})
+	f.items[k] = map[string]types.AttributeValue{"eventId": str("devfake_intents#bk2"), "intents": str(`[]`)}
+	if _, v, err := a.LoadDevIntents(ctx, "bk2"); err != nil || v != 0 {
+		t.Fatalf("load = %d, %v", v, err)
+	}
+	if ok, err := a.SaveDevIntents(ctx, "bk2", []byte(`[{"ID":"x"}]`), 0); err != nil || !ok {
+		t.Fatalf("save over an unversioned item = %v, %v", ok, err)
+	}
+}
+
 func TestAWSErrors(t *testing.T) {
 	boom := errors.New("boom")
 	a := newPlainAWS(errClient{boom})
@@ -1753,6 +1797,70 @@ func TestApplyOnlyIfNoRefundBothStores(t *testing.T) {
 	}
 }
 
+// OnlyIfNoDeposit records a deposit PaymentIntent and the confirmed status in one write: the first intent wins, the same
+// intent again is accepted (a repeat delivery), and another intent gets ErrDepositRecorded and writes nothing.
+func TestApplyOnlyIfNoDepositBothStores(t *testing.T) {
+	for name, mk := range map[string]func() Store{"memory": func() Store { return NewMemory() }, "aws": func() Store { return newPlainAWS(&fakeDDB{}) }} {
+		t.Run(name, func(t *testing.T) {
+			s := mk()
+			id := newBooking(t, s, "a0000000000000000000000000000001", nil)
+			pay := func(from, to, pi string) error {
+				return s.Apply(ctx, id, Transition{From: from, To: to, OnlyIfNoDeposit: true, Entry: HistoryEntry{Action: "paid"},
+					Payment: &PaymentFields{DepositPaymentIntentID: pi}})
+			}
+			if err := pay(StatusPendingPayment, StatusConfirmed, "pi_a"); err != nil {
+				t.Fatal(err)
+			}
+			// The status moved first: the loser sees the wrong status, as on a plain SetStatus.
+			if err := pay(StatusPendingPayment, StatusConfirmed, "pi_b"); !errors.Is(err, ErrWrongStatus) {
+				t.Fatalf("loser on a moved status = %v", err)
+			}
+			// Same status, another intent: the deposit condition alone refuses it.
+			if err := pay(StatusConfirmed, StatusConfirmed, "pi_b"); !errors.Is(err, ErrDepositRecorded) {
+				t.Fatalf("other intent = %v, want ErrDepositRecorded", err)
+			}
+			if err := pay(StatusConfirmed, StatusConfirmed, "pi_a"); err != nil {
+				t.Fatalf("same intent = %v", err)
+			}
+			if b, _ := s.Get(ctx, id); b.DepositPaymentIntentID != "pi_a" || len(b.History) != 2 {
+				t.Errorf("booking = %+v", b)
+			}
+			// The burned-key count is stored with the payment fields and only ever grows.
+			if err := s.SetPayment(ctx, id, PaymentFields{CheckoutKeysBurned: 2}); err != nil {
+				t.Fatal(err)
+			}
+			if b, _ := s.Get(ctx, id); b.CheckoutKeysBurned != 2 {
+				t.Errorf("burned = %d", b.CheckoutKeysBurned)
+			}
+		})
+	}
+}
+
+// A different intent written after the read but before the write fails the stored condition, so the loser cannot
+// overwrite the winner's intent.
+func TestAWSApplyOnlyIfNoDepositRaceCondition(t *testing.T) {
+	f := &fakeDDB{}
+	r := &racyRefundDDB{fakeDDB: f}
+	a := newPlainAWS(r)
+	id := newBooking(t, a, "a0000000000000000000000000000001", nil)
+	r.onGet = func(it map[string]types.AttributeValue) {
+		it["depositPaymentIntentId"] = str("pi_other")
+		r.onGet = nil
+	}
+	err := a.Apply(ctx, id, Transition{From: StatusPendingPayment, To: StatusConfirmed, OnlyIfNoDeposit: true,
+		Entry: HistoryEntry{Action: "paid"}, Payment: &PaymentFields{DepositPaymentIntentID: "pi_mine"}})
+	if !errors.Is(err, ErrDepositRecorded) {
+		t.Fatalf("err = %v, want ErrDepositRecorded", err)
+	}
+	cond := *f.txs[len(f.txs)-1].TransactItems[0].Update.ConditionExpression
+	if !strings.Contains(cond, "attribute_not_exists(depositPaymentIntentId)") {
+		t.Errorf("ConditionExpression = %q", cond)
+	}
+	if b, _ := a.Get(ctx, id); b.Status != StatusPendingPayment || b.DepositPaymentIntentID != "pi_other" {
+		t.Errorf("booking = %+v", b)
+	}
+}
+
 type racyRefundDDB struct {
 	*fakeDDB
 	onGet func(it map[string]types.AttributeValue)
@@ -1875,4 +1983,28 @@ func TestAWSCreateCancellationReasons(t *testing.T) {
 			t.Fatalf("Create = %v, want ErrHoldClaimed", err)
 		}
 	})
+}
+
+// The replay identity and the Checkout inputs survive a save and a read on AWS, so a retry sends identical parameters.
+func TestAWSCreateKeepsTheReplayIdentityAndCheckoutInputs(t *testing.T) {
+	expires := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC).Add(time.Hour)
+	f := &fakeDDB{}
+	a := newTestAWS(f)
+	a.randRead = defaultRand
+	b := sample()
+	b.HoldID = "a0000000000000000000000000000051"
+	b.SubmissionID, b.Fingerprint = "5f0c1d7e-3b1a-4c8e-9a41-2d6f0b7c9e11", "abc123"
+	b.CheckoutExpiresAt, b.CheckoutBase = "2026-12-01T10:01:00Z", "https://rent.example.test"
+	f.seedHold(b.HoldID, stock.StatusPending, expires, b.Trip)
+	id, err := a.Create(ctx, b, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SubmissionID != b.SubmissionID || got.Fingerprint != b.Fingerprint || got.CheckoutExpiresAt != b.CheckoutExpiresAt || got.CheckoutBase != b.CheckoutBase {
+		t.Errorf("round trip = %+v", got)
+	}
 }

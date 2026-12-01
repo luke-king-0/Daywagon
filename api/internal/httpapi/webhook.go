@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
@@ -92,6 +94,7 @@ func stripeWebhook(pay payments.Checkout, store bookings.Store, holds stock.Stor
 func processEvent(ctx context.Context, ev payments.Event, pay payments.Checkout, store bookings.Store, holds stock.Store, notifier notify.Notifier) error {
 	var b bookings.Booking
 	if bookings.ValidID(ev.BookingID) {
+		reqlog.SetBookingID(ctx, ev.BookingID)
 		var err error
 		b, err = store.Get(ctx, ev.BookingID)
 		if err != nil && !errors.Is(err, bookings.ErrNotFound) {
@@ -118,7 +121,7 @@ func processEvent(ctx context.Context, ev payments.Event, pay payments.Checkout,
 	case payments.EventCompleted:
 		return completed(ctx, ev, b, pay, store, holds, notifier)
 	case payments.EventExpired:
-		return expired(ctx, b, store, holds)
+		return expired(ctx, ev, b, store, holds)
 	}
 	return nil
 }
@@ -171,24 +174,63 @@ func duplicatePayment(ev payments.Event, b bookings.Booking) bool {
 	return true
 }
 
-// refundDuplicatePayment refunds the extra payment under its own key and notes it in the history (the entry's reason
-// holds the PaymentIntent id, which is not personal data). The booking's own deposit and refund fields are untouched.
-// A failed refund sets refundFailed, for the owner to see.
+// refundDuplicatePayment refunds a payment that lost to another one on the same booking, under its own key (one per
+// PaymentIntent, so every redelivery replays the same refund), and notes it in the history (the entry's reason holds the
+// PaymentIntent id, which is not personal data). The booking's own deposit and refund fields are untouched.
+//
+// A refund the API refuses fails the delivery, so Stripe retries the event until the money goes back. The ERROR line
+// is for the alarm: the customer has paid twice and is not yet refunded.
 func refundDuplicatePayment(ctx context.Context, ev payments.Event, b bookings.Booking, pay payments.Checkout, store bookings.Store) error {
 	RequestLogger(ctx).WarnContext(ctx, "webhook duplicate payment", "event", "payment.webhook", "operation", "refund", "outcome", "duplicate_payment")
-	yes := true
 	_, err := pay.Refund(ctx, payments.RefundInput{PaymentIntentID: ev.PaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":dup:" + ev.PaymentIntentID})
 	if err != nil {
 		logOperationError(ctx, "payment.webhook", "refund", "duplicate payment refund failed", err)
-		return applyWebhookTransition(ctx, store, b.ID, bookings.Transition{
-			From: b.Status, To: b.Status, Entry: nowEntry("refund_failed", bookings.HistoryDetails{Reason: ev.PaymentIntentID}),
-			Payment: &bookings.PaymentFields{DepositRefundFailed: &yes},
-		})
+		return err
 	}
 	amount := b.Quote.DepositCents
-	return applyWebhookTransition(ctx, store, b.ID, bookings.Transition{
+	err = applyWebhookTransition(ctx, store, b.ID, bookings.Transition{
 		From: b.Status, To: b.Status, Entry: nowEntry("refunded_duplicate", bookings.HistoryDetails{Refunded: &amount, Reason: ev.PaymentIntentID}),
 	})
+	if errors.Is(err, bookings.ErrWrongStatus) {
+		// The status moved between the read and the write. The refund is made and the note is only history, but a
+		// redelivery must still see it, so write the note again from the current status.
+		cur, gerr := store.Get(ctx, b.ID)
+		if gerr != nil {
+			return gerr
+		}
+		if duplicatePayment(ev, cur) {
+			return applyWebhookTransition(ctx, store, b.ID, bookings.Transition{
+				From: cur.Status, To: cur.Status, Entry: nowEntry("refunded_duplicate", bookings.HistoryDetails{Refunded: &amount, Reason: ev.PaymentIntentID}),
+			})
+		}
+		return nil
+	}
+	return err
+}
+
+// refundSupersededPayment refunds a deposit paid on a booking whose hold another booking has since taken over. The
+// customer paid for dates this booking can no longer claim, and the new owner has its own session, so the money goes
+// back automatically. The key makes a retried delivery replay the same refund. A setup session or an unpaid one holds
+// no money. A failed refund fails the delivery, so Stripe retries it. The ERROR line is for the alarm: a paid session
+// should never be superseded, so someone should look at how it happened.
+func refundSupersededPayment(ctx context.Context, ev payments.Event, b bookings.Booking, pay payments.Checkout, store bookings.Store) error {
+	if ev.Mode == string(payments.ModeSetup) || ev.PaymentStatus != "paid" || ev.PaymentIntentID == "" {
+		return nil
+	}
+	if _, err := pay.Refund(ctx, payments.RefundInput{PaymentIntentID: ev.PaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":superseded"}); err != nil {
+		logOperationError(ctx, "payment.webhook", "refund", "superseded payment refund failed", err)
+		return err
+	}
+	RequestLogger(ctx).LogAttrs(ctx, slog.LevelError, "webhook superseded payment refunded", slog.String("event", "payment.webhook"),
+		slog.String("operation", "refund"), slog.String("outcome", "superseded_refunded"))
+	amount := b.Quote.DepositCents
+	err := applyWebhookTransition(ctx, store, b.ID, bookings.Transition{
+		From: b.Status, To: b.Status, Entry: nowEntry("refunded_superseded", bookings.HistoryDetails{Refunded: &amount, Reason: ev.PaymentIntentID}),
+	})
+	if errors.Is(err, bookings.ErrWrongStatus) {
+		return nil // the refund is made, and the note is only history
+	}
+	return err
 }
 
 // refundLatePayment refunds a pay link that was paid after the owner cancelled the booking. The customer paid for a
@@ -251,11 +293,11 @@ func confirmAwaiting(ctx context.Context, ev payments.Event, b bookings.Booking,
 		return err
 	}
 	t := bookings.Transition{
-		From: bookings.StatusAwaitingPayment, To: bookings.StatusConfirmed,
+		From: bookings.StatusAwaitingPayment, To: bookings.StatusConfirmed, OnlyIfNoDeposit: true,
 		Entry: nowEntry("paid", bookings.HistoryDetails{}), Payment: paidDeposit(ev, pm),
 	}
 	err = store.Apply(ctx, b.ID, t)
-	if errors.Is(err, bookings.ErrWrongStatus) {
+	if errors.Is(err, bookings.ErrWrongStatus) || errors.Is(err, bookings.ErrDepositRecorded) {
 		// A repeat delivery, or the owner cancelled between the read and the write. In the second case the customer
 		// has paid for a cancelled trip, so look again and refund.
 		cur, gerr := store.Get(ctx, b.ID)
@@ -264,6 +306,9 @@ func confirmAwaiting(ctx context.Context, ev payments.Event, b bookings.Booking,
 		}
 		if lateRefundDue(ev, cur) {
 			return refundLatePayment(ctx, ev, cur, pay, store)
+		}
+		if duplicatePayment(ev, cur) {
+			return refundDuplicatePayment(ctx, ev, cur, pay, store)
 		}
 		return nil
 	}
@@ -297,7 +342,7 @@ func completed(ctx context.Context, ev payments.Event, b bookings.Booking, pay p
 	if err := holds.ConfirmForBooking(ctx, b.HoldID, b.ID); err != nil {
 		if errors.Is(err, stock.ErrOwnerChanged) {
 			RequestLogger(ctx).WarnContext(ctx, "webhook hold owned by another booking", "event", "stock.hold", "operation", "confirm", "outcome", "owner_changed")
-			return nil
+			return refundSupersededPayment(ctx, ev, b, pay, store)
 		}
 		if !errors.Is(err, stock.ErrNotPending) {
 			return err
@@ -340,40 +385,109 @@ func completed(ctx context.Context, ev payments.Event, b bookings.Booking, pay p
 
 	if b.Status != bookings.StatusPendingPayment {
 		// Paid after the booking was expired or failed, but the hold still held: not a normal confirmation.
-		return markNeedsAttention(ctx, store, b)
+		return needsAttentionPaid(ctx, ev, b, pay, store)
 	}
-	// The ids are saved before the status, which a repeat delivery checks, so a failure in between is retried from the
-	// top and a confirmed booking always has its ids.
+	// The deposit's ids and the confirmed status are ONE conditional write: the booking must still be pending payment
+	// and must have no other deposit PaymentIntent. Of two completions racing for different sessions exactly one wins
+	// it, so a booking never holds two deposits, and the loser is refunded (settleLostPayment).
 	pm, err := intentPaymentMethod(ctx, ev, pay)
 	if err != nil {
 		return err
 	}
-	if err := store.SetPayment(ctx, b.ID, *paidDeposit(ev, pm)); err != nil {
-		return err
-	}
-	err = store.SetStatus(ctx, b.ID, bookings.StatusPendingPayment, bookings.StatusConfirmed)
-	if errors.Is(err, bookings.ErrWrongStatus) {
-		// A concurrent delivery moved it. Re-read to see where it went.
-		cur, gerr := store.Get(ctx, b.ID)
-		if gerr != nil {
-			return gerr
-		}
-		if cur.Status == bookings.StatusConfirmed {
-			return nil
-		}
-		return markNeedsAttention(ctx, store, cur)
+	err = applyWebhookTransition(ctx, store, b.ID, bookings.Transition{
+		From: bookings.StatusPendingPayment, To: bookings.StatusConfirmed, OnlyIfNoDeposit: true,
+		Entry: nowEntry("paid", bookings.HistoryDetails{}), Payment: paidDeposit(ev, pm),
+	})
+	if errors.Is(err, bookings.ErrWrongStatus) || errors.Is(err, bookings.ErrDepositRecorded) {
+		return settleLostPayment(ctx, ev, b.ID, pay, store)
 	}
 	if err != nil {
 		return err
 	}
 	logOperation(ctx, "booking.transition", "confirm", "confirmed")
+	b.Status = bookings.StatusConfirmed
 	notifier.BookingConfirmed(ctx, b)
 	return nil
 }
 
-func expired(ctx context.Context, b bookings.Booking, store bookings.Store, holds stock.Store) error {
+// settleLostPayment decides what a paid completion does after its conditional confirm lost: another write got there
+// first. It reads the booking again and
+//   - does nothing when this PaymentIntent is the recorded deposit (a repeat delivery, or the other delivery of the same
+//     payment);
+//   - refunds this PaymentIntent when another one is the recorded deposit;
+//   - otherwise (the booking left pending payment without a deposit, such as expired or failed) keeps the payment for the
+//     owner, recorded on the booking, as needs attention.
+//
+// Every path that returns an error makes Stripe redeliver the event.
+func settleLostPayment(ctx context.Context, ev payments.Event, id string, pay payments.Checkout, store bookings.Store) error {
+	cur, err := store.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if cur.DepositPaymentIntentID != "" && cur.DepositPaymentIntentID == ev.PaymentIntentID {
+		return nil
+	}
+	if cur.DepositPaymentIntentID == "" && cur.Status == bookings.StatusConfirmed {
+		return nil // confirmed with no PaymentIntent to compare: an earlier delivery of this payment
+	}
+	if duplicatePayment(ev, cur) {
+		return refundDuplicatePayment(ctx, ev, cur, pay, store)
+	}
+	if cur.DepositPaymentIntentID != "" {
+		return nil // another payment is recorded and this one was already refunded
+	}
+	return needsAttentionPaid(ctx, ev, cur, pay, store)
+}
+
+// needsAttentionPaid moves a booking that was paid but can no longer be confirmed to needs attention, and records the
+// payment's PaymentIntent on it in the same write. The record is what lets a second payment on the booking be seen as
+// a duplicate and refunded. An event that carries no payment just moves the status.
+func needsAttentionPaid(ctx context.Context, ev payments.Event, b bookings.Booking, pay payments.Checkout, store bookings.Store) error {
+	if ev.Mode == string(payments.ModeSetup) || ev.PaymentStatus != "paid" || ev.PaymentIntentID == "" {
+		return markNeedsAttention(ctx, store, b)
+	}
+	pm, err := intentPaymentMethod(ctx, ev, pay)
+	if err != nil {
+		return err
+	}
+	for pass := 0; pass < 3; pass++ {
+		if b.DepositPaymentIntentID == ev.PaymentIntentID {
+			return nil
+		}
+		if duplicatePayment(ev, b) {
+			return refundDuplicatePayment(ctx, ev, b, pay, store)
+		}
+		if b.DepositPaymentIntentID != "" {
+			return nil // another payment is recorded and this one was already refunded
+		}
+		err = applyWebhookTransition(ctx, store, b.ID, bookings.Transition{
+			From: b.Status, To: bookings.StatusNeedsAttention, OnlyIfNoDeposit: true,
+			Entry: nowEntry("paid_needs_attention", bookings.HistoryDetails{}), Payment: paidDeposit(ev, pm),
+		})
+		if err == nil {
+			logOperation(ctx, "booking.transition", "confirm", "needs_attention")
+			return nil
+		}
+		if !errors.Is(err, bookings.ErrWrongStatus) && !errors.Is(err, bookings.ErrDepositRecorded) {
+			return err
+		}
+		if b, err = store.Get(ctx, b.ID); err != nil {
+			return err
+		}
+	}
+	return bookings.ErrWriteConflict
+}
+
+// expired handles checkout.session.expired. Only the booking's active session may release its hold: a session that
+// is not the saved one is an orphan (an extra the retry flow expired, or a session whose creation reply was lost), and
+// its expiry says nothing about the session the customer may be paying right now.
+func expired(ctx context.Context, ev payments.Event, b bookings.Booking, store bookings.Store, holds stock.Store) error {
 	if b.Status == bookings.StatusConfirmed || bookings.Settled(b.Status) || b.CardSaved {
 		return nil // never undo a booking that went through
+	}
+	if ev.SessionID == "" || ev.SessionID != b.SessionID {
+		RequestLogger(ctx).WarnContext(ctx, "webhook expiry of a session that is not the booking's active one ignored", "event", "payment.webhook", "operation", "expire", "outcome", "orphan_session_ignored")
+		return nil
 	}
 	// Release the hold only while this booking still owns it. A failed booking's hold may back a newer one.
 	if err := holds.ReleaseForBooking(ctx, b.HoldID, b.ID); err != nil {

@@ -7,7 +7,12 @@ import {
 } from '@testing-library/preact';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Quote } from './api';
-import { PriceHeadline, PriceLines } from './PriceCard';
+import {
+  PriceError,
+  PriceHeadline,
+  PriceLines,
+  quoteErrorMessage,
+} from './PriceCard';
 import { FALLBACK_PRICING } from './pricing';
 
 const quote: Quote = {
@@ -87,5 +92,69 @@ describe('quote feedback', () => {
     const next = app.container.querySelector('.line-changed');
     expect(next).not.toBe(changed);
     expect(next?.textContent).toContain('$16.00');
+  });
+});
+
+describe('balance charge day', () => {
+  it('says delivery day for a doorstep quote and pick-up day for self-pickup', () => {
+    const doorstep = render(<PriceHeadline quote={quote} reviewMiles={30} />);
+    expect(doorstep.container.textContent).toContain(
+      '$130 charged on delivery day',
+    );
+    cleanup();
+    const selfPickup: Quote = {
+      ...quote,
+      lines: [
+        ...quote.lines,
+        {
+          code: 'self_pickup',
+          label: 'You pick up',
+          amountCents: -1000,
+          why: 'Pick-up',
+        },
+      ],
+    };
+    const pickup = render(
+      <PriceHeadline quote={selfPickup} reviewMiles={30} />,
+    );
+    expect(pickup.container.textContent).not.toContain('delivery day');
+    expect(pickup.container.textContent).toMatch(/charged on pick-up day/i);
+  });
+});
+
+describe('quote errors and retry', () => {
+  it('returns specific messages for invalid_location, self_pickup_unavailable and 429', () => {
+    expect(quoteErrorMessage('invalid_location', 400)).toContain(
+      'pick each one from the list',
+    );
+    expect(quoteErrorMessage('self_pickup_unavailable', 409)).toContain(
+      "Self-pickup isn't available right now",
+    );
+    expect(quoteErrorMessage('too_many_requests', 429)).toContain(
+      'Too many quote requests',
+    );
+    expect(quoteErrorMessage('', 429)).toContain('Too many quote requests');
+  });
+
+  it('renders a Try again button for retryable errors and omits it for out_of_area', () => {
+    const onRetry = vi.fn();
+    const app = render(
+      <PriceError
+        errorCode="route_unavailable"
+        errorStatus={502}
+        onRetry={onRetry}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+
+    app.rerender(
+      <PriceError
+        errorCode="out_of_area"
+        errorStatus={400}
+        onRetry={onRetry}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 });

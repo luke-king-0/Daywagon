@@ -151,8 +151,12 @@ func Quote(cfg Config, in Input) (Result, error) {
 	}
 	plan := cfg.Plans[in.Plan]
 
+	baseWhy := "Includes delivery within the free miles"
+	if in.SelfPickup {
+		baseWhy = "The full kit, ready for you to pick up" // nobody delivers it
+	}
 	res := Result{
-		Lines:          []Line{{Code: "base", Label: "Starter kit (20 big + 5 small totes, dolly)", AmountCents: cfg.BaseCents, Why: "Includes delivery within the free miles"}},
+		Lines:          []Line{{Code: "base", Label: "Starter kit (20 big + 5 small totes, dolly)", AmountCents: cfg.BaseCents, Why: baseWhy}},
 		Trips:          []Trip{},
 		DepositCents:   cfg.DepositCents,
 		PricingVersion: cfg.Version,

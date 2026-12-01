@@ -502,6 +502,277 @@ describe('manage page', () => {
   });
 });
 
+describe('money, refund and wording', () => {
+  it('shows the cancel-by date and how the balance is collected', async () => {
+    stub({
+      [`GET ${MANAGE}`]: json(
+        view({ cancelDeadline: '2026-12-09T09:00:00-05:00' }),
+      ),
+    });
+    open();
+    await screen.findByText('Hi Dana');
+    expect(
+      screen.getByText(/\$132\.00 is charged to your card on delivery day/),
+    ).toBeTruthy();
+    expect(screen.getAllByText('Wed Dec 9, 9 AM').length).toBeGreaterThan(0);
+  });
+
+  it('shows the refund outcome on a cancelled booking', async () => {
+    stub({
+      [`GET ${MANAGE}`]: json(
+        view({
+          status: 'cancelled',
+          canCancel: false,
+          canReschedule: false,
+          refund: { cents: 2500, kept: false, failed: false },
+        }),
+      ),
+    });
+    open();
+    expect(
+      await screen.findByText(/\$25 refunded to your original card/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/is charged to your card/)).toBeNull();
+  });
+
+  it('says a kept deposit was kept, and a failed refund needs us', async () => {
+    const gone = {
+      status: 'cancelled' as const,
+      canCancel: false,
+      canReschedule: false,
+    };
+    stub({
+      [`GET ${MANAGE}`]: json(
+        view({ ...gone, refund: { cents: 0, kept: true, failed: false } }),
+      ),
+    });
+    open();
+    expect(await screen.findByText(/deposit was kept/)).toBeTruthy();
+    cleanup();
+    stub({
+      [`GET ${MANAGE}`]: json(
+        view({ ...gone, refund: { cents: 2500, kept: false, failed: true } }),
+      ),
+    });
+    open();
+    expect(
+      await screen.findByText(/couldn't refund your \$25 automatically/),
+    ).toBeTruthy();
+  });
+
+  it('never says delivery for a self-pickup booking', async () => {
+    stub({
+      [`GET ${MANAGE}`]: json(
+        view({
+          selfPickup: true,
+          status: 'delivered',
+          dropoffLabel: undefined,
+          cancelPolicyText:
+            'Cancel 72+ hours before pick-up for a full $25 refund.',
+          canPayBalance: false,
+        }),
+      ),
+    });
+    open();
+    await screen.findByText('Hi Dana');
+    expect(screen.getByText('Picked up')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/deliver/i);
+  });
+
+  it('says Balance paid after paying the balance', async () => {
+    let paid = false;
+    stub({
+      [`GET ${MANAGE}`]: () =>
+        json(
+          view({
+            balanceStatus: paid ? 'paid' : 'action_required',
+            canPayBalance: !paid,
+          }),
+        ),
+      [`POST ${MANAGE}/pay-balance`]: json({
+        clientSecret: 'pi_fake_secret',
+        status: 'requires_action',
+        fake: true,
+      }),
+      [`POST ${MANAGE}/pay-balance/fake`]: () => {
+        paid = true;
+        return json({ status: 'paid' });
+      },
+    });
+    open();
+    await screen.findByText('Hi Dana');
+    click('Pay balance $132.00');
+    const pay = await screen.findByRole('button', { name: 'Pay $132.00' });
+    fireEvent.submit(pay.closest('form')!);
+    expect(
+      await screen.findByText(/Balance paid\. We charged \$132\.00/),
+    ).toBeTruthy();
+  });
+});
+
+describe('stale tabs', () => {
+  it('reads the booking again when the tab becomes visible', async () => {
+    let n = 0;
+    stub({
+      [`GET ${MANAGE}`]: () =>
+        json(
+          n++ === 0
+            ? view()
+            : view({
+                status: 'cancelled',
+                canCancel: false,
+                canReschedule: false,
+              }),
+        ),
+    });
+    open();
+    await screen.findByText('Hi Dana');
+    expect(screen.getByRole('button', { name: 'Cancel booking' })).toBeTruthy();
+    document.dispatchEvent(new Event('visibilitychange'));
+    await screen.findByText('Cancelled');
+    expect(screen.queryByRole('button', { name: 'Cancel booking' })).toBeNull();
+  });
+
+  // A GET whose answers are held until the test sends them, in any order.
+  function heldReads() {
+    const pending: ((r: Response) => void)[] = [];
+    let reads = 0;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url === '/api/events')
+        return Promise.resolve(new Response(null, { status: 204 }));
+      if (url === MANAGE && (init?.method ?? 'GET') === 'GET') {
+        reads++;
+        if (reads === 1) return Promise.resolve(json(view()));
+        return new Promise<Response>((r) => pending.push(r));
+      }
+      return Promise.resolve(json({ error: 'not_found' }, 404));
+    });
+    return { pending, reads: () => reads };
+  }
+  const gone = () =>
+    view({ status: 'cancelled', canCancel: false, canReschedule: false });
+
+  it('closes an open cancel form when the refreshed booking was cancelled', async () => {
+    const { pending } = heldReads();
+    open();
+    await screen.findByText('Hi Dana');
+    // The form opens from a fresh read.
+    click('Cancel booking');
+    await waitFor(() => expect(pending).toHaveLength(1));
+    pending[0]!(json(view()));
+    await screen.findByRole('button', { name: 'Yes, cancel my booking' });
+    // The tab comes back and the read shows it was cancelled meanwhile.
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => expect(pending).toHaveLength(2));
+    pending[1]!(json(gone()));
+    await screen.findByText('Cancelled');
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: 'Yes, cancel my booking' }),
+      ).toBeNull(),
+    );
+    expect(
+      screen.getByText(/This booking has been cancelled, so nothing more/),
+    ).toBeTruthy();
+  });
+
+  it('closes an open change form the refreshed booking disallows', async () => {
+    const { pending } = heldReads();
+    open();
+    await screen.findByText('Hi Dana');
+    click('Change dates');
+    await waitFor(() => expect(pending).toHaveLength(1));
+    pending[0]!(json(view()));
+    await screen.findByRole('heading', { name: 'Change dates' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => expect(pending).toHaveLength(2));
+    pending[1]!(json(view({ canReschedule: false, reschedulesLeft: 0 })));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('heading', { name: 'Change dates' }),
+      ).toBeNull(),
+    );
+    expect(
+      screen.getByText(/Your booking changed since this page loaded/),
+    ).toBeTruthy();
+  });
+
+  it('drops a superseded action read, so a slow Cancel click never replaces a newer Change dates form', async () => {
+    const { pending } = heldReads();
+    open();
+    await screen.findByText('Hi Dana');
+    click('Cancel booking');
+    await waitFor(() => expect(pending).toHaveLength(1));
+    click('Change dates');
+    await waitFor(() => expect(pending).toHaveLength(2));
+    // The newer read answers first and opens its form; the older answer arrives late.
+    pending[1]!(json(view()));
+    await screen.findByRole('heading', { name: 'Change dates' });
+    pending[0]!(json(view()));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByRole('heading', { name: 'Change dates' })).toBeTruthy();
+    expect(
+      screen.queryByRole('button', { name: 'Yes, cancel my booking' }),
+    ).toBeNull();
+  });
+
+  it('starts one read for rapid tab switches', async () => {
+    const { pending, reads } = heldReads();
+    open();
+    await screen.findByText('Hi Dana');
+    for (let i = 0; i < 4; i++)
+      document.dispatchEvent(new Event('visibilitychange'));
+    expect(reads()).toBe(2);
+    pending[0]!(json(view()));
+    await waitFor(() => expect(pending).toHaveLength(1));
+    // The first read is done, so the next switch reads again.
+    await new Promise((r) => setTimeout(r, 0));
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => expect(reads()).toBe(3));
+  });
+
+  it('ignores an older read that answers after a newer one', async () => {
+    const { pending } = heldReads();
+    open();
+    await screen.findByText('Hi Dana');
+    // A tab-switch read goes out, then a Cancel booking click makes a newer read.
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => expect(pending).toHaveLength(1));
+    click('Cancel booking');
+    await waitFor(() => expect(pending).toHaveLength(2));
+    // The newer read answers first: cancelled. The older one, still showing it confirmed, lands last and must not win.
+    pending[1]!(json(gone()));
+    await screen.findByText('Cancelled');
+    pending[0]!(json(view()));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByText('Cancelled')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Cancel booking' })).toBeNull();
+  });
+
+  it('checks the booking before opening Change dates and does not open it when it is gone', async () => {
+    let n = 0;
+    stub({
+      [`GET ${MANAGE}`]: () =>
+        json(
+          n++ === 0
+            ? view()
+            : view({
+                status: 'cancelled',
+                canCancel: false,
+                canReschedule: false,
+              }),
+        ),
+    });
+    open();
+    await screen.findByText('Hi Dana');
+    click('Change dates');
+    expect(
+      await screen.findByText(/has been cancelled, so nothing more/),
+    ).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Change dates' })).toBeNull();
+  });
+});
+
 describe('reschedule', () => {
   const routes = (post: Handler, get = json(view())) => ({
     [`GET ${MANAGE}`]: get,
@@ -772,10 +1043,14 @@ describe('cancel', () => {
     open();
     await screen.findByText('Hi Dana');
     click('Cancel booking');
-    click('Keep my booking');
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Keep my booking' }),
+    );
     expect(screen.getByRole('button', { name: 'Cancel booking' })).toBeTruthy();
     click('Cancel booking');
-    click('Yes, cancel my booking');
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Yes, cancel my booking' }),
+    );
     expect(
       await screen.findByText("We can't process that right now. Text us."),
     ).toBeTruthy();
@@ -800,7 +1075,9 @@ describe('failed actions keep the page usable', () => {
       open();
       await screen.findByText('Hi Dana');
       click('Cancel booking');
-      click('Yes, cancel my booking');
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Yes, cancel my booking' }),
+      );
       expect((await screen.findByRole('alert')).textContent).toContain(msg);
       expect(
         screen.getByRole('button', { name: 'Yes, cancel my booking' }),

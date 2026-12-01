@@ -292,7 +292,7 @@ func TestWebhookExpiredOperationLogs(t *testing.T) {
 		e := newWebhookEnv()
 		buf := requestLogBuffer(t)
 		id, _ := e.book(t, "near")
-		e.event("evt_exp_1", payments.EventExpired, id)
+		e.expiredEvent(t, "evt_exp_1", id)
 
 		w := httptest.NewRecorder()
 		NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil).
@@ -314,7 +314,7 @@ func TestWebhookExpiredOperationLogs(t *testing.T) {
 		e := newWebhookEnv()
 		buf := requestLogBuffer(t)
 		id, _ := e.book(t, "near")
-		e.event("evt_exp_race", payments.EventExpired, id)
+		e.expiredEvent(t, "evt_exp_race", id)
 
 		w := httptest.NewRecorder()
 		NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, &failBookings{Store: e.bookings, setStatusErr: bookings.ErrWrongStatus}, nil, nil, nil).
@@ -455,7 +455,7 @@ func TestWebhookDuplicatePaymentOperationLogs(t *testing.T) {
 		}
 	})
 
-	t.Run("refund failed and refund_failed stored", func(t *testing.T) {
+	t.Run("refund failed fails the delivery with an ERROR log", func(t *testing.T) {
 		e := newWebhookEnv()
 		id, _ := e.book(t, "near")
 		e.event("evt_1", payments.EventCompleted, id)
@@ -469,16 +469,13 @@ func TestWebhookDuplicatePaymentOperationLogs(t *testing.T) {
 		e.event("evt_2", payments.EventCompleted, id)
 		e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = "payment", "pi_second"
 		w := e.hook("{}")
-		if w.Code != http.StatusOK {
-			t.Fatalf("duplicate webhook status = %d", w.Code)
+		if w.Code != http.StatusInternalServerError {
+			t.Fatalf("duplicate webhook status = %d, want 500 so Stripe retries", w.Code)
 		}
 		reqID := w.Header().Get("X-Request-Id")
 		records := readRequestLogs(t, buf)
 		if !hasOpLog(records, reqID, "payment.webhook", "refund", "failed", "ERROR") {
 			t.Errorf("missing payment.webhook refund/failed in %v", records)
-		}
-		if !hasOpLog(records, reqID, "booking.transition", "refund", "refund_failed", "INFO") {
-			t.Errorf("missing booking.transition refund_failed/stored in %v", records)
 		}
 	})
 }
@@ -513,7 +510,7 @@ func TestWebhookLatePaymentOperationLogs(t *testing.T) {
 		}
 	})
 
-	t.Run("refund failed and refund_failed stored", func(t *testing.T) {
+	t.Run("refund failed fails the delivery with an ERROR log", func(t *testing.T) {
 		e := seedCancelledAwaiting(t)
 		e.pay.RefundErr = errors.New("stripe down")
 		buf := requestLogBuffer(t)

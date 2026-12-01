@@ -57,6 +57,9 @@ var (
 	ErrWriteConflict = errors.New("booking write conflicted")
 	// ErrRefundRecorded means Apply with OnlyIfNoRefund found a refund already recorded, and wrote nothing.
 	ErrRefundRecorded = errors.New("refund already recorded")
+	// ErrDepositRecorded means Apply with OnlyIfNoDeposit found a different deposit PaymentIntent already recorded, so
+	// another payment won, and wrote nothing.
+	ErrDepositRecorded = errors.New("deposit already recorded")
 	// ErrTripChanged means Reschedule found the booking's dates or windows different from the ones the caller read, so
 	// another reschedule won, and wrote nothing.
 	ErrTripChanged = errors.New("booking dates changed")
@@ -114,6 +117,17 @@ type Booking struct {
 	AgreedAt     string
 	// Source is the sanitized UTM and referrer host of the visit that led here. It may be empty.
 	Source attribution.Source
+	// SubmissionID and Fingerprint identify the customer attempt that created the booking: the client's per-attempt id
+	// and a SHA-256 of the normalized request. A retry is a replay only when both match. CheckoutExpiresAt (RFC 3339,
+	// UTC) and CheckoutBase are the Checkout inputs persisted before the Stripe call, so a retry after an ambiguous
+	// Stripe error sends identical parameters under the same idempotency key.
+	SubmissionID      string
+	Fingerprint       string
+	CheckoutExpiresAt string
+	CheckoutBase      string
+	// CheckoutKeysBurned counts the idempotency keys Stripe answered 5xx under. The next session key is
+	// "checkout-<id>" plus a suffix of burned keys + sessions found + 1 (no suffix for 1).
+	CheckoutKeysBurned int
 	// SessionID is the Checkout session, set by SetSession.
 	SessionID string
 	// CheckoutURL is the hosted Checkout page for the session, so a repeated request can return it.
@@ -255,6 +269,10 @@ type Transition struct {
 	// OnlyIfNoRefund makes the write fail with ErrRefundRecorded when the booking already has a refundId, so two
 	// requests that refund together record it once.
 	OnlyIfNoRefund bool
+	// OnlyIfNoDeposit makes the write fail with ErrDepositRecorded when the booking already records a deposit
+	// PaymentIntent other than t.Payment.DepositPaymentIntentID. The status change and the intent are one conditional
+	// write, so of two payments racing for one booking exactly one is recorded and the other is refunded.
+	OnlyIfNoDeposit bool
 	// ExpectedRevision pins the admin action to the trip that was displayed.
 	ExpectedRevision *int
 	// ExpectedBalanceIntent prevents cancellation from racing the first intent attachment.
@@ -278,6 +296,8 @@ type PaymentFields struct {
 	PayLinkAttempt         string
 	PayLinkExpiresAt       string
 	BalanceRefundStatus    string
+	// CheckoutKeysBurned is the number of idempotency keys a Stripe 5xx has used up. A positive value is stored.
+	CheckoutKeysBurned int
 }
 
 // Store persists bookings.
@@ -336,6 +356,8 @@ type Store interface {
 const (
 	// eventTTL is how long a webhook event marker lives. Stripe retries for up to 3 days.
 	eventTTL = 30 * 24 * time.Hour
+	// devIntentsKey prefixes the webhooks-table key of a dev fake booking's PaymentIntents.
+	devIntentsKey = "devfake_intents#"
 )
 
 // ValidID reports whether id has the shape every store generates: 32 lowercase hex digits.
