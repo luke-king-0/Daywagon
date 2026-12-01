@@ -545,6 +545,11 @@ type bookingStatusJSON struct {
 	PickupWindow       string `json:"pickupWindow"`
 	PickupWindowLabel  string `json:"pickupWindowLabel"`
 	DepositCents       int64  `json:"depositCents"`
+	// TotalCents and BalanceCents (the total minus the deposit) let the confirmation page show the money. CancelDeadline
+	// is when a free cancel or date change ends (RFC 3339, New York time); it is omitted when the drop-off is unknown.
+	TotalCents     int64  `json:"totalCents"`
+	BalanceCents   int64  `json:"balanceCents"`
+	CancelDeadline string `json:"cancelDeadline,omitempty"`
 	// SelfPickup is omitted when false, so a doorstep booking reads exactly as before. When true the handoff fields are set
 	// from the booking's snapshot and the drop-off window label is the appointment label.
 	SelfPickup bool `json:"selfPickup,omitempty"`
@@ -611,11 +616,16 @@ func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			PickupWindow:       b.Trip.PickupWindow,
 			PickupWindowLabel:  windowLabel(cal.Windows, b.Trip.PickupWindow),
 			DepositCents:       b.Quote.DepositCents,
+			TotalCents:         b.Quote.TotalCents,
+			BalanceCents:       bookings.BalanceCents(b.Quote),
 			SelfPickup:         b.SelfPickup,
 			SelfReturn:         b.SelfReturn,
 		}
 		if b.Status == bookings.StatusAwaitingPayment {
 			out.PayLink = b.CheckoutURL
+		}
+		if at, ok := cancelPolicy().Deadline(cal, b); ok {
+			out.CancelDeadline = at.Format(time.RFC3339)
 		}
 		out.Refunded = b.Status == bookings.StatusCancelled && (b.DepositRefundID != "" || b.DepositRefundFailed)
 		if b.SelfPickup && b.Handoff != nil {

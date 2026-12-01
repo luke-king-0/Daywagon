@@ -135,11 +135,11 @@ func TestManageViewFieldsAndNoPII(t *testing.T) {
 		"reschedulesUsed": float64(0), "reschedulesLeft": float64(2), "canReschedule": true, "canCancel": true,
 		"cancelRefundCents": float64(2500), "cancelFreeHours": float64(72),
 		"balanceCents": float64(7400), "balanceStatus": "due", "canPayBalance": false,
-		"addOns": nil, "heldDays": nil, // checked below
+		"addOns": nil, "heldDays": nil, "cancelDeadline": nil, // checked below (the deadline in manageoutcome_test.go)
 		"cancelPolicyText": "Cancel 72+ hours before delivery for a full $25 refund. Inside 72 hours the deposit is kept.",
 	}
 	for k, v := range want {
-		if k == "packs" || k == "addOns" || k == "heldDays" {
+		if k == "packs" || k == "addOns" || k == "heldDays" || k == "cancelDeadline" {
 			continue // the unit counts depend on pack sizing; checked below for presence
 		}
 		if got[k] != v {

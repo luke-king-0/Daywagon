@@ -76,9 +76,24 @@ func (p CancelPolicy) RefundFor(cal calendar.Config, b Booking, now time.Time) (
 	return min(p.LateRefundCents, b.Quote.DepositCents), RefundLate
 }
 
-// Text is the plain policy sentence shown to the customer.
-func (p CancelPolicy) Text(depositCents int64) string {
-	s := fmt.Sprintf("Cancel %d+ hours before delivery for a full %s refund.", p.FullRefundHours, Dollars(depositCents))
+// Deadline is the last moment a cancel or date change is free: FullRefundHours before the drop-off window starts. ok
+// is false when the date or window is unknown.
+func (p CancelPolicy) Deadline(cal calendar.Config, b Booking) (time.Time, bool) {
+	start, ok := DropoffStart(cal, b)
+	if !ok {
+		return time.Time{}, false
+	}
+	return start.Add(-time.Duration(p.FullRefundHours) * time.Hour), true
+}
+
+// Text is the plain policy sentence shown to the customer. The clock runs from the first stop, which is a pick-up
+// for a self-pickup booking and a delivery otherwise.
+func (p CancelPolicy) Text(depositCents int64, selfPickup bool) string {
+	stop := "delivery"
+	if selfPickup {
+		stop = "pick-up"
+	}
+	s := fmt.Sprintf("Cancel %d+ hours before %s for a full %s refund.", p.FullRefundHours, stop, Dollars(depositCents))
 	if p.LateRefundCents > 0 {
 		return s + fmt.Sprintf(" Inside %d hours, %s of the deposit is refunded.", p.FullRefundHours, Dollars(p.LateRefundCents))
 	}

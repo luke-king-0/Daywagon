@@ -3,6 +3,7 @@ package pricing
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -364,5 +365,9 @@ func TestStopLabelsUseDeliveryAndCollection(t *testing.T) {
 	sr, _ := lineByCode(r, "self_return")
 	if sp.Label != "You pick it up at our spot" || sr.Label != "You return it to our spot" {
 		t.Fatalf("self lines: %+v %+v", sp, sr)
+	}
+	// 18b B4: nobody delivers a self-pickup kit, so the kit line never mentions delivery.
+	if base, _ := lineByCode(r, "base"); strings.Contains(base.Why, "delivery") || base.Why == "" {
+		t.Fatalf("self-pickup base line says %q", base.Why)
 	}
 }
