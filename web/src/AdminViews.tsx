@@ -96,12 +96,33 @@ function countsText(d: DayCounts): string {
   return parts.join(', ');
 }
 
+function DayRow(props: { d: DayCounts; blocked: boolean }) {
+  const { d, blocked } = props;
+  return (
+    <li>
+      <a
+        class={d.total === 0 ? 'admin-row admin-row--empty' : 'admin-row'}
+        href={`#/admin/day/${d.date}`}
+        aria-label={`${formatLongDay(d.date)}: ${countsText(d) || 'nothing scheduled'}${d.needsAttention ? ', needs attention' : ''}${blocked ? ', blocked' : ''}`}
+      >
+        <span class="admin-row-day">{formatDay(d.date)}</span>
+        <span class="admin-row-counts">
+          {countsText(d) || 'Nothing scheduled'}
+          {d.needsAttention > 0 && <span class="badge">Needs attention</span>}
+          {blocked && <span class="badge">Blocked</span>}
+        </span>
+      </a>
+    </li>
+  );
+}
+
 export function AdminHome(props: { onExpired: () => void }) {
+  const [jumpDate, setJumpDate] = useState('');
   const state = useAdminData(
     async () => {
-      // Both reads start together; the blocks default range (90 days) covers the 14, filtered here.
+      // Both reads start together; the blocks default range (90 days) covers the 60-day booking horizon.
       const [up, bl] = await Promise.allSettled([
-        adminApi.upcoming(14),
+        adminApi.upcoming(60),
         adminApi.blocks(),
       ]);
       if (up.status === 'rejected') throw up.reason;
@@ -119,39 +140,80 @@ export function AdminHome(props: { onExpired: () => void }) {
     [],
     props.onExpired,
   );
+  const allDays = state.data?.up.days ?? [];
+  const next14 = allDays.slice(0, 14);
+  const laterBooked = allDays.slice(14).filter((d) => d.total > 0);
+  function openPickedDate(ev: Event) {
+    ev.preventDefault();
+    if (!DATE_RE.test(jumpDate)) return;
+    location.hash = `#/admin/day/${jumpDate}`;
+  }
   return (
     <div class="step-panel">
       <Title>Next 14 days</Title>
+      <form
+        class="admin-card admin-jump bf"
+        aria-label="Jump to a date"
+        onSubmit={openPickedDate}
+      >
+        <div class="bf-field">
+          <label for="admin-jump-date">Jump to date</label>
+          <div class="admin-jump-row">
+            <input
+              id="admin-jump-date"
+              type="date"
+              value={jumpDate}
+              onInput={(e) => setJumpDate((e.target as HTMLInputElement).value)}
+            />
+            <button
+              type="submit"
+              class="admin-btn"
+              disabled={!DATE_RE.test(jumpDate)}
+            >
+              Open day
+            </button>
+          </div>
+        </div>
+      </form>
       <LoadState state={state}>
         {state.data?.blocksFailed && (
           <p class="hint" role="status">
             Couldn't check blocked dates
           </p>
         )}
+        {laterBooked.length > 0 && (
+          <p class="admin-later-summary">
+            <a href={`#/admin/day/${laterBooked[0].date}`}>
+              {plural(laterBooked.length, 'booked day')} after day 14 — next:{' '}
+              {formatDay(laterBooked[0].date)}
+            </a>
+          </p>
+        )}
         <ul class="admin-list">
-          {state.data?.up.days.map((d) => (
-            <li key={d.date}>
-              <a
-                class={
-                  d.total === 0 ? 'admin-row admin-row--empty' : 'admin-row'
-                }
-                href={`#/admin/day/${d.date}`}
-                aria-label={`${formatLongDay(d.date)}: ${countsText(d) || 'nothing scheduled'}${d.needsAttention ? ', needs attention' : ''}${state.data?.blocked.has(d.date) ? ', blocked' : ''}`}
-              >
-                <span class="admin-row-day">{formatDay(d.date)}</span>
-                <span class="admin-row-counts">
-                  {countsText(d) || 'Nothing scheduled'}
-                  {d.needsAttention > 0 && (
-                    <span class="badge">Needs attention</span>
-                  )}
-                  {state.data?.blocked.has(d.date) && (
-                    <span class="badge">Blocked</span>
-                  )}
-                </span>
-              </a>
-            </li>
+          {next14.map((d) => (
+            <DayRow
+              key={d.date}
+              d={d}
+              blocked={state.data?.blocked.has(d.date) ?? false}
+            />
           ))}
         </ul>
+        <section class="admin-later" aria-label="Later bookings (days 15–60)">
+          <h2 class="admin-window">Later bookings (days 15–60)</h2>
+          {laterBooked.length === 0 ? (
+            <p class="due">Nothing scheduled.</p>
+          ) : (
+            <ul class="admin-list">
+              {laterBooked.map((d) => (
+                <DayRow
+                  key={d.date}
+                  d={d}
+                  blocked={state.data?.blocked.has(d.date) ?? false}
+                />
+              ))}
+            </ul>
+          )}
+        </section>
       </LoadState>
       <a class="admin-link" href="#/admin/blocks">
         Blocked dates

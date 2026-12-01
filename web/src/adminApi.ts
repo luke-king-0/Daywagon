@@ -263,11 +263,14 @@ export const adminApi = {
   devices: () => call<{ devices: Device[] }>('GET', '/devices'),
   removeDevice: (id: string) =>
     call<{ status: string }>('DELETE', `/devices/${encodeURIComponent(id)}`),
-  upcoming: (days = 14) =>
-    call<{ from: string; to: string; days: DayCounts[] }>(
+  upcoming: (days = 14, from?: string) => {
+    const q = new URLSearchParams({ days: String(days) });
+    if (from) q.set('from', from);
+    return call<{ from: string; to: string; days: DayCounts[] }>(
       'GET',
-      `/upcoming?days=${days}`,
-    ),
+      `/upcoming?${q.toString()}`,
+    );
+  },
   day: (date: string) =>
     call<{ date: string; stops: Stop[] }>(
       'GET',
