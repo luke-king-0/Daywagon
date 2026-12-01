@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stripe/stripe-go/v87"
 	"github.com/stripe/stripe-go/v87/webhook"
 )
 
@@ -256,5 +257,28 @@ func TestFake(t *testing.T) {
 	f.CreateErr = errors.New("boom")
 	if _, err := f.CreateSession(context.Background(), SessionInput{}); err == nil {
 		t.Fatal("want CreateErr")
+	}
+}
+
+func TestRetrieveSession(t *testing.T) {
+	var c capture
+	srv := newStripeServer(t, &c)
+	s := NewStripe(testSecretKey, testWebhookSecret, WithBaseURL(srv.URL))
+	got, err := s.RetrieveSession(context.Background(), "cs_test_123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.method != http.MethodGet || c.path != "/v1/checkout/sessions/cs_test_123" || got.ID != "cs_test_123" || got.URL == "" {
+		t.Errorf("request %s %s, got %+v", c.method, c.path, got)
+	}
+	c.status = http.StatusNotFound
+	if _, err := s.RetrieveSession(context.Background(), "cs_gone"); err == nil {
+		t.Error("a missing session did not fail")
+	}
+}
+
+func TestServerError(t *testing.T) {
+	if !ServerError(fmt.Errorf("wrap: %w", &stripe.Error{HTTPStatusCode: 500})) || ServerError(&stripe.Error{HTTPStatusCode: 400}) || ServerError(errors.New("timeout")) {
+		t.Error("ServerError misclassifies")
 	}
 }

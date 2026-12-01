@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -193,6 +194,31 @@ func refundDuplicatePayment(ctx context.Context, ev payments.Event, b bookings.B
 	})
 }
 
+// refundSupersededPayment refunds a deposit paid on a booking whose hold another booking has since taken over. The
+// customer paid for dates this booking can no longer claim, and the new owner has its own session, so the money goes
+// back automatically. The key makes a retried delivery replay the same refund. A setup session or an unpaid one holds
+// no money. A failed refund fails the delivery, so Stripe retries it. The ERROR line is for the alarm: a paid session
+// should never be superseded, so someone should look at how it happened.
+func refundSupersededPayment(ctx context.Context, ev payments.Event, b bookings.Booking, pay payments.Checkout, store bookings.Store) error {
+	if ev.Mode == string(payments.ModeSetup) || ev.PaymentStatus != "paid" || ev.PaymentIntentID == "" {
+		return nil
+	}
+	if _, err := pay.Refund(ctx, payments.RefundInput{PaymentIntentID: ev.PaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":superseded"}); err != nil {
+		logOperationError(ctx, "payment.webhook", "refund", "superseded payment refund failed", err)
+		return err
+	}
+	RequestLogger(ctx).LogAttrs(ctx, slog.LevelError, "webhook superseded payment refunded", slog.String("event", "payment.webhook"),
+		slog.String("operation", "refund"), slog.String("outcome", "superseded_refunded"))
+	amount := b.Quote.DepositCents
+	err := applyWebhookTransition(ctx, store, b.ID, bookings.Transition{
+		From: b.Status, To: b.Status, Entry: nowEntry("refunded_superseded", bookings.HistoryDetails{Refunded: &amount, Reason: ev.PaymentIntentID}),
+	})
+	if errors.Is(err, bookings.ErrWrongStatus) {
+		return nil // the refund is made, and the note is only history
+	}
+	return err
+}
+
 // refundLatePayment refunds a pay link that was paid after the owner cancelled the booking. The customer paid for a
 // trip that is cancelled, so the money goes back automatically, whatever the owner chose for the deposit at cancel
 // (the owner's refund choice is about a deposit the customer had already paid). The key makes a retried delivery
@@ -299,7 +325,7 @@ func completed(ctx context.Context, ev payments.Event, b bookings.Booking, pay p
 	if err := holds.ConfirmForBooking(ctx, b.HoldID, b.ID); err != nil {
 		if errors.Is(err, stock.ErrOwnerChanged) {
 			RequestLogger(ctx).WarnContext(ctx, "webhook hold owned by another booking", "event", "stock.hold", "operation", "confirm", "outcome", "owner_changed")
-			return nil
+			return refundSupersededPayment(ctx, ev, b, pay, store)
 		}
 		if !errors.Is(err, stock.ErrNotPending) {
 			return err

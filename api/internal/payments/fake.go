@@ -16,6 +16,11 @@ type Fake struct {
 	// LoseCreateReply makes CreateSession create the session (recorded by its idempotency key) and still return an
 	// ambiguous error, like a Stripe timeout after the session exists. A retry with the same key returns that session.
 	LoseCreateReply bool
+	// CreateErrDefaultKey fails CreateSession for a booking's default idempotency key ("checkout-<BookingID>"), like
+	// Stripe replaying a cached 5xx under that key. Any other key works.
+	CreateErrDefaultKey error
+	// RetrieveErr is returned by RetrieveSession.
+	RetrieveErr error
 	// ParseEvent and ParseErr are the result of Parse. A nil ParseErr with a zero ParseEvent is a zero Event.
 	ParseEvent Event
 	ParseErr   error
@@ -38,6 +43,8 @@ type Fake struct {
 	chargeBy        map[string]Charge       // by idempotency key, like Stripe's replay of a first result
 	refundBy        map[string]RefundResult // by idempotency key
 	expired         []string
+	sessionStatus   map[string]string
+	retrieved       []string
 	inputs          []SessionInput
 	sessionBy       map[string]Session // by idempotency key, like Stripe's replay of a first result
 	payloads        [][]byte
@@ -58,6 +65,9 @@ func (f *Fake) CreateSession(_ context.Context, in SessionInput) (Session, error
 	if key == "" {
 		key = "checkout-" + in.BookingID
 	}
+	if f.CreateErrDefaultKey != nil && key == "checkout-"+in.BookingID {
+		return Session{}, f.CreateErrDefaultKey
+	}
 	sess, ok := f.sessionBy[key]
 	if !ok {
 		id := "cs_fake_" + in.BookingID
@@ -71,6 +81,42 @@ func (f *Fake) CreateSession(_ context.Context, in SessionInput) (Session, error
 		return Session{}, errors.New("payments: stripe timeout")
 	}
 	return sess, nil
+}
+
+// SetSessionStatus sets the status RetrieveSession reports for a session (open when never set).
+func (f *Fake) SetSessionStatus(id, status string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sessionStatus == nil {
+		f.sessionStatus = map[string]string{}
+	}
+	f.sessionStatus[id] = status
+}
+
+// RetrieveSession returns the session's configured state, open by default, or RetrieveErr.
+func (f *Fake) RetrieveSession(_ context.Context, sessionID string) (Session, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.retrieved = append(f.retrieved, sessionID)
+	if f.RetrieveErr != nil {
+		return Session{}, f.RetrieveErr
+	}
+	st := f.sessionStatus[sessionID]
+	if st == "" {
+		st = SessionOpen
+	}
+	sess := Session{ID: sessionID, URL: "https://checkout.example.test/" + sessionID, Status: st}
+	if st == SessionComplete {
+		sess.PaymentStatus = "paid"
+	}
+	return sess, nil
+}
+
+// RetrievedSessions returns the session ids RetrieveSession received, in order.
+func (f *Fake) RetrievedSessions() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.retrieved...)
 }
 
 // SessionsCreated returns how many distinct sessions exist, one per idempotency key.

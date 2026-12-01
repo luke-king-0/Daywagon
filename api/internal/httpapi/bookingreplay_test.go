@@ -3,10 +3,12 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stripe/stripe-go/v87"
 
@@ -255,4 +257,239 @@ func TestBookingSubmissionIDRequired(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = stock.StatusPending
+}
+
+// extendHookStore runs first in place of the first Extend call, then passes every later call through.
+type extendHookStore struct {
+	stock.Store
+	calls int
+	first func() error
+}
+
+func (h *extendHookStore) Extend(ctx context.Context, id string, until time.Time) error {
+	h.calls++
+	if h.calls == 1 {
+		return h.first()
+	}
+	return h.Store.Extend(ctx, id, until)
+}
+
+// Blocking: the retry runs between the original request's booking save and its hold extension, extends the hold and
+// opens the session, and then the original's extension fails. The original must not mark the booking failed, or a
+// third request would replace it and open a second payable session on the same hold.
+func TestBookingConcurrentRetryNeverLeavesTwoSessions(t *testing.T) {
+	e := newWebhookEnv()
+	holdID, _ := e.hold(t)
+	body := bookBody(holdID, "near", "near", goodContact, "")
+	var retry *httptest.ResponseRecorder
+	e.stock = &extendHookStore{Store: e.stock, first: func() error {
+		retry = e.do(http.MethodPost, "/api/bookings", body)
+		return errors.New("ddb down")
+	}}
+
+	w := e.do(http.MethodPost, "/api/bookings", body)
+	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "hold_unavailable" {
+		t.Fatalf("original: %d %s", w.Code, w.Body)
+	}
+	got := decodeBookingResp(t, retry)
+	if retry.Code != http.StatusOK || got.CheckoutURL == "" {
+		t.Fatalf("retry: %d %s", retry.Code, retry.Body)
+	}
+	id := got.BookingID
+	if st := e.booking(t, id).Status; st != bookings.StatusPendingPayment {
+		t.Fatalf("booking after the original's failed extension = %q, want pending_payment", st)
+	}
+
+	// A third request, from the same attempt or another, gets the one session or nothing, never a second.
+	again := e.do(http.MethodPost, "/api/bookings", body)
+	if a := decodeBookingResp(t, again); again.Code != http.StatusOK || a != got {
+		t.Errorf("third request: %d %s, want %+v", again.Code, again.Body, got)
+	}
+	other := e.do(http.MethodPost, "/api/bookings", replayBody(holdID, otherContact, otherSubmissionID))
+	if other.Code != http.StatusConflict || errCode(t, other) != "hold_in_use" {
+		t.Errorf("other attempt: %d %s", other.Code, other.Body)
+	}
+	if owner, _ := e.bookings.HoldOwner(context.Background(), holdID); owner != id {
+		t.Errorf("owner = %q, want %q", owner, id)
+	}
+	if n := e.pay.SessionsCreated(); n != 1 {
+		t.Errorf("sessions created = %d, want 1", n)
+	}
+}
+
+// A paid session whose hold another booking has taken over is refunded automatically, once, and logged at ERROR.
+func TestWebhookRefundsPaymentOfSupersededBooking(t *testing.T) {
+	e := newWebhookEnv()
+	buf := requestLogBuffer(t)
+	oldID, holdID := e.book(t, "near")
+	ctx := context.Background()
+	if err := e.bookings.SetStatus(ctx, oldID, bookings.StatusPendingPayment, bookings.StatusFailed); err != nil {
+		t.Fatal(err)
+	}
+	w := e.do(http.MethodPost, "/api/bookings", replayBody(holdID, otherContact, otherSubmissionID))
+	newID := decodeBookingResp(t, w).BookingID
+	if w.Code != http.StatusCreated || newID == oldID {
+		t.Fatalf("replacement: %d %s", w.Code, w.Body)
+	}
+
+	e.event("evt_old_paid", payments.EventCompleted, oldID)
+	e.pay.ParseEvent.Mode = string(payments.ModePayment)
+	e.pay.ParseEvent.PaymentIntentID = "pi_old"
+	hook := e.hook("{}")
+	if hook.Code != http.StatusOK {
+		t.Fatalf("webhook: %d %s", hook.Code, hook.Body)
+	}
+	refunds := e.pay.Refunds()
+	if len(refunds) != 1 || refunds[0].PaymentIntentID != "pi_old" || refunds[0].IdempotencyKey != "refund:"+oldID+":superseded" {
+		t.Fatalf("refunds = %+v", refunds)
+	}
+	if !hasAction(e.booking(t, oldID), "refunded_superseded") {
+		t.Errorf("no history note: %+v", e.booking(t, oldID).History)
+	}
+	if !hasOpLogMsg(readRequestLogs(t, buf), hook.Header().Get("X-Request-Id"), "payment.webhook", "refund", "superseded_refunded", "ERROR", "") {
+		t.Errorf("no ERROR superseded_refunded log")
+	}
+	// The new owner is untouched, and a redelivery replays the same refund.
+	if st := e.booking(t, newID).Status; st != bookings.StatusPendingPayment {
+		t.Errorf("new booking = %q", st)
+	}
+	e.event("evt_old_paid_again", payments.EventCompleted, oldID)
+	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = string(payments.ModePayment), "pi_old"
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("redelivery: %d", w.Code)
+	}
+	if n := e.pay.CreatedRefunds(); n != 1 {
+		t.Errorf("refunds created = %d, want 1", n)
+	}
+}
+
+// A failed refund fails the delivery so Stripe retries it.
+func TestWebhookSupersededRefundFailureRetries(t *testing.T) {
+	e := newWebhookEnv()
+	oldID, holdID := e.book(t, "near")
+	ctx := context.Background()
+	if err := e.bookings.SetStatus(ctx, oldID, bookings.StatusPendingPayment, bookings.StatusFailed); err != nil {
+		t.Fatal(err)
+	}
+	if w := e.do(http.MethodPost, "/api/bookings", replayBody(holdID, otherContact, otherSubmissionID)); w.Code != http.StatusCreated {
+		t.Fatalf("replacement: %d %s", w.Code, w.Body)
+	}
+	e.event("evt_old_paid", payments.EventCompleted, oldID)
+	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = string(payments.ModePayment), "pi_old"
+	e.pay.RefundErr = errBoom
+	if w := e.hook("{}"); w.Code < 500 {
+		t.Fatalf("webhook with a failed refund: %d", w.Code)
+	}
+	e.pay.RefundErr = nil
+	if w := e.hook("{}"); w.Code != http.StatusOK || e.pay.CreatedRefunds() != 1 {
+		t.Fatalf("retry: %d, refunds %d", w.Code, e.pay.CreatedRefunds())
+	}
+}
+
+// Stripe caches a 5xx under the idempotency key, so an unchanged retry moves to the next key and gets its session.
+func TestBookingRetryEscapesACachedStripeServerError(t *testing.T) {
+	e := newWebhookEnv()
+	e.pay.CreateErrDefaultKey = &stripe.Error{HTTPStatusCode: http.StatusInternalServerError}
+	holdID, _ := e.hold(t)
+	body := bookBody(holdID, "near", "near", goodContact, "")
+	if w := e.do(http.MethodPost, "/api/bookings", body); w.Code != http.StatusBadGateway {
+		t.Fatalf("first: %d %s", w.Code, w.Body)
+	}
+	id := e.pay.Inputs()[0].BookingID
+	w := e.do(http.MethodPost, "/api/bookings", body)
+	got := decodeBookingResp(t, w)
+	if w.Code != http.StatusOK || got.BookingID != id || got.CheckoutURL == "" {
+		t.Fatalf("retry: %d %s", w.Code, w.Body)
+	}
+	if last := e.pay.Inputs()[len(e.pay.Inputs())-1]; last.IdempotencyKey != "checkout-"+id+"-2" {
+		t.Errorf("retry key = %q", last.IdempotencyKey)
+	}
+	// Once saved, the next retry reads the session instead of creating one.
+	n := len(e.pay.Inputs())
+	if w := e.do(http.MethodPost, "/api/bookings", body); w.Code != http.StatusOK || decodeBookingResp(t, w) != got || len(e.pay.Inputs()) != n {
+		t.Errorf("third: %d %s", w.Code, w.Body)
+	}
+}
+
+// A stored Checkout URL is returned only while Stripe says the session is open.
+func TestBookingStoredCheckoutURLFollowsTheRealSession(t *testing.T) {
+	t.Run("complete before the webhook", func(t *testing.T) {
+		e := newWebhookEnv()
+		id, holdID := e.book(t, "near")
+		e.pay.SetSessionStatus("cs_fake_"+id, payments.SessionComplete)
+		w := e.do(http.MethodPost, "/api/bookings", replayBody(holdID, goodContact, testSubmissionID))
+		got := decodeBookingResp(t, w)
+		if want := "https://rent.example.test/?booking=" + id + "&status=success"; w.Code != http.StatusOK || got.CheckoutURL != want {
+			t.Errorf("%d %s, want %s", w.Code, w.Body, want)
+		}
+	})
+	t.Run("open", func(t *testing.T) {
+		e := newWebhookEnv()
+		id, holdID := e.book(t, "near")
+		w := e.do(http.MethodPost, "/api/bookings", replayBody(holdID, goodContact, testSubmissionID))
+		got := decodeBookingResp(t, w)
+		if w.Code != http.StatusOK || got.CheckoutURL != "https://checkout.example.test/cs_fake_"+id || len(e.pay.RetrievedSessions()) != 1 {
+			t.Errorf("%d %s", w.Code, w.Body)
+		}
+	})
+	t.Run("open holds other attempts off", func(t *testing.T) {
+		e := newWebhookEnv()
+		_, holdID := e.book(t, "near")
+		w := e.do(http.MethodPost, "/api/bookings", replayBody(holdID, otherContact, otherSubmissionID))
+		if w.Code != http.StatusConflict || errCode(t, w) != "hold_in_use" {
+			t.Errorf("%d %s", w.Code, w.Body)
+		}
+	})
+	t.Run("expired allows a new attempt", func(t *testing.T) {
+		e := newWebhookEnv()
+		id, holdID := e.book(t, "near")
+		e.pay.SetSessionStatus("cs_fake_"+id, payments.SessionExpired)
+		// Another attempt (changed details) is held off while the session is open, and takes the hold once it expired.
+		w := e.do(http.MethodPost, "/api/bookings", replayBody(holdID, otherContact, otherSubmissionID))
+		if w.Code != http.StatusCreated || decodeBookingResp(t, w).BookingID == id {
+			t.Fatalf("other attempt after expiry: %d %s", w.Code, w.Body)
+		}
+		if st := e.booking(t, id).Status; st != bookings.StatusFailed {
+			t.Errorf("old booking = %q, want failed", st)
+		}
+	})
+	t.Run("expired, same attempt", func(t *testing.T) {
+		e := newWebhookEnv()
+		id, holdID := e.book(t, "near")
+		e.pay.SetSessionStatus("cs_fake_"+id, payments.SessionExpired)
+		w := e.do(http.MethodPost, "/api/bookings", replayBody(holdID, goodContact, testSubmissionID))
+		got := decodeBookingResp(t, w)
+		if w.Code != http.StatusCreated || got.BookingID == id {
+			t.Fatalf("same attempt after expiry: %d %s", w.Code, w.Body)
+		}
+		if st := e.booking(t, id).Status; st != bookings.StatusFailed {
+			t.Errorf("old booking = %q, want failed", st)
+		}
+	})
+	t.Run("read failure", func(t *testing.T) {
+		e := newWebhookEnv()
+		_, holdID := e.book(t, "near")
+		e.pay.RetrieveErr = errBoom
+		w := e.do(http.MethodPost, "/api/bookings", replayBody(holdID, goodContact, testSubmissionID))
+		if w.Code != http.StatusBadGateway || strings.Contains(w.Body.String(), "checkout.example.test") {
+			t.Errorf("%d %s", w.Code, w.Body)
+		}
+	})
+}
+
+// The held dates are what is hashed, so spelling them out or leaving them off is the same request.
+func TestBookingFingerprintIgnoresHowDatesAreSpelled(t *testing.T) {
+	e := newWebhookEnv()
+	id, holdID := e.book(t, "near")
+	payAndConfirm(t, e, id)
+	h, err := e.stock.Get(context.Background(), holdID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := `,"dropoffDate":"` + h.Trip.DropoffDate.String() + `","dropoffWindow":"` + h.Trip.DropoffWindow +
+		`","pickupDate":"` + h.Trip.PickupDate.String() + `","pickupWindow":"` + h.Trip.PickupWindow + `"`
+	w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, fields))
+	if got := decodeBookingResp(t, w); w.Code != http.StatusOK || got.BookingID != id {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
 }

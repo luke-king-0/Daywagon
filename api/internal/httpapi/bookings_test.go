@@ -757,8 +757,9 @@ func TestBookingExtendFailures(t *testing.T) {
 		if len(fb.created) != 1 {
 			t.Fatalf("%v: bookings created = %d", c.err, len(fb.created))
 		}
-		if b := fb.mustGet(t, fb.created[0]); b.Status != bookings.StatusFailed {
-			t.Errorf("%v: booking status = %q, want failed", c.err, b.Status)
+		// A failed extension never marks the booking failed: another request may have opened its session.
+		if b := fb.mustGet(t, fb.created[0]); b.Status != bookings.StatusPendingPayment {
+			t.Errorf("%v: booking status = %q, want pending_payment", c.err, b.Status)
 		}
 	}
 }

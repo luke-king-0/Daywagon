@@ -63,10 +63,19 @@ const (
 	PurposeExtra   = "extra"
 )
 
-// Session is a created Checkout session.
+// Checkout session statuses returned by RetrieveSession.
+const (
+	SessionOpen     = "open"
+	SessionComplete = "complete"
+	SessionExpired  = "expired"
+)
+
+// Session is a Checkout session. Status and PaymentStatus are set by RetrieveSession only.
 type Session struct {
-	ID  string
-	URL string
+	ID            string
+	URL           string
+	Status        string
+	PaymentStatus string
 }
 
 // Event is a verified webhook event reduced to what the API needs.
@@ -163,6 +172,8 @@ type Checkout interface {
 	SetupPaymentMethod(ctx context.Context, setupIntentID string) (string, error)
 	// IntentPaymentMethod returns the payment method id a PaymentIntent was paid with.
 	IntentPaymentMethod(ctx context.Context, paymentIntentID string) (string, error)
+	// RetrieveSession reads a Checkout session's real state: open, complete or expired.
+	RetrieveSession(ctx context.Context, sessionID string) (Session, error)
 	// ExpireSession expires an open Checkout session, so its link can no longer be paid. Expiring a session that is
 	// already complete or expired is an error the caller may ignore.
 	ExpireSession(ctx context.Context, sessionID string) error
@@ -190,4 +201,11 @@ func DefiniteFailure(err error) bool {
 	}
 	s := se.HTTPStatusCode
 	return s >= 400 && s < 500 && s != http.StatusTooManyRequests && s != http.StatusConflict
+}
+
+// ServerError reports whether err is a Stripe 5xx answer. Stripe caches such an answer under the idempotency key
+// that made it, so the same key keeps returning it.
+func ServerError(err error) bool {
+	var se *stripe.Error
+	return errors.As(err, &se) && se.HTTPStatusCode >= 500
 }

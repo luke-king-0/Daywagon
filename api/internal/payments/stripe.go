@@ -192,6 +192,15 @@ func (s *Stripe) IntentPaymentMethod(ctx context.Context, paymentIntentID string
 	return pi.PaymentMethod.ID, nil
 }
 
+// RetrieveSession reads a Checkout session's status and payment status.
+func (s *Stripe) RetrieveSession(ctx context.Context, sessionID string) (Session, error) {
+	cs, err := s.client.V1CheckoutSessions.Retrieve(ctx, sessionID, nil)
+	if err != nil {
+		return Session{}, fmt.Errorf("retrieve checkout session: %w", err)
+	}
+	return Session{ID: cs.ID, URL: cs.URL, Status: string(cs.Status), PaymentStatus: string(cs.PaymentStatus)}, nil
+}
+
 // ExpireSession expires an open Checkout session.
 func (s *Stripe) ExpireSession(ctx context.Context, sessionID string) error {
 	if _, err := s.client.V1CheckoutSessions.Expire(ctx, sessionID, nil); err != nil {
