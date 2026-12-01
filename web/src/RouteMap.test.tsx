@@ -190,7 +190,10 @@ describe('RouteMap', () => {
     const arg = handle.setTrips.mock.calls[0][0];
     expect(arg.needsReview).toBe(true);
     expect(arg.pickup.pill).toBe("Collection · We'll confirm");
+    expect(arg.pickup.pillReview).toBe(true);
+    expect(arg.pickup.pillMuted).toBe(false);
     expect(arg.drop.pill).toBe('Delivery · Free');
+    expect(arg.drop.pillReview).toBeUndefined();
     expect(
       screen.getByText(/Collection 21 road miles, we'll confirm/),
     ).toBeTruthy();
