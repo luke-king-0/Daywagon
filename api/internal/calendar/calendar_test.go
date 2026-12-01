@@ -89,17 +89,41 @@ func TestWindowsOn(t *testing.T) {
 		}
 		return out
 	}
-	if got := ids("2026-12-05"); len(got) != 2 || got[0] != "sat-am" || got[1] != "sat-pm" {
-		t.Errorf("sat = %v", got)
+	wantWke := []string{"wke-0800", "wke-1000", "wke-1200", "wke-1400", "wke-1600"}
+	wantWkd := []string{"wkd-1700", "wkd-1900"}
+	for _, satSun := range []Date{"2026-12-05", "2026-12-06"} {
+		got := ids(satSun)
+		if len(got) != len(wantWke) {
+			t.Fatalf("%s = %v, want %v", satSun, got, wantWke)
+		}
+		for i := range wantWke {
+			if got[i] != wantWke[i] {
+				t.Errorf("%s[%d] = %q, want %q", satSun, i, got[i], wantWke[i])
+			}
+		}
 	}
-	if got := ids("2026-12-06"); len(got) != 1 || got[0] != "sun-pm" {
-		t.Errorf("sun = %v", got)
-	}
-	if got := ids("2026-12-07"); len(got) != 0 {
-		t.Errorf("mon = %v", got)
+	// Mon 2026-12-07 through Fri 2026-12-11.
+	for i := range 5 {
+		d := Date("2026-12-07").AddDays(i)
+		got := ids(d)
+		if len(got) != len(wantWkd) || got[0] != wantWkd[0] || got[1] != wantWkd[1] {
+			t.Errorf("%s = %v, want %v", d, got, wantWkd)
+		}
 	}
 	if got := ids("nope"); got != nil {
 		t.Errorf("invalid = %v", got)
+	}
+	if cfg.StopsPerWindow != 1 {
+		t.Errorf("StopsPerWindow = %d, want 1", cfg.StopsPerWindow)
+	}
+	// Legacy window lookup works for display/policy without making legacy IDs bookable.
+	for _, legacy := range []string{"sat-am", "sat-pm", "sun-pm", "pickup-sat-am", "pickup-sun-am"} {
+		if w, ok := cfg.FindWindow(legacy, false); !ok || w.Label == "" || w.StartMinute <= 0 {
+			t.Errorf("FindWindow(%q) = %+v %v", legacy, w, ok)
+		}
+	}
+	if _, ok := cfg.FindWindow("unknown-window", false); ok {
+		t.Error("FindWindow matched unknown window")
 	}
 }
 
@@ -146,34 +170,39 @@ func TestValidateBooking(t *testing.T) {
 		plan  string
 		want  error
 	}{
-		{"ok sat to sun", now, "2026-12-05", "sat-am", "2026-12-06", "sun-pm", "1w", nil},
-		{"ok 1w max 7 days", now, "2026-12-05", "sat-pm", "2026-12-12", "sat-am", "1w", nil},
-		{"ok 2w max 14 days", now, "2026-12-05", "sat-am", "2026-12-19", "sat-pm", "2w", nil},
-		{"1w over max", now, "2026-12-05", "sat-am", "2026-12-13", "sun-pm", "1w", ErrBadRange},
-		{"2w over max", now, "2026-12-05", "sat-am", "2026-12-20", "sun-pm", "2w", ErrBadRange},
-		{"same day pickup", now, "2026-12-05", "sat-am", "2026-12-05", "sat-pm", "1w", ErrBadRange},
-		{"pickup before drop", now, "2026-12-06", "sun-pm", "2026-12-05", "sat-am", "1w", ErrBadRange},
-		{"bad drop date", now, "2026-02-30", "sat-am", "2026-12-06", "sun-pm", "1w", ErrInvalidDate},
-		{"bad pick date", now, "2026-12-05", "sat-am", "x", "sun-pm", "1w", ErrInvalidDate},
-		{"window wrong weekday", now, "2026-12-06", "sat-am", "2026-12-12", "sat-am", "1w", ErrInvalidWindow},
-		{"unknown window", now, "2026-12-05", "mon-am", "2026-12-06", "sun-pm", "1w", ErrInvalidWindow},
-		{"pickup window wrong weekday", now, "2026-12-05", "sat-am", "2026-12-06", "sat-pm", "1w", ErrInvalidWindow},
-		{"unknown plan", now, "2026-12-05", "sat-am", "2026-12-06", "sun-pm", "3w", ErrInvalidPlan},
-		{"too soon", ny(t, 2026, 12, 4, 0, 1), "2026-12-05", "sat-am", "2026-12-06", "sun-pm", "1w", ErrTooSoon},
-		{"lead boundary late evening", ny(t, 2026, 12, 4, 23, 59), "2026-12-05", "sat-am", "2026-12-06", "sun-pm", "1w", ErrTooSoon},
-		{"lead boundary exactly 2 days", ny(t, 2026, 12, 3, 23, 59), "2026-12-05", "sat-am", "2026-12-06", "sun-pm", "1w", nil},
-		{"past drop", now, "2026-11-28", "sat-am", "2026-11-29", "sun-pm", "1w", ErrTooSoon},
+		{"ok sat to sun", now, "2026-12-05", "wke-0800", "2026-12-06", "wke-1400", "1w", nil},
+		{"ok weekday to weekday 4d", now, "2026-12-07", "wkd-1700", "2026-12-11", "wkd-1900", "4d", nil},
+		{"ok 4d max 4 days", now, "2026-12-05", "wke-0800", "2026-12-09", "wkd-1700", "4d", nil},
+		{"4d over max", now, "2026-12-05", "wke-0800", "2026-12-10", "wkd-1700", "4d", ErrBadRange},
+		{"ok 1w max 7 days", now, "2026-12-05", "wke-1200", "2026-12-12", "wke-0800", "1w", nil},
+		{"ok 2w max 14 days", now, "2026-12-05", "wke-0800", "2026-12-19", "wke-1600", "2w", nil},
+		{"1w over max", now, "2026-12-05", "wke-0800", "2026-12-13", "wke-1400", "1w", ErrBadRange},
+		{"2w over max", now, "2026-12-05", "wke-0800", "2026-12-20", "wke-1400", "2w", ErrBadRange},
+		{"same day pickup", now, "2026-12-05", "wke-0800", "2026-12-05", "wke-1200", "1w", ErrBadRange},
+		{"pickup before drop", now, "2026-12-06", "wke-1400", "2026-12-05", "wke-0800", "1w", ErrBadRange},
+		{"bad drop date", now, "2026-02-30", "wke-0800", "2026-12-06", "wke-1400", "1w", ErrInvalidDate},
+		{"bad pick date", now, "2026-12-05", "wke-0800", "x", "wke-1400", "1w", ErrInvalidDate},
+		{"weekday window on weekend", now, "2026-12-06", "wkd-1700", "2026-12-12", "wke-0800", "1w", ErrInvalidWindow},
+		{"weekend window on weekday", now, "2026-12-07", "wke-0800", "2026-12-12", "wke-0800", "1w", ErrInvalidWindow},
+		{"legacy window rejected for new booking", now, "2026-12-05", "sat-am", "2026-12-06", "sun-pm", "1w", ErrInvalidWindow},
+		{"unknown window", now, "2026-12-05", "mon-am", "2026-12-06", "wke-1400", "1w", ErrInvalidWindow},
+		{"pickup window wrong day class", now, "2026-12-05", "wke-0800", "2026-12-07", "wke-1200", "1w", ErrInvalidWindow},
+		{"unknown plan", now, "2026-12-05", "wke-0800", "2026-12-06", "wke-1400", "3w", ErrInvalidPlan},
+		{"too soon", ny(t, 2026, 12, 4, 0, 1), "2026-12-05", "wke-0800", "2026-12-06", "wke-1400", "1w", ErrTooSoon},
+		{"lead boundary late evening", ny(t, 2026, 12, 4, 23, 59), "2026-12-05", "wke-0800", "2026-12-06", "wke-1400", "1w", ErrTooSoon},
+		{"lead boundary exactly 2 days", ny(t, 2026, 12, 3, 23, 59), "2026-12-05", "wke-0800", "2026-12-06", "wke-1400", "1w", nil},
+		{"past drop", now, "2026-11-28", "wke-0800", "2026-11-29", "wke-1400", "1w", ErrTooSoon},
 		// Today is Wed 2026-12-02; +60 = 2027-01-31 (Sun).
-		{"drop on horizon", now, "2027-01-30", "sat-am", "2027-01-31", "sun-pm", "1w", nil},
-		{"pickup beyond horizon", now, "2027-01-31", "sun-pm", "2027-02-06", "sat-am", "1w", ErrTooFar},
-		{"drop beyond horizon", now, "2027-02-06", "sat-am", "2027-02-07", "sun-pm", "1w", ErrTooFar},
+		{"drop on horizon", now, "2027-01-30", "wke-0800", "2027-01-31", "wke-1400", "1w", nil},
+		{"pickup beyond horizon", now, "2027-01-31", "wke-1400", "2027-02-06", "wke-0800", "1w", ErrTooFar},
+		{"drop beyond horizon", now, "2027-02-06", "wke-0800", "2027-02-07", "wke-1400", "1w", ErrTooFar},
 		// DST: spring-forward Sun 2027-03-14, fall-back Sun 2026-11-01.
-		{"fall-back week", ny(t, 2026, 10, 28, 12, 0), "2026-10-31", "sat-am", "2026-11-01", "sun-pm", "1w", nil},
-		{"fall-back week lead", ny(t, 2026, 10, 31, 12, 0), "2026-11-01", "sun-pm", "2026-11-07", "sat-am", "1w", ErrTooSoon},
-		{"spring-forward week", ny(t, 2027, 3, 10, 12, 0), "2027-03-13", "sat-am", "2027-03-14", "sun-pm", "1w", nil},
-		{"spring-forward range", ny(t, 2027, 3, 1, 12, 0), "2027-03-13", "sat-am", "2027-03-20", "sat-pm", "1w", nil},
-		{"year boundary", ny(t, 2026, 12, 20, 12, 0), "2026-12-26", "sat-am", "2027-01-02", "sat-pm", "1w", nil},
-		{"month boundary", ny(t, 2026, 2, 20, 12, 0), "2026-02-28", "sat-am", "2026-03-01", "sun-pm", "1w", nil},
+		{"fall-back week", ny(t, 2026, 10, 28, 12, 0), "2026-10-31", "wke-0800", "2026-11-01", "wke-1400", "1w", nil},
+		{"fall-back week lead", ny(t, 2026, 10, 31, 12, 0), "2026-11-01", "wke-1400", "2026-11-07", "wke-0800", "1w", ErrTooSoon},
+		{"spring-forward week", ny(t, 2027, 3, 10, 12, 0), "2027-03-13", "wke-0800", "2027-03-14", "wke-1400", "1w", nil},
+		{"spring-forward range", ny(t, 2027, 3, 1, 12, 0), "2027-03-13", "wke-0800", "2027-03-20", "wke-1200", "1w", nil},
+		{"year boundary", ny(t, 2026, 12, 20, 12, 0), "2026-12-26", "wke-0800", "2027-01-02", "wke-1200", "1w", nil},
+		{"month boundary", ny(t, 2026, 2, 20, 12, 0), "2026-02-28", "wke-0800", "2026-03-01", "wke-1400", "1w", nil},
 	}
 	for _, c := range cases {
 		err := ValidateBooking(cfg, c.now, c.drop, c.dropW, c.pick, c.pickW, c.plan)
@@ -186,23 +215,20 @@ func TestValidateBooking(t *testing.T) {
 func TestValidateTripSelfPickupWindows(t *testing.T) {
 	cfg := DefaultConfig()
 	now := ny(t, 2026, time.November, 29, 12, 0)
-	// 2026-12-05 is a Saturday, 2026-12-06 a Sunday.
-	if err := ValidateTrip(cfg, now, true, "2026-12-05", "pickup-sat-am", "2026-12-06", "sun-pm", "1w"); err != nil {
-		t.Errorf("handoff window: %v", err)
+	// Self-pickup handoff appointments share the 2-hour windows on both weekends and weekdays.
+	if err := ValidateTrip(cfg, now, true, "2026-12-05", "wke-0800", "2026-12-06", "wke-1400", "1w"); err != nil {
+		t.Errorf("weekend handoff window: %v", err)
 	}
-	if err := ValidateTrip(cfg, now, true, "2026-12-05", "sat-am", "2026-12-06", "sun-pm", "1w"); !errors.Is(err, ErrInvalidWindow) {
-		t.Errorf("delivery window with selfPickup: %v", err)
+	if err := ValidateTrip(cfg, now, true, "2026-12-07", "wkd-1700", "2026-12-10", "wkd-1900", "4d"); err != nil {
+		t.Errorf("weekday handoff window: %v", err)
 	}
-	if err := ValidateTrip(cfg, now, false, "2026-12-05", "pickup-sat-am", "2026-12-06", "sun-pm", "1w"); !errors.Is(err, ErrInvalidWindow) {
-		t.Errorf("handoff window without selfPickup: %v", err)
+	// Legacy handoff IDs are rejected for new bookings.
+	if err := ValidateTrip(cfg, now, true, "2026-12-05", "pickup-sat-am", "2026-12-06", "wke-1400", "1w"); !errors.Is(err, ErrInvalidWindow) {
+		t.Errorf("legacy handoff window: %v", err)
 	}
-	// The return window is never a handoff window.
-	if err := ValidateTrip(cfg, now, true, "2026-12-05", "pickup-sat-am", "2026-12-06", "pickup-sun-am", "1w"); !errors.Is(err, ErrInvalidWindow) {
-		t.Errorf("handoff window as return: %v", err)
-	}
-	// Other rules still apply: a Monday has no handoff window.
-	if err := ValidateTrip(cfg, now, true, "2026-12-07", "pickup-sat-am", "2026-12-12", "sat-am", "1w"); !errors.Is(err, ErrInvalidWindow) {
-		t.Errorf("weekday: %v", err)
+	// Weekday window is invalid on a weekend even for self-pickup.
+	if err := ValidateTrip(cfg, now, true, "2026-12-05", "wkd-1700", "2026-12-06", "wke-1400", "1w"); !errors.Is(err, ErrInvalidWindow) {
+		t.Errorf("weekday window on sat selfPickup: %v", err)
 	}
 	if cfg.Handoff.Enabled {
 		t.Error("handoff must be disabled by default")

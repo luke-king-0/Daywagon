@@ -88,11 +88,19 @@ func TestRefundForOtherCases(t *testing.T) {
 	if got, why := DefaultCancelPolicy().RefundFor(cal, b, now); got != 0 || why != RefundLate {
 		t.Errorf("unknown window = %d %q", got, why)
 	}
-	// A self-pickup appointment uses the handoff window start.
+	// A self-pickup appointment uses the handoff window start (legacy and new).
 	sp := paidBooking()
 	sp.SelfPickup, sp.Trip.DropoffWindow = true, "pickup-sat-am"
 	if got, ok := DropoffStart(cal, sp); !ok || !got.Equal(nyTime(t, "2026-12-05 09:00")) {
-		t.Errorf("self-pickup start = %v %v", got, ok)
+		t.Errorf("legacy self-pickup start = %v %v", got, ok)
+	}
+	sp.Trip.DropoffDate, sp.Trip.DropoffWindow = "2026-12-07", "wkd-1700"
+	if got, ok := DropoffStart(cal, sp); !ok || !got.Equal(nyTime(t, "2026-12-07 17:00")) {
+		t.Errorf("weekday self-pickup start = %v %v", got, ok)
+	}
+	sp.SelfPickup, sp.Trip.DropoffDate, sp.Trip.DropoffWindow = false, "2026-12-05", "wke-1000"
+	if got, ok := DropoffStart(cal, sp); !ok || !got.Equal(nyTime(t, "2026-12-05 10:00")) {
+		t.Errorf("weekend 2h start = %v %v", got, ok)
 	}
 }
 

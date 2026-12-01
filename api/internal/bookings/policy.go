@@ -40,21 +40,20 @@ func DropoffStart(cal calendar.Config, b Booking) (time.Time, bool) {
 	if !d.Valid() {
 		return time.Time{}, false
 	}
-	for _, w := range cal.DropoffWindows(b.SelfPickup) {
-		if w.ID == b.Trip.DropoffWindow {
-			loc := cal.Location
-			if loc == nil {
-				loc = calendar.NewYork()
-			}
-			t, err := time.ParseInLocation("2006-01-02", string(d), loc)
-			if err != nil {
-				return time.Time{}, false
-			}
-			y, m, day := t.Date()
-			return time.Date(y, m, day, w.StartMinute/60, w.StartMinute%60, 0, 0, loc), true
-		}
+	w, ok := cal.FindWindow(b.Trip.DropoffWindow, b.SelfPickup)
+	if !ok {
+		return time.Time{}, false
 	}
-	return time.Time{}, false
+	loc := cal.Location
+	if loc == nil {
+		loc = calendar.NewYork()
+	}
+	t, err := time.ParseInLocation("2006-01-02", string(d), loc)
+	if err != nil {
+		return time.Time{}, false
+	}
+	y, m, day := t.Date()
+	return time.Date(y, m, day, w.StartMinute/60, w.StartMinute%60, 0, 0, loc), true
 }
 
 // AtLeastHoursBefore reports whether now is at least hours before the booking's drop-off window starts. An unknown

@@ -371,3 +371,24 @@ func TestStopLabelsUseDeliveryAndCollection(t *testing.T) {
 		t.Fatalf("self-pickup base line says %q", base.Why)
 	}
 }
+
+func TestFourDayPlan(t *testing.T) {
+	in := Input{DropoffMiles: 0, PickupMiles: mi(0), Plan: "4d"}
+	r, err := Quote(DefaultConfig(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// $109 base = $139 - $30; 6.75% tax on 10900 = 735.75 -> 736; total = 11636.
+	if r.SubtotalCents != 10900 || r.TaxCents != 736 || r.TotalCents != 11636 || r.DepositCents != 2500 || r.DueLaterCents != 9136 {
+		t.Fatalf("4d totals: %+v", r)
+	}
+	l, ok := lineByCode(r, "plan_4d")
+	if !ok || l.Label != "4-day rental" || l.AmountCents != -3000 || l.Why == "" {
+		t.Fatalf("plan_4d line: %+v ok=%v", l, ok)
+	}
+	// Self-pickup + self-return on 4d: 10900 - 1000 - 2000 = 7900, still above $25 deposit.
+	r2, err := Quote(DefaultConfig(), Input{SelfPickup: true, SelfReturn: true, Plan: "4d"})
+	if err != nil || r2.SubtotalCents != 7900 {
+		t.Fatalf("4d self-service: %+v %v", r2, err)
+	}
+}

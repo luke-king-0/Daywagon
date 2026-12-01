@@ -56,6 +56,26 @@ func TestStopKeysAndRowShape(t *testing.T) {
 	}
 }
 
+func TestStopKeysNewWeekdayAndWeekendWindows(t *testing.T) {
+	b := confirmed()
+	b.Trip.DropoffDate, b.Trip.DropoffWindow = "2026-12-07", "wkd-1700"
+	b.Trip.PickupDate, b.Trip.PickupWindow = "2026-12-12", "wke-1000"
+	want := []StopKey{
+		{ServiceMonth: "2026-12", StopID: "2026-12-07#17:00#dropoff#bk1"},
+		{ServiceMonth: "2026-12", StopID: "2026-12-12#10:00#pickup#bk1"},
+	}
+	if got := StopKeys(Stops(b)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("keys = %+v, want %+v", got, want)
+	}
+	_, puts := writes(StopWrites("sched", nil, ScheduleItems(b)))
+	if got := strAttr(puts[want[0].StopID], "endsAt"); got != "2026-12-07T19:00" {
+		t.Errorf("weekday dropoff endsAt = %q", got)
+	}
+	if got := strAttr(puts[want[1].StopID], "endsAt"); got != "2026-12-12T12:00" {
+		t.Errorf("weekend pickup endsAt = %q", got)
+	}
+}
+
 func TestStopWritesSameDateWindowMove(t *testing.T) {
 	old := confirmed()
 	next := old

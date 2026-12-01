@@ -114,37 +114,67 @@ type Config struct {
 	LeadDays    int
 	HorizonDays int
 	BufferDays  int
+	// StopsPerWindow is the most owner stops (deliveries, collections and handoff appointments) allowed in any
+	// single (date, window) across all bookings. Default is 1.
+	StopsPerWindow int
 	// PlanMaxDays maps plan code to the most days between drop-off and pickup.
 	PlanMaxDays map[string]int
 	MinDays     int
 	Location    *time.Location
 }
 
-// DefaultConfig returns the launch rules. PROPOSED, not founder-confirmed (roadmap D7 and D16): windows, lead
-// time, horizon and the 1-day cleaning buffer.
+// LegacyWindows keeps the retired launch window IDs so existing bookings still display their labels, sort in the
+// admin day view, compute 72-hour cancel/reschedule deadlines and delete their schedule rows cleanly. New holds and
+// reschedules validate against Config.Windows / Config.Handoff.Windows only.
+var LegacyWindows = []Window{
+	{Weekday: time.Saturday, ID: "sat-am", Label: "Sat 8–11 AM", StartMinute: 480, EndMinute: 660},
+	{Weekday: time.Saturday, ID: "sat-pm", Label: "Sat 1–4 PM", StartMinute: 780, EndMinute: 960},
+	{Weekday: time.Sunday, ID: "sun-pm", Label: "Sun 1–4 PM", StartMinute: 780, EndMinute: 960},
+	{Weekday: time.Saturday, ID: "pickup-sat-am", Label: "Sat 9–10 AM", StartMinute: 540, EndMinute: 600},
+	{Weekday: time.Sunday, ID: "pickup-sun-am", Label: "Sun 9–10 AM", StartMinute: 540, EndMinute: 600},
+}
+
+func defaultWindows() []Window {
+	var out []Window
+	for _, wd := range []time.Weekday{time.Monday, time.Tuesday, time.Wednesday, time.Thursday, time.Friday} {
+		out = append(out,
+			Window{Weekday: wd, ID: "wkd-1700", Label: "5–7 pm", StartMinute: 17 * 60, EndMinute: 19 * 60},
+			Window{Weekday: wd, ID: "wkd-1900", Label: "7–9 pm", StartMinute: 19 * 60, EndMinute: 21 * 60},
+		)
+	}
+	for _, wd := range []time.Weekday{time.Saturday, time.Sunday} {
+		out = append(out,
+			Window{Weekday: wd, ID: "wke-0800", Label: "8–10 am", StartMinute: 8 * 60, EndMinute: 10 * 60},
+			Window{Weekday: wd, ID: "wke-1000", Label: "10 am–12 pm", StartMinute: 10 * 60, EndMinute: 12 * 60},
+			Window{Weekday: wd, ID: "wke-1200", Label: "12–2 pm", StartMinute: 12 * 60, EndMinute: 14 * 60},
+			Window{Weekday: wd, ID: "wke-1400", Label: "2–4 pm", StartMinute: 14 * 60, EndMinute: 16 * 60},
+			Window{Weekday: wd, ID: "wke-1600", Label: "4–6 pm", StartMinute: 16 * 60, EndMinute: 18 * 60},
+		)
+	}
+	return out
+}
+
+// DefaultConfig returns the launch rules: Mon–Fri evening and Sat–Sun 2-hour arrival windows for delivery,
+// collection and self-pickup handoff appointments, 1 stop per window, 2-day lead time, 60-day horizon, 1-day
+// cleaning buffer and 4d / 1w / 2w plans.
 func DefaultConfig() Config {
+	ws := defaultWindows()
 	return Config{
-		Windows: []Window{
-			{Weekday: time.Saturday, ID: "sat-am", Label: "Sat 8–11 AM", StartMinute: 480, EndMinute: 660},
-			{Weekday: time.Saturday, ID: "sat-pm", Label: "Sat 1–4 PM", StartMinute: 780, EndMinute: 960},
-			{Weekday: time.Sunday, ID: "sun-pm", Label: "Sun 1–4 PM", StartMinute: 780, EndMinute: 960},
-		},
-		// Placeholder handoff spot and appointments: [FOUNDER TO CONFIRM] before enabling real pickup.
+		Windows: ws,
+		// Placeholder handoff spot: [FOUNDER TO CONFIRM] before enabling real pickup.
 		Handoff: Handoff{
 			Label:        "[FOUNDER TO CONFIRM] Handoff spot",
 			Address:      "[FOUNDER TO CONFIRM] Handoff address",
 			Instructions: "[FOUNDER TO CONFIRM] Handoff instructions",
-			Windows: []Window{
-				{Weekday: time.Saturday, ID: "pickup-sat-am", Label: "Sat 9–10 AM", StartMinute: 540, EndMinute: 600},
-				{Weekday: time.Sunday, ID: "pickup-sun-am", Label: "Sun 9–10 AM", StartMinute: 540, EndMinute: 600},
-			},
+			Windows:      defaultWindows(),
 		},
-		LeadDays:    2,
-		HorizonDays: 60,
-		BufferDays:  1,
-		PlanMaxDays: map[string]int{"1w": 7, "2w": 14},
-		MinDays:     1,
-		Location:    NewYork(),
+		LeadDays:       2,
+		HorizonDays:    60,
+		BufferDays:     1,
+		StopsPerWindow: 1,
+		PlanMaxDays:    map[string]int{"4d": 4, "1w": 7, "2w": 14},
+		MinDays:        1,
+		Location:       NewYork(),
 	}
 }
 
@@ -224,6 +254,21 @@ func (c Config) DropoffWindowsOn(d Date, selfPickup bool) []Window {
 		return c.HandoffWindowsOn(d)
 	}
 	return c.WindowsOn(d)
+}
+
+// FindWindow looks up a window by ID across active windows, handoff windows and LegacyWindows, for display,
+// sorting and policy calculations on both current and historical bookings. It never admits legacy IDs to booking
+// validation.
+func (c Config) FindWindow(id string, selfPickup bool) (Window, bool) {
+	lists := [][]Window{c.DropoffWindows(selfPickup), c.Windows, c.Handoff.Windows, LegacyWindows}
+	for _, ws := range lists {
+		for _, w := range ws {
+			if w.ID == id {
+				return w, true
+			}
+		}
+	}
+	return Window{}, false
 }
 
 func hasWindow(ws []Window, id string) bool {
