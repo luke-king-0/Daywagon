@@ -166,6 +166,7 @@ export function BalanceCard(props: {
   }, [recovered, resetExtra]);
   if (!bal) return null;
   const canExtra = ['confirmed', 'delivered', 'collected'].includes(b.status);
+  const canAdjust = Boolean(b.shortDelivery && bal.status === 'none');
   if (bal.status === 'none' && !canExtra && b.extras.length === 0) return null;
 
   const submitExtra = () => {
@@ -292,7 +293,7 @@ export function BalanceCard(props: {
       )}
       {mode === 'settle' && (
         <Confirm
-          question={`Mark the original ${formatMoney(bal.cents)} balance settled? Use this after charging an adjusted amount or waiving it.`}
+          question={`Clear the original ${formatMoney(bal.cents)} balance? Once cleared, you can charge an adjusted amount or leave it waived.`}
           yes="Yes, mark settled"
           busy={busy}
           onYes={() => {
@@ -352,7 +353,9 @@ export function BalanceCard(props: {
               <option value="extension">Extension</option>
               <option value="late">Late return</option>
               <option value="damage">Damage</option>
-              <option value="adjustment">Adjusted balance</option>
+              {canAdjust && (
+                <option value="adjustment">Adjusted balance</option>
+              )}
             </select>
           </div>
           <div class="bf-field bf">

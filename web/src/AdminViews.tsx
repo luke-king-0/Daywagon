@@ -622,9 +622,11 @@ function Detail(props: {
           <strong>Short delivery.</strong> Fewer items went out (
           {countsText(b.countsOut ?? {}, b.product)}) than ordered (
           {countsText(itemsOf(b), b.product)}).{' '}
-          {b.balance.status === 'none' || b.balance.status === 'paid'
-            ? 'The original quoted balance is settled.'
-            : 'Automatic balance charging is paused. Charge an adjusted amount below or settle outside Stripe, then mark the original balance settled.'}
+          {b.balance?.status === 'none'
+            ? 'The original quoted balance is settled. Charge an adjusted balance below if still owed.'
+            : b.balance?.status === 'paid'
+              ? 'The original balance was already paid.'
+              : 'Automatic balance charging is paused. Mark the original balance settled first, then charge an adjusted amount if needed.'}
         </p>
       )}
       <BookingActions b={b} busy={props.busy} run={props.run} />
@@ -725,7 +727,15 @@ function Detail(props: {
                 ? ' (checkout started)'
                 : ''}
           </Row>
-          <Row label="Due later">{formatMoney(b.dueLaterCents)}</Row>
+          <Row
+            label={
+              b.balance?.status === 'none' && b.dueLaterCents > 0
+                ? 'Original due later'
+                : 'Due later'
+            }
+          >
+            {formatMoney(b.dueLaterCents)}
+          </Row>
           <Row label="Card saved">{hasSavedCard ? 'Yes' : 'No'}</Row>
           <Row label="Deposit paid">
             {depositPaid ? formatWhen(b.depositPaidAt) : 'Not paid'}

@@ -1931,9 +1931,38 @@ describe('party rentals in the admin', () => {
         }),
       },
     );
+    click(await find('Add an extra charge'));
+    expect(
+      screen.queryByRole('option', { name: 'Adjusted balance' }),
+    ).toBeNull();
+    click('Not yet');
+
     click(await find('Mark balance settled'));
     click('Yes, mark settled');
     await screen.findByText('Original balance marked settled.');
     expect(post(calls, 'settle-balance')).toBeTruthy();
+  });
+
+  it('offers Adjusted balance and labels Original due later once a short delivery balance is settled', async () => {
+    openBooking({
+      ...BOOKING,
+      status: 'delivered',
+      product: 'party',
+      items: { chairs: 24, tables6: 4, coolers: 0 },
+      countsOut: { chairs: 20, tables6: 4, coolers: 0 },
+      shortDelivery: true,
+      balance: {
+        ...BOOKING.balance,
+        cents: 0,
+        status: 'none',
+        canCharge: false,
+        canSettle: false,
+      },
+    });
+    expect(await screen.findByText('Original due later')).toBeTruthy();
+    click(await find('Add an extra charge'));
+    expect(
+      screen.getByRole('option', { name: 'Adjusted balance' }),
+    ).toBeTruthy();
   });
 });

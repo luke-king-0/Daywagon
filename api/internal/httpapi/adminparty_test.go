@@ -291,13 +291,18 @@ func TestManageShortDeliveryHidesPinnedBalanceAndBlockWarnsOnPartyReturn(t *test
 		t.Fatal(err)
 	}
 
-	// Confirmed party booking cannot charge or settle balance before delivery counts are recorded.
+	// Confirmed party booking cannot charge, adjust, or settle balance before delivery counts are recorded.
 	preDetail := e.get("/bookings/" + id)
 	if bal := preDetail["balance"].(map[string]any); bal["canCharge"] != false {
 		t.Fatalf("confirmed party balance.canCharge = %v, want false", bal["canCharge"])
 	}
 	wantStatus(t, e.act(id, "charge-balance", nil), http.StatusConflict, "wrong_status")
 	wantStatus(t, e.act(id, "settle-balance", nil), http.StatusConflict, "wrong_status")
+	wantStatus(t, e.act(id, "charges", map[string]any{
+		"submissionId": "11111111-1111-4111-8111-111111111110",
+		"kind":         bookings.ExtraAdjustment,
+		"amountCents":  7300,
+	}), http.StatusConflict, "wrong_status")
 	if len(pay.Confirmations()) != 0 || pay.CreatedCharges() != 0 {
 		t.Fatalf("confirmed party charge-balance ran before delivery: confirmations=%+v charges=%d", pay.Confirmations(), pay.CreatedCharges())
 	}
@@ -350,17 +355,13 @@ func TestManageShortDeliveryHidesPinnedBalanceAndBlockWarnsOnPartyReturn(t *test
 	e.h.ServeHTTP(payRes, payReq)
 	wantStatus(t, payRes, http.StatusConflict, "wrong_status")
 
-	// Owner can charge an adjusted balance as an extra charge and mark the original full-quote balance settled.
-	adjRes := e.act(id, "charges", map[string]any{
+	// Adjusted balance is rejected until the original balance (and its pinned intent) is settled first.
+	wantStatus(t, e.act(id, "charges", map[string]any{
 		"submissionId": "11111111-1111-4111-8111-111111111111",
 		"kind":         bookings.ExtraAdjustment,
 		"amountCents":  7300,
 		"note":         "20 of 24 chairs delivered",
-	})
-	wantStatus(t, adjRes, http.StatusCreated, "")
-	if adj := decode(t, adjRes); adj["status"] != bookings.ExtraPaid || adj["kind"] != bookings.ExtraAdjustment {
-		t.Fatalf("adjusted charge = %v", adj)
-	}
+	}), http.StatusConflict, "wrong_status")
 
 	detailBefore := e.get("/bookings/" + id)
 	if bal := detailBefore["balance"].(map[string]any); bal["canSettle"] != true {
@@ -381,5 +382,17 @@ func TestManageShortDeliveryHidesPinnedBalanceAndBlockWarnsOnPartyReturn(t *test
 	viewBody2 := decode(t, viewRes2)
 	if viewBody2["balanceStatus"] != bookings.BalanceNone || viewBody2["balanceCents"] != float64(0) || viewBody2["dueLaterCents"] != float64(0) {
 		t.Fatalf("manage view after settle = %v", viewBody2)
+	}
+
+	// After the original balance is cleared, the owner can charge the adjusted balance.
+	adjRes := e.act(id, "charges", map[string]any{
+		"submissionId": "11111111-1111-4111-8111-111111111111",
+		"kind":         bookings.ExtraAdjustment,
+		"amountCents":  7300,
+		"note":         "20 of 24 chairs delivered",
+	})
+	wantStatus(t, adjRes, http.StatusCreated, "")
+	if adj := decode(t, adjRes); adj["status"] != bookings.ExtraPaid || adj["kind"] != bookings.ExtraAdjustment {
+		t.Fatalf("adjusted charge = %v", adj)
 	}
 }

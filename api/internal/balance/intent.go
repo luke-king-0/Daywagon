@@ -468,6 +468,9 @@ func (e Engine) AddExtra(ctx context.Context, id string, extra bookings.ExtraCha
 			if !bookings.BalanceChargeable(b.Status) {
 				return extra, bookings.ErrWrongStatus
 			}
+			if extra.Kind == bookings.ExtraAdjustment && (!b.IsShortDelivery() || b.BalanceStatus != bookings.BalanceNone || b.BalancePaymentIntentID != "") {
+				return extra, bookings.ErrWrongStatus
+			}
 			next := b.Money()
 			next.Extras = append(next.Extras, extra)
 			err = e.Store.SaveMoney(ctx, b, next)
