@@ -259,7 +259,7 @@ function readSavedQuote(): SavedQuote | null {
       !parsed.result ||
       typeof parsed.result.totalCents !== 'number' ||
       !Array.isArray(parsed.result.lines) ||
-      (parsed.plan !== '1w' && parsed.plan !== '2w') ||
+      (parsed.plan !== '4d' && parsed.plan !== '1w' && parsed.plan !== '2w') ||
       !parsed.addOns
     ) {
       return null;
@@ -1081,7 +1081,7 @@ export function QuotePage() {
                         Rental length
                       </span>
                       <div
-                        class="segmented"
+                        class="segmented segmented--plans"
                         role="radiogroup"
                         aria-labelledby="plan-label"
                         onKeyDown={(e) => {

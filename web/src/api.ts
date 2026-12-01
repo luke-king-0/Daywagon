@@ -131,7 +131,7 @@ export interface QuoteRequest {
   pickup?: LatLng;
   selfReturn: boolean;
   selfPickup?: boolean;
-  plan: '1w' | '2w';
+  plan: '4d' | '1w' | '2w';
   addOns: ItemCounts;
   source?: Source;
 }
@@ -216,6 +216,9 @@ export function quote(req: QuoteRequest, signal?: AbortSignal): Promise<Quote> {
 export interface AvailabilityWindow {
   id: string;
   label: string;
+  // Omitted in older fixtures: treat undefined as available.
+  available?: boolean;
+  reason?: 'full' | 'blocked';
 }
 
 // One calendar day. date is a plain YYYY-MM-DD. A booking D to P is feasible when fits holds on D..P-1 and
@@ -231,6 +234,8 @@ export interface AvailabilityDay {
   pickupFits: boolean;
   // The owner closed this day. The API always sends it; it stays optional only so test fixtures can omit it.
   blocked?: boolean;
+  // True when stock fits but every arrival window on this day is at crew capacity.
+  full?: boolean;
 }
 
 export async function getAvailability(
@@ -286,7 +291,7 @@ export async function releaseHold(id: string): Promise<void> {
   if (!res.ok) throw await failure(res);
 }
 
-// A 409 (sold_out, date_blocked) or 503 (hold_busy, hold_unavailable) rejects with a RequestError carrying that status and code.
+// A 409 (sold_out, window_full, date_blocked) or 503 (hold_busy, hold_unavailable) rejects with a RequestError carrying that status and code.
 export function createHold(
   req: HoldRequest,
   signal?: AbortSignal,

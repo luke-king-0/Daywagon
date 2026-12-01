@@ -13,6 +13,7 @@ import {
   RequestError,
   track,
   type AvailabilityDay,
+  type AvailabilityWindow,
   type QuoteRequest,
 } from './api';
 import {
@@ -36,6 +37,7 @@ const TICK_MS = 1000;
 const COUNTDOWN_MS = 5 * 60 * 1000;
 
 const TAKEN = 'Those dates just got taken. Pick another day.';
+const WINDOW_FULL = 'That time window just filled up. Pick another time.';
 const EXPIRED = 'Your hold ran out. Pick your dates again.';
 const HOLD_FAILED =
   "We couldn't hold those dates right now. Try again in a moment.";
@@ -55,12 +57,18 @@ export interface DayOption {
   enabled: boolean;
 }
 
+function hasOpenWindow(day: AvailabilityDay): boolean {
+  return day.windows.some((w) => w.available !== false);
+}
+
 // The days with windows that a booking dropped off on `drop` could be picked up on. A pickup P is feasible when
-// the need fits on every day drop..P-1 and pickupFits holds on P (it covers P and the cleaning buffer).
+// the need fits on every day drop..P-1, pickupFits holds on P (it covers P and the cleaning buffer), and—unless the
+// customer returns the kit themselves—at least one collection window is open on P.
 export function pickupOptions(
   days: AvailabilityDay[],
   drop: string,
   planDays: number,
+  selfReturn = false,
 ): DayOption[] {
   const byDate = new Map(days.map((d) => [d.date, d]));
   const out: DayOption[] = [];
@@ -69,16 +77,18 @@ export function pickupOptions(
     fitsSoFar = fitsSoFar && byDate.get(addDays(drop, k - 1))?.fits === true;
     const day = byDate.get(addDays(drop, k));
     if (!day || day.windows.length === 0) continue;
-    out.push({ day, enabled: fitsSoFar && day.pickupFits });
+    const windowOpen = selfReturn || hasOpenWindow(day);
+    out.push({ day, enabled: fitsSoFar && day.pickupFits && windowOpen });
   }
   return out;
 }
 
-// The drop-off days with windows. One is enabled when the server allows it and a pickup fits within the plan.
+// The drop-off days with windows. One is enabled when the server allows it, a window is open, and a pickup fits within the plan.
 export function dropoffOptions(
   days: AvailabilityDay[],
   pickDays: AvailabilityDay[],
   planDays: number,
+  selfReturn = false,
 ): DayOption[] {
   return days
     .filter((d) => d.windows.length > 0)
@@ -86,17 +96,35 @@ export function dropoffOptions(
       day,
       enabled:
         day.available &&
-        pickupOptions(pickDays, day.date, planDays).some((o) => o.enabled),
+        hasOpenWindow(day) &&
+        pickupOptions(pickDays, day.date, planDays, selfReturn).some(
+          (o) => o.enabled,
+        ),
     }));
 }
 
-// Why a disabled day can't be picked: the owner closed it, no kits are left that day, or kits are free but no trip
-// fits from it (for example no collection day is open within the plan).
+// Why a disabled day can't be picked: the owner closed it, no kits are left that day, every crew window is full, or
+// kits are free but no trip fits from it (for example no collection day is open within the plan).
 export function unavailableText(
   day: AvailabilityDay,
-): 'Closed' | 'Sold out' | 'Unavailable' {
+): 'Closed' | 'Sold out' | 'Full' | 'Unavailable' {
   if (day.blocked) return 'Closed';
   if (!day.fits) return 'Sold out';
+  if (
+    day.full ||
+    (day.windows.length > 0 && day.windows.every((w) => w.available === false))
+  ) {
+    return day.windows.length > 0 &&
+      day.windows.every((w) => w.reason === 'blocked')
+      ? 'Closed'
+      : 'Full';
+  }
+  return 'Unavailable';
+}
+
+function windowReasonText(reason?: AvailabilityWindow['reason']): string {
+  if (reason === 'full') return 'Full';
+  if (reason === 'blocked') return 'Closed';
   return 'Unavailable';
 }
 
@@ -169,11 +197,17 @@ export function DayStrip(props: {
     }
   };
 
+  const hasWeekdays = entries.some(([start, opts]) =>
+    opts.some((o) => o.day.date < addDays(start, 5)),
+  );
+
   return (
     <div class="dp-strip-outer">
       {entries.length > 1 && (
         <div class="dp-strip-nav">
-          <span class="dp-scroll-hint">Swipe for more weekends</span>
+          <span class="dp-scroll-hint">
+            {hasWeekdays ? 'Swipe for more weeks' : 'Swipe for more weekends'}
+          </span>
           <div class="dp-strip-btns">
             <button
               type="button"
@@ -211,16 +245,21 @@ export function DayStrip(props: {
           {entries.map(([start, opts]) => {
             const hid = `${props.id}-${start}`;
             const hasOpen = opts.some((o) => o.enabled);
+            const groupHasWeekdays = opts.some(
+              (o) => o.day.date < addDays(start, 5),
+            );
             return (
               <div
-                class="dp-wkd"
+                class={groupHasWeekdays ? 'dp-wkd dp-wkd--week' : 'dp-wkd'}
                 role="group"
                 aria-labelledby={hid}
                 data-has-open={hasOpen ? 'true' : 'false'}
                 key={start}
               >
                 <span class="dp-wkd-h" id={hid}>
-                  Weekend of {formatMonthDay(addDays(start, 5))}
+                  {groupHasWeekdays
+                    ? `Week of ${formatMonthDay(start)}`
+                    : `Weekend of ${formatMonthDay(addDays(start, 5))}`}
                 </span>
                 <div class="dp-chips">
                   {opts.map(({ day, enabled }) => {
@@ -255,7 +294,7 @@ export function DayStrip(props: {
   );
 }
 
-// The window buttons of one day.
+// The window buttons of one day. Full or blocked windows stay visible so the customer sees why a time is gone.
 function Windows(props: {
   day: AvailabilityDay;
   chosen: Choice | null;
@@ -266,24 +305,35 @@ function Windows(props: {
   return (
     <div class="dp-windows" role="group" aria-label={formatLongDay(day.date)}>
       {day.windows.map((w) => {
+        const disabled = w.available === false;
+        const reason = disabled ? windowReasonText(w.reason) : '';
         const on =
-          props.chosen?.date === day.date && props.chosen.windowId === w.id;
+          !disabled &&
+          props.chosen?.date === day.date &&
+          props.chosen.windowId === w.id;
+        const time = shortLabel(w.label);
         return (
           <button
             type="button"
             key={w.id}
             class={on ? 'dp-win on' : 'dp-win'}
+            disabled={disabled}
             aria-pressed={on}
-            aria-label={`${props.verb} ${formatDay(day.date)}, ${shortLabel(w.label)}`}
+            aria-label={
+              disabled
+                ? `${props.verb} ${formatDay(day.date)}, ${time} — ${reason}`
+                : `${props.verb} ${formatDay(day.date)}, ${time}`
+            }
             onClick={() =>
               props.onChoose({
                 date: day.date,
                 windowId: w.id,
-                label: shortLabel(w.label),
+                label: time,
               })
             }
           >
-            {shortLabel(w.label)}
+            <span>{time}</span>
+            {disabled && <span class="dp-win-reason">{reason}</span>}
           </button>
         );
       })}
@@ -420,13 +470,15 @@ export function useDateSelection({
     [days, selfPickup],
   );
   const dropOptions = useMemo<DayOption[]>(
-    () => dropoffOptions(days ?? [], pickDays ?? [], planDays),
-    [days, pickDays, planDays],
+    () => dropoffOptions(days ?? [], pickDays ?? [], planDays, selfReturn),
+    [days, pickDays, planDays, selfReturn],
   );
   const pickOptions = useMemo(
     () =>
-      drop && pickDays ? pickupOptions(pickDays, drop.date, planDays) : [],
-    [pickDays, drop, planDays],
+      drop && pickDays
+        ? pickupOptions(pickDays, drop.date, planDays, selfReturn)
+        : [],
+    [pickDays, drop, planDays, selfReturn],
   );
   const anyPickup = pickOptions.some((o) => o.enabled);
 
@@ -488,7 +540,7 @@ export function useDateSelection({
       return true;
     } catch (err) {
       if (err instanceof RequestError && err.status === 409) {
-        setNotice(TAKEN);
+        setNotice(err.code === 'window_full' ? WINDOW_FULL : TAKEN);
         setDrop(null);
         setPick(null);
         setReload((r) => r + 1);
