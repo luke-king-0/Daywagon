@@ -198,6 +198,7 @@ Request-path code never logs an `err` key; the operator CLIs in `api/cmd` are te
 | --- | --- |
 | `http.request` | One completion line per request: `route`, `method`, `status`, `duration_ms`. |
 | `stock.hold` | Checkout hold acquire, release, extend, confirm, reschedule and the expiry sweep. |
+| `stock.row_budget`, `stock.inventory_missing` | WARN: an inventory row is at its byte budget, or has no row (run `make seed-inventory`). Both read as sold out. |
 | `booking.transition` | A booking status change was stored, or failed. `needs_attention` logs at WARN. |
 | `payment.webhook` | Stripe webhook delivery, processing and refunds of duplicate or late payments. |
 | `payment.charge` | The owner's off-session charge on approve, for example `needs_pay_link` after a decline (WARN). |
