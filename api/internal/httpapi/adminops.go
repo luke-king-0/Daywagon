@@ -103,6 +103,8 @@ func adminDelivered(store bookings.Store, pay payments.Checkout, notifier notify
 		}
 		var req struct {
 			Revision *int `json:"revision"`
+			// Items is the count of each item left at the door. A party booking must give it; a tote booking has none.
+			Items map[string]*int `json:"items"`
 		}
 		if !decodeJSON(w, r, maxBody, &req) {
 			return
@@ -112,10 +114,25 @@ func adminDelivered(store bookings.Store, pay payments.Checkout, notifier notify
 			return
 		}
 		t := bookings.Transition{From: bookings.StatusConfirmed, To: bookings.StatusDelivered, Entry: nowEntry("delivered", bookings.HistoryDetails{}), ExpectedRevision: req.Revision}
+		resp := map[string]any{"id": b.ID, "status": bookings.StatusDelivered}
+		if isParty(b) {
+			left, ok := parseCounts(req.Items, partyItemKeys)
+			if !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_counts"})
+				return
+			}
+			t.CountsOut = &left
+			t.Entry = nowEntry("delivered", bookings.HistoryDetails{Counts: &left})
+			resp["countsOut"], resp["shortDelivery"] = left, left.Short(orderedCounts(b))
+		} else if len(req.Items) > 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_counts"})
+			return
+		}
 		if !applyOrFail(ctx, w, store, b.ID, t) {
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"id": b.ID, "status": bookings.StatusDelivered, "balance": chargeOnDelivery(r.Context(), store, pay, notifier, b)})
+		resp["balance"] = chargeOnDelivery(r.Context(), store, pay, notifier, b)
+		writeJSON(w, http.StatusOK, resp)
 	}
 }
 
@@ -134,11 +151,9 @@ func chargeOnDelivery(ctx context.Context, store bookings.Store, pay payments.Ch
 	return chargeResultName(res)
 }
 
-type collectedRequest struct {
-	BigTotes   *int `json:"bigTotes"`
-	SmallTotes *int `json:"smallTotes"`
-	Dollies    *int `json:"dollies"`
-}
+// collectedRequest is the count of each item that came back, keyed by item: bigTotes, smallTotes and dollies for a
+// tote booking, chairs, tables6 and coolers for a party booking.
+type collectedRequest map[string]*int
 
 func validCount(p *int) bool { return p != nil && *p >= 0 && *p <= maxReturnedCount }
 
@@ -152,10 +167,6 @@ func adminCollected(cfg config.Config, store bookings.Store, holdStore stock.Sto
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req collectedRequest
 		if !decodeJSON(w, r, maxBody, &req) {
-			return
-		}
-		if !validCount(req.BigTotes) || !validCount(req.SmallTotes) || !validCount(req.Dollies) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_counts"})
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), dayTimeout)
@@ -172,9 +183,16 @@ func adminCollected(cfg config.Config, store bookings.Store, holdStore stock.Sto
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_unavailable"})
 			return
 		}
-		out := packsOf(b)
-		sent := bookings.Counts{BigTotes: out.BigTotes, SmallTotes: out.SmallTotes, Dollies: out.Dollies}
-		back := bookings.Counts{BigTotes: *req.BigTotes, SmallTotes: *req.SmallTotes, Dollies: *req.Dollies}
+		back, valid := parseCounts(req, countKeys(b))
+		if !valid {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_counts"})
+			return
+		}
+		// What went out is what the owner counted at the door, when the delivery recorded it, else the order.
+		sent := orderedCounts(b)
+		if b.CountsOut != nil {
+			sent = b.CountsOut.Clone()
+		}
 		missing := back.Short(sent)
 
 		cal := calendarFor(cfg)

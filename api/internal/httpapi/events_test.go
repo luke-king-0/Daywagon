@@ -47,16 +47,33 @@ func TestEventsCountsEachStep(t *testing.T) {
 func TestEventsRejectsBadInput(t *testing.T) {
 	m := funnel.NewMemory()
 	for name, tc := range map[string]struct{ body, code string }{
-		"unknown name": {`{"name":"signup"}`, "invalid_event"},
-		"empty name":   {`{}`, "invalid_event"},
-		"bad json":     {`nope`, "invalid_json"},
-		"extra field":  {`{"name":"page_view","id":"abc"}`, "invalid_json"},
-		"trailing":     {`{"name":"page_view"}{}`, "invalid_json"},
+		"unknown name":    {`{"name":"signup"}`, "invalid_event"},
+		"unknown product": {`{"name":"page_view","product":"tents"}`, "invalid_event"},
+		"empty name":      {`{}`, "invalid_event"},
+		"bad json":        {`nope`, "invalid_json"},
+		"extra field":     {`{"name":"page_view","id":"abc"}`, "invalid_json"},
+		"trailing":        {`{"name":"page_view"}{}`, "invalid_json"},
 	} {
 		w := postEvent(m, tc.body)
 		if w.Code != http.StatusBadRequest || errCode(t, w) != tc.code {
 			t.Errorf("%s: %d %s", name, w.Code, w.Body)
 		}
+	}
+}
+
+func TestEventsPartyProductPrefix(t *testing.T) {
+	var recorded recordedEvents
+	for _, body := range []string{
+		`{"name":"quote_shown","product":"party"}`,
+		`{"name":"quote_shown","product":"moving"}`,
+	} {
+		if w := postEvent(&recorded, body); w.Code != http.StatusNoContent {
+			t.Fatalf("%s: %d %s", body, w.Code, w.Body)
+		}
+	}
+	want := []string{"party_quote_shown", "quote_shown"}
+	if !slices.Equal(recorded, want) {
+		t.Errorf("counted %v, want %v", recorded, want)
 	}
 }
 

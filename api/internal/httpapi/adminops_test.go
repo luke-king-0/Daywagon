@@ -235,9 +235,9 @@ func TestCollectedEarlyFreesLaterDaysButKeepsTheBufferDay(t *testing.T) {
 		t.Errorf("body = %v", got)
 	}
 	b := e.booking(t, id)
-	if b.Status != bookings.StatusCollected || !b.MissingItems || b.CountsOut == nil || b.CountsOut.BigTotes != need[stock.BigTotes] ||
-		b.CountsReturned.BigTotes != big || len(b.History) != 2 || b.History[1].Action != "collected" ||
-		b.History[1].Details.Counts == nil || b.History[1].Details.Counts.BigTotes != big {
+	if b.Status != bookings.StatusCollected || !b.MissingItems || b.CountsOut == nil || (*b.CountsOut)["bigTotes"] != need[stock.BigTotes] ||
+		(*b.CountsReturned)["bigTotes"] != big || len(b.History) != 2 || b.History[1].Action != "collected" ||
+		b.History[1].Details.Counts == nil || (*b.History[1].Details.Counts)["bigTotes"] != big {
 		t.Errorf("booking = %+v", b)
 	}
 

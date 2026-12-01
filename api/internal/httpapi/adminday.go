@@ -40,7 +40,7 @@ func addressOf(a bookings.Address) *addressJSON {
 }
 
 // itemCountsJSON is a count of each rentable item. Under the JSON key "packs" it counts items, kit included; under
-// "addOns" (manage.go) it counts add-on packs only. pricing.AddOns and bookings.Counts hold the same three numbers.
+// "addOns" (manage.go) it counts add-on packs only. pricing.AddOns holds the same three numbers. A party booking's counts are bookings.Counts keyed by item.
 type itemCountsJSON struct {
 	BigTotes   int `json:"bigTotes"`
 	SmallTotes int `json:"smallTotes"`
@@ -63,7 +63,11 @@ type stopJSON struct {
 	CustomerPhone string         `json:"customerPhone"`
 	Address       *addressJSON   `json:"address,omitempty"`
 	Packs         itemCountsJSON `json:"packs"`
-	HandoffLabel  string         `json:"handoffLabel,omitempty"`
+	// Product is "party" for a party rental and absent for a tote rental. Items counts a party's chairs, tables6 and
+	// coolers; its Packs are zero, as a party has no tote kit.
+	Product      string         `json:"product,omitempty"`
+	Items        map[string]int `json:"items,omitempty"`
+	HandoffLabel string         `json:"handoffLabel,omitempty"`
 	// BalanceStatus is the balance state of a booking that went out or is confirmed (due, charging, paid, failed or
 	// action_required), so the owner sees a card that needs chasing. Empty when there is no balance to track.
 	BalanceStatus string `json:"balanceStatus,omitempty"`
@@ -165,7 +169,10 @@ func dayStops(ctx context.Context, cal calendar.Config, store bookings.Store, da
 		ws := windowsFor(cal, it.Kind)
 		st := stopJSON{
 			BookingID: it.BookingID, Revision: b.Revision, Kind: it.Kind, WindowID: it.WindowID, WindowLabel: windowLabel(ws, it.WindowID),
-			Status: b.Status, CustomerName: b.Contact.Name, CustomerPhone: b.Contact.Phone, Packs: packsOf(b),
+			Status: b.Status, CustomerName: b.Contact.Name, CustomerPhone: b.Contact.Phone, Packs: packsView(b),
+		}
+		if isParty(b) {
+			st.Product, st.Items = productParty, partyItemsOf(b)
 		}
 		if bookings.BalanceChargeable(b.Status) {
 			if bs := bookings.EffectiveBalanceStatus(b); bs != bookings.BalanceNone {
@@ -330,6 +337,8 @@ type bookingDetailJSON struct {
 	SelfReturn         bool             `json:"selfReturn"`
 	Handoff            *handoffJSON     `json:"handoff,omitempty"`
 	Packs              itemCountsJSON   `json:"packs"`
+	Product            string           `json:"product,omitempty"`
+	Items              map[string]int   `json:"items,omitempty"`
 	Quote              quoteJSON        `json:"quote"`
 	DepositCents       int64            `json:"depositCents"`
 	DueLaterCents      int64            `json:"dueLaterCents"`
@@ -425,7 +434,7 @@ func adminBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			PickupDate:         b.Trip.PickupDate.String(), PickupWindow: b.Trip.PickupWindow,
 			PickupWindowLabel: windowLabel(cal.Windows, b.Trip.PickupWindow),
 			Contact:           contactAdminJSON{Name: b.Contact.Name, Phone: b.Contact.Phone, Email: b.Contact.Email},
-			Notes:             b.Contact.Notes, SelfPickup: b.SelfPickup, SelfReturn: b.SelfReturn, Packs: packsOf(b),
+			Notes:             b.Contact.Notes, SelfPickup: b.SelfPickup, SelfReturn: b.SelfReturn, Packs: packsView(b),
 			Quote: quoteJSON{
 				Lines: q.Lines, SubtotalCents: q.SubtotalCents, TaxCents: q.TaxCents, TotalCents: q.TotalCents,
 				DepositCents: q.DepositCents, DueLaterCents: q.DueLaterCents, NeedsReview: q.NeedsReview, PricingVersion: q.PricingVersion,
@@ -435,6 +444,9 @@ func adminBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			HasSession:   b.SessionID != "", CreatedAt: b.CreatedAt,
 		}
 		out.CountsOut, out.CountsReturned, out.MissingItems = b.CountsOut, b.CountsReturned, b.MissingItems
+		if isParty(b) {
+			out.Product, out.Items = productParty, partyItemsOf(b)
+		}
 		out.DepositPaid, out.DepositPaidAt = b.DepositPaymentIntentID != "", b.DepositPaidAt
 		out.Refunded, out.RefundedAt, out.RefundFailed = b.DepositRefundID != "", b.DepositRefundedAt, b.DepositRefundFailed
 		if b.Status == bookings.StatusAwaitingPayment {

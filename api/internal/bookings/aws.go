@@ -71,10 +71,14 @@ func backoff(ctx context.Context, i int) error {
 }
 
 func tripAV(t stock.Trip) types.AttributeValue {
-	return &types.AttributeValueMemberM{Value: map[string]types.AttributeValue{
+	m := map[string]types.AttributeValue{
 		"dropoffDate": str(string(t.DropoffDate)), "dropoffWindow": str(t.DropoffWindow),
 		"pickupDate": str(string(t.PickupDate)), "pickupWindow": str(t.PickupWindow), "plan": str(t.Plan),
-	}}
+	}
+	if t.PartyDate != "" {
+		m["partyDate"] = str(string(t.PartyDate))
+	}
+	return &types.AttributeValueMemberM{Value: m}
 }
 
 func stopKeysAV(keys []StopKey) (types.AttributeValue, error) {
@@ -109,6 +113,12 @@ func bookingItem(id string, b Booking, now time.Time) (map[string]types.Attribut
 		}
 	}
 	nested := map[string]any{"addOns": b.AddOns, "contact": b.Contact, "quote": b.Quote}
+	if b.Product != "" {
+		item["product"] = str(b.Product)
+	}
+	if b.Product == pricing.Party {
+		nested["items"] = b.Items
+	}
 	if !b.Source.IsZero() {
 		nested["source"] = b.Source
 	}
@@ -795,6 +805,7 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 		return Booking{}, errors.New("status missing")
 	}
 	var trip struct {
+		PartyDate     calendar.Date `json:"partyDate"`
 		DropoffDate   calendar.Date `json:"dropoffDate"`
 		DropoffWindow string        `json:"dropoffWindow"`
 		PickupDate    calendar.Date `json:"pickupDate"`
@@ -807,7 +818,7 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	if !trip.DropoffDate.Valid() || !trip.PickupDate.Valid() || trip.PickupDate < trip.DropoffDate {
 		return Booking{}, errors.New("trip: invalid dates")
 	}
-	b.Trip = stock.Trip{DropoffDate: trip.DropoffDate, DropoffWindow: trip.DropoffWindow, PickupDate: trip.PickupDate, PickupWindow: trip.PickupWindow, Plan: trip.Plan}
+	b.Trip = stock.Trip{PartyDate: trip.PartyDate, DropoffDate: trip.DropoffDate, DropoffWindow: trip.DropoffWindow, PickupDate: trip.PickupDate, PickupWindow: trip.PickupWindow, Plan: trip.Plan}
 	b.SessionID, b.CheckoutURL, b.CreatedAt = s("sessionId"), s("checkoutUrl"), s("createdAt")
 	b.TermsVersion, b.AgreedAt = s("termsVersion"), s("agreedAt")
 	b.SubmissionID, b.Fingerprint = s("submissionId"), s("fingerprint")
@@ -873,6 +884,10 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	}
 	var addOns pricing.AddOns
 	required := map[string]any{"addOns": &addOns, "contact": &b.Contact, "quote": &b.Quote}
+	b.Product = s("product")
+	if b.Product == pricing.Party {
+		required["items"] = &b.Items
+	}
 	if !b.SelfPickup {
 		required["dropoff"] = &b.Dropoff
 	}
@@ -947,6 +962,7 @@ func (a *AWS) Reschedule(ctx context.Context, id string, r Reschedule) error {
 			return ErrTripChanged
 		}
 		next := b
+		next.Trip.PartyDate = r.To.PartyDate
 		next.Trip.DropoffDate, next.Trip.DropoffWindow = r.To.DropoffDate, r.To.DropoffWindow
 		next.Trip.PickupDate, next.Trip.PickupWindow = r.To.PickupDate, r.To.PickupWindow
 		stockItems, err := a.stock.BuildReschedule(ctx, b.HoldID, id, op, b.Trip, next.Trip, r.Days)

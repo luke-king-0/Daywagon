@@ -1,0 +1,368 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/funnel"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
+)
+
+func nextWeekday(after calendar.Date, wd time.Weekday) calendar.Date {
+	d := after
+	for d.Weekday() != wd {
+		d = d.AddDays(1)
+	}
+	return d
+}
+
+func dateAtNY(t *testing.T, d calendar.Date, hour int) time.Time {
+	t.Helper()
+	tm, err := time.ParseInLocation("2006-01-02", string(d), calendar.NewYork())
+	if err != nil {
+		t.Fatalf("parse %s: %v", d, err)
+	}
+	return time.Date(tm.Year(), tm.Month(), tm.Day(), hour, 0, 0, 0, calendar.NewYork())
+}
+
+func TestPartyQuotePricingAndDemand(t *testing.T) {
+	rec := &fakeRecorder{}
+	r := NewRouter(config.Config{Hub: testHub, Stage: "dev", SelfPickupEnabled: true}, nil, newFakeRoutes(), nil, rec, nil, nil, nil, nil, nil, nil)
+
+	// GET /api/pricing exposes party catalogue.
+	pw := httptest.NewRecorder()
+	r.ServeHTTP(pw, httptest.NewRequest(http.MethodGet, "/api/pricing", nil))
+	if pw.Code != http.StatusOK {
+		t.Fatalf("pricing: %d %s", pw.Code, pw.Body)
+	}
+	var pr struct {
+		Party pricing.PartyConfig `json:"party"`
+	}
+	if err := json.Unmarshal(pw.Body.Bytes(), &pr); err != nil {
+		t.Fatalf("decode pricing: %v", err)
+	}
+	if pr.Party.DeliveryCents != 4000 || pr.Party.MinOrderCents != 5000 || pr.Party.Items["chairs"].Max != 48 {
+		t.Fatalf("unexpected party pricing: %+v", pr.Party)
+	}
+
+	// POST /api/quote with one dropoff address (24 guests = 24 chairs + 4 tables, ~5 mi).
+	body := `{"product":"party","items":{"chairs":24,"tables6":4},"dropoff":{"lat":39.036,"lng":-84.23},"plan":"party-weekend"}`
+	qw := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(qw, req)
+	if qw.Code != http.StatusOK {
+		t.Fatalf("party quote: %d %s", qw.Code, qw.Body)
+	}
+	var q pricing.Result
+	if err := json.Unmarshal(qw.Body.Bytes(), &q); err != nil {
+		t.Fatalf("decode quote: %v", err)
+	}
+	if q.TotalCents != 15799 || q.DepositCents != 2500 {
+		t.Errorf("quote total=%d dep=%d, want 15799 2500", q.TotalCents, q.DepositCents)
+	}
+	if len(rec.got) != 1 || rec.got[0].Product != pricing.Party || rec.got[0].Items["chairs"] != 24 {
+		t.Errorf("demand entry = %+v", rec.got)
+	}
+
+	// Cooler-only and below delivery minimum rejected.
+	for _, tc := range []struct {
+		body, code string
+	}{
+		{`{"product":"party","items":{"coolers":1},"dropoff":{"lat":39.036,"lng":-84.23}}`, "invalid_party_items"},
+		{`{"product":"party","items":{"chairs":10},"dropoff":{"lat":39.036,"lng":-84.23}}`, "party_delivery_minimum"},
+	} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest || errCode(t, w) != tc.code {
+			t.Errorf("%s: got %d %s, want 400 %s", tc.body, w.Code, w.Body, tc.code)
+		}
+	}
+}
+
+func TestPartyAvailabilityHoldBookingAndManageFlow(t *testing.T) {
+	cal := calendar.DefaultConfig()
+	today := cal.Today(time.Now())
+	sat1 := nextWeekday(today.AddDays(10), time.Saturday)
+	fri1, sun1 := sat1.AddDays(-1), sat1.AddDays(1)
+	sat2 := sat1.AddDays(7)
+	fri2, mon2 := sat2.AddDays(-1), sat2.AddDays(2)
+
+	st := stock.NewMemory(stock.DefaultConfig().Limits)
+	bs := bookings.NewMemoryWithStock(st)
+	pay := &payments.Fake{}
+	pl := newFakePlaces()
+	cfg := config.Config{Hub: testHub, PublicBaseURL: "https://rent.example.test"}
+	fc := funnel.NewMemory()
+	r := NewRouter(cfg, pl, newFakeRoutes(), nil, nil, st, pay, bs, nil, fc, nil)
+
+	// 1. Availability for party SKUs.
+	aw := httptest.NewRecorder()
+	r.ServeHTTP(aw, httptest.NewRequest(http.MethodGet, "/api/availability?from="+fri1.String()+"&to="+mon2.String()+"&product=party&chairs=24&tables6=4", nil))
+	if aw.Code != http.StatusOK {
+		t.Fatalf("availability: %d %s", aw.Code, aw.Body)
+	}
+	var avail struct {
+		Days []availabilityDay `json:"days"`
+	}
+	if err := json.Unmarshal(aw.Body.Bytes(), &avail); err != nil {
+		t.Fatalf("decode avail: %v", err)
+	}
+	if len(avail.Days) == 0 || !avail.Days[0].Fits {
+		t.Fatalf("expected fitting party days, got %+v", avail.Days)
+	}
+
+	// Reject cooler-only availability.
+	badAvail := httptest.NewRecorder()
+	r.ServeHTTP(badAvail, httptest.NewRequest(http.MethodGet, "/api/availability?from="+fri1.String()+"&to="+sun1.String()+"&product=party&coolers=1", nil))
+	if badAvail.Code != http.StatusBadRequest || errCode(t, badAvail) != "invalid_party_items" {
+		t.Fatalf("cooler-only avail: %d %s", badAvail.Code, badAvail.Body)
+	}
+
+	// 2. Hold requires partyDate.
+	noPartyReq := httptest.NewRequest(http.MethodPost, "/api/holds", strings.NewReader(
+		`{"product":"party","items":{"chairs":24,"tables6":4},"dropoffDate":"`+fri1.String()+`","dropoffWindow":"wkd-1700","pickupDate":"`+sun1.String()+`","pickupWindow":"wke-1400","plan":"party-weekend"}`))
+	noPartyReq.Header.Set("Content-Type", "application/json")
+	noPartyHold := httptest.NewRecorder()
+	r.ServeHTTP(noPartyHold, noPartyReq)
+	if noPartyHold.Code != http.StatusBadRequest || errCode(t, noPartyHold) != "invalid_date" {
+		t.Fatalf("hold without partyDate: %d %s", noPartyHold.Code, noPartyHold.Body)
+	}
+
+	// Valid party hold.
+	holdReq := httptest.NewRequest(http.MethodPost, "/api/holds", strings.NewReader(
+		`{"product":"party","items":{"chairs":24,"tables6":4},"partyDate":"`+sat1.String()+`","dropoffDate":"`+fri1.String()+`","dropoffWindow":"wkd-1700","pickupDate":"`+sun1.String()+`","pickupWindow":"wke-1400","plan":"party-weekend"}`))
+	holdReq.Header.Set("Content-Type", "application/json")
+	hw := httptest.NewRecorder()
+	r.ServeHTTP(hw, holdReq)
+	if hw.Code != http.StatusCreated {
+		t.Fatalf("party hold: %d %s", hw.Code, hw.Body)
+	}
+	var holdResp struct {
+		HoldID string `json:"holdId"`
+	}
+	if err := json.Unmarshal(hw.Body.Bytes(), &holdResp); err != nil {
+		t.Fatalf("decode hold: %v", err)
+	}
+
+	// 3. Create party booking (one dropoff address, copied to pickup, single place lookup).
+	bw := httptest.NewRecorder()
+	r.ServeHTTP(bw, postBooking(`{
+		"product":"party",
+		"items":{"chairs":24,"tables6":4,"coolers":0},
+		"submissionId":"11111111-1111-4111-8111-111111111111",
+		"holdId":"`+holdResp.HoldID+`",
+		"plan":"party-weekend",
+		"partyDate":"`+sat1.String()+`",
+		"dropoffDate":"`+fri1.String()+`",
+		"dropoffWindow":"wkd-1700",
+		"pickupDate":"`+sun1.String()+`",
+		"pickupWindow":"wke-1400",
+		"dropoff":{"placeId":"near"},
+		"contact":{"name":"Pat Party","phone":"5135550199","email":"pat@example.com"},
+		"notes":"Leave at: Driveway. Stairs: no.",
+		"agreedTerms":true,
+		"termsVersion":"`+pricing.DefaultConfig().TermsVersion+`"
+	}`))
+	if bw.Code != http.StatusCreated {
+		t.Fatalf("create party booking: %d %s", bw.Code, bw.Body)
+	}
+	if len(pl.storageCalls) != 1 {
+		t.Errorf("party single-address place calls = %v, want 1", pl.storageCalls)
+	}
+	var bResp struct {
+		BookingID string `json:"bookingId"`
+	}
+	if err := json.Unmarshal(bw.Body.Bytes(), &bResp); err != nil {
+		t.Fatalf("decode booking: %v", err)
+	}
+
+	// Confirm hold and booking, issuing a manage token.
+	ctx := context.Background()
+	if err := st.ConfirmForBooking(ctx, holdResp.HoldID, bResp.BookingID); err != nil {
+		t.Fatalf("confirm hold: %v", err)
+	}
+	if err := bs.Apply(ctx, bResp.BookingID, bookings.Transition{
+		From:    bookings.StatusPendingPayment,
+		To:      bookings.StatusConfirmed,
+		Payment: &bookings.PaymentFields{DepositPaymentIntentID: "pi_party_1"},
+	}); err != nil {
+		t.Fatalf("confirm booking: %v", err)
+	}
+	token, _, err := bs.ManageToken(ctx, bResp.BookingID)
+	if err != nil {
+		t.Fatalf("ManageToken: %v", err)
+	}
+
+	// 4. GET /api/bookings/{id} exposes product, items, partyDate and 48h cancelDeadline.
+	sw := httptest.NewRecorder()
+	r.ServeHTTP(sw, httptest.NewRequest(http.MethodGet, "/api/bookings/"+bResp.BookingID, nil))
+	if sw.Code != http.StatusOK {
+		t.Fatalf("get booking: %d %s", sw.Code, sw.Body)
+	}
+	var status bookingStatusJSON
+	if err := json.Unmarshal(sw.Body.Bytes(), &status); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if status.Product != pricing.Party || status.PartyDate != sat1.String() || status.Items["chairs"] != 24 || status.Items["coolers"] != 0 {
+		t.Errorf("unexpected status: %+v", status)
+	}
+	wantDeadline := dateAtNY(t, fri1.AddDays(-2), 17)
+	if got, err := time.Parse(time.RFC3339, status.CancelDeadline); err != nil || !got.Equal(wantDeadline) {
+		t.Errorf("cancelDeadline = %q, want %s", status.CancelDeadline, wantDeadline.Format(time.RFC3339))
+	}
+
+	// 5. Manage view shows 48-hour policy, product, items, partyDate.
+	mw := httptest.NewRecorder()
+	r.ServeHTTP(mw, httptest.NewRequest(http.MethodGet, "/api/manage/"+token, nil))
+	if mw.Code != http.StatusOK {
+		t.Fatalf("manage view: %d %s", mw.Code, mw.Body)
+	}
+	var mv manageViewJSON
+	if err := json.Unmarshal(mw.Body.Bytes(), &mv); err != nil {
+		t.Fatalf("decode manage view: %v", err)
+	}
+	if mv.Product != pricing.Party || mv.PartyDate != sat1.String() || mv.CancelFreeHours != 48 || mv.Items["chairs"] != 24 || mv.Items["tables6"] != 4 {
+		t.Errorf("unexpected manage view: %+v", mv)
+	}
+
+	// 6. Manage availability works for party bookings and excludes own hold.
+	maw := httptest.NewRecorder()
+	r.ServeHTTP(maw, httptest.NewRequest(http.MethodGet, "/api/manage/"+token+"/availability?from="+fri1.String()+"&to="+mon2.String()+"&product=party&chairs=24&tables6=4", nil))
+	if maw.Code != http.StatusOK {
+		t.Fatalf("manage availability: %d %s", maw.Code, maw.Body)
+	}
+
+	// 7. Manage reschedule to next Saturday (Fri -> Mon) updates partyDate and stock atomically.
+	reschReq := httptest.NewRequest(http.MethodPost, "/api/manage/"+token+"/reschedule", strings.NewReader(
+		`{"partyDate":"`+sat2.String()+`","dropoffDate":"`+fri2.String()+`","dropoffWindow":"wkd-1700","pickupDate":"`+mon2.String()+`","pickupWindow":"wkd-1900"}`))
+	reschReq.Header.Set("Content-Type", "application/json")
+	rw := httptest.NewRecorder()
+	r.ServeHTTP(rw, reschReq)
+	if rw.Code != http.StatusOK {
+		t.Fatalf("manage reschedule: %d %s", rw.Code, rw.Body)
+	}
+	var mv2 manageViewJSON
+	if err := json.Unmarshal(rw.Body.Bytes(), &mv2); err != nil {
+		t.Fatalf("decode reschedule: %v", err)
+	}
+	if mv2.PartyDate != sat2.String() || mv2.DropoffDate != fri2.String() || mv2.PickupDate != mon2.String() {
+		t.Errorf("rescheduled view = %+v", mv2)
+	}
+
+	// 8. 48-hour cancel rule: at 49h before fri2 17:00 -> full refund; at 47h before -> deposit kept.
+	origNow := manageNow
+	t.Cleanup(func() { manageNow = origNow })
+	fri2Start := dateAtNY(t, fri2, 17)
+	manageNow = func() time.Time { return fri2Start.Add(-49 * time.Hour) }
+	mw49 := httptest.NewRecorder()
+	r.ServeHTTP(mw49, httptest.NewRequest(http.MethodGet, "/api/manage/"+token, nil))
+	var v49 manageViewJSON
+	_ = json.Unmarshal(mw49.Body.Bytes(), &v49)
+	if v49.CancelRefundCents != 2500 || !v49.CanReschedule {
+		t.Errorf("at 49h: refund=%d canReschedule=%v, want 2500 true", v49.CancelRefundCents, v49.CanReschedule)
+	}
+	manageNow = func() time.Time { return fri2Start.Add(-47 * time.Hour) }
+	mw47 := httptest.NewRecorder()
+	r.ServeHTTP(mw47, httptest.NewRequest(http.MethodGet, "/api/manage/"+token, nil))
+	var v47 manageViewJSON
+	_ = json.Unmarshal(mw47.Body.Bytes(), &v47)
+	if v47.CancelRefundCents != 0 || v47.CanReschedule {
+		t.Errorf("at 47h: refund=%d canReschedule=%v, want 0 false", v47.CancelRefundCents, v47.CanReschedule)
+	}
+
+	// 9. Funnel event with product=party.
+	evReq := httptest.NewRequest(http.MethodPost, "/api/events", strings.NewReader(`{"name":"quote_shown","product":"party"}`))
+	evReq.Header.Set("Content-Type", "application/json")
+	ew := httptest.NewRecorder()
+	r.ServeHTTP(ew, evReq)
+	if ew.Code != http.StatusNoContent {
+		t.Fatalf("party event: %d %s", ew.Code, ew.Body)
+	}
+	month, day := time.Now().In(cal.Location).Format("2006-01"), time.Now().In(cal.Location).Format("2006-01-02")
+	if got := fc.Count(month, day, "party_quote_shown"); got != 1 {
+		t.Errorf("party_quote_shown count = %d, want 1", got)
+	}
+}
+
+func TestPartyWebhookConfirmAndExpire(t *testing.T) {
+	cal := calendar.DefaultConfig()
+	sat := nextWeekday(cal.Today(time.Now()).AddDays(12), time.Saturday)
+	fri, sun := sat.AddDays(-1), sat.AddDays(1)
+
+	e := newWebhookEnv()
+	r := NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, e.notify, nil, nil)
+
+	mkParty := func(subID, dropWin, pickWin string) (string, string) {
+		t.Helper()
+		hw := httptest.NewRecorder()
+		hr := httptest.NewRequest(http.MethodPost, "/api/holds", strings.NewReader(
+			`{"product":"party","items":{"chairs":20,"tables6":2},"partyDate":"`+sat.String()+`","dropoffDate":"`+fri.String()+`","dropoffWindow":"`+dropWin+`","pickupDate":"`+sun.String()+`","pickupWindow":"`+pickWin+`","plan":"party-weekend"}`))
+		hr.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(hw, hr)
+		if hw.Code != http.StatusCreated {
+			t.Fatalf("hold: %d %s", hw.Code, hw.Body)
+		}
+		var h struct {
+			HoldID string `json:"holdId"`
+		}
+		_ = json.Unmarshal(hw.Body.Bytes(), &h)
+		bw := httptest.NewRecorder()
+		r.ServeHTTP(bw, postBooking(`{
+			"product":"party","items":{"chairs":20,"tables6":2},
+			"submissionId":"`+subID+`","holdId":"`+h.HoldID+`","plan":"party-weekend",
+			"partyDate":"`+sat.String()+`","dropoffDate":"`+fri.String()+`","dropoffWindow":"`+dropWin+`",
+			"pickupDate":"`+sun.String()+`","pickupWindow":"`+pickWin+`",
+			"dropoff":{"placeId":"near"},
+			"contact":{"name":"Pat Party","phone":"5135550199","email":"pat@example.com"},
+			"agreedTerms":true,"termsVersion":"`+pricing.DefaultConfig().TermsVersion+`"
+		}`))
+		if bw.Code != http.StatusCreated {
+			t.Fatalf("book: %d %s", bw.Code, bw.Body)
+		}
+		var out bookingResp
+		_ = json.Unmarshal(bw.Body.Bytes(), &out)
+		return out.BookingID, h.HoldID
+	}
+
+	// Completed payment confirms hold and notifies.
+	id1, hold1 := mkParty("22222222-2222-4222-8222-222222222222", "wkd-1700", "wke-1400")
+	e.event("evt_party_ok", payments.EventCompleted, id1)
+	if w := e.hook(`{}`, "Stripe-Signature", "t=1,v1=ok"); w.Code != http.StatusOK {
+		t.Fatalf("webhook completed: %d %s", w.Code, w.Body)
+	}
+	if b := e.booking(t, id1); b.Status != bookings.StatusConfirmed || b.Product != pricing.Party {
+		t.Errorf("confirmed party booking = %+v", b)
+	}
+	if st := e.holdStatus(t, hold1); st != stock.StatusConfirmed {
+		t.Errorf("hold status = %q, want confirmed", st)
+	}
+	if e.notify.n != 1 {
+		t.Errorf("notify count = %d, want 1", e.notify.n)
+	}
+
+	// Expired session releases party hold and expires booking.
+	id2, hold2 := mkParty("33333333-3333-4333-8333-333333333333", "wkd-1900", "wke-1600")
+	e.expiredEvent(t, "evt_party_exp", id2)
+	if w := e.hook(`{}`, "Stripe-Signature", "t=1,v1=ok"); w.Code != http.StatusOK {
+		t.Fatalf("webhook expired: %d %s", w.Code, w.Body)
+	}
+	if b := e.booking(t, id2); b.Status != bookings.StatusExpired {
+		t.Errorf("expired party booking status = %q", b.Status)
+	}
+	if st := e.holdStatus(t, hold2); st != stock.StatusReleased {
+		t.Errorf("released hold status = %q", st)
+	}
+}

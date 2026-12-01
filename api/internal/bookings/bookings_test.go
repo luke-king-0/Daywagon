@@ -907,7 +907,7 @@ func TestAWSNativeMapsAndNoLegacyKeys(t *testing.T) {
 	if err := a.SetStatus(ctx, id, StatusPendingPayment, StatusConfirmed); err != nil {
 		t.Fatal(err)
 	}
-	out, back := Counts{BigTotes: 20, SmallTotes: 5, Dollies: 1}, Counts{BigTotes: 19, SmallTotes: 5, Dollies: 1}
+	out, back := ToteCounts(20, 5, 1), ToteCounts(19, 5, 1)
 	if err := a.Apply(ctx, id, Transition{
 		From: StatusConfirmed, To: StatusDelivered,
 		Entry: HistoryEntry{Action: "delivered", At: "2026-12-05T10:00:00Z", Details: HistoryDetails{Counts: &out}},
@@ -1613,7 +1613,7 @@ func TestApplyBothStores(t *testing.T) {
 			if got := scheduleOf(t, s); len(got) != 2 || got[0].Status != StatusDelivered || got[1].Status != StatusDelivered {
 				t.Fatalf("schedule after delivered = %+v", got)
 			}
-			out, back := Counts{BigTotes: 21, SmallTotes: 5, Dollies: 1}, Counts{BigTotes: 20, SmallTotes: 5, Dollies: 1}
+			out, back := ToteCounts(21, 5, 1), ToteCounts(20, 5, 1)
 			e2 := HistoryEntry{Action: "collected", At: "2026-12-12T10:00:00Z", Details: HistoryDetails{Counts: &back}}
 			if err := s.Apply(ctx, id, Transition{From: StatusDelivered, To: StatusCollected, Entry: e2, CountsOut: &out, CountsReturned: &back, MissingItems: true}); err != nil {
 				t.Fatal(err)
@@ -1906,16 +1906,16 @@ func TestAWSApplyOnlyIfNoRefundRaceCondition(t *testing.T) {
 }
 
 func TestCountsShort(t *testing.T) {
-	out := Counts{BigTotes: 20, SmallTotes: 5, Dollies: 1}
+	out := ToteCounts(20, 5, 1)
 	for _, tc := range []struct {
 		back Counts
 		want bool
 	}{
-		{Counts{19, 5, 1}, true},
-		{Counts{20, 4, 1}, true},
-		{Counts{20, 5, 0}, true},
-		{Counts{20, 5, 1}, false},
-		{Counts{21, 6, 2}, false},
+		{ToteCounts(19, 5, 1), true},
+		{ToteCounts(20, 4, 1), true},
+		{ToteCounts(20, 5, 0), true},
+		{ToteCounts(20, 5, 1), false},
+		{ToteCounts(21, 6, 2), false},
 	} {
 		if got := tc.back.Short(out); got != tc.want {
 			t.Errorf("(%+v).Short(%+v) = %v, want %v", tc.back, out, got, tc.want)
@@ -2008,5 +2008,26 @@ func TestAWSCreateKeepsTheReplayIdentityAndCheckoutInputs(t *testing.T) {
 	}
 	if got.SubmissionID != b.SubmissionID || got.Fingerprint != b.Fingerprint || got.CheckoutExpiresAt != b.CheckoutExpiresAt || got.CheckoutBase != b.CheckoutBase {
 		t.Errorf("round trip = %+v", got)
+	}
+}
+
+func TestPartyCountsShortAndClone(t *testing.T) {
+	out := Counts{"chairs": 24, "tables6": 4, "coolers": 1}
+	if (Counts{"chairs": 24, "tables6": 4, "coolers": 1}).Short(out) {
+		t.Error("equal counts are short")
+	}
+	if !(Counts{"chairs": 24, "tables6": 3, "coolers": 1}).Short(out) {
+		t.Error("one table fewer is not short")
+	}
+	if !(Counts{"chairs": 24, "tables6": 4}).Short(out) {
+		t.Error("a missing key (zero) is not short")
+	}
+	c := out.Clone()
+	c["chairs"] = 1
+	if out["chairs"] != 24 {
+		t.Error("Clone shares its map")
+	}
+	if Counts(nil).Clone() != nil {
+		t.Error("nil Clone is not nil")
 	}
 }

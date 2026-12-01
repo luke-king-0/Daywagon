@@ -52,8 +52,10 @@ type quoteResponse struct {
 }
 
 type quoteRequest struct {
-	Dropoff *pointJSON `json:"dropoff"`
-	Pickup  *pointJSON `json:"pickup"`
+	Product string         `json:"product"`
+	Items   map[string]int `json:"items"`
+	Dropoff *pointJSON     `json:"dropoff"`
+	Pickup  *pointJSON     `json:"pickup"`
 	// SelfPickup means the customer collects the kit, so no dropoff is needed (one sent is ignored).
 	SelfPickup bool `json:"selfPickup"`
 	// SelfReturn means the customer returns the kit, so no pickup is needed (one sent is ignored).
@@ -95,6 +97,9 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.Hand
 			}
 			dropoff = &d
 		}
+		if req.Product == pricing.Party && req.Plan == "" {
+			req.Plan = pricing.PartyPlan
+		}
 		if req.Plan == "" {
 			req.Plan = defaultPlan
 		}
@@ -106,13 +111,17 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.Hand
 			DollyPacks:     req.AddOns.Dollies,
 		}
 		// Reject bad plans and add-ons before paying for a route lookup.
-		if err := pricing.Validate(pcfg, req.Plan, addOns); err != nil {
+		selection := pricing.Input{Product: req.Product, Items: req.Items, Plan: req.Plan, AddOns: addOns, SelfPickup: req.SelfPickup, SelfReturn: req.SelfReturn}
+		if err := pricing.ValidateSelection(pcfg, selection); err != nil {
 			writeQuoteError(r.Context(), w, err)
 			return
 		}
 		// A pickup sent with selfReturn is ignored, so it is never routed or logged.
 		var pickup *pricing.Point
 		if !req.SelfReturn {
+			if req.Product == pricing.Party {
+				req.Pickup = req.Dropoff
+			}
 			if req.Pickup == nil {
 				writeQuoteError(r.Context(), w, pricing.ErrPickupRequired)
 				return
@@ -134,7 +143,7 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.Hand
 			return
 		}
 
-		pr, err := priceTrip(r.Context(), cfg.Hub, rp, dropoff, pickup, req.SelfPickup, req.SelfReturn, req.Plan, addOns)
+		pr, err := priceTrip(r.Context(), cfg.Hub, rp, dropoff, pickup, selection)
 		if err != nil {
 			writePriceError(r.Context(), w, err)
 			return
@@ -175,7 +184,7 @@ func (e routeError) Unwrap() error { return e.err }
 // trip. A skipped stop has no route lookup, distance fee or review check. The quote and booking handlers share
 // it, so a booking is priced exactly as it was quoted. A point farther from the hub than the service radius
 // fails with pricing.ErrOutOfArea before any route lookup is paid for.
-func priceTrip(ctx context.Context, hub pricing.Point, rp routes.Provider, dropoff, pickup *pricing.Point, selfPickup, selfReturn bool, plan string, addOns pricing.AddOns) (priced, error) {
+func priceTrip(ctx context.Context, hub pricing.Point, rp routes.Provider, dropoff, pickup *pricing.Point, in pricing.Input) (priced, error) {
 	maxMiles := pricing.DefaultConfig().MaxServiceMiles
 	if (dropoff != nil && pricing.Miles(hub, *dropoff) > maxMiles) || (pickup != nil && pricing.Miles(hub, *pickup) > maxMiles) {
 		return priced{}, pricing.ErrOutOfArea
@@ -183,12 +192,6 @@ func priceTrip(ctx context.Context, hub pricing.Point, rp routes.Provider, dropo
 	dropRoute, pickRoute, err := fetchRoutes(ctx, rp, hub, dropoff, pickup)
 	if err != nil {
 		return priced{}, routeError{err}
-	}
-	in := pricing.Input{
-		SelfPickup: selfPickup,
-		SelfReturn: selfReturn,
-		Plan:       plan,
-		AddOns:     addOns,
 	}
 	if dropRoute != nil {
 		in.DropoffMiles = dropRoute.Miles()
@@ -267,6 +270,8 @@ func writeQuoteError(ctx context.Context, w http.ResponseWriter, err error) {
 		err  error
 		code string
 	}{
+		{pricing.ErrPartyMinimum, "party_delivery_minimum"},
+		{pricing.ErrPartyItems, "invalid_party_items"},
 		{pricing.ErrInvalidPlan, "invalid_plan"},
 		{pricing.ErrInvalidAddOns, "invalid_add_ons"},
 		{pricing.ErrPickupRequired, "pickup_required"},
@@ -295,10 +300,10 @@ func recordDemand(ctx context.Context, rec demand.Recorder, in pricing.Input, re
 		}
 	}
 	e := demand.Entry{
-		DropoffMiles:   dropoff,
-		TripMiles:      dropoff + pickup,
-		NeedsReview:    res.NeedsReview,
-		Plan:           in.Plan,
+		DropoffMiles: dropoff,
+		TripMiles:    dropoff + pickup,
+		NeedsReview:  res.NeedsReview,
+		Plan:         in.Plan, Product: in.Product, Items: in.Items,
 		BigTotePacks:   in.AddOns.BigTotePacks,
 		SmallTotePacks: in.AddOns.SmallTotePacks,
 		DollyPacks:     in.AddOns.DollyPacks,
