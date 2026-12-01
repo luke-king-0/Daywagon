@@ -240,8 +240,11 @@ describe('quote screen, pricing and revealed', () => {
     ).toHaveLength(1);
   });
 
-  it('moves focus to "Your price" and scrolls it into view, smoothly unless reduced motion is asked for', async () => {
-    const scrollIntoView = vi.fn();
+  it('moves focus to "Your price" and scrolls the quote flow into view (keeping addresses visible), smoothly unless reduced motion is asked for', async () => {
+    const targets: Element[] = [];
+    const scrollIntoView = vi.fn(function (this: Element) {
+      targets.push(this);
+    });
     Element.prototype.scrollIntoView = scrollIntoView;
     try {
       stub();
@@ -254,9 +257,12 @@ describe('quote screen, pricing and revealed', () => {
         behavior: 'smooth',
         block: 'start',
       });
+      expect(targets[0]).toBe(document.getElementById('quote'));
+      expect(targets[0].querySelectorAll('.addr-row')).toHaveLength(2);
 
       cleanup();
       scrollIntoView.mockClear();
+      targets.length = 0;
       vi.stubGlobal('matchMedia', () => ({ matches: true }));
       stub();
       render(<App />);
@@ -267,10 +273,29 @@ describe('quote screen, pricing and revealed', () => {
         behavior: 'auto',
         block: 'start',
       });
+      expect(targets[0]).toBe(document.getElementById('quote'));
     } finally {
       // @ts-expect-error jsdom has none; remove the stub again
       delete Element.prototype.scrollIntoView;
     }
+  });
+
+  it('keeps the summary bar inside step-band before landing, not nested inside main', async () => {
+    stub();
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    const main = screen.getByRole('main');
+    const aside = screen.getByRole('complementary', {
+      name: 'Booking summary',
+    });
+    const band = main.closest('.step-band');
+    const landing = document.querySelector('.landing')!;
+    expect(band).toBeTruthy();
+    expect(band!.contains(aside)).toBe(true);
+    expect(main.contains(aside)).toBe(false);
+    expect(follows(band!, landing)).toBe(true);
   });
 
   it('has no header Get a quote button on the quote step, keeping the section links', async () => {
@@ -552,5 +577,101 @@ describe('quote screen, step action and edit focus', () => {
       screen.getByText('Choose the new address to update your price.'),
     ).toBeTruthy();
     expect(screen.queryByText('Updating price…')).toBeNull();
+  });
+
+  it('keeps the edited field open even if blur fires from the removed Edit button', async () => {
+    stub();
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    const editBtn = screen.getByRole('button', {
+      name: 'Edit delivery address',
+    });
+    const slot = editBtn.closest('.slot')!;
+    editBtn.focus();
+    fireEvent.click(editBtn);
+    // Simulate Chromium firing a capture-phase blur with relatedTarget=null when .addr-edit unmounts.
+    slot.dispatchEvent(new FocusEvent('blur', { relatedTarget: null }));
+    const field = screen.getByLabelText(DROP) as HTMLInputElement;
+    expect(field).toBeTruthy();
+    expect(document.activeElement).toBe(field);
+  });
+
+  it('Cancel while editing restores the previous address and closes the field', async () => {
+    stub();
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Edit delivery address' }),
+    );
+    fireEvent.input(screen.getByLabelText(DROP), { target: { value: 'typo' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByLabelText(DROP)).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Edit delivery address' }),
+    ).toBeTruthy();
+    expect(document.querySelector('.addr-value')?.textContent).toBe(
+      PLACES.d1.label,
+    );
+  });
+
+  it('offers a working Try again button when a quote fails transiently', async () => {
+    let n = 0;
+    const bodies = stub(() =>
+      ++n === 1 ? json({ error: 'route_unavailable' }, 502) : json(QUOTE),
+    );
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    expect(
+      await screen.findByText(
+        "We couldn't price that route right now. Try again in a moment.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await priceHeading();
+    expect(bodies).toHaveLength(2);
+  });
+
+  it('shows an error and Retry button when /api/pricing fails, restoring self-pickup on retry', async () => {
+    let pricingFails = true;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        if (url === '/api/events')
+          return Promise.resolve(new Response(null, { status: 204 }));
+        if (url === '/api/pricing') {
+          if (pricingFails)
+            return Promise.resolve(json({ error: 'down' }, 500));
+          return Promise.resolve(
+            json({
+              ...PRICING,
+              selfPickupAvailable: true,
+              selfPickupDiscountCents: 1000,
+              handoffLabel: 'Amelia lot',
+            }),
+          );
+        }
+        return Promise.reject(new Error(`unexpected ${url}`));
+      }),
+    );
+    render(<App />);
+    expect(
+      await screen.findByText(/couldn't load live pricing or self-pickup/),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole('switch', { name: /pick it up myself/ }),
+    ).toBeNull();
+    pricingFails = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(
+      await screen.findByRole('switch', { name: /pick it up myself/ }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText(/couldn't load live pricing or self-pickup/),
+    ).toBeNull();
   });
 });

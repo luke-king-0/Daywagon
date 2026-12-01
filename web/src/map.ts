@@ -21,8 +21,10 @@ export interface TripDraw {
   paidPath: [number, number][];
   pill: string;
   pinTone: PinTone;
-  // The pill is grey on white instead of the trip colour (self-return, "We'll confirm").
+  // The pill is grey on white instead of the trip colour (self-return).
   pillMuted: boolean;
+  // The pill is an amber review badge tied to its stop colour ("We'll confirm").
+  pillReview?: boolean;
 }
 
 export interface TripsDraw {
@@ -156,6 +158,8 @@ export function createMap(
   const free = color('--map-free');
   const paid = color('--map-paid');
   const markers: maplibregl.Marker[] = [];
+  let dropPin: maplibregl.Marker | undefined;
+  let pickupPin: maplibregl.Marker | undefined;
   let dropPill: maplibregl.Marker | undefined;
   let pickupPill: maplibregl.Marker | undefined;
   let loaded = false;
@@ -166,6 +170,8 @@ export function createMap(
   function clearMarkers() {
     for (const m of markers) m.remove();
     markers.length = 0;
+    dropPin = undefined;
+    pickupPin = undefined;
     dropPill = undefined;
     pickupPill = undefined;
   }
@@ -183,11 +189,34 @@ export function createMap(
     return m;
   }
 
-  // Stack overlapping labels vertically to keep them within the horizontal fit padding.
+  // Separate co-located or near-hub pins and stack overlapping pills vertically within the fit padding.
   function placePills() {
-    if (!drawn?.drop || !drawn.pickup || !dropPill || !pickupPill) return;
-    const a = map.project([drawn.drop.pin.lng, drawn.drop.pin.lat]);
-    const b = map.project([drawn.pickup.pin.lng, drawn.pickup.pin.lat]);
+    if (!drawn) return;
+    const a = drawn.drop
+      ? map.project([drawn.drop.pin.lng, drawn.drop.pin.lat])
+      : null;
+    const b = drawn.pickup
+      ? map.project([drawn.pickup.pin.lng, drawn.pickup.pin.lat])
+      : null;
+    const h = map.project([drawn.hub.lng, drawn.hub.lat]);
+
+    const closePins =
+      a !== null && b !== null && Math.hypot(a.x - b.x, a.y - b.y) < 22;
+
+    if (dropPin && a) {
+      if (closePins) dropPin.setOffset([-10, 0]);
+      else if (Math.hypot(a.x - h.x, a.y - h.y) < 20)
+        dropPin.setOffset([14, 0]);
+      else dropPin.setOffset([0, 0]);
+    }
+    if (pickupPin && b) {
+      if (closePins) pickupPin.setOffset([10, 0]);
+      else if (Math.hypot(b.x - h.x, b.y - h.y) < 20)
+        pickupPin.setOffset([-14, 0]);
+      else pickupPin.setOffset([0, 0]);
+    }
+
+    if (!a || !b || !dropPill || !pickupPill) return;
     const drop = dropPill.getElement();
     const pickup = pickupPill.getElement();
     const overlap =
@@ -239,9 +268,13 @@ export function createMap(
           : trip.pinTone === 'pickup'
             ? paid
             : color('--muted-pin');
-      addMarker(pinElement(fill), trip.pin, 'bottom');
+      const pinMarker = addMarker(pinElement(fill), trip.pin, 'bottom');
+      if (key === 'drop') dropPin = pinMarker;
+      else pickupPin = pinMarker;
       const pill = el('div', 'map-pill', trip.pill);
-      if (trip.pillMuted) {
+      if (trip.pillReview) {
+        pill.classList.add('map-pill--review', `map-pill--${key}`);
+      } else if (trip.pillMuted) {
         pill.classList.add('map-pill--muted');
       } else {
         pill.style.background = color(key === 'drop' ? '--drop' : '--pickup');
@@ -344,10 +377,11 @@ export function createMap(
       map.fitBounds(b, {
         padding: {
           top: PIN_H + PILL_GAP * 2 + dropHeight + pickupHeight + LABEL_MARGIN,
-          bottom: 40,
+          // Clear both the hub label below the marker and MapLibre's attribution bar.
+          bottom: 72,
           left: side,
-          // Leave room for the zoom controls on the right.
-          right: side + 32,
+          // Leave room for the 44px zoom controls on the right.
+          right: side + 48,
         },
         maxZoom: 13,
         duration,

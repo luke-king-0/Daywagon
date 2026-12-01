@@ -58,7 +58,7 @@ function faqs(p: Pricing): { q: string; a: string }[] {
     { q: 'Are the totes clean?', a: 'Every tote is cleaned between rentals.' },
     {
       q: 'How many totes do I need?',
-      a: 'Most small moves fit the starter kit. Not sure? Use "Not sure how many totes? Tell us your home size" under the map and we\'ll suggest extras.',
+      a: 'Most 1–2 bedroom moves fit the starter kit (20 big totes, 5 small and a dolly). Once you enter your addresses and see your price, you can pick your home size to pre-fill extras or add packs of 5 anytime.',
     },
     {
       q: `What if I'm more than ${p.reviewRoadMiles} road miles away?`,

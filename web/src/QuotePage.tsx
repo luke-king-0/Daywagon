@@ -228,20 +228,106 @@ function ServiceSwitch(props: {
 // A doorstep trip's fee depends on its own address only.
 const spotKey = (a: PickedAddress) => `${a.lat},${a.lng}`;
 
+const QUOTE_STORAGE_KEY = 'rb.quote.v1';
+
+interface SavedQuote {
+  dropoff: PickedAddress | null;
+  pickup: PickedAddress | null;
+  selfReturn: boolean;
+  selfPickupOn: boolean;
+  plan: Plan;
+  addOns: QuoteRequest['addOns'];
+  result: Quote;
+  spots: QuotedSpots | null;
+  pricing: Pricing;
+}
+
+function readSavedQuote(): SavedQuote | null {
+  try {
+    const raw = window.sessionStorage?.getItem(QUOTE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedQuote>;
+    if (
+      !parsed ||
+      !parsed.result ||
+      typeof parsed.result.totalCents !== 'number' ||
+      !Array.isArray(parsed.result.lines) ||
+      (parsed.plan !== '1w' && parsed.plan !== '2w') ||
+      !parsed.addOns
+    ) {
+      return null;
+    }
+    return {
+      dropoff: parsed.dropoff ?? null,
+      pickup: parsed.pickup ?? null,
+      selfReturn: Boolean(parsed.selfReturn),
+      selfPickupOn: Boolean(parsed.selfPickupOn),
+      plan: parsed.plan,
+      addOns: {
+        bigTotes: Number(parsed.addOns.bigTotes) || 0,
+        smallTotes: Number(parsed.addOns.smallTotes) || 0,
+        dollies: Number(parsed.addOns.dollies) || 0,
+      },
+      result: parsed.result,
+      spots: parsed.spots ?? null,
+      pricing: parsed.pricing ?? FALLBACK_PRICING,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedQuote(saved: SavedQuote | null): void {
+  try {
+    if (!saved) window.sessionStorage?.removeItem(QUOTE_STORAGE_KEY);
+    else
+      window.sessionStorage?.setItem(QUOTE_STORAGE_KEY, JSON.stringify(saved));
+  } catch {
+    // private mode or quota errors must not break quoting
+  }
+}
+
+function quoteInputKey(input: {
+  dropoff: PickedAddress | null;
+  pickup: PickedAddress | null;
+  selfReturn: boolean;
+  selfPickup: boolean;
+  plan: Plan;
+  addOns: QuoteRequest['addOns'];
+}): string {
+  const { dropoff, pickup, selfReturn, selfPickup, plan, addOns } = input;
+  return `${selfPickup ? '' : `${dropoff?.lat},${dropoff?.lng}`}|${selfReturn ? '' : `${pickup?.lat},${pickup?.lng}`}|${selfReturn}|${plan}|${addOns.bigTotes},${addOns.smallTotes},${addOns.dollies}${selfPickup ? '|pickup' : ''}`;
+}
+
 export function QuotePage() {
-  const [dropoff, setDropoff] = useState<PickedAddress | null>(null);
-  const [pickup, setPickup] = useState<PickedAddress | null>(null);
-  const [selfReturn, setSelfReturn] = useState(false);
-  const [selfPickupOn, setSelfPickupOn] = useState(false);
-  const [plan, setPlan] = useState<Plan>('1w');
-  const [addOns, setAddOns] = useState({
-    bigTotes: 0,
-    smallTotes: 0,
-    dollies: 0,
+  const [boot] = useState(() => {
+    const urlStep = stepFromUrl();
+    const saved = urlStep !== 'quote' ? readSavedQuote() : null;
+    return { urlStep, saved };
   });
-  const [result, setResult] = useState<Quote | null>(null);
+  const saved = boot.saved;
+
+  const [dropoff, setDropoff] = useState<PickedAddress | null>(
+    saved?.dropoff ?? null,
+  );
+  const [pickup, setPickup] = useState<PickedAddress | null>(
+    saved?.pickup ?? null,
+  );
+  const [selfReturn, setSelfReturn] = useState(saved?.selfReturn ?? false);
+  const [selfPickupOn, setSelfPickupOn] = useState(
+    saved?.selfPickupOn ?? false,
+  );
+  const [plan, setPlan] = useState<Plan>(saved?.plan ?? '1w');
+  const [addOns, setAddOns] = useState(
+    saved?.addOns ?? {
+      bigTotes: 0,
+      smallTotes: 0,
+      dollies: 0,
+    },
+  );
+  const [result, setResult] = useState<Quote | null>(saved?.result ?? null);
   // A quote has landed for these addresses. It survives a failed re-price, so the options stay on screen to retry.
-  const [hadQuote, setHadQuote] = useState(false);
+  const [hadQuote, setHadQuote] = useState(Boolean(saved));
   // The pickup trip's fee from the latest non-self-return quote, tagged with the inputs it was quoted for.
   const [pickupSaving, setPickupSaving] = useState<{
     key: string;
@@ -254,33 +340,65 @@ export function QuotePage() {
     feeCents: number;
     billableMiles: number;
   } | null>(null);
-  const [spots, setSpots] = useState<QuotedSpots | null>(null);
-  const [status, setStatus] = useState<QuoteStatus>('idle');
+  const [spots, setSpots] = useState<QuotedSpots | null>(saved?.spots ?? null);
+  const [status, setStatus] = useState<QuoteStatus>(saved ? 'ready' : 'idle');
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [errorStatus, setErrorStatus] = useState(0);
-  const [pricing, setPricing] = useState<Pricing>(FALLBACK_PRICING);
-  const [step, setStep] = useState<Step>('quote');
+  const [pricing, setPricing] = useState<Pricing>(
+    saved?.pricing ?? FALLBACK_PRICING,
+  );
+  const [pricingFailed, setPricingFailed] = useState(false);
+  const [pricingAttempt, setPricingAttempt] = useState(0);
+  const [quoteAttempt, setQuoteAttempt] = useState(0);
+  const [step, setStep] = useState<Step>(saved ? 'dates' : 'quote');
+  const [restartNotice, setRestartNotice] = useState(
+    boot.urlStep !== 'quote' && !saved
+      ? 'Your quote stays in the tab where you started. Enter your addresses or options below to pick dates here, or return to your original tab.'
+      : '',
+  );
+  // Skip one initial /api/quote call when restoring a persisted quote unchanged.
+  const restoredKey = useRef<string | null>(
+    saved
+      ? quoteInputKey({
+          dropoff: saved.dropoff,
+          pickup: saved.pickup,
+          selfReturn: saved.selfReturn,
+          selfPickup:
+            saved.pricing.selfPickupAvailable === true && saved.selfPickupOn,
+          plan: saved.plan,
+          addOns: saved.addOns,
+        })
+      : null,
+  );
   // The address being edited from its summary row. The field replaces the row until it is confirmed again.
   const [editing, setEditing] = useState<'drop' | 'pickup' | null>(null);
+  const savedEdit = useRef<PickedAddress | null>(null);
   const [submitState, setSubmitState] = useState(IDLE_SUBMIT);
   // The booking form's values, kept here so going back to the dates and returning doesn't lose them.
   const [draft, setDraft] = useState(EMPTY_DRAFT);
   // The step's heading: the page title in the empty state, "Your price" once quoted, the step title on steps 2 and 3.
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const quoteRef = useRef<HTMLDivElement>(null);
 
-  // The literals in FALLBACK_PRICING stand in until this lands, and if it fails.
+  // The literals in FALLBACK_PRICING stand in until this lands, and if it fails we show a notice with retry.
   useEffect(() => {
     let cancelled = false;
+    setPricingFailed(false);
     getPricing().then(
       (p) => {
-        if (!cancelled) setPricing(p);
+        if (!cancelled) {
+          setPricing(p);
+          setPricingFailed(false);
+        }
       },
-      () => {},
+      () => {
+        if (!cancelled) setPricingFailed(true);
+      },
     );
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [pricingAttempt]);
 
   const { bigTotes, smallTotes, dollies } = addOns;
   // Self-pickup exists only where the API says it can be booked. Otherwise the choice stays off and hidden.
@@ -292,16 +410,30 @@ export function QuotePage() {
   // While an address is being edited, the previous quote stays until the new address is confirmed.
   const editingRef = useRef(editing);
   editingRef.current = editing;
+  const inputKey = quoteInputKey({
+    dropoff,
+    pickup,
+    selfReturn,
+    selfPickup,
+    plan,
+    addOns: { bigTotes, smallTotes, dollies },
+  });
   useEffect(() => {
     if ((needDrop && !dropoff) || (needPickup && !pickup)) {
       if (!editingRef.current) {
         setResult(null);
         setSpots(null);
         setHadQuote(false);
+        writeSavedQuote(null);
       }
       setStatus('idle');
       return;
     }
+    if (restoredKey.current === inputKey && quoteAttempt === 0) {
+      restoredKey.current = null;
+      return;
+    }
+    restoredKey.current = null;
     const req: QuoteRequest = {
       selfReturn,
       plan,
@@ -359,6 +491,7 @@ export function QuotePage() {
           });
           setErrorCode(null);
           setHadQuote(true);
+          setRestartNotice('');
           setStatus('ready');
         },
         (err) => {
@@ -384,6 +517,35 @@ export function QuotePage() {
     bigTotes,
     smallTotes,
     dollies,
+    quoteAttempt,
+  ]);
+
+  // Persist the active quote in sessionStorage so reloading or duplicating ?step=dates keeps the quote.
+  useEffect(() => {
+    if (!result) return;
+    writeSavedQuote({
+      dropoff,
+      pickup,
+      selfReturn,
+      selfPickupOn,
+      plan,
+      addOns: { bigTotes, smallTotes, dollies },
+      result,
+      spots,
+      pricing,
+    });
+  }, [
+    result,
+    dropoff,
+    pickup,
+    selfReturn,
+    selfPickupOn,
+    plan,
+    bigTotes,
+    smallTotes,
+    dollies,
+    spots,
+    pricing,
   ]);
 
   // The pickup fee comes from distance, so changing the rental length does not invalidate it.
@@ -485,9 +647,14 @@ export function QuotePage() {
   showRef.current = show;
 
   useEffect(() => {
-    // A shared or reloaded ?step= link has no quote behind it.
-    if (stepFromUrl() !== 'quote') {
-      window.history.replaceState(null, '', stepUrl('quote'));
+    // Reconcile the initial ?step= URL with whatever quote state could be restored.
+    const want = stepFromUrl();
+    if (want !== 'quote') {
+      if (!latest.current.result) {
+        window.history.replaceState(null, '', stepUrl('quote'));
+      } else if (want === 'details' && !latest.current.hold) {
+        window.history.replaceState(null, '', stepUrl('dates'));
+      }
     }
     const onPop = () => {
       const { result: r, hold, step: cur } = latest.current;
@@ -534,14 +701,13 @@ export function QuotePage() {
             : 'pricing';
   const quoted = view === 'revealed' || view === 'requote';
 
-  // When the price appears, move focus to its heading and bring it into view. Coming back from another step is not a
-  // reveal: the step effect above handles that.
+  // When the price appears, move focus to its heading and scroll the quote flow (keeping the address rows visible).
+  // Coming back from another step is not a reveal: the step effect above handles that.
   const wasRevealed = useRef(false);
   useEffect(() => {
     if (view === 'revealed' && !wasRevealed.current && step === 'quote') {
-      const h = headingRef.current;
-      h?.focus({ preventScroll: true });
-      h?.scrollIntoView?.({
+      headingRef.current?.focus({ preventScroll: true });
+      quoteRef.current?.scrollIntoView?.({
         behavior: prefersReducedMotion() ? 'auto' : 'smooth',
         block: 'start',
       });
@@ -549,12 +715,27 @@ export function QuotePage() {
     wasRevealed.current = quoted;
   }, [view]);
 
-  // Edit on a collapsed address closes again when focus leaves its field with an address still confirmed.
+  const startEdit = (which: 'drop' | 'pickup') => {
+    savedEdit.current = which === 'drop' ? dropoff : pickup;
+    setEditing(which);
+  };
+  const cancelEdit = (which: 'drop' | 'pickup') => {
+    const prev = savedEdit.current;
+    if (which === 'drop' && !dropoff && prev) setDropoff(prev);
+    if (which === 'pickup' && !pickup && prev) setPickup(prev);
+    savedEdit.current = null;
+    setEditing(null);
+  };
+  // Edit on a collapsed address closes again when focus leaves its input with an address still confirmed.
   const closeEdit = (which: 'drop' | 'pickup', e: FocusEvent) => {
-    const slot = e.currentTarget as HTMLElement;
+    const inputEl = e.currentTarget as HTMLElement;
+    const slot = inputEl.closest('.slot');
     const to = e.relatedTarget as Node | null;
     if (editing === which && (which === 'drop' ? dropoff : pickup)) {
-      if (!to || !slot.contains(to)) setEditing(null);
+      if (!to || !slot?.contains(to)) {
+        savedEdit.current = null;
+        setEditing(null);
+      }
     }
   };
 
@@ -635,346 +816,408 @@ export function QuotePage() {
   return (
     <>
       <SiteHeader showSections={onQuoteStep} />
-      {onQuoteStep ? (
-        <main class={result ? 'page has-bar quote-step' : 'page quote-step'}>
-          <div class="quote-flow" id="quote">
-            {view === 'empty' && editing === null && (
-              <>
-                <section class="hero">
-                  <h1 tabIndex={-1} ref={headingRef}>
-                    Moving totes, delivered to your door in Amelia &amp; Batavia
-                  </h1>
-                  <p>
-                    20 big totes, 5 small and a dolly for{' '}
-                    {dollars(pricing.baseCents)}, with your total in 30 seconds.
-                  </p>
-                </section>
-                <div class="hero-art">
-                  <KitIllustration decorative />
+      <div class="step-band">
+        {onQuoteStep ? (
+          <main class={result ? 'page has-bar quote-step' : 'page quote-step'}>
+            <div class="quote-flow" id="quote" ref={quoteRef}>
+              {view === 'empty' && editing === null && (
+                <>
+                  <section class="hero">
+                    <h1 tabIndex={-1} ref={headingRef}>
+                      Moving totes, delivered to your door in Amelia &amp;
+                      Batavia
+                    </h1>
+                    <p>
+                      20 big totes, 5 small and a dolly for{' '}
+                      {dollars(pricing.baseCents)}, with your total in 30
+                      seconds.
+                    </p>
+                  </section>
+                  <div class="hero-art">
+                    <KitIllustration decorative />
+                  </div>
+                </>
+              )}
+
+              {restartNotice && (
+                <div class="restart-notice" role="status">
+                  <p>{restartNotice}</p>
                 </div>
-              </>
-            )}
+              )}
 
-            <section
-              class="addresses card-plain route-rail"
-              aria-label="Addresses"
-            >
-              {/* Hidden, not unmounted, so a typed drop-off survives toggling self-pickup. */}
-              <div
-                class="slot route-stop"
-                data-route-tone="drop"
-                hidden={selfPickup}
-                onBlurCapture={(e) => closeEdit('drop', e)}
+              <section
+                class="addresses card-plain route-rail"
+                aria-label="Addresses"
               >
-                {view !== 'empty' && dropoff && editing !== 'drop' ? (
-                  <AddressRow
-                    label="Delivery"
-                    value={dropoff.label}
-                    onEdit={() => setEditing('drop')}
-                  />
-                ) : (
-                  <AddressField
-                    id="dropoff"
-                    label="Delivery address (where you're moving from)"
-                    value={dropoff}
-                    onChange={(v) => {
-                      setDropoff(v);
-                      if (v) setEditing(null);
-                    }}
-                    autoFocus={editing === 'drop'}
-                  />
-                )}
-              </div>
-              {/* Hidden, not unmounted, so a picked pickup survives toggling self-return. */}
-              <div
-                class="slot route-stop"
-                data-route-tone="pickup"
-                hidden={selfReturn}
-                onBlurCapture={(e) => closeEdit('pickup', e)}
-              >
-                {view !== 'empty' && pickup && editing !== 'pickup' ? (
-                  <AddressRow
-                    label="Collection"
-                    value={pickup.label}
-                    onEdit={() => setEditing('pickup')}
-                  />
-                ) : (
-                  <AddressField
-                    id="pickup"
-                    label="Collection address (where you're moving to)"
-                    value={pickup}
-                    onChange={(v) => {
-                      setPickup(v);
-                      if (v) setEditing(null);
-                    }}
-                    autoFocus={editing === 'pickup'}
-                  />
-                )}
-              </div>
-              {(view === 'empty' || view === 'error') && selfPickupSwitch}
-              {(view === 'empty' || view === 'error') && selfReturnSwitch}
-            </section>
-
-            {view === 'empty' && editing === null && (
-              <ul class="trust" aria-label="Why book with us">
-                <li>
-                  <Check />
-                  First {pricing.freeRoadMiles} road miles each way are free
-                </li>
-                <li>
-                  <Check />
-                  Full deposit back if you cancel 72 hours ahead
-                </li>
-                <li>
-                  <Check />
-                  Every tote cleaned between rentals
-                </li>
-              </ul>
-            )}
-
-            {view === 'pricing' && <PricingSkeleton />}
-            {view === 'error' && (
-              <PriceError errorCode={errorCode} errorStatus={errorStatus} />
-            )}
-
-            {quoted && (
-              <>
-                <section
-                  class="price-section"
-                  id="price"
-                  aria-labelledby="price-h"
+                {/* Hidden, not unmounted, so a typed drop-off survives toggling self-pickup. */}
+                <div
+                  class="slot route-stop"
+                  data-route-tone="drop"
+                  hidden={selfPickup}
                 >
-                  <h1
-                    id="price-h"
-                    class="price-heading"
-                    tabIndex={-1}
-                    ref={headingRef}
-                  >
-                    Your price
-                  </h1>
-                  {result ? (
-                    <div
-                      class={
-                        status === 'loading' || !ready ? 'quote busy' : 'quote'
-                      }
-                      aria-busy={status === 'loading' || !ready}
-                    >
-                      {(status === 'loading' || !ready) && (
-                        <p class="updating" role="status">
-                          {ready
-                            ? 'Updating price…'
-                            : 'Choose the new address to update your price.'}
-                        </p>
-                      )}
-                      <PriceHeadline
-                        quote={result}
-                        reviewMiles={pricing.reviewRoadMiles}
-                      />
-                      {/* Only doorstep legs are drawn: with both stops self-service there is nothing to map. */}
-                      {result.trips.length > 0 && (
-                        <RouteMap
-                          quote={result}
-                          spots={spots}
-                          freeMiles={pricing.freeRoadMiles}
-                        />
-                      )}
-                      <PriceLines quote={result} pricing={pricing} />
-                    </div>
-                  ) : status === 'error' ? (
-                    <PriceError
-                      errorCode={errorCode}
-                      errorStatus={errorStatus}
+                  {view !== 'empty' && dropoff && editing !== 'drop' ? (
+                    <AddressRow
+                      label="Delivery"
+                      value={dropoff.label}
+                      onEdit={() => startEdit('drop')}
                     />
                   ) : (
-                    <p class="updating" role="status">
-                      Updating price…
-                    </p>
-                  )}
-                </section>
-
-                <section class="options" aria-label="Options">
-                  {selfPickupSwitch}
-                  {selfReturnSwitch}
-
-                  <div class="group">
-                    <span class="group-label" id="plan-label">
-                      Rental length
-                    </span>
-                    <div
-                      class="segmented"
-                      role="radiogroup"
-                      aria-labelledby="plan-label"
-                      onKeyDown={(e) => {
-                        const codes = pricing.plans.map((p) => p.code);
-                        const step = ARROW_STEP[e.key];
-                        if (!step) return;
-                        e.preventDefault();
-                        const next =
-                          codes[
-                            (codes.indexOf(plan) + step + codes.length) %
-                              codes.length
-                          ];
-                        setPlan(next as Plan);
-                        // Selection follows focus in a radio group.
-                        const radios =
-                          e.currentTarget.querySelectorAll('button');
-                        radios[codes.indexOf(next)]?.focus();
+                    <AddressField
+                      id="dropoff"
+                      label="Delivery address (where you're moving from)"
+                      placeholder="e.g. 125 Main St, Batavia, OH"
+                      value={dropoff}
+                      onChange={(v) => {
+                        setDropoff(v);
+                        if (v) {
+                          savedEdit.current = null;
+                          setEditing(null);
+                        }
                       }}
-                    >
-                      {pricing.plans.map((p) => (
-                        <button
-                          key={p.code}
-                          type="button"
-                          role="radio"
-                          aria-checked={plan === p.code}
-                          tabIndex={plan === p.code ? 0 : -1}
-                          class={plan === p.code ? 'on' : ''}
-                          onClick={() => setPlan(p.code as Plan)}
-                        >
-                          {planLabel(p)}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div class="group">
-                    <span class="group-label">Need more?</span>
-                    <div class="addons">
-                      {ADD_ONS.map((a) => {
-                        const pack = pricing.addOns.find(
-                          (o) => o.key === a.key,
-                        );
-                        if (!pack) return null;
-                        return (
-                          <Stepper
-                            key={a.key}
-                            label={a.label}
-                            price={`+${pack.qty} for ${dollars(pack.priceCents)}`}
-                            noun={a.noun(pack.qty)}
-                            max={pack.max}
-                            count={addOns[a.key]}
-                            onChange={(n) =>
-                              setAddOns((cur) => ({
-                                ...cur,
-                                [a.key]: Math.max(0, Math.min(pack.max, n)),
-                              }))
-                            }
-                          />
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <HomeSizeHelper onChoose={setAddOns} />
-                </section>
-              </>
-            )}
-          </div>
-        </main>
-      ) : (
-        <main class="page has-bar">
-          <div class="step-panel">
-            <StepHeader
-              step={detailsStep ? 'details' : 'dates'}
-              headingRef={headingRef}
-              onBack={goBack}
-              backDisabled={submitState.sending}
-            />
-            {detailsStep ? (
-              <section class="dates" aria-label="Your details">
-                <HeldSummary sel={selection} />
-                <BookingForm
-                  formId={BOOKING_FORM_ID}
-                  draft={draft}
-                  onDraft={setDraft}
-                  onSubmitState={setSubmitState}
-                  request={{
-                    holdId: heldId,
-                    plan,
-                    selfReturn,
-                    ...(selfPickup ? { selfPickup: true } : {}),
-                    addOns: { bigTotes, smallTotes, dollies },
-                    ...(!selfPickup
-                      ? { dropoff: { placeId: dropoff?.placeId ?? '' } }
-                      : {}),
-                    ...(!selfReturn && pickup?.placeId
-                      ? { pickup: { placeId: pickup.placeId } }
-                      : {}),
-                    dropoffDate: selection.drop?.date ?? '',
-                    dropoffWindow: selection.drop?.windowId ?? '',
-                    pickupDate: selection.pick?.date ?? '',
-                    pickupWindow: selection.pick?.windowId ?? '',
-                  }}
-                  summary={selection.summary}
-                  quote={result}
-                  depositCents={pricing.depositCents}
-                  termsVersion={pricing.termsVersion}
-                  onRedirect={selection.keepForCheckout}
-                  isCurrentStep={() => intendedStep() === 'details'}
-                  onHoldLost={selection.holdLost}
-                />
+                      onBlur={
+                        editing === 'drop'
+                          ? (e) => closeEdit('drop', e)
+                          : undefined
+                      }
+                      onCancel={
+                        editing === 'drop'
+                          ? () => cancelEdit('drop')
+                          : undefined
+                      }
+                      autoFocus={editing === 'drop'}
+                    />
+                  )}
+                </div>
+                {/* Hidden, not unmounted, so a picked pickup survives toggling self-return. */}
+                <div
+                  class="slot route-stop"
+                  data-route-tone="pickup"
+                  hidden={selfReturn}
+                >
+                  {view !== 'empty' && pickup && editing !== 'pickup' ? (
+                    <AddressRow
+                      label="Collection"
+                      value={pickup.label}
+                      onEdit={() => startEdit('pickup')}
+                    />
+                  ) : (
+                    <AddressField
+                      id="pickup"
+                      label="Collection address (where you're moving to)"
+                      placeholder="e.g. 418 W Main St, Mt Orab, OH"
+                      value={pickup}
+                      onChange={(v) => {
+                        setPickup(v);
+                        if (v) {
+                          savedEdit.current = null;
+                          setEditing(null);
+                        }
+                      }}
+                      onBlur={
+                        editing === 'pickup'
+                          ? (e) => closeEdit('pickup', e)
+                          : undefined
+                      }
+                      onCancel={
+                        editing === 'pickup'
+                          ? () => cancelEdit('pickup')
+                          : undefined
+                      }
+                      autoFocus={editing === 'pickup'}
+                    />
+                  )}
+                </div>
+                {(view === 'empty' || view === 'error') && selfPickupSwitch}
+                {(view === 'empty' || view === 'error') && selfReturnSwitch}
               </section>
-            ) : (
-              <DatePicker sel={selection} />
-            )}
-          </div>
-        </main>
-      )}
-      {result && (
-        <aside class="sticky-bar" aria-label="Booking summary">
-          <div class="bar-total">
-            <span>Total</span>
-            <strong>{formatMoney(result.totalCents)}</strong>
-          </div>
-          {onQuoteStep ? (
-            <>
-              <Cta
-                needsReview={result.needsReview}
-                bothSelf={selfPickup && selfReturn}
-                onClick={openDates}
-                disabled={!canPickDates}
-                describedBy="dates-help"
-              />
-              {!canPickDates && (
-                <p class="bar-help" id="dates-help">
-                  {datesHelp}
-                </p>
+
+              {pricingFailed && (
+                <div class="pricing-error" role="alert">
+                  <p>
+                    We couldn&apos;t load live pricing or self-pickup options.
+                    Showing standard rates.
+                  </p>
+                  <button
+                    type="button"
+                    class="dp-secondary"
+                    onClick={() => setPricingAttempt((n) => n + 1)}
+                  >
+                    Retry
+                  </button>
+                </div>
               )}
-            </>
-          ) : detailsStep ? (
-            <BookingSubmit
-              formId={BOOKING_FORM_ID}
-              quote={result}
-              state={submitState}
-            />
-          ) : selection.hold ? (
-            <button
-              type="button"
-              class="cta"
-              onClick={() => show('details', 'push')}
-            >
-              Continue to details
-            </button>
-          ) : (
-            <>
+
+              {view === 'empty' && editing === null && (
+                <ul class="trust" aria-label="Why book with us">
+                  <li>
+                    <Check />
+                    First {pricing.freeRoadMiles} road miles each way are free
+                  </li>
+                  <li>
+                    <Check />
+                    Full deposit back if you cancel 72 hours ahead
+                  </li>
+                  <li>
+                    <Check />
+                    Every tote cleaned between rentals
+                  </li>
+                </ul>
+              )}
+
+              {(view === 'pricing' || view === 'error') && (
+                <h1 class="sr-only">Get your price</h1>
+              )}
+              {view === 'pricing' && <PricingSkeleton />}
+              {view === 'error' && (
+                <PriceError
+                  errorCode={errorCode}
+                  errorStatus={errorStatus}
+                  onRetry={() => setQuoteAttempt((n) => n + 1)}
+                />
+              )}
+
+              {quoted && (
+                <>
+                  <section
+                    class="price-section"
+                    id="price"
+                    aria-labelledby="price-h"
+                  >
+                    <h1
+                      id="price-h"
+                      class="price-heading"
+                      tabIndex={-1}
+                      ref={headingRef}
+                    >
+                      Your price
+                    </h1>
+                    {result ? (
+                      <div
+                        class={
+                          status === 'loading' || !ready
+                            ? 'quote busy'
+                            : 'quote'
+                        }
+                        aria-busy={status === 'loading' || !ready}
+                      >
+                        {(status === 'loading' || !ready) && (
+                          <p class="updating" role="status">
+                            {ready
+                              ? 'Updating price…'
+                              : 'Choose the new address to update your price.'}
+                          </p>
+                        )}
+                        <PriceHeadline
+                          quote={result}
+                          reviewMiles={pricing.reviewRoadMiles}
+                        />
+                        {/* Only doorstep legs are drawn: with both stops self-service there is nothing to map. */}
+                        {result.trips.length > 0 && (
+                          <RouteMap
+                            quote={result}
+                            spots={spots}
+                            freeMiles={pricing.freeRoadMiles}
+                          />
+                        )}
+                        <PriceLines quote={result} pricing={pricing} />
+                      </div>
+                    ) : status === 'error' ? (
+                      <PriceError
+                        errorCode={errorCode}
+                        errorStatus={errorStatus}
+                        onRetry={() => setQuoteAttempt((n) => n + 1)}
+                      />
+                    ) : (
+                      <p class="updating" role="status">
+                        Updating price…
+                      </p>
+                    )}
+                  </section>
+
+                  <section class="options" aria-label="Options">
+                    {selfPickupSwitch}
+                    {selfReturnSwitch}
+
+                    <div class="group">
+                      <span class="group-label" id="plan-label">
+                        Rental length
+                      </span>
+                      <div
+                        class="segmented"
+                        role="radiogroup"
+                        aria-labelledby="plan-label"
+                        onKeyDown={(e) => {
+                          const codes = pricing.plans.map((p) => p.code);
+                          const step = ARROW_STEP[e.key];
+                          if (!step) return;
+                          e.preventDefault();
+                          const next =
+                            codes[
+                              (codes.indexOf(plan) + step + codes.length) %
+                                codes.length
+                            ];
+                          setPlan(next as Plan);
+                          // Selection follows focus in a radio group.
+                          const radios =
+                            e.currentTarget.querySelectorAll('button');
+                          radios[codes.indexOf(next)]?.focus();
+                        }}
+                      >
+                        {pricing.plans.map((p) => (
+                          <button
+                            key={p.code}
+                            type="button"
+                            role="radio"
+                            aria-checked={plan === p.code}
+                            tabIndex={plan === p.code ? 0 : -1}
+                            class={plan === p.code ? 'on' : ''}
+                            onClick={() => setPlan(p.code as Plan)}
+                          >
+                            {planLabel(p)}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div class="group">
+                      <span class="group-label">Need more?</span>
+                      <div class="addons">
+                        {ADD_ONS.map((a) => {
+                          const pack = pricing.addOns.find(
+                            (o) => o.key === a.key,
+                          );
+                          if (!pack) return null;
+                          return (
+                            <Stepper
+                              key={a.key}
+                              label={a.label}
+                              price={`+${pack.qty} for ${dollars(pack.priceCents)}`}
+                              noun={a.noun(pack.qty)}
+                              max={pack.max}
+                              count={addOns[a.key]}
+                              onChange={(n) =>
+                                setAddOns((cur) => ({
+                                  ...cur,
+                                  [a.key]: Math.max(0, Math.min(pack.max, n)),
+                                }))
+                              }
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <HomeSizeHelper onChoose={setAddOns} />
+                  </section>
+                </>
+              )}
+            </div>
+          </main>
+        ) : (
+          <main class="page has-bar">
+            <div class="step-panel">
+              <StepHeader
+                step={detailsStep ? 'details' : 'dates'}
+                headingRef={headingRef}
+                onBack={goBack}
+                backDisabled={submitState.sending}
+              />
+              {detailsStep ? (
+                <section class="dates" aria-label="Your details">
+                  <HeldSummary sel={selection} />
+                  <BookingForm
+                    formId={BOOKING_FORM_ID}
+                    draft={draft}
+                    onDraft={setDraft}
+                    onSubmitState={setSubmitState}
+                    request={{
+                      holdId: heldId,
+                      plan,
+                      selfReturn,
+                      ...(selfPickup ? { selfPickup: true } : {}),
+                      addOns: { bigTotes, smallTotes, dollies },
+                      ...(!selfPickup
+                        ? { dropoff: { placeId: dropoff?.placeId ?? '' } }
+                        : {}),
+                      ...(!selfReturn && pickup?.placeId
+                        ? { pickup: { placeId: pickup.placeId } }
+                        : {}),
+                      dropoffDate: selection.drop?.date ?? '',
+                      dropoffWindow: selection.drop?.windowId ?? '',
+                      pickupDate: selection.pick?.date ?? '',
+                      pickupWindow: selection.pick?.windowId ?? '',
+                    }}
+                    summary={selection.summary}
+                    quote={result}
+                    depositCents={pricing.depositCents}
+                    termsVersion={pricing.termsVersion}
+                    onRedirect={selection.keepForCheckout}
+                    isCurrentStep={() => intendedStep() === 'details'}
+                    onHoldLost={selection.holdLost}
+                  />
+                </section>
+              ) : (
+                <DatePicker sel={selection} />
+              )}
+            </div>
+          </main>
+        )}
+        {result && (
+          <aside class="sticky-bar" aria-label="Booking summary">
+            <div class="bar-total">
+              <span>Total</span>
+              <strong>{formatMoney(result.totalCents)}</strong>
+            </div>
+            {onQuoteStep ? (
+              <>
+                <Cta
+                  needsReview={result.needsReview}
+                  bothSelf={selfPickup && selfReturn}
+                  onClick={openDates}
+                  disabled={!canPickDates}
+                  describedBy="dates-help"
+                />
+                {!canPickDates && (
+                  <p class="bar-help" id="dates-help">
+                    {datesHelp}
+                  </p>
+                )}
+              </>
+            ) : detailsStep ? (
+              <BookingSubmit
+                formId={BOOKING_FORM_ID}
+                quote={result}
+                state={submitState}
+              />
+            ) : selection.hold ? (
               <button
                 type="button"
                 class="cta"
-                disabled={!selection.canHold}
-                aria-describedby={selection.canHold ? undefined : helpId}
-                onClick={holdDates}
+                onClick={() => show('details', 'push')}
               >
-                {selection.holding ? 'Holding…' : 'Hold these dates'}
+                Continue to details
               </button>
-              {!selection.canHold && !selection.holding && (
-                <p class="bar-help" id={helpId}>
-                  {holdHelp}
-                </p>
-              )}
-            </>
-          )}
-        </aside>
-      )}
+            ) : (
+              <>
+                <button
+                  type="button"
+                  class="cta"
+                  disabled={!selection.canHold}
+                  aria-describedby={selection.canHold ? undefined : helpId}
+                  onClick={holdDates}
+                >
+                  {selection.holding ? 'Holding…' : 'Hold these dates'}
+                </button>
+                {!selection.canHold && !selection.holding && (
+                  <p class="bar-help" id={helpId}>
+                    {holdHelp}
+                  </p>
+                )}
+              </>
+            )}
+          </aside>
+        )}
+      </div>
       {onQuoteStep && <Landing pricing={pricing} />}
     </>
   );
