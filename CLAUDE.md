@@ -24,7 +24,7 @@ tag. CDK zips the directory as the asset for the Lambda `provided.al2023` runtim
 
 ## Deployments and Git
 
-Use the dev CloudFront URL for phone testing. The founder has authorized agents to run `make deploy-dev`.
+Use the dev CloudFront URL for phone testing. The founder has authorized agents to run `make deploy-dev` and `make seed-inventory STAGE=dev`.
 Get explicit approval in chat for other AWS changes, including `make destroy-dev`, `make deploy-account`, production
 deployments and CDK bootstrap. GitHub Actions runs checks only.
 
