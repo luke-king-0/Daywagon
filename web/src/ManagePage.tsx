@@ -552,8 +552,8 @@ function useReschedulePick(b: ManageBooking, reload: number, token: string) {
     [isParty, pickDays, drop, planDays, selfReturn],
   );
   const partyDayOptions = useMemo(
-    () => (isParty && days ? partyOptions(days, selfPickup) : []),
-    [isParty, days, selfPickup],
+    () => (isParty && days ? partyOptions(days) : []),
+    [isParty, days],
   );
   const partyDeliveries = useMemo(
     () =>
@@ -563,9 +563,9 @@ function useReschedulePick(b: ManageBooking, reload: number, token: string) {
   const partyCollections = useMemo(
     () =>
       isParty && days && partyDate && drop
-        ? partyCollectionsFor(days, partyDate, drop.date, selfPickup)
+        ? partyCollectionsFor(days, partyDate, drop.date)
         : [],
-    [isParty, days, partyDate, drop, selfPickup],
+    [isParty, days, partyDate, drop],
   );
   return {
     days,
@@ -613,7 +613,9 @@ function tripText(
   return [
     `${firstStopLabel(b.selfPickup)} ${formatDay(drop.date)}, ${drop.label}`,
     b.selfReturn
-      ? `Return by ${formatDay(pick.date)}`
+      ? b.product === 'party'
+        ? `Return ${formatDay(pick.date)}, ${pick.label}`
+        : `Return by ${formatDay(pick.date)}`
       : `Collection ${formatDay(pick.date)}, ${pick.label}`,
   ];
 }

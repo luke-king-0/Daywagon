@@ -69,8 +69,9 @@ export interface Device {
 }
 
 // "pickup" is the owner collecting the kit (Collection); "handoff_pickup" is the customer collecting it at the handoff
-// spot. See stock.Trip in the Go API.
-export type StopKind = 'dropoff' | 'handoff_pickup' | 'pickup' | 'self_return';
+// spot; "handoff_return" is a timed party return appointment at the handoff spot. See stock.Trip in the Go API.
+export type StopKind =
+  'dropoff' | 'handoff_pickup' | 'pickup' | 'handoff_return' | 'self_return';
 
 export interface Stop {
   bookingId: string;

@@ -253,3 +253,89 @@ func TestShortPartyDeliveryHoldsBalanceAndExposesCountsOutOnDayStop(t *testing.T
 		t.Errorf("stop countsOut = %v, want chairs=20", out)
 	}
 }
+
+func TestManageShortDeliveryHidesPinnedBalanceAndBlockWarnsOnPartyReturn(t *testing.T) {
+	e := newOpsEnv(t)
+	pay := &payments.Fake{}
+	e.h = NewRouter(config.Config{StripePublishableKey: "pk_test_123"}, nil, nil, nil, nil, e.flaky, pay, e.store, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	ctx := context.Background()
+	// Pick a future Saturday party: Fri dropoff, Sun self-return.
+	sat := nextSaturday(3)
+	drop, pick := sat.AddDays(-1), sat.AddDays(1)
+	hid, err := e.stock.Hold(ctx, stock.HoldReq{Days: calendar.HeldDays(drop, pick, 1), Need: opsNeed(), ExpiresAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := e.seed(hid, bookings.StatusConfirmed, func(b *bookings.Booking) {
+		b.Product = "party"
+		b.Items = map[string]int{"chairs": 24, "tables6": 4}
+		b.SelfPickup, b.SelfReturn = true, true
+		b.Handoff = &bookings.Handoff{Label: "Batavia handoff spot"}
+		b.Trip = stock.Trip{
+			PartyDate:     sat,
+			DropoffDate:   drop,
+			DropoffWindow: "wkd-1700",
+			PickupDate:    pick,
+			PickupWindow:  "wke-1400",
+			Plan:          "party-weekend",
+			SelfPickup:    true,
+			SelfReturn:    true,
+		}
+		b.StripeCustomerID = "cus_party_ret"
+		b.PaymentMethodID = "pm_party_ret"
+		b.Quote.TotalCents = 10800
+		b.Quote.DepositCents = 2500
+		b.Quote.DueLaterCents = 8300
+	})
+	if err := e.stock.ConfirmForBooking(ctx, hid, id); err != nil {
+		t.Fatal(err)
+	}
+
+	// Closing the party self-return window warns the owner about the existing return appointment.
+	blkRes := e.do(adminReq{method: http.MethodPost, path: "/blocks", cookie: e.cookie, body: map[string]string{"date": pick.String(), "windowId": "wke-1400", "reason": "Closed"}})
+	wantStatus(t, blkRes, http.StatusCreated, "")
+	blkBody := decode(t, blkRes)
+	stops := blkBody["existingStops"].([]any)
+	if len(stops) != 1 || stops[0].(map[string]any)["bookingId"] != id || stops[0].(map[string]any)["kind"] != bookings.KindHandoffReturn {
+		t.Fatalf("existingStops = %v, want party handoff_return stop for %s", stops, id)
+	}
+
+	// Attach a failed balance intent before recording a short delivery, then verify the manage view and pay-balance
+	// endpoint refuse to expose or pay the unadjusted full-quote intent.
+	pi, err := pay.CreateIntent(ctx, payments.IntentInput{
+		BookingID: id, Purpose: payments.PurposeBalance, AmountCents: 8300,
+		CustomerID: "cus_party_ret", PaymentMethodID: "pm_party_ret", IdempotencyKey: "balance-pi:" + id + ":0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := e.booking(t, id)
+	m := b.Money()
+	m.IntentID, m.Status, m.ErrorKind = pi.ID, bookings.BalanceFailed, "card_declined"
+	if err := e.store.SaveMoney(ctx, b, m); err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := e.store.ManageToken(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = e.booking(t, id)
+	wantStatus(t, e.act(id, "delivered", map[string]any{
+		"revision": b.Revision,
+		"items":    map[string]int{"chairs": 20, "tables6": 4, "coolers": 0},
+	}), http.StatusOK, "")
+
+	viewReq := httptest.NewRequest(http.MethodGet, "/api/manage/"+token, nil)
+	viewRes := httptest.NewRecorder()
+	e.h.ServeHTTP(viewRes, viewReq)
+	wantStatus(t, viewRes, http.StatusOK, "")
+	viewBody := decode(t, viewRes)
+	if viewBody["canPayBalance"] != false {
+		t.Fatalf("manage view canPayBalance = %v, want false after short delivery", viewBody["canPayBalance"])
+	}
+
+	payReq := httptest.NewRequest(http.MethodPost, "/api/manage/"+token+"/pay-balance", nil)
+	payRes := httptest.NewRecorder()
+	e.h.ServeHTTP(payRes, payReq)
+	wantStatus(t, payRes, http.StatusConflict, "wrong_status")
+}

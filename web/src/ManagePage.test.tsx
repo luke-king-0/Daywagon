@@ -1296,4 +1296,40 @@ describe('party rentals', () => {
       pickupWindow: 'wkd-1700',
     });
   });
+
+  it('shows the return window in the reschedule summary for self-pickup party bookings', async () => {
+    stub({
+      [`GET ${MANAGE}`]: json(
+        partyView({
+          selfPickup: true,
+          selfReturn: true,
+          dropoffLabel: undefined,
+          handoff: {
+            label: 'Batavia handoff spot',
+            address: '10 Depot Rd, Batavia, OH',
+            instructions: 'Text when arriving.',
+          },
+        }),
+      ),
+      [`GET ${MANAGE}/availability`]: () => json({ days: partyDays() }),
+    });
+    open();
+    await screen.findByText('Your party rental');
+    click('Change dates');
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Saturday, December 19$/ }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Pick-up Fri Dec 18, 5–7 pm' }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Return Mon Dec 21, 5–7 pm' }),
+    );
+    expect(
+      screen.getByText(
+        /Pick-up Fri Dec 18, 5–7 pm · Return Mon Dec 21, 5–7 pm/,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Return by Mon Dec 21/)).toBeNull();
+  });
 });

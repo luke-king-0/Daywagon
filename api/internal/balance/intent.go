@@ -275,7 +275,7 @@ func (e Engine) run(ctx context.Context, id string, t target, w work) (Result, p
 			return "", payments.Intent{}, err
 		}
 		pin, amount, i := t.locate(b)
-		eligible := bookings.BalanceChargeable(b.Status) && (w.eligible == nil || w.eligible(b))
+		eligible := bookings.BalanceChargeable(b.Status) && (t.extraID != "" || !b.IsShortDelivery()) && (w.eligible == nil || w.eligible(b))
 		if amount <= 0 || (w.eventPI != "" && w.eventPI != pin) {
 			return ResultSkipped, payments.Intent{}, nil
 		}

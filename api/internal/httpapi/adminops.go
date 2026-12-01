@@ -430,7 +430,7 @@ func adminBlockAdd(cfg config.Config, store bookings.Store, blk blocks.Store) ht
 			var filtered []stopJSON
 			selected, _ := cal.FindWindow(req.WindowID, false)
 			for _, s := range stops {
-				win, found := cal.FindWindow(s.WindowID, s.Kind == bookings.KindHandoffPickup)
+				win, found := cal.FindWindow(s.WindowID, s.Kind == bookings.KindHandoffPickup || s.Kind == bookings.KindHandoffReturn)
 				if s.Kind != bookings.KindSelfReturn && found && win.Overlaps(selected) {
 					filtered = append(filtered, s)
 				}

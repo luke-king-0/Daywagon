@@ -514,3 +514,81 @@ func TestAmbiguousLogsErrorLine(t *testing.T) {
 		t.Fatal("log leaks the error message")
 	}
 }
+
+func TestDailyJobSkipsConfirmedPartyAndPinnedShortDelivery(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv()
+
+	// Confirmed party booking past dropoff date waits for delivery counts before automatic collection.
+	partyID := e.confirmed(t, yesterday, func(b *bookings.Booking) {
+		b.Product = pricing.Party
+		b.Items = map[string]int{"chairs": 24, "tables6": 4, "coolers": 1}
+		b.Trip.Plan = pricing.PartyPlan
+	})
+	sum, err := e.job.Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Paid != 0 || len(e.pay.Confirmations()) != 0 || e.pay.CreatedCharges() != 0 {
+		t.Fatalf("confirmed party booking was auto-charged: sum=%+v confirmations=%+v", sum, e.pay.Confirmations())
+	}
+
+	// Even if a balance intent was already pinned before a short delivery was recorded, neither Charge, the daily job,
+	// nor PayableIntent may confirm or expose the unadjusted full-quote intent.
+	b, err := e.store.Get(ctx, partyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pi, err := e.pay.CreateIntent(ctx, payments.IntentInput{
+		BookingID:       partyID,
+		Purpose:         payments.PurposeBalance,
+		AmountCents:     bookings.BalanceCents(b.Quote),
+		CustomerID:      b.StripeCustomerID,
+		PaymentMethodID: b.PaymentMethodID,
+		IdempotencyKey:  "balance-pi:" + partyID + ":0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := b.Money()
+	m.IntentID = pi.ID
+	m.Status = bookings.BalanceFailed
+	m.ErrorKind = "card_declined"
+	if err := e.store.SaveMoney(ctx, b, m); err != nil {
+		t.Fatal(err)
+	}
+	b, err = e.store.Get(ctx, partyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	short := bookings.Counts{"chairs": 20, "tables6": 4, "coolers": 1}
+	rev := b.Revision
+	if err := e.store.Apply(ctx, partyID, bookings.Transition{
+		From:             bookings.StatusConfirmed,
+		To:               bookings.StatusDelivered,
+		CountsOut:        &short,
+		ExpectedRevision: &rev,
+		Entry:            bookings.HistoryEntry{Action: "delivered", At: "2026-12-05T12:00:00Z"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	b, _ = e.store.Get(ctx, partyID)
+	res, err := Charge(ctx, e.store, e.pay, e.note, b, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res == ResultPaid || len(e.pay.Confirmations()) != 0 {
+		t.Fatalf("short delivery confirmed pinned intent: res=%s confirmations=%+v", res, e.pay.Confirmations())
+	}
+	if _, err := (Engine{Store: e.store, Pay: e.pay}).PayableIntent(ctx, partyID); !errors.Is(err, bookings.ErrBalanceNotDue) {
+		t.Fatalf("PayableIntent on short delivery = %v, want ErrBalanceNotDue", err)
+	}
+	sum, err = e.job.Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Paid != 0 || len(e.pay.Confirmations()) != 0 {
+		t.Fatalf("daily job confirmed pinned short-delivery intent: sum=%+v confirmations=%+v", sum, e.pay.Confirmations())
+	}
+}

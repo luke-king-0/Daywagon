@@ -332,7 +332,7 @@ func ValidatePartyTrip(cfg Config, now time.Time, selfPickup bool, partyDate, dr
 	if !partyDate.Valid() || !dropDate.Valid() || !pickDate.Valid() {
 		return ErrInvalidDate
 	}
-	if !hasWindow(cfg.DropoffWindowsOn(dropDate, selfPickup), dropWin) || !hasWindow(cfg.WindowsOn(pickDate), pickWin) {
+	if !hasWindow(cfg.DropoffWindowsOn(dropDate, selfPickup), dropWin) || !hasWindow(cfg.DropoffWindowsOn(pickDate, selfPickup), pickWin) {
 		return ErrInvalidWindow
 	}
 	if plan != "party-weekend" {
@@ -352,12 +352,17 @@ func ValidatePartyTrip(cfg Config, now time.Time, selfPickup bool, partyDate, dr
 }
 
 // ValidateTrip is ValidateBooking, except that with selfPickup the first window must be one of the handoff
-// appointment windows instead of a delivery window. The return window is always a delivery-schedule window.
+// appointment windows instead of a delivery window. For party-weekend self-pickup, the return window is also a
+// handoff appointment window; moving returns always use the delivery schedule.
 func ValidateTrip(cfg Config, now time.Time, selfPickup bool, dropDate Date, dropWin string, pickDate Date, pickWin string, plan string) error {
 	if !dropDate.Valid() || !pickDate.Valid() {
 		return ErrInvalidDate
 	}
-	if !hasWindow(cfg.DropoffWindowsOn(dropDate, selfPickup), dropWin) || !hasWindow(cfg.WindowsOn(pickDate), pickWin) {
+	pickWindows := cfg.WindowsOn(pickDate)
+	if plan == "party-weekend" {
+		pickWindows = cfg.DropoffWindowsOn(pickDate, selfPickup)
+	}
+	if !hasWindow(cfg.DropoffWindowsOn(dropDate, selfPickup), dropWin) || !hasWindow(pickWindows, pickWin) {
 		return ErrInvalidWindow
 	}
 	maxDays, ok := cfg.PlanMaxDays[plan]

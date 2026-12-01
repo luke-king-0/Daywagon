@@ -338,8 +338,12 @@ func serveAvailability(w http.ResponseWriter, r *http.Request, cfg config.Config
 	// pickupOK is an allowed pickup day: it has a pickup window, is inside the horizon, is not whole-day blocked,
 	// and the kit fits on it and its buffer days.
 	horizonEnd := today.AddDays(cal.HorizonDays)
+	pickupWindows := cal.WindowsOn
+	if product == productParty && selfPickup {
+		pickupWindows = func(p calendar.Date) []calendar.Window { return cal.DropoffWindowsOn(p, true) }
+	}
 	pickupOK := func(p calendar.Date) bool {
-		return p <= horizonEnd && !blocked.DayBlocked(p) && len(cal.WindowsOn(p)) > 0 && pickupFits(p)
+		return p <= horizonEnd && !blocked.DayBlocked(p) && len(pickupWindows(p)) > 0 && pickupFits(p)
 	}
 	canStart := func(d calendar.Date) bool {
 		for p := d.AddDays(cal.MinDays); p <= d.AddDays(maxSpan); p = p.AddDays(1) {

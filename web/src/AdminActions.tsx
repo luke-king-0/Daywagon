@@ -666,7 +666,12 @@ export function quickKind(
     status === 'confirmed'
   )
     return 'delivered';
-  if ((kind === 'pickup' || kind === 'self_return') && status === 'delivered')
+  if (
+    (kind === 'pickup' ||
+      kind === 'handoff_return' ||
+      kind === 'self_return') &&
+    status === 'delivered'
+  )
     return 'collected';
   return null;
 }
@@ -689,7 +694,10 @@ export function QuickAction(props: {
   const [open, setOpen] = useState(false);
   const q = quickKind(props.kind, props.status);
   if (!q) return null;
-  const self = props.kind === 'handoff_pickup' || props.kind === 'self_return';
+  const self =
+    props.kind === 'handoff_pickup' ||
+    props.kind === 'handoff_return' ||
+    props.kind === 'self_return';
   const del = deliveredWords(self);
   const col = collectedWords(self);
   const label =

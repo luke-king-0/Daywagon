@@ -41,6 +41,7 @@ export const KIND_LABEL: Record<string, string> = {
   dropoff: 'Delivery',
   handoff_pickup: 'Pick-up at our spot',
   pickup: 'Collection',
+  handoff_return: 'Return to our spot',
   self_return: 'Return to our spot',
 };
 

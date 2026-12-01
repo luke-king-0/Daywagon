@@ -256,7 +256,7 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 		DropoffDate: b.Trip.DropoffDate.String(), DropoffWindow: b.Trip.DropoffWindow,
 		DropoffWindowLabel: windowLabel(cal.DropoffWindows(b.SelfPickup), b.Trip.DropoffWindow),
 		PickupDate:         b.Trip.PickupDate.String(), PickupWindow: b.Trip.PickupWindow,
-		PickupWindowLabel: windowLabel(cal.Windows, b.Trip.PickupWindow),
+		PickupWindowLabel: windowLabel(cal.DropoffWindows(isParty(b) && b.SelfReturn), b.Trip.PickupWindow),
 		Packs:             packs, AddOns: itemCountsJSON{BigTotes: b.AddOns.BigTotePacks, SmallTotes: b.AddOns.SmallTotePacks, Dollies: b.AddOns.DollyPacks},
 		HeldDays: heldDayStrings(cal, b), SelfPickup: b.SelfPickup, SelfReturn: b.SelfReturn,
 		DepositCents: b.Quote.DepositCents, DepositPaid: b.DepositPaymentIntentID != "", DueLaterCents: b.Quote.DueLaterCents,
@@ -272,6 +272,7 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 	if bookings.BalanceChargeable(b.Status) {
 		out.BalanceStatus = bookings.EffectiveBalanceStatus(b)
 		out.CanPayBalance = (cfg.StripePublishableKey != "" || cfg.FakePaymentsEnabled) &&
+			!b.IsShortDelivery() &&
 			b.BalancePaymentIntentID != "" && (out.BalanceStatus == bookings.BalanceFailed || out.BalanceStatus == bookings.BalanceActionRequired)
 	}
 	out.CanReschedule = canRescheduleStatus(b.Status) && used < bookings.MaxReschedules &&

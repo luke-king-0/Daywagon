@@ -8,7 +8,7 @@ import {
 } from '@testing-library/preact';
 import { App } from './App';
 import { resetTracking } from './api';
-import { partyOptions, endsByNoon } from './DatePicker';
+import { partyCollectionDays, partyOptions, endsByNoon } from './DatePicker';
 import { itemsForGuests } from './PartyPicker';
 import { resetSource } from './source';
 
@@ -133,7 +133,7 @@ describe('party date rules', () => {
   });
 
   it('offers Friday, Saturday and Sunday parties that fit', () => {
-    const opts = partyOptions(DAYS, false);
+    const opts = partyOptions(DAYS);
     expect(opts.map((o) => o.day.date)).toEqual([
       '2026-12-11',
       '2026-12-12',
@@ -354,5 +354,26 @@ describe('party rentals', () => {
       await screen.findByRole('switch', { name: /I'll pick up and return/i }),
     );
     expect(await screen.findByText(/charged on pick-up day/)).toBeTruthy();
+  });
+
+  it('uses handoff windows rather than deliveryWindows for party self-return days', () => {
+    const days = [
+      {
+        date: '2026-12-13',
+        windows: [
+          { id: 'handoff-sun', label: 'Sun 11 am–1 pm', available: true },
+        ],
+        deliveryWindows: [
+          { id: 'wke-1400', label: 'Sun 2–4 pm', available: true },
+        ],
+        available: true,
+        fits: true,
+        pickupFits: true,
+        blocked: false,
+      },
+    ];
+    const ret = partyCollectionDays(days, '2026-12-12');
+    expect(ret).toHaveLength(1);
+    expect(ret[0].windows.map((w) => w.id)).toEqual(['handoff-sun']);
   });
 });

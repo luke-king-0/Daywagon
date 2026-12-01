@@ -26,7 +26,7 @@ const (
 
 // kindOrder breaks a tie between stops that share a window start.
 var kindOrder = map[string]int{
-	bookings.KindDropoff: 0, bookings.KindHandoffPickup: 1, bookings.KindPickup: 2, bookings.KindSelfReturn: 3,
+	bookings.KindDropoff: 0, bookings.KindHandoffPickup: 1, bookings.KindPickup: 2, bookings.KindHandoffReturn: 3, bookings.KindSelfReturn: 4,
 }
 
 type addressJSON struct {
@@ -76,10 +76,10 @@ type stopJSON struct {
 	BalanceStatus string `json:"balanceStatus,omitempty"`
 }
 
-// windowsFor is the window list a stop of this kind draws from: handoff appointments for a self-pickup, else the
-// delivery windows.
+// windowsFor is the window list a stop of this kind draws from: handoff appointments for a self-pickup or timed
+// party return, else the delivery windows.
 func windowsFor(cal calendar.Config, kind string) []calendar.Window {
-	return cal.DropoffWindows(kind == bookings.KindHandoffPickup)
+	return cal.DropoffWindows(kind == bookings.KindHandoffPickup || kind == bookings.KindHandoffReturn)
 }
 
 func windowStart(ws []calendar.Window, id string) int {
@@ -196,7 +196,7 @@ func dayStops(ctx context.Context, cal calendar.Config, store bookings.Store, da
 			if b.Pickup != nil {
 				st.Address = addressOf(*b.Pickup)
 			}
-		case bookings.KindHandoffPickup:
+		case bookings.KindHandoffPickup, bookings.KindHandoffReturn:
 			if b.Handoff != nil {
 				st.HandoffLabel = b.Handoff.Label
 			}
@@ -288,7 +288,7 @@ func adminUpcoming(cfg config.Config, store bookings.Store) http.HandlerFunc {
 				c.HandoffPickup++
 			case bookings.KindPickup:
 				c.Pickup++
-			case bookings.KindSelfReturn:
+			case bookings.KindSelfReturn, bookings.KindHandoffReturn:
 				c.SelfReturn++
 			default:
 				continue
@@ -441,7 +441,7 @@ func adminBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			DropoffDate: b.Trip.DropoffDate.String(), DropoffWindow: b.Trip.DropoffWindow,
 			DropoffWindowLabel: windowLabel(cal.DropoffWindows(b.SelfPickup), b.Trip.DropoffWindow),
 			PickupDate:         b.Trip.PickupDate.String(), PickupWindow: b.Trip.PickupWindow,
-			PickupWindowLabel: windowLabel(cal.Windows, b.Trip.PickupWindow),
+			PickupWindowLabel: windowLabel(cal.DropoffWindows(isParty(b) && b.SelfReturn), b.Trip.PickupWindow),
 			Contact:           contactAdminJSON{Name: b.Contact.Name, Phone: b.Contact.Phone, Email: b.Contact.Email},
 			Notes:             b.Contact.Notes, SelfPickup: b.SelfPickup, SelfReturn: b.SelfReturn, Packs: packsView(b),
 			Quote: quoteJSON{

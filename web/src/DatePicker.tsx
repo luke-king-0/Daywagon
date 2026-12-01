@@ -176,15 +176,13 @@ export function partyDeliveryDays(
   });
 }
 
-// The collection days for a party, with the windows each offers (a self-pickup party uses the normal delivery windows).
+// The collection or handoff-return days for a party, with the windows each offers. Self-pickup availability already
+// carries the handoff appointment schedule in each day's windows, so both modes read `days` directly.
 export function partyCollectionDays(
   days: AvailabilityDay[],
   party: string,
-  selfPickup: boolean,
 ): AvailabilityDay[] {
-  const byDate = new Map(
-    (selfPickup ? collectionDays(days) : days).map((d) => [d.date, d]),
-  );
+  const byDate = new Map(days.map((d) => [d.date, d]));
   const dates = [addDays(party, 1)];
   if (weekdayOf(party) === SAT) dates.push(addDays(party, 2));
   return dates.flatMap((date) => {
@@ -212,28 +210,22 @@ export function partyCollectionsFor(
   days: AvailabilityDay[],
   party: string,
   drop: string,
-  selfPickup: boolean,
 ): DayOption[] {
-  return partyCollectionDays(days, party, selfPickup).map((day) => ({
+  return partyCollectionDays(days, party).map((day) => ({
     day,
     enabled: partyFeasible(days, drop, day.date) && hasOpenWindow(day),
   }));
 }
 
 // The Friday, Saturday and Sunday party dates, enabled when some delivery window and collection/return window fit.
-export function partyOptions(
-  days: AvailabilityDay[],
-  selfPickup: boolean,
-): DayOption[] {
+export function partyOptions(days: AvailabilityDay[]): DayOption[] {
   return days
     .filter((d) => [FRI, SAT, SUN].includes(weekdayOf(d.date)))
     .map((day) => {
       const enabled = partyDeliveryDays(days, day.date).some(
         (dd) =>
           dd.windows.some((w) => w.available !== false) &&
-          partyCollectionsFor(days, day.date, dd.date, selfPickup).some(
-            (o) => o.enabled,
-          ),
+          partyCollectionsFor(days, day.date, dd.date).some((o) => o.enabled),
       );
       return { day, enabled };
     });
@@ -598,8 +590,8 @@ export function useDateSelection({
   const anyPickup = pickOptions.some((o) => o.enabled);
 
   const partyDayOptions = useMemo<DayOption[]>(
-    () => (party && days ? partyOptions(days, selfPickup) : []),
-    [party, days, selfPickup],
+    () => (party && days ? partyOptions(days) : []),
+    [party, days],
   );
   const partyDeliveries = useMemo(
     () =>
@@ -609,9 +601,9 @@ export function useDateSelection({
   const partyCollections = useMemo(
     () =>
       party && days && partyDate && drop
-        ? partyCollectionsFor(days, partyDate, drop.date, selfPickup)
+        ? partyCollectionsFor(days, partyDate, drop.date)
         : [],
-    [party, days, partyDate, drop, selfPickup],
+    [party, days, partyDate, drop],
   );
   const choosePartyDate = (date: string) => {
     setPartyDate(date);

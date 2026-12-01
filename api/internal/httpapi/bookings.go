@@ -1047,7 +1047,7 @@ func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			DropoffWindowLabel: windowLabel(dropWindows, b.Trip.DropoffWindow),
 			PickupDate:         b.Trip.PickupDate.String(),
 			PickupWindow:       b.Trip.PickupWindow,
-			PickupWindowLabel:  windowLabel(cal.Windows, b.Trip.PickupWindow),
+			PickupWindowLabel:  windowLabel(cal.DropoffWindows(isParty(b) && b.SelfReturn), b.Trip.PickupWindow),
 			DepositCents:       b.Quote.DepositCents,
 			TotalCents:         b.Quote.TotalCents,
 			BalanceCents:       bookings.BalanceCents(b.Quote),

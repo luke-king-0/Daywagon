@@ -59,3 +59,29 @@ func TestValidatePartyTrip(t *testing.T) {
 		})
 	}
 }
+
+func TestValidatePartySelfPickupUsesHandoffReturnWindows(t *testing.T) {
+	cfg := DefaultConfig()
+	// Give the handoff spot its own distinct Sunday return window that does not exist on the delivery calendar.
+	cfg.Handoff.Windows = []Window{
+		{ID: "handoff-fri", Label: "Fri 4–6 pm", StartMinute: 16 * 60, EndMinute: 18 * 60, Weekday: time.Friday},
+		{ID: "handoff-sun", Label: "Sun 11 am–1 pm", StartMinute: 11 * 60, EndMinute: 13 * 60, Weekday: time.Sunday},
+	}
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, cfg.Location)
+
+	// Handoff return window is accepted for self-pickup party trips.
+	if err := ValidatePartyTrip(cfg, now, true, "2026-12-12", "2026-12-11", "handoff-fri", "2026-12-13", "handoff-sun", "party-weekend"); err != nil {
+		t.Fatalf("ValidatePartyTrip handoff return: %v", err)
+	}
+	if err := ValidateTrip(cfg, now, true, "2026-12-11", "handoff-fri", "2026-12-13", "handoff-sun", "party-weekend"); err != nil {
+		t.Fatalf("ValidateTrip handoff return: %v", err)
+	}
+
+	// Delivery-only Sunday window (wke-1400) is rejected when the handoff calendar differs.
+	if err := ValidatePartyTrip(cfg, now, true, "2026-12-12", "2026-12-11", "handoff-fri", "2026-12-13", "wke-1400", "party-weekend"); !errors.Is(err, ErrInvalidWindow) {
+		t.Fatalf("ValidatePartyTrip delivery-only return = %v, want ErrInvalidWindow", err)
+	}
+	if err := ValidateTrip(cfg, now, true, "2026-12-11", "handoff-fri", "2026-12-13", "wke-1400", "party-weekend"); !errors.Is(err, ErrInvalidWindow) {
+		t.Fatalf("ValidateTrip delivery-only return = %v, want ErrInvalidWindow", err)
+	}
+}

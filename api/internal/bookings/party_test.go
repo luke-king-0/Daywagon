@@ -65,3 +65,40 @@ func TestPartyCancelPolicy48Hours(t *testing.T) {
 		t.Errorf("inside 48h: %d %s", got, reason)
 	}
 }
+
+func TestPartySelfReturnScheduleUsesHandoffReturnWithTimes(t *testing.T) {
+	b := sample()
+	b.ID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	b.Status = StatusConfirmed
+	b.Product = pricing.Party
+	b.Items = map[string]int{"chairs": 24, "tables6": 4}
+	b.SelfPickup, b.SelfReturn = true, true
+	b.Trip = stock.Trip{
+		PartyDate:     "2026-12-12",
+		DropoffDate:   "2026-12-11",
+		DropoffWindow: "wkd-1700",
+		PickupDate:    "2026-12-13",
+		PickupWindow:  "wke-1400",
+		Plan:          pricing.PartyPlan,
+		SelfPickup:    true,
+		SelfReturn:    true,
+	}
+	stops := ScheduleItems(b)
+	if len(stops) != 2 || stops[0].Kind != KindHandoffPickup || stops[1].Kind != KindHandoffReturn {
+		t.Fatalf("party self-pickup stops = %+v", stops)
+	}
+	if got, want := stops[1].SK(), "2026-12-13#14:00#handoff_return#bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"; got != want {
+		t.Fatalf("return SK = %q, want %q", got, want)
+	}
+	writes := StopWrites("sched", nil, stops)
+	if len(writes) != 2 {
+		t.Fatalf("writes = %d, want 2", len(writes))
+	}
+	ret := writes[1].Put.Item
+	if got := strAttr(ret, "startsAt"); got != "2026-12-13T14:00" {
+		t.Errorf("startsAt = %q, want 2026-12-13T14:00", got)
+	}
+	if got := strAttr(ret, "endsAt"); got != "2026-12-13T16:00" {
+		t.Errorf("endsAt = %q, want 2026-12-13T16:00", got)
+	}
+}
