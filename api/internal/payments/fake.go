@@ -2,7 +2,10 @@ package payments
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync"
+	"time"
 )
 
 // Fake is an in-memory Checkout for other packages' tests. Set the exported fields before use. A zero Fake
@@ -18,15 +21,22 @@ type Fake struct {
 	// ErrCardDeclined to test the charge fallbacks, and clear it to test a retry.
 	ChargeErr, RefundErr, SetupPMErr, IntentPMErr, ExpireErr error
 
-	mu       sync.Mutex
-	charges  []ChargeInput
-	refunds  []RefundInput
-	chargeBy map[string]Charge       // by idempotency key, like Stripe's replay of a first result
-	refundBy map[string]RefundResult // by idempotency key
-	expired  []string
-	inputs   []SessionInput
-	payloads [][]byte
-	sigs     []string
+	mu              sync.Mutex
+	clock           time.Time
+	outcomes        []string
+	intents         map[string]Intent
+	intentBy        map[string]fakeIntentReply
+	refundAt        map[string]time.Time
+	intentRefunds   map[string][]RefundResult
+	loseRefundReply bool
+	charges         []ChargeInput
+	refunds         []RefundInput
+	chargeBy        map[string]Charge       // by idempotency key, like Stripe's replay of a first result
+	refundBy        map[string]RefundResult // by idempotency key
+	expired         []string
+	inputs          []SessionInput
+	payloads        [][]byte
+	sigs            []string
 }
 
 var _ Checkout = (*Fake)(nil)
@@ -108,11 +118,34 @@ func (f *Fake) Refund(_ context.Context, in RefundInput) (RefundResult, error) {
 	if f.RefundErr != nil {
 		return RefundResult{}, f.RefundErr
 	}
-	r := RefundResult{RefundID: "re_fake_" + in.PaymentIntentID}
-	if f.refundBy == nil {
-		f.refundBy = map[string]RefundResult{}
+	r := RefundResult{RefundID: "re_fake_" + in.PaymentIntentID, Status: RefundSucceeded, AmountCents: in.AmountCents}
+	if pi, ok := f.intents[in.PaymentIntentID]; ok {
+		var refunded int64
+		for _, refund := range f.intentRefunds[pi.ID] {
+			refunded += refund.AmountCents
+		}
+		if r.AmountCents == 0 {
+			r.AmountCents = pi.ReceivedCents - refunded
+		}
+		if pi.Status != IntentSucceeded || r.AmountCents <= 0 || r.AmountCents+refunded > pi.ReceivedCents {
+			return RefundResult{}, errors.New("payments: fake intent has no refundable balance")
+		}
+		if f.intentRefunds == nil {
+			f.intentRefunds = map[string][]RefundResult{}
+		}
+		if refunded > 0 {
+			r.RefundID += "_" + fmt.Sprint(len(f.intentRefunds[pi.ID])+1)
+		}
+		f.intentRefunds[pi.ID] = append(f.intentRefunds[pi.ID], r)
 	}
-	f.refundBy[in.IdempotencyKey] = r
+	if f.refundBy == nil {
+		f.refundBy, f.refundAt = map[string]RefundResult{}, map[string]time.Time{}
+	}
+	f.refundBy[in.IdempotencyKey], f.refundAt[in.IdempotencyKey] = r, f.clock
+	if f.loseRefundReply {
+		f.loseRefundReply = false
+		return RefundResult{}, context.DeadlineExceeded
+	}
 	return r, nil
 }
 

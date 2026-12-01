@@ -135,6 +135,20 @@ func (s *Stripe) Parse(payload []byte, sigHeader string) (Event, error) {
 	}
 	switch string(ev.Type) {
 	case EventCompleted, EventExpired:
+	case EventIntentSucceeded, EventIntentFailed, EventIntentCanceled:
+		var pi struct {
+			ID       string            `json:"id"`
+			Metadata map[string]string `json:"metadata"`
+		}
+		if err := json.Unmarshal(ev.Data.Raw, &pi); err != nil {
+			return Event{}, fmt.Errorf("decode payment intent: %w", err)
+		}
+		purpose := pi.Metadata[metaPurpose]
+		if pi.Metadata[metaIntentBooking] == "" || (purpose != PurposeBalance && purpose != PurposeExtra) {
+			return Event{}, ErrIgnored
+		}
+		return Event{ID: ev.ID, Type: string(ev.Type), BookingID: pi.Metadata[metaIntentBooking],
+			PaymentIntentID: pi.ID, Purpose: purpose, SubmissionID: pi.Metadata[metaSubmission]}, nil
 	default:
 		return Event{}, ErrIgnored
 	}
@@ -264,5 +278,5 @@ func (s *Stripe) Refund(ctx context.Context, in RefundInput) (RefundResult, erro
 	if err != nil {
 		return RefundResult{}, fmt.Errorf("create refund: %w", err)
 	}
-	return RefundResult{RefundID: r.ID}, nil
+	return RefundResult{RefundID: r.ID, Status: string(r.Status), AmountCents: r.Amount}, nil
 }

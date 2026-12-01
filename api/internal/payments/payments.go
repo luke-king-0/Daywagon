@@ -23,8 +23,11 @@ const (
 
 // Webhook event types this package maps. Any other type parses to ErrIgnored.
 const (
-	EventCompleted = "checkout.session.completed"
-	EventExpired   = "checkout.session.expired"
+	EventCompleted       = "checkout.session.completed"
+	EventExpired         = "checkout.session.expired"
+	EventIntentSucceeded = "payment_intent.succeeded"
+	EventIntentFailed    = "payment_intent.payment_failed"
+	EventIntentCanceled  = "payment_intent.canceled"
 )
 
 // ErrIgnored means the event is validly signed but is not one the API acts on. The webhook answers 200.
@@ -34,7 +37,7 @@ var ErrIgnored = errors.New("payments: event ignored")
 var ErrInvalidSignature = errors.New("payments: invalid signature")
 
 // ErrAuthenticationRequired means the bank wants the cardholder present (SCA), so an off-session charge cannot go
-// through. The caller falls back to a Checkout pay link.
+// through. The caller can ask the customer to authenticate.
 var ErrAuthenticationRequired = errors.New("payments: authentication required")
 
 // ErrCardDeclined means the card was declined: declined by the issuer, expired, or otherwise refused. The caller falls
@@ -57,8 +60,10 @@ type SessionInput struct {
 	Purpose string
 }
 
-// PurposeBalance marks a Checkout session that pays a booking's balance, not its deposit.
-const PurposeBalance = "balance"
+const (
+	PurposeBalance = "balance"
+	PurposeExtra   = "extra"
+)
 
 // Session is a created Checkout session.
 type Session struct {
@@ -77,7 +82,8 @@ type Event struct {
 	// Mode is the session's mode: "payment" or "setup".
 	Mode string
 	// Purpose is the session's metadata purpose: PurposeBalance, or empty for a deposit or card setup.
-	Purpose string
+	Purpose      string
+	SubmissionID string
 	// PaymentIntentID and CustomerID are set on a payment-mode session, SetupIntentID and CustomerID on a setup-mode
 	// one. All are Stripe ids, never card data. Any may be empty.
 	PaymentIntentID string
@@ -97,6 +103,36 @@ type ChargeInput struct {
 // Charge is a successful charge.
 type Charge struct{ PaymentIntentID string }
 
+// IntentInput describes an unconfirmed card PaymentIntent.
+type IntentInput struct {
+	BookingID, Purpose, SubmissionID string
+	CustomerID, PaymentMethodID      string
+	AmountCents                      int64
+	IdempotencyKey                   string
+}
+
+const (
+	IntentNeedsMethod  = "requires_payment_method"
+	IntentNeedsConfirm = "requires_confirmation"
+	IntentNeedsAction  = "requires_action"
+	IntentProcessing   = "processing"
+	IntentSucceeded    = "succeeded"
+	IntentCanceled     = "canceled"
+)
+
+// Intent is the provider state relevant to a balance or extra. ClientSecret may only go to its customer.
+type Intent struct {
+	ID, ClientSecret, Status, ErrorKind string
+	BookingID, Purpose, SubmissionID    string
+	CustomerID, Currency                string
+	AmountCents, ReceivedCents          int64
+}
+
+// ConfirmIntentInput confirms an existing PaymentIntent using a saved card.
+type ConfirmIntentInput struct {
+	IntentID, PaymentMethodID, IdempotencyKey string
+}
+
 // RefundInput refunds a PaymentIntent. AmountCents 0 means the whole payment. IdempotencyKey is required.
 type RefundInput struct {
 	PaymentIntentID string
@@ -105,7 +141,17 @@ type RefundInput struct {
 }
 
 // RefundResult is a created refund.
-type RefundResult struct{ RefundID string }
+type RefundResult struct {
+	RefundID    string
+	Status      string
+	AmountCents int64
+}
+
+const (
+	RefundSucceeded = "succeeded"
+	RefundPending   = "pending"
+	RefundFailed    = "failed"
+)
 
 // Checkout is the payment provider.
 type Checkout interface {
@@ -124,6 +170,12 @@ type Checkout interface {
 	// an error that Is ErrAuthenticationRequired, and a refused card one that Is ErrCardDeclined. Any other error is
 	// a Stripe or network failure and the charge may or may not exist: retrying with the same key is safe.
 	ChargeOffSession(ctx context.Context, in ChargeInput) (Charge, error)
+	CreateIntent(context.Context, IntentInput) (Intent, error)
+	RetrieveIntent(context.Context, string) (Intent, error)
+	ConfirmIntent(context.Context, ConfirmIntentInput) (Intent, error)
+	CancelIntent(context.Context, string) (Intent, error)
+	ListIntents(context.Context, string) ([]Intent, error)
+	ListRefunds(context.Context, string) ([]RefundResult, error)
 	// Refund refunds a PaymentIntent. A retry with the same key returns the same refund.
 	Refund(ctx context.Context, in RefundInput) (RefundResult, error)
 }
