@@ -24,6 +24,8 @@ type fakeDDB struct {
 	txs   []*dynamodb.TransactWriteItemsInput
 	// onDelete runs after a delete succeeds, to simulate a concurrent delete.
 	onDelete func(f *fakeDDB)
+	// pageSize, when set, caps a Query page and pages in id order with LastEvaluatedKey.
+	pageSize int
 	// beforeUpdate runs at the start of each UpdateItem, to simulate a concurrent writer.
 	beforeUpdate func(f *fakeDDB)
 }
@@ -171,6 +173,17 @@ func (f *fakeDDB) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*d
 				}
 			}
 			out.Items = append(out.Items, it)
+		}
+	}
+	if f.pageSize > 0 {
+		sort.Slice(out.Items, func(i, j int) bool { return sv(out.Items[i], "id") < sv(out.Items[j], "id") })
+		if start := sv(in.ExclusiveStartKey, "id"); start != "" {
+			i := sort.Search(len(out.Items), func(i int) bool { return sv(out.Items[i], "id") > start })
+			out.Items = out.Items[i:]
+		}
+		if len(out.Items) > f.pageSize {
+			out.Items = out.Items[:f.pageSize]
+			out.LastEvaluatedKey = key(kind, sv(out.Items[f.pageSize-1], "id"))
 		}
 	}
 	out.Count = int32(len(out.Items)) // #nosec G115 -- tiny test table
@@ -759,5 +772,96 @@ func TestAWSSessionKeepsCredential(t *testing.T) {
 	got, err := a.GetSession(ctx, "s1", t0)
 	if err != nil || got.CredID != "cred-1" {
 		t.Fatalf("session = %+v %v", got, err)
+	}
+}
+
+// Only kind=session items are queried and deleted, across pages, and the kept one survives.
+func TestAWSDeleteSessionsExcept(t *testing.T) {
+	ctx := context.Background()
+	f := newFake()
+	f.pageSize = 2
+	a := newAWS(f, "tbl")
+	for _, h := range []string{"s1", "s2", "keep", "s4", "s5"} {
+		if err := a.PutSession(ctx, h, Session{Method: "recovery", Expires: t0.Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = a.PutEnrolToken(ctx, "tok", t0.Add(time.Hour))
+	_ = a.ReplaceRecoveryCodes(ctx, []string{"r"})
+	f.qrys, f.dels, f.ops = nil, nil, nil
+
+	if err := a.DeleteSessionsExcept(ctx, "keep"); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.qrys) != 3 {
+		t.Errorf("queries = %d, want 3 pages", len(f.qrys))
+	}
+	for _, q := range f.qrys {
+		if sv(q.ExpressionAttributeValues, ":k") != kindSession {
+			t.Errorf("queried kind %q", sv(q.ExpressionAttributeValues, ":k"))
+		}
+	}
+	var gone []string
+	for _, d := range f.dels {
+		if sv(d.Key, "kind") != kindSession {
+			t.Errorf("deleted kind %q", sv(d.Key, "kind"))
+		}
+		gone = append(gone, sv(d.Key, "id"))
+	}
+	sort.Strings(gone)
+	if strings.Join(gone, ",") != "s1,s2,s4,s5" {
+		t.Errorf("deleted %v", gone)
+	}
+	for _, op := range f.ops {
+		if op != "Query" && op != "DeleteItem" {
+			t.Errorf("op %s", op)
+		}
+	}
+	if _, err := a.GetSession(ctx, "keep", t0); err != nil {
+		t.Errorf("kept session: %v", err)
+	}
+	if _, err := a.GetSession(ctx, "s1", t0); !errors.Is(err, ErrNotFound) {
+		t.Errorf("s1 = %v", err)
+	}
+	if err := a.CheckEnrolToken(ctx, "tok", t0); err != nil {
+		t.Errorf("enrol token touched: %v", err)
+	}
+}
+
+// opFailer fails Query or DeleteItem, whichever is set.
+type opFailer struct {
+	*fakeDDB
+	query, del bool
+}
+
+func (o *opFailer) Query(ctx context.Context, in *dynamodb.QueryInput, opt ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
+	if o.query {
+		return nil, errors.New("query failed")
+	}
+	return o.fakeDDB.Query(ctx, in, opt...)
+}
+
+func (o *opFailer) DeleteItem(ctx context.Context, in *dynamodb.DeleteItemInput, opt ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
+	if o.del {
+		return nil, errors.New("delete failed")
+	}
+	return o.fakeDDB.DeleteItem(ctx, in, opt...)
+}
+
+func TestAWSDeleteSessionsExceptFailures(t *testing.T) {
+	ctx := context.Background()
+	for name, o := range map[string]*opFailer{"query": {query: true}, "delete": {del: true}} {
+		t.Run(name, func(t *testing.T) {
+			o.fakeDDB = newFake()
+			a := newAWS(o, "tbl")
+			for _, h := range []string{"s1", "keep"} {
+				if err := a.PutSession(ctx, h, Session{Method: "recovery", Expires: t0.Add(time.Hour)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := a.DeleteSessionsExcept(ctx, "keep"); err == nil {
+				t.Fatal("DeleteSessionsExcept hid the failure")
+			}
+		})
 	}
 }

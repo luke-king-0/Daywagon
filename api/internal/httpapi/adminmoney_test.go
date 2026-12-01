@@ -942,6 +942,69 @@ func TestConcurrentRefundsRecordOnce(t *testing.T) {
 	}
 }
 
+func countAction(b bookings.Booking, action string) int {
+	n := 0
+	for _, a := range actions(b) {
+		if a == action {
+			n++
+		}
+	}
+	return n
+}
+
+// recordRefundFirst applies a refund_failed write only after a concurrent request has recorded the refund.
+type recordRefundFirst struct{ bookings.Store }
+
+func (f recordRefundFirst) Apply(ctx context.Context, id string, t bookings.Transition) error {
+	if t.Entry.Action == "refund_failed" {
+		no := false
+		if err := f.Store.Apply(ctx, id, bookings.Transition{
+			From: bookings.StatusCancelled, To: bookings.StatusCancelled, OnlyIfNoRefund: true,
+			Entry:   bookings.HistoryEntry{Action: "refunded"},
+			Payment: &bookings.PaymentFields{RefundID: "re_twin", RefundedAt: "2026-11-01T10:00:00Z", RefundFailed: &no},
+		}); err != nil {
+			return err
+		}
+	}
+	return f.Store.Apply(ctx, id, t)
+}
+
+// A definite refusal that loses the race to a recorded refund must not flag the booking as failed.
+func TestRefundFailureAfterConcurrentRefundReportsRefunded(t *testing.T) {
+	for _, via := range []string{"refund", "cancel"} {
+		t.Run(via, func(t *testing.T) {
+			e := newMoneyEnv(t, true)
+			id, _ := e.seedPaid(t)
+			e.pay.RefundErr = &stripe.Error{HTTPStatusCode: 400, Code: stripe.ErrorCodeChargeAlreadyRefunded}
+			if via == "refund" {
+				wantStatus(t, e.act(id, "cancel", map[string]any{"refund": true}), http.StatusOK, "")
+			} else {
+				wantStatus(t, e.act(id, "cancel", map[string]any{"refund": false}), http.StatusOK, "")
+			}
+			failedBefore := countAction(e.booking(t, id), "refund_failed") // the setup's own refusal on the refund path
+			e.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, recordRefundFirst{e.store}, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+			var w *httptest.ResponseRecorder
+			if via == "refund" {
+				w = e.act(id, "refund", nil)
+			} else {
+				w = e.act(id, "cancel", map[string]any{"refund": true})
+			}
+			wantStatus(t, w, http.StatusOK, "")
+			got := decode(t, w)
+			if got["refunded"] != true || got["refundFailed"] != nil {
+				t.Errorf("body = %s", w.Body)
+			}
+			b := e.booking(t, id)
+			if b.RefundFailed || b.RefundID != "re_twin" {
+				t.Errorf("booking = %+v", b)
+			}
+			if n := countAction(b, "refund_failed"); n != failedBefore {
+				t.Errorf("refund_failed entries %d -> %d: %v", failedBefore, n, actions(b))
+			}
+		})
+	}
+}
+
 // A stored plan whose expiry is stale gets a fresh expiry under a new key, and its retries repeat that plan.
 func TestApprovePayLinkStalePlanGetsANewKey(t *testing.T) {
 	e := newMoneyEnv(t, true)

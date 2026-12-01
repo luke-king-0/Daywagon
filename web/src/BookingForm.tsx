@@ -7,6 +7,7 @@ import {
   type BookingRequest,
   type Quote,
 } from './api';
+import { Honeypot } from './Honeypot';
 import { formatMoney } from './money';
 import { dollars, TERMS_VERSION } from './pricing';
 import { SITE_CONTENT } from './siteContent';
@@ -72,10 +73,12 @@ export function validate(c: Contact): Errors {
   return errors;
 }
 
+const FIELD_ORDER: (keyof Contact)[] = ['name', 'phone', 'email', 'notes'];
+
 interface Props {
   request: Omit<
     BookingRequest,
-    'contact' | 'notes' | 'agreedTerms' | 'termsVersion' | 'source'
+    'contact' | 'notes' | 'agreedTerms' | 'termsVersion' | 'source' | 'website'
   >;
   summary: string;
   quote: Quote;
@@ -164,6 +167,7 @@ export function BookingForm(props: Props) {
   const [failure, setFailure] = useState('');
   const [termsRejected, setTermsRejected] = useState(false);
   const [tickError, setTickError] = useState(false);
+  const [website, setWebsite] = useState('');
   // False once the form has been left (Back, browser back): a booking that finishes after that must not redirect.
   const mounted = useRef(true);
   // A layout effect, so its cleanup is registered at once rather than after the next paint.
@@ -216,7 +220,12 @@ export function BookingForm(props: Props) {
     setShown(true);
     setFailure('');
     setTickError(!agreed);
-    if (Object.keys(errors).length > 0 || !agreed) return;
+    if (Object.keys(errors).length > 0 || !agreed) {
+      // The submit button sits in the sticky bar, so a screen-reader user needs focus moved to the problem.
+      const first = FIELD_ORDER.find((k) => errors[k]);
+      document.getElementById(first ? `bf-${first}` : 'bf-terms')?.focus();
+      return;
+    }
     setSending(true);
     try {
       const notes = c.notes.trim();
@@ -228,6 +237,7 @@ export function BookingForm(props: Props) {
           email: c.email.trim(),
         },
         ...(notes ? { notes } : {}),
+        ...(website ? { website } : {}),
         agreedTerms: true,
         termsVersion: agreedVersion,
       });
@@ -307,6 +317,7 @@ export function BookingForm(props: Props) {
           {...aria('notes')}
         />
       </Field>
+      <Honeypot id="bf-website" value={website} onInput={setWebsite} />
       <dl class="bf-summary">
         <div>
           <dt>Trip</dt>

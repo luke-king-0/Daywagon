@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   act,
   cleanup,
@@ -55,6 +55,18 @@ const advance = (ms: number) =>
     await vi.advanceTimersByTimeAsync(ms);
   });
 const flush = () => advance(50);
+
+// The page is a lazy chunk. Load it once under real timers so the fake-timer tests below render it at once.
+beforeAll(async () => {
+  window.history.replaceState(null, '', '/?booking=b0&status=cancel');
+  vi.stubGlobal('fetch', () =>
+    Promise.resolve(new Response(null, { status: 204 })),
+  );
+  render(<App />);
+  await screen.findByRole('heading', { level: 1 });
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 afterEach(() => {
   cleanup();

@@ -336,7 +336,7 @@ func regenerateCodes(svc *admin.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), adminTimeout)
 		defer cancel()
-		codes, err := svc.RegenerateRecoveryCodes(ctx)
+		codes, err := svc.RegenerateRecoveryCodes(ctx, sessionID(r))
 		if err != nil {
 			adminError(ctx, w, "admin recovery code regeneration failed", err)
 			return
@@ -376,7 +376,7 @@ func removeDevice(svc *admin.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), adminTimeout)
 		defer cancel()
-		if err := svc.RemoveDevice(ctx, chi.URLParam(r, "id")); err != nil {
+		if err := svc.RemoveDevice(ctx, chi.URLParam(r, "id"), sessionID(r)); err != nil {
 			adminError(ctx, w, "admin device removal failed", err)
 			return
 		}

@@ -85,14 +85,22 @@ function StepHeader(props: {
           Step {props.step === 'dates' ? 2 : 3} of 3 · {t.short}
         </p>
       </div>
-      <h2 class="step-title" tabIndex={-1} ref={props.headingRef}>
+      <h1 class="step-title" tabIndex={-1} ref={props.headingRef}>
         {t.heading}
-      </h2>
+      </h1>
     </div>
   );
 }
 
 type Plan = QuoteRequest['plan'];
+
+// Arrow keys move the checked radio, wrapping at the ends (WAI-ARIA radio group).
+const ARROW_STEP: Record<string, number> = {
+  ArrowRight: 1,
+  ArrowDown: 1,
+  ArrowLeft: -1,
+  ArrowUp: -1,
+};
 type AddOnKey = keyof QuoteRequest['addOns'];
 
 const ADD_ONS: {
@@ -736,14 +744,14 @@ export function QuotePage() {
                   id="price"
                   aria-labelledby="price-h"
                 >
-                  <h2
+                  <h1
                     id="price-h"
                     class="price-heading"
                     tabIndex={-1}
                     ref={headingRef}
                   >
                     Your price
-                  </h2>
+                  </h1>
                   {result ? (
                     <div
                       class={
@@ -796,6 +804,22 @@ export function QuotePage() {
                       class="segmented"
                       role="radiogroup"
                       aria-labelledby="plan-label"
+                      onKeyDown={(e) => {
+                        const codes = pricing.plans.map((p) => p.code);
+                        const step = ARROW_STEP[e.key];
+                        if (!step) return;
+                        e.preventDefault();
+                        const next =
+                          codes[
+                            (codes.indexOf(plan) + step + codes.length) %
+                              codes.length
+                          ];
+                        setPlan(next as Plan);
+                        // Selection follows focus in a radio group.
+                        const radios =
+                          e.currentTarget.querySelectorAll('button');
+                        radios[codes.indexOf(next)]?.focus();
+                      }}
                     >
                       {pricing.plans.map((p) => (
                         <button
@@ -803,6 +827,7 @@ export function QuotePage() {
                           type="button"
                           role="radio"
                           aria-checked={plan === p.code}
+                          tabIndex={plan === p.code ? 0 : -1}
                           class={plan === p.code ? 'on' : ''}
                           onClick={() => setPlan(p.code as Plan)}
                         >
@@ -895,9 +920,8 @@ export function QuotePage() {
           </div>
         </main>
       )}
-      {onQuoteStep && <Landing pricing={pricing} />}
       {result && (
-        <div class="sticky-bar">
+        <aside class="sticky-bar" aria-label="Booking summary">
           <div class="bar-total">
             <span>Total</span>
             <strong>{formatMoney(result.totalCents)}</strong>
@@ -949,8 +973,9 @@ export function QuotePage() {
               )}
             </>
           )}
-        </div>
+        </aside>
       )}
+      {onQuoteStep && <Landing pricing={pricing} />}
     </>
   );
 }

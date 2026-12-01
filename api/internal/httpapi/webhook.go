@@ -198,10 +198,15 @@ func refundLatePayment(ctx context.Context, ev payments.Event, b bookings.Bookin
 	res, err := pay.Refund(ctx, payments.RefundInput{PaymentIntentID: ev.PaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":late"})
 	if err != nil {
 		logOperationError(ctx, "payment.webhook", "refund", "late payment refund failed", err)
-		return applyWebhookTransition(ctx, store, b.ID, bookings.Transition{
-			From: bookings.StatusCancelled, To: bookings.StatusCancelled,
+		// A refund recorded meanwhile outranks this failure flag.
+		err = applyWebhookTransition(ctx, store, b.ID, bookings.Transition{
+			From: bookings.StatusCancelled, To: bookings.StatusCancelled, OnlyIfNoRefund: true,
 			Entry: nowEntry("refund_failed", bookings.HistoryDetails{}), Payment: &bookings.PaymentFields{RefundFailed: &yes},
 		})
+		if errors.Is(err, bookings.ErrRefundRecorded) {
+			return nil
+		}
+		return err
 	}
 	amount := b.Quote.DepositCents
 	err = applyWebhookTransition(ctx, store, b.ID, bookings.Transition{

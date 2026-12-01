@@ -292,6 +292,68 @@ func TestDistribution(t *testing.T) {
 	}))
 }
 
+func TestSiteDeployments(t *testing.T) {
+	tpl := synth(t, "dev")
+	deployments := *tpl.FindResources(jsii.String("Custom::CDKBucketDeployment"), nil)
+	if len(deployments) != 3 {
+		t.Fatalf("got %d bucket deployments, want 3", len(deployments))
+	}
+	const immutable = "public, max-age=31536000, immutable"
+	want := []struct {
+		name         string
+		exclude      []any
+		include      any
+		systemMeta   map[string]any
+		invalidation bool
+		prune        bool
+	}{
+		{"assets", []any{"*"}, []any{"assets/*"}, map[string]any{"cache-control": immutable}, false, false},
+		{"fonts", []any{"*"}, []any{"fonts/*.woff2"}, map[string]any{"cache-control": "public, max-age=604800", "content-type": "font/woff2"}, false, true},
+		{"shell", []any{"assets/*", "fonts/*.woff2"}, nil, map[string]any{"cache-control": "no-cache"}, true, true},
+	}
+	invalidating := 0
+	for _, r := range deployments {
+		props := (*r)["Properties"].(map[string]any)
+		var matched bool
+		for _, w := range want {
+			if !reflect.DeepEqual(props["Exclude"], w.exclude) || !reflect.DeepEqual(props["Include"], w.include) {
+				continue
+			}
+			matched = true
+			if !reflect.DeepEqual(props["SystemMetadata"], w.systemMeta) {
+				t.Errorf("%s SystemMetadata = %v, want %v", w.name, props["SystemMetadata"], w.systemMeta)
+			}
+			// Each filter set excludes what it does not own, so pruning stays inside it. Hashed
+			// assets are never pruned, so pages loaded before a deploy keep their lazy chunks.
+			if props["Prune"] != w.prune {
+				t.Errorf("%s Prune = %v, want %v", w.name, props["Prune"], w.prune)
+			}
+			if _, has := props["DistributionId"]; has != w.invalidation {
+				t.Errorf("%s has DistributionId = %v, want %v", w.name, has, w.invalidation)
+			}
+			if has := props["DistributionPaths"] != nil; has != w.invalidation {
+				t.Errorf("%s has DistributionPaths = %v, want %v", w.name, has, w.invalidation)
+			}
+			if w.invalidation {
+				invalidating++
+				// The invalidation must run after every other upload.
+				deps, _ := (*r)["DependsOn"].([]any)
+				for _, other := range []string{"SiteAssetsDeploymentCustomResource", "SiteFontsDeploymentCustomResource"} {
+					if !slices.ContainsFunc(deps, func(d any) bool { return strings.HasPrefix(d.(string), other) }) {
+						t.Errorf("invalidating deployment does not depend on %s: %v", other, deps)
+					}
+				}
+			}
+		}
+		if !matched {
+			t.Errorf("unexpected deployment filters: exclude=%v include=%v", props["Exclude"], props["Include"])
+		}
+	}
+	if invalidating != 1 {
+		t.Errorf("%d deployments invalidate the cache, want 1", invalidating)
+	}
+}
+
 func TestSecurityHeaders(t *testing.T) {
 	for _, stage := range []string{"dev", "prod"} {
 		t.Run(stage, func(t *testing.T) {

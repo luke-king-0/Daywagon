@@ -173,13 +173,13 @@ async function openForm(
     />,
   );
   fireEvent.click(
-    await screen.findByRole('button', { name: 'Saturday, December 5' }),
+    await screen.findByRole('button', { name: /Saturday, December 5$/ }),
   );
   fireEvent.click(
     screen.getByRole('button', { name: 'Delivery Sat Dec 5, 8–11 AM' }),
   );
   fireEvent.click(
-    screen.getByRole('button', { name: 'Saturday, December 12' }),
+    screen.getByRole('button', { name: /Saturday, December 12$/ }),
   );
   if (!over.selfReturn)
     fireEvent.click(
@@ -280,6 +280,28 @@ describe('booking form', () => {
     expect(bookingBodies(f)).toHaveLength(0);
   });
 
+  it('moves focus to the first invalid field, then to the terms box once the fields are valid', async () => {
+    stub();
+    await openForm();
+    pay();
+    expect(document.activeElement).toBe(screen.getByLabelText('Full name'));
+    fireEvent.input(screen.getByLabelText('Full name'), {
+      target: { value: 'Ada Lovelace' },
+    });
+    pay();
+    expect(document.activeElement).toBe(screen.getByLabelText('Mobile phone'));
+    fireEvent.input(screen.getByLabelText('Mobile phone'), {
+      target: { value: '5135550100' },
+    });
+    fireEvent.input(screen.getByLabelText('Email'), {
+      target: { value: 'ada@example.com' },
+    });
+    pay();
+    expect(document.activeElement).toBe(
+      screen.getByRole('checkbox', { name: /rental terms/ }),
+    );
+  });
+
   it('links the terms in a new tab and blocks Pay until the box is ticked', async () => {
     const f = stub();
     await openForm();
@@ -371,6 +393,28 @@ describe('booking form', () => {
     unmount();
     await new Promise((r) => setTimeout(r, 50));
     expect(releaseCalls(f)).toHaveLength(0);
+  });
+
+  it('has a honeypot that is out of the tab order and hidden from assistive tech', async () => {
+    stub();
+    await openForm();
+    const input = screen.getByLabelText('Leave this empty');
+    expect(input.getAttribute('name')).toBe('rb_extra');
+    expect(input.getAttribute('tabindex')).toBe('-1');
+    expect(input.getAttribute('autocomplete')).toBe('off');
+    expect(input.closest('[aria-hidden="true"]')).toBeTruthy();
+  });
+
+  it('sends the honeypot only when something is typed in it', async () => {
+    stubLocation();
+    pinClock();
+    const f = stub();
+    await openForm();
+    fill();
+    type('Leave this empty', 'spam.example');
+    pay();
+    await waitFor(() => expect(bookingBodies(f)).toHaveLength(1));
+    expect(bookingBodies(f)[0].website).toBe('spam.example');
   });
 
   it('omits pickup and notes on self-return', async () => {

@@ -1,12 +1,52 @@
+import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { Admin } from './Admin';
 import { track } from './api';
-import { ManagePage } from './ManagePage';
 import { PrivacyPage, TermsPage } from './LegalPages';
 import { QuotePage } from './QuotePage';
-import { ReturnPage } from './ReturnPage';
 import { SiteFooter } from './SiteFooter';
 import { captureSource } from './source';
+
+const loadAdmin = () => import('./Admin');
+const loadManage = () => import('./ManagePage');
+const loadReturn = () => import('./ReturnPage');
+
+// Loads a rarely used view's chunk on first render, so the customer quote bundle carries no admin, manage or return
+// code. A chunk that has already arrived renders at once.
+const arrived = new Map<() => Promise<unknown>, unknown>();
+
+function Lazy<M>(props: {
+  load: () => Promise<M>;
+  children: (m: M) => ComponentChildren;
+}) {
+  const [mod, setMod] = useState<M | null>(
+    () => (arrived.get(props.load) as M | undefined) ?? null,
+  );
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (mod) return;
+    let cancelled = false;
+    props
+      .load()
+      .then((m) => {
+        arrived.set(props.load, m);
+        if (!cancelled) setMod(m);
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  if (mod) return <>{props.children(mod)}</>;
+  return failed ? (
+    <p role="alert">This page could not load. Reload to try again.</p>
+  ) : (
+    <p role="status" class="sr-only">
+      Loading…
+    </p>
+  );
+}
 
 function View() {
   const params = new URLSearchParams(window.location.search);
@@ -14,11 +54,19 @@ function View() {
   if (page === 'terms') return <TermsPage version={params.get('version')} />;
   if (page === 'privacy') return <PrivacyPage />;
   const manage = params.get('manage');
-  if (manage) return <ManagePage token={manage} />;
+  if (manage) {
+    return (
+      <Lazy load={loadManage}>{(m) => <m.ManagePage token={manage} />}</Lazy>
+    );
+  }
   const booking = params.get('booking');
   const status = params.get('status');
   if (booking && (status === 'success' || status === 'cancel')) {
-    return <ReturnPage bookingId={booking} outcome={status} />;
+    return (
+      <Lazy load={loadReturn}>
+        {(m) => <m.ReturnPage bookingId={booking} outcome={status} />}
+      </Lazy>
+    );
   }
   return <QuotePage />;
 }
@@ -41,7 +89,9 @@ export function App() {
     captureSource();
     track('page_view');
   }, [admin, manage]);
-  if (admin) return <Admin hash={hash} />;
+  if (admin) {
+    return <Lazy load={loadAdmin}>{(m) => <m.Admin hash={hash} />}</Lazy>;
+  }
   return (
     <div class="customer-shell">
       <View />

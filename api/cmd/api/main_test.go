@@ -146,3 +146,33 @@ func TestNewAdminNeedsUsableOrigin(t *testing.T) {
 		t.Error("admin disabled with a good origin")
 	}
 }
+
+func TestLambdaStage(t *testing.T) {
+	fake := config.Config{Stage: "local", FakePaymentsEnabled: true}
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	got := lambdaStage(fake, true)
+	if got.FakePaymentsEnabled || newPayments(context.Background(), got, &fakeLoader{}) != nil {
+		t.Errorf("fake payments survived an unset STAGE on Lambda: %+v", got)
+	}
+	if !strings.Contains(buf.String(), "startup.invalid_stage") {
+		t.Errorf("log = %q", buf.String())
+	}
+	for _, stage := range []string{"dev", "prod"} {
+		cfg := config.Config{Stage: stage, FakePaymentsEnabled: true}
+		if lambdaStage(cfg, true) != cfg {
+			t.Errorf("%s changed on Lambda", stage)
+		}
+	}
+	for _, stage := range []string{"", "staging"} {
+		if got := lambdaStage(config.Config{Stage: stage, FakePaymentsEnabled: true}, true); got.FakePaymentsEnabled {
+			t.Errorf("fake payments survived stage %q on Lambda", stage)
+		}
+	}
+	if lambdaStage(fake, false) != fake {
+		t.Error("local run changed")
+	}
+}

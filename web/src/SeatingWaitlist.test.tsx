@@ -39,6 +39,27 @@ describe('seating waitlist', () => {
     expect(screen.getByLabelText(/Guests/)).toBeTruthy();
   });
 
+  it('has a honeypot that is out of the tab order and hidden from assistive tech', () => {
+    render(<SeatingWaitlist />);
+    const input = screen.getByLabelText('Leave this empty');
+    expect(input.getAttribute('name')).toBe('rb_extra');
+    expect(input.getAttribute('tabindex')).toBe('-1');
+    expect(input.getAttribute('autocomplete')).toBe('off');
+    expect(input.closest('[aria-hidden="true"]')).toBeTruthy();
+  });
+
+  it('sends the honeypot only when something is typed in it', async () => {
+    const f = stub(() => json({}, 201));
+    render(<SeatingWaitlist />);
+    type('Email', 'pat@example.com');
+    type('Leave this empty', 'spam.example');
+    join();
+    await screen.findByRole('status');
+    expect(bodies(f)).toEqual([
+      { email: 'pat@example.com', product: 'seating', website: 'spam.example' },
+    ]);
+  });
+
   it('posts only the email when the rest is blank, then confirms', async () => {
     const f = stub(() => json({}, 201));
     render(<SeatingWaitlist />);

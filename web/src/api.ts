@@ -312,6 +312,8 @@ export interface BookingRequest {
   agreedTerms: boolean;
   termsVersion: string;
   source?: Source;
+  // Honeypot: only a bot fills it.
+  website?: string;
 }
 
 export interface BookingCreated {
@@ -512,6 +514,8 @@ export interface WaitlistRequest {
   guests?: number;
   // Free text, up to 300 characters.
   notes?: string;
+  // Honeypot: only a bot fills it.
+  website?: string;
 }
 
 // A failure rejects with a RequestError: 400 invalid_waitlist or 503 waitlist_unavailable.

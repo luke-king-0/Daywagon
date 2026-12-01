@@ -879,7 +879,22 @@ func TestAdminRemovingDeviceEndsItsSessions(t *testing.T) {
 		}
 	}
 	wantStatus(t, e.me(secondCookie), http.StatusOK, "")
-	wantStatus(t, e.me(recoveryCookie), http.StatusOK, "")
+	wantStatus(t, e.me(recoveryCookie), http.StatusUnauthorized, "unauthorized") // every other session ends too
+}
+
+func TestAdminRegenerateEndsOtherSessions(t *testing.T) {
+	e := newAdminEnv(t)
+	owner, passkey, codes := e.enrolOwner()
+	rw := e.post("/login/recovery", map[string]string{"code": codes[0]})
+	wantStatus(t, rw, http.StatusOK, "")
+	recovery := sessionCookie(t, rw).Value
+	wantStatus(t, e.me(recovery), http.StatusOK, "")
+	other := sessionCookie(t, e.login(owner, nil, "")).Value
+
+	wantStatus(t, e.do(adminReq{method: http.MethodPost, path: "/recovery-codes/regenerate", cookie: other, body: map[string]string{}}), http.StatusOK, "")
+	wantStatus(t, e.me(recovery), http.StatusUnauthorized, "unauthorized")
+	wantStatus(t, e.me(passkey), http.StatusUnauthorized, "unauthorized")
+	wantStatus(t, e.me(other), http.StatusOK, "")
 }
 
 func TestAdminStateChangingRoutesNeedJSONContentType(t *testing.T) {

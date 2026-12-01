@@ -71,6 +71,8 @@ type bookingRequest struct {
 	DropoffWindow string `json:"dropoffWindow"`
 	PickupDate    string `json:"pickupDate"`
 	PickupWindow  string `json:"pickupWindow"`
+	// Website is the honeypot: hidden on the page, so only a bot fills it.
+	Website string `json:"website"`
 }
 
 // datesMatch is true for each date or window the request sent that equals the hold's.
@@ -179,6 +181,10 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req bookingRequest
 		if !decodeJSON(w, r, maxBody, &req) {
+			return
+		}
+		if honeypotFilled(r.Context(), req.Website, "/api/bookings") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 			return
 		}
 		cal := calendarFor(cfg)

@@ -316,7 +316,7 @@ describe('self-pickup dates and booking', () => {
     fireEvent.click(
       await screen.findByRole('button', { name: 'Pick delivery dates' }),
     );
-    await screen.findByRole('button', { name: 'Saturday, December 5' });
+    await screen.findByRole('button', { name: /Saturday, December 5$/ });
     return s;
   }
 
@@ -330,7 +330,7 @@ describe('self-pickup dates and booking', () => {
     expect(screen.getByRole('heading', { name: '1. Pick-up' })).toBeTruthy();
     expect(screen.getByText('Pick-up at Amelia Library lot')).toBeTruthy();
     fireEvent.click(
-      screen.getByRole('button', { name: 'Saturday, December 5' }),
+      screen.getByRole('button', { name: /Saturday, December 5$/ }),
     );
     fireEvent.click(
       screen.getByRole('button', { name: 'Pick-up Sat Dec 5, 9–10 AM' }),
@@ -338,7 +338,7 @@ describe('self-pickup dates and booking', () => {
     expect(screen.getByText('Pick-up Sat Dec 5 · 9–10 AM')).toBeTruthy();
     // the collection day uses the delivery schedule, not the handoff one
     fireEvent.click(
-      screen.getByRole('button', { name: 'Saturday, December 12' }),
+      screen.getByRole('button', { name: /Saturday, December 12$/ }),
     );
     fireEvent.click(
       screen.getByRole('button', { name: 'Collection Sat Dec 12, 1–4 PM' }),
@@ -399,7 +399,7 @@ describe('self-pickup changed after dates were chosen', () => {
       await screen.findByRole('button', { name: 'Pick delivery dates' }),
     );
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Saturday, December 5' }),
+      await screen.findByRole('button', { name: /Saturday, December 5$/ }),
     );
     fireEvent.click(
       screen.getByRole('button', { name: 'Delivery Sat Dec 5, 1–4 PM' }),
@@ -431,13 +431,13 @@ describe('self-pickup changed after dates were chosen', () => {
       ).disabled,
     ).toBe(true);
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Saturday, December 5' }),
+      await screen.findByRole('button', { name: /Saturday, December 5$/ }),
     );
     fireEvent.click(
       screen.getByRole('button', { name: 'Pick-up Sat Dec 5, 9–10 AM' }),
     );
     fireEvent.click(
-      screen.getByRole('button', { name: 'Saturday, December 12' }),
+      screen.getByRole('button', { name: /Saturday, December 12$/ }),
     );
     fireEvent.click(
       screen.getByRole('button', { name: 'Collection Sat Dec 12, 1–4 PM' }),
@@ -460,14 +460,14 @@ describe('self-pickup changed after dates were chosen', () => {
       await screen.findByRole('button', { name: 'Pick your dates' }),
     );
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Saturday, December 5' }),
+      await screen.findByRole('button', { name: /Saturday, December 5$/ }),
     );
     fireEvent.click(
       screen.getByRole('button', { name: 'Pick-up Sat Dec 5, 9–10 AM' }),
     );
     // self-return needs only the day
     fireEvent.click(
-      screen.getByRole('button', { name: 'Saturday, December 12' }),
+      screen.getByRole('button', { name: /Saturday, December 12$/ }),
     );
     fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
     await screen.findByRole('form', { name: 'Booking details' });

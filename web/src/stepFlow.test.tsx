@@ -211,16 +211,18 @@ async function toDates() {
   fireEvent.click(
     await screen.findByRole('button', { name: 'Pick delivery dates' }),
   );
-  await screen.findByRole('button', { name: 'Saturday, December 5' });
+  await screen.findByRole('button', { name: /Saturday, December 5$/ });
 }
 
 function chooseDates() {
-  fireEvent.click(screen.getByRole('button', { name: 'Saturday, December 5' }));
+  fireEvent.click(
+    screen.getByRole('button', { name: /Saturday, December 5$/ }),
+  );
   fireEvent.click(
     screen.getByRole('button', { name: 'Delivery Sat Dec 5, 8–11 AM' }),
   );
   fireEvent.click(
-    screen.getByRole('button', { name: 'Saturday, December 12' }),
+    screen.getByRole('button', { name: /Saturday, December 12$/ }),
   );
   fireEvent.click(
     screen.getByRole('button', { name: 'Collection Sat Dec 12, 1–4 PM' }),
@@ -492,7 +494,7 @@ describe('step flow', () => {
     )!;
     expect(help.textContent).toBe('Pick a delivery day to hold your dates.');
     fireEvent.click(
-      screen.getByRole('button', { name: 'Saturday, December 5' }),
+      screen.getByRole('button', { name: /Saturday, December 5$/ }),
     );
     fireEvent.click(
       screen.getByRole('button', { name: 'Delivery Sat Dec 5, 8–11 AM' }),
@@ -500,7 +502,7 @@ describe('step flow', () => {
     expect(hold.disabled).toBe(true);
     expect(help.textContent).toBe('Pick a collection day to hold your dates.');
     fireEvent.click(
-      screen.getByRole('button', { name: 'Saturday, December 12' }),
+      screen.getByRole('button', { name: /Saturday, December 12$/ }),
     );
     fireEvent.click(
       screen.getByRole('button', { name: 'Collection Sat Dec 12, 1–4 PM' }),
@@ -618,7 +620,7 @@ describe('step flow', () => {
     await goBackInBrowser(null);
     await screen.findByRole('button', { name: 'Pick delivery dates' });
     window.history.forward();
-    await screen.findByRole('button', { name: 'Saturday, December 5' });
+    await screen.findByRole('button', { name: /Saturday, December 5$/ });
     // the list is refetched on re-entry, so retry until the fresh one is there
     await waitFor(() => {
       cleanChoices();
@@ -656,7 +658,7 @@ describe('step flow', () => {
     expect(
       (
         await screen.findByRole('button', {
-          name: 'Saturday, December 5',
+          name: /Saturday, December 5$/,
         })
       ).getAttribute('aria-pressed'),
     ).toBe('false');
@@ -775,10 +777,10 @@ describe('step flow', () => {
     );
     await screen.findByText('Loading dates…');
     expect(
-      screen.queryByRole('button', { name: 'Saturday, December 5' }),
+      screen.queryByRole('button', { name: /Saturday, December 5$/ }),
     ).toBeNull();
     avail.open();
-    await screen.findByRole('button', { name: 'Saturday, December 5' });
+    await screen.findByRole('button', { name: /Saturday, December 5$/ });
   });
 
   it('leaves the state alone when an in-page #anchor is followed on step 1', async () => {
@@ -833,7 +835,7 @@ describe('step flow, races and fallbacks', () => {
     fireEvent.click(
       await screen.findByRole('button', { name: 'Pick delivery dates' }),
     );
-    await screen.findByRole('button', { name: 'Saturday, December 5' });
+    await screen.findByRole('button', { name: /Saturday, December 5$/ });
     hold.open();
     await waitFor(() => expect(releases(calls)).toHaveLength(1));
     // still on the dates, with no hold attached and no jump to the details
@@ -851,7 +853,7 @@ describe('step flow, races and fallbacks', () => {
     window.history.forward();
     await waitFor(() => expect(step()).toBe('dates'));
     window.history.forward();
-    await screen.findByRole('button', { name: 'Saturday, December 5' });
+    await screen.findByRole('button', { name: /Saturday, December 5$/ });
     await waitFor(() => expect(step()).toBe('dates'));
     expect(screen.queryByRole('form', { name: 'Booking details' })).toBeNull();
   });

@@ -22,6 +22,8 @@ type waitlistRequest struct {
 	EventMonth string `json:"eventMonth"`
 	Guests     *int   `json:"guests"`
 	Notes      string `json:"notes"`
+	// Website is the honeypot: hidden on the page, so only a bot fills it.
+	Website string `json:"website"`
 }
 
 // entry validates and normalizes the request. ok is false for any bad input.
@@ -49,11 +51,26 @@ func (r waitlistRequest) entry() (waitlist.Entry, bool) {
 	return e, true
 }
 
+// honeypotFilled reports whether a bot filled the hidden field and logs it. The log carries the route only, never
+// the value or anything about the sender.
+func honeypotFilled(ctx context.Context, website, route string) bool {
+	if strings.TrimSpace(website) == "" {
+		return false
+	}
+	RequestLogger(ctx).InfoContext(ctx, "bot honeypot", "event", "bot.honeypot", "route", route)
+	return true
+}
+
 // joinWaitlist saves a sign-up. It never logs the email or notes.
 func joinWaitlist(store waitlist.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req waitlistRequest
 		if !decodeJSON(w, r, maxBody, &req) {
+			return
+		}
+		// A bot gets the normal answer so it learns nothing, but nothing is stored.
+		if honeypotFilled(r.Context(), req.Website, "/api/waitlist") {
+			writeJSON(w, http.StatusCreated, map[string]string{"status": "joined"})
 			return
 		}
 		e, ok := req.entry()
