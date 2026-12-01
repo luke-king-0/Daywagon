@@ -431,6 +431,38 @@ func (a *AWS) DeleteSession(ctx context.Context, hash string) error {
 	return err
 }
 
+// DeleteSessionsExcept queries every kind=session item and deletes all but keepHash. No Scan or batch write: the
+// Lambda isn't granted them. Sessions made after the query are not touched.
+func (a *AWS) DeleteSessionsExcept(ctx context.Context, keepHash string) error {
+	in := &dynamodb.QueryInput{
+		TableName:                 &a.table,
+		KeyConditionExpression:    ptr("kind = :k"),
+		ProjectionExpression:      ptr("#i"),
+		ExpressionAttributeNames:  map[string]string{"#i": "id"},
+		ExpressionAttributeValues: map[string]types.AttributeValue{":k": str(kindSession)},
+		ConsistentRead:            ptr(true),
+	}
+	for {
+		page, err := a.c.Query(ctx, in)
+		if err != nil {
+			return err
+		}
+		for _, it := range page.Items {
+			id := s(it, "id")
+			if id == keepHash {
+				continue
+			}
+			if err := a.DeleteSession(ctx, id); err != nil {
+				return err
+			}
+		}
+		if len(page.LastEvaluatedKey) == 0 {
+			return nil
+		}
+		in.ExclusiveStartKey = page.LastEvaluatedKey
+	}
+}
+
 // PutCeremony writes kind=ceremony, id=<hash of challenge id> with the session data and deleteAfter.
 func (a *AWS) PutCeremony(ctx context.Context, hash string, c Ceremony) error {
 	item := key(kindCeremony, hash)

@@ -193,6 +193,18 @@ func (m *Memory) DeleteSession(_ context.Context, hash string) error {
 	return nil
 }
 
+// DeleteSessionsExcept implements Store.
+func (m *Memory) DeleteSessionsExcept(_ context.Context, keepHash string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for h := range m.sessions {
+		if h != keepHash {
+			delete(m.sessions, h)
+		}
+	}
+	return nil
+}
+
 // PutCeremony implements Store.
 func (m *Memory) PutCeremony(_ context.Context, hash string, c Ceremony) error {
 	m.mu.Lock()

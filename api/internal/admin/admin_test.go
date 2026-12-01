@@ -75,3 +75,186 @@ func TestMemoryStoreConditionalSemantics(t *testing.T) {
 		t.Errorf("last = %v", err)
 	}
 }
+
+// A session opened with a leaked recovery code must not outlive a rotation done from another session.
+func TestRotationEndsOtherSessions(t *testing.T) {
+	ctx := context.Background()
+	for name, rotate := range map[string]func(s *Service, keep string) error{
+		"regenerate": func(s *Service, keep string) error { _, err := s.RegenerateRecoveryCodes(ctx, keep); return err },
+		"remove device": func(s *Service, keep string) error {
+			ds, err := s.Devices(ctx)
+			if err != nil {
+				return err
+			}
+			return s.RemoveDevice(ctx, ds[1].ID, keep)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := NewMemory()
+			s, err := NewService(m, "https://rb.test", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			_ = m.AddCredential(ctx, Credential{ID: "c1", CreatedAt: now})
+			_ = m.AddCredential(ctx, Credential{ID: "c2", CreatedAt: now.Add(time.Second)})
+			a, err := s.newSession(ctx, "recovery", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := s.newSession(ctx, "passkey", "c1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := rotate(s, b); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Session(ctx, a); !errors.Is(err, ErrUnauthorized) {
+				t.Errorf("recovery session = %v, want ErrUnauthorized", err)
+			}
+			if _, err := s.Session(ctx, b); err != nil {
+				t.Errorf("caller's session = %v", err)
+			}
+		})
+	}
+}
+
+// A removal that doesn't happen must not sign anyone out.
+func TestRefusedRemoveDeviceKeepsSessions(t *testing.T) {
+	ctx := context.Background()
+	for name, id := range map[string]string{"last credential": "", "unknown id": "nope"} {
+		t.Run(name, func(t *testing.T) {
+			m := NewMemory()
+			s, err := NewService(m, "https://rb.test", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = m.AddCredential(ctx, Credential{ID: "c1", CreatedAt: time.Now()})
+			other, err := s.newSession(ctx, "recovery", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			keep, err := s.newSession(ctx, "passkey", "c1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := ErrNotFound
+			if id == "" {
+				ds, err := s.Devices(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				id, want = ds[0].ID, ErrLastCredential
+			}
+			if err := s.RemoveDevice(ctx, id, keep); !errors.Is(err, want) {
+				t.Fatalf("RemoveDevice = %v, want %v", err, want)
+			}
+			if _, err := s.Session(ctx, other); err != nil {
+				t.Errorf("other session = %v", err)
+			}
+		})
+	}
+}
+
+// sweepHook wraps a Store so a test can fail or react to DeleteSessionsExcept calls.
+type sweepHook struct {
+	Store
+	calls int
+	fail  func(call int) error
+	on    func(call int)
+}
+
+func (h *sweepHook) DeleteSessionsExcept(ctx context.Context, keep string) error {
+	h.calls++
+	if h.on != nil {
+		h.on(h.calls)
+	}
+	if h.fail != nil {
+		if err := h.fail(h.calls); err != nil {
+			return err
+		}
+	}
+	return h.Store.DeleteSessionsExcept(ctx, keep)
+}
+
+func newRecoveryTestService(t *testing.T, h *sweepHook) *Service {
+	t.Helper()
+	h.Store = NewMemory()
+	s, err := NewService(h, "https://rb.test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// A failed first sweep aborts before the codes change, so the old ones still work.
+func TestRegenerateSweepFailureKeepsOldCodes(t *testing.T) {
+	ctx := context.Background()
+	boom := errors.New("sweep failed")
+	h := &sweepHook{fail: func(int) error { return boom }}
+	s := newRecoveryTestService(t, h)
+	old, err := s.replaceRecoveryCodes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep, err := s.newSession(ctx, "recovery", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RegenerateRecoveryCodes(ctx, keep); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the sweep error", err)
+	}
+	if _, _, err := s.RecoverySignIn(ctx, old[0], "1.2.3.4"); err != nil {
+		t.Errorf("old code after failed rotation: %v", err)
+	}
+}
+
+// A session opened with an old code between the two sweeps is ended by the second one.
+func TestRegenerateSweepsAfterReplace(t *testing.T) {
+	ctx := context.Background()
+	h := &sweepHook{}
+	s := newRecoveryTestService(t, h)
+	keep, err := s.newSession(ctx, "recovery", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mid string
+	h.on = func(call int) {
+		if call == 1 {
+			mid, _ = s.newSession(ctx, "recovery", "")
+		}
+	}
+	codes, err := s.RegenerateRecoveryCodes(ctx, keep)
+	if err != nil || len(codes) != RecoveryCodeCount {
+		t.Fatalf("codes = %d, err = %v", len(codes), err)
+	}
+	if h.calls != 2 {
+		t.Errorf("sweeps = %d, want 2", h.calls)
+	}
+	if _, err := s.Session(ctx, mid); !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("mid-rotation session = %v, want ErrUnauthorized", err)
+	}
+	if _, err := s.Session(ctx, keep); err != nil {
+		t.Errorf("caller's session = %v", err)
+	}
+}
+
+// The new codes are shown once, so a failed second sweep still returns them.
+func TestRegenerateSecondSweepFailureReturnsCodes(t *testing.T) {
+	ctx := context.Background()
+	h := &sweepHook{fail: func(call int) error {
+		if call == 2 {
+			return errors.New("sweep failed")
+		}
+		return nil
+	}}
+	s := newRecoveryTestService(t, h)
+	keep, err := s.newSession(ctx, "recovery", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	codes, err := s.RegenerateRecoveryCodes(ctx, keep)
+	if err != nil || len(codes) != RecoveryCodeCount {
+		t.Fatalf("codes = %d, err = %v", len(codes), err)
+	}
+}

@@ -104,6 +104,8 @@ type Store interface {
 	PutSession(ctx context.Context, hash string, s Session) error
 	GetSession(ctx context.Context, hash string, now time.Time) (Session, error)
 	DeleteSession(ctx context.Context, hash string) error
+	// DeleteSessionsExcept ends every session but keepHash, so a leaked one can't outlive a rotation.
+	DeleteSessionsExcept(ctx context.Context, keepHash string) error
 
 	PutCeremony(ctx context.Context, hash string, c Ceremony) error
 	// TakeCeremony reads and deletes in one conditional delete, so a ceremony is used once.

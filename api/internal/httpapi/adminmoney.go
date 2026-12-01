@@ -216,7 +216,7 @@ type cancelRequest struct {
 // refundDeposit refunds the booking's deposit PaymentIntent and records the result on the cancelled booking:
 // refundId and refundedAt with a "refunded" entry, or refundFailed with a "refund_failed" entry. The key is
 // "refund:<id>:<attempt>". The attempt moves on only after Stripe definitely refused, so a retry after a timeout
-// replays the same refund. The success write fails with ErrRefundRecorded when a concurrent request recorded the
+// replays the same refund. Either write fails with ErrRefundRecorded when a concurrent request recorded the
 // refund first, which counts as refunded. amount is the cents to refund, or 0 for the whole deposit (the admin cancel;
 // a customer cancel may refund less under its policy). It returns refunded, and ok=false only after writing an error
 // response.
@@ -234,10 +234,19 @@ func refundDeposit(ctx context.Context, w http.ResponseWriter, store bookings.St
 			p.RefundAttempt = strconv.Itoa(attempt + 1)
 		}
 		t := bookings.Transition{
-			From: bookings.StatusCancelled, To: bookings.StatusCancelled,
+			From: bookings.StatusCancelled, To: bookings.StatusCancelled, OnlyIfNoRefund: true,
 			Entry: nowEntry("refund_failed", bookings.HistoryDetails{}), Payment: p,
 		}
-		return false, applyOrFail(ctx, w, store, b.ID, t)
+		// A concurrent request already refunded: the money moved, so don't show "failed".
+		err = store.Apply(ctx, b.ID, t)
+		if errors.Is(err, bookings.ErrRefundRecorded) {
+			return true, true
+		}
+		if !applyResult(ctx, w, err, "refund_failed") {
+			return false, false
+		}
+		logTransition(ctx, "refund_failed")
+		return false, true
 	}
 	if amount <= 0 {
 		amount = b.Quote.DepositCents

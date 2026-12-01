@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/url"
 	"slices"
 	"time"
@@ -250,7 +251,7 @@ func (s *Service) EnrolFinish(ctx context.Context, token, challengeID string, re
 		return Enrolled{}, err
 	}
 	if n == 0 {
-		out.RecoveryCodes, err = s.RegenerateRecoveryCodes(ctx)
+		out.RecoveryCodes, err = s.replaceRecoveryCodes(ctx)
 		if err != nil && !errors.Is(err, ErrCodesChanged) {
 			return Enrolled{}, err
 		}
@@ -260,8 +261,25 @@ func (s *Service) EnrolFinish(ctx context.Context, token, challengeID string, re
 }
 
 // RegenerateRecoveryCodes replaces every recovery code with a new set of ten and returns them. This is the only time
-// they are visible.
-func (s *Service) RegenerateRecoveryCodes(ctx context.Context) ([]string, error) {
+// they are visible. Every session but keepSessionID ends before the replacement, so a failure there happens before
+// any new code exists, and again after it, because an old code used in between opens a session the first sweep
+// missed. A failed second sweep is logged, not returned: the codes can't be shown twice.
+func (s *Service) RegenerateRecoveryCodes(ctx context.Context, keepSessionID string) ([]string, error) {
+	keep := Hash(keepSessionID)
+	if err := s.store.DeleteSessionsExcept(ctx, keep); err != nil {
+		return nil, err
+	}
+	codes, err := s.replaceRecoveryCodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.DeleteSessionsExcept(ctx, keep); err != nil {
+		slog.Error("session sweep after recovery code rotation failed", "event", "admin.session_sweep_failed")
+	}
+	return codes, nil
+}
+
+func (s *Service) replaceRecoveryCodes(ctx context.Context) ([]string, error) {
 	codes, hashes, err := newRecoveryCodes()
 	if err != nil {
 		return nil, err
@@ -476,15 +494,20 @@ func (s *Service) Devices(ctx context.Context) ([]Device, error) {
 	return out, nil
 }
 
-// RemoveDevice deletes a credential by its device id; ErrNotFound or ErrLastCredential otherwise.
-func (s *Service) RemoveDevice(ctx context.Context, id string) error {
+// RemoveDevice deletes a credential by its device id; ErrNotFound or ErrLastCredential otherwise. Every session but
+// keepSessionID ends too, because a recovery session isn't tied to any device and would otherwise survive. Only a
+// removal that happened ends them, so a refused or raced one doesn't sign anyone out.
+func (s *Service) RemoveDevice(ctx context.Context, id, keepSessionID string) error {
 	creds, err := s.store.Credentials(ctx)
 	if err != nil {
 		return err
 	}
 	for _, c := range creds {
 		if deviceID(c.ID) == id {
-			return s.store.DeleteCredential(ctx, c.ID)
+			if err := s.store.DeleteCredential(ctx, c.ID); err != nil {
+				return err
+			}
+			return s.store.DeleteSessionsExcept(ctx, Hash(keepSessionID))
 		}
 	}
 	return ErrNotFound

@@ -52,6 +52,7 @@ func main() {
 	cfg := initLoggingAndConfig(os.Stderr)
 	isLambda := os.Getenv("AWS_LAMBDA_RUNTIME_API") != ""
 	cfg.OriginVerifyParam = originParam(cfg, isLambda)
+	cfg = lambdaStage(cfg, isLambda)
 	handler := newAPIHandler(cfg)
 	if isLambda {
 		lambda.Start(httpadapter.NewV2(handler).ProxyWithContext)
@@ -127,6 +128,17 @@ func originParam(cfg config.Config, isLambda bool) string {
 		return ""
 	}
 	return cfg.OriginVerifyParam
+}
+
+// lambdaStage keeps "local" meaning "not on Lambda": a deployed function with STAGE unset or unknown must not
+// confirm bookings with fake payments, whatever FAKE_PAYMENTS_ENABLED says.
+func lambdaStage(cfg config.Config, isLambda bool) config.Config {
+	if !isLambda || cfg.Stage == "dev" || cfg.Stage == "prod" {
+		return cfg
+	}
+	slog.Error("STAGE is not dev or prod, fake payments forced off", "event", "startup.invalid_stage", "stage", cfg.Stage)
+	cfg.FakePaymentsEnabled = false
+	return cfg
 }
 
 // originRetryInterval is the least time between attempts to load a missing origin secret.
