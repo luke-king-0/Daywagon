@@ -5,6 +5,7 @@ import {
   AdminError,
   adminApi,
   type ActionResult,
+  type Block,
   type BookingDetail,
   type DayCounts,
   type HistoryEntry,
@@ -318,7 +319,21 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 export function AdminDay(props: { date: string; onExpired: () => void }) {
   const valid = DATE_RE.test(props.date);
   const state = useAdminData(
-    () => (valid ? adminApi.day(props.date) : Promise.resolve(null)),
+    async () => {
+      if (!valid) return null;
+      const [day, bl] = await Promise.allSettled([
+        adminApi.day(props.date),
+        adminApi.blocks(props.date, props.date),
+      ]);
+      if (day.status === 'rejected') throw day.reason;
+      let block: Block | null = null;
+      if (bl.status === 'fulfilled') {
+        block = bl.value.blocks.find((b) => b.date === props.date) ?? null;
+      } else if (bl.reason instanceof AdminError && bl.reason.status === 401) {
+        throw bl.reason;
+      }
+      return { ...day.value, block };
+    },
     [props.date],
     props.onExpired,
   );
@@ -368,6 +383,16 @@ export function AdminDay(props: { date: string; onExpired: () => void }) {
       <Title>{formatLongDay(props.date)}</Title>
       <NoticeBar notice={notice} />
       <LoadState state={state}>
+        {state.data?.block && (
+          <div class="admin-warn admin-day-block" role="status">
+            <span class="badge">Blocked</span>
+            <span>
+              This day is blocked for new bookings
+              {state.data.block.reason ? `: ${state.data.block.reason}` : '.'}
+            </span>
+            <a href="#/admin/blocks">Manage blocks</a>
+          </div>
+        )}
         {groups.length === 0 ? (
           <p class="due">No stops this day.</p>
         ) : (
@@ -442,6 +467,21 @@ const HISTORY_LABEL: Record<string, string> = {
   refunded_duplicate: 'Duplicate payment refunded',
 };
 
+const HISTORY_REASON_LABEL: Record<string, string> = {
+  full_refund: 'Full refund (72+ hours before delivery)',
+  late_cancel: 'Inside 72-hour cutoff',
+  no_deposit_paid: 'No deposit was paid',
+};
+
+export function historyReason(
+  reason: string | undefined,
+): { text: string; quoted: boolean } | null {
+  if (!reason) return null;
+  if (reason in HISTORY_REASON_LABEL)
+    return { text: HISTORY_REASON_LABEL[reason], quoted: false };
+  return { text: reason, quoted: true };
+}
+
 // "Sat Dec 5, 8–11 AM" style is not available (the history keeps window ids), so a trip reads as its two days.
 function tripDays(t: TripDates): string {
   return `${formatDay(t.dropoffDate)} to ${formatDay(t.pickupDate)}`;
@@ -453,7 +493,11 @@ export function historyText(h: HistoryEntry): string {
   if (d.from && d.to) parts.push(`${tripDays(d.from)} → ${tripDays(d.to)}`);
   if (d.refundCents !== undefined)
     parts.push(
-      d.refundCents > 0 ? `${dollars(d.refundCents)} refunded` : 'deposit kept',
+      d.refundCents > 0
+        ? `${dollars(d.refundCents)} refunded`
+        : d.reason === 'no_deposit_paid'
+          ? 'no deposit paid'
+          : 'deposit kept',
     );
   if (d.charged !== undefined) parts.push(dollars(d.charged));
   if (d.refunded !== undefined) parts.push(dollars(d.refunded));
@@ -473,15 +517,20 @@ function History(props: { history: HistoryEntry[] }) {
         <p class="due">Nothing yet.</p>
       ) : (
         <ol class="admin-history">
-          {items.map((h, i) => (
-            <li key={`${h.at}-${i}`}>
-              <span>{historyText(h)}</span>
-              {h.details?.reason && (
-                <span class="admin-reason">“{h.details.reason}”</span>
-              )}
-              <span class="admin-when">{formatWhen(h.at)}</span>
-            </li>
-          ))}
+          {items.map((h, i) => {
+            const reason = historyReason(h.details?.reason);
+            return (
+              <li key={`${h.at}-${i}`}>
+                <span>{historyText(h)}</span>
+                {reason && (
+                  <span class="admin-reason">
+                    {reason.quoted ? `“${reason.text}”` : reason.text}
+                  </span>
+                )}
+                <span class="admin-when">{formatWhen(h.at)}</span>
+              </li>
+            );
+          })}
         </ol>
       )}
     </section>
@@ -491,6 +540,9 @@ function History(props: { history: HistoryEntry[] }) {
 function ManageLink(props: { b: BookingDetail; path: string }) {
   const url = absoluteManageUrl(props.path);
   const first = props.b.contact.name.split(' ')[0] || 'there';
+  const settled = ['cancelled', 'collected', 'declined'].includes(
+    props.b.status,
+  );
   return (
     <section class="admin-card">
       <h2 class="admin-window">Customer manage link</h2>
@@ -508,7 +560,9 @@ function ManageLink(props: { b: BookingDetail; path: string }) {
         </a>
       </div>
       <p class="due">
-        Lets {first} change dates or cancel. Anyone with the link can.
+        {settled
+          ? `Lets ${first} view their booking details. This booking can no longer be changed or cancelled.`
+          : `Lets ${first} change dates or cancel. Anyone with the link can.`}
       </p>
     </section>
   );

@@ -16,9 +16,13 @@ function blockError(e: unknown): string {
   return "Couldn't reach the server. Try again.";
 }
 
+const DONE_STATUSES = new Set(['collected', 'cancelled', 'declined']);
+
 function StopsWarning(props: { added: BlockAdded }) {
   const { added } = props;
-  const stops: Stop[] = added.existingStops ?? [];
+  const stops: Stop[] = (added.existingStops ?? []).filter(
+    (s) => !DONE_STATUSES.has(s.status),
+  );
   if (added.stopsUnavailable)
     return (
       <p class="admin-warn" role="alert">
