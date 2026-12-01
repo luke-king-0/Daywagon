@@ -252,7 +252,22 @@ func refundUnavailableCheckout(ctx context.Context, ev payments.Event, b booking
 		if refunded(b) {
 			return nil
 		}
-		if _, err := pay.Refund(ctx, payments.RefundInput{PaymentIntentID: ev.PaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":cutover:" + ev.PaymentIntentID}); err != nil {
+		result, err := pay.Refund(ctx, payments.RefundInput{PaymentIntentID: ev.PaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":cutover:" + ev.PaymentIntentID})
+		if err == nil && result.Status != payments.RefundSucceeded {
+			// An idempotent create can replay the original pending status. Read the current refund by ID.
+			var refunds []payments.RefundResult
+			refunds, err = pay.ListRefunds(ctx, ev.PaymentIntentID)
+			if err == nil {
+				err = errors.New("cutover refund requires reconciliation")
+				for _, refund := range refunds {
+					if result.RefundID != "" && refund.RefundID == result.RefundID && refund.Status == payments.RefundSucceeded {
+						err = nil
+						break
+					}
+				}
+			}
+		}
+		if err != nil {
 			logOperationError(ctx, "payment.webhook", "refund", "unavailable checkout refund failed", err)
 			return err
 		}

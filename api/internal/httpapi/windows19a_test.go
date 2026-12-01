@@ -145,7 +145,7 @@ func TestSingleWindowBlocksLifecycleAndEnforcement(t *testing.T) {
 		return e.do(adminReq{method: method, path: path, body: body, cookie: e.cookie})
 	}
 
-	for _, query := range []string{"?window=day", "?window=", "?window=wkd-1700&window=wkd-1900"} {
+	for _, query := range []string{"?window=%ZZ", "?window=day", "?window=", "?window=wkd-1700&window=wkd-1900"} {
 		wantStatus(t, adminDo(http.MethodDelete, "/blocks/"+mon.String()+query, nil), http.StatusBadRequest, "invalid_window")
 	}
 

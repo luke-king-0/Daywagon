@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -430,8 +431,9 @@ func adminBlockDelete(blk blocks.Store) http.HandlerFunc {
 			blocksUnavailable(w)
 			return
 		}
-		windowID := r.URL.Query().Get("window")
-		if values, present := r.URL.Query()["window"]; present && (len(values) != 1 || windowID == "" || windowID == "day") {
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		windowID := query.Get("window")
+		if values, present := query["window"]; err != nil || (present && (len(values) != 1 || windowID == "" || windowID == "day")) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_window"})
 			return
 		}

@@ -69,3 +69,40 @@ func TestLegacyCheckoutCapacityRefundIsRetriedAndNotScheduled(t *testing.T) {
 		t.Fatalf("unavailable checkout settled incorrectly: %s, stops %v, err %v, refunds %d, calls %d", b.Status, stops, err, e.pay.CreatedRefunds(), len(e.pay.Refunds()))
 	}
 }
+
+type cutoverRefundProvider struct {
+	payments.Checkout
+	current []payments.RefundResult
+	status  string
+}
+
+func (p cutoverRefundProvider) Refund(context.Context, payments.RefundInput) (payments.RefundResult, error) {
+	return payments.RefundResult{RefundID: "re_first", Status: p.status}, nil
+}
+func (p cutoverRefundProvider) ListRefunds(context.Context, string) ([]payments.RefundResult, error) {
+	return p.current, nil
+}
+
+func TestCutoverRefundRequiresProviderSuccess(t *testing.T) {
+	for _, status := range []string{payments.RefundFailed, payments.RefundPending} {
+		e := newWebhookEnv()
+		id, _ := e.book(t, "near")
+		b := e.booking(t, id)
+		ev := payments.Event{Mode: string(payments.ModePayment), PaymentStatus: "paid", PaymentIntentID: "pi_first"}
+		p := cutoverRefundProvider{Checkout: e.pay, status: status, current: []payments.RefundResult{{RefundID: "re_other", Status: payments.RefundSucceeded}}}
+		if err := refundUnavailableCheckout(context.Background(), ev, b, p, e.bookings); err == nil {
+			t.Fatal("unsettled refund acknowledged")
+		}
+		after := e.booking(t, id)
+		if after.Status != b.Status || len(after.History) != len(b.History) {
+			t.Fatal("unsettled refund changed booking")
+		}
+		p.current = append(p.current, payments.RefundResult{RefundID: "re_first", Status: payments.RefundSucceeded})
+		if err := refundUnavailableCheckout(context.Background(), ev, after, p, e.bookings); err != nil {
+			t.Fatal(err)
+		}
+		if e.booking(t, id).Status != bookings.StatusFailed {
+			t.Fatal("settled refund did not close booking")
+		}
+	}
+}
