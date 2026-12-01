@@ -592,4 +592,61 @@ describe('quote screen, step action and edit focus', () => {
       PLACES.d1.label,
     );
   });
+
+  it('offers a working Try again button when a quote fails transiently', async () => {
+    let n = 0;
+    const bodies = stub(() =>
+      ++n === 1 ? json({ error: 'route_unavailable' }, 502) : json(QUOTE),
+    );
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    expect(
+      await screen.findByText(
+        "We couldn't price that route right now. Try again in a moment.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await priceHeading();
+    expect(bodies).toHaveLength(2);
+  });
+
+  it('shows an error and Retry button when /api/pricing fails, restoring self-pickup on retry', async () => {
+    let pricingFails = true;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        if (url === '/api/events')
+          return Promise.resolve(new Response(null, { status: 204 }));
+        if (url === '/api/pricing') {
+          if (pricingFails)
+            return Promise.resolve(json({ error: 'down' }, 500));
+          return Promise.resolve(
+            json({
+              ...PRICING,
+              selfPickupAvailable: true,
+              selfPickupDiscountCents: 1000,
+              handoffLabel: 'Amelia lot',
+            }),
+          );
+        }
+        return Promise.reject(new Error(`unexpected ${url}`));
+      }),
+    );
+    render(<App />);
+    expect(
+      await screen.findByText(/couldn't load live pricing or self-pickup/),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole('switch', { name: /pick it up myself/ }),
+    ).toBeNull();
+    pricingFails = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(
+      await screen.findByRole('switch', { name: /pick it up myself/ }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText(/couldn't load live pricing or self-pickup/),
+    ).toBeNull();
+  });
 });

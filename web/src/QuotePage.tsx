@@ -259,6 +259,9 @@ export function QuotePage() {
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [errorStatus, setErrorStatus] = useState(0);
   const [pricing, setPricing] = useState<Pricing>(FALLBACK_PRICING);
+  const [pricingFailed, setPricingFailed] = useState(false);
+  const [pricingAttempt, setPricingAttempt] = useState(0);
+  const [quoteAttempt, setQuoteAttempt] = useState(0);
   const [step, setStep] = useState<Step>('quote');
   // The address being edited from its summary row. The field replaces the row until it is confirmed again.
   const [editing, setEditing] = useState<'drop' | 'pickup' | null>(null);
@@ -269,19 +272,25 @@ export function QuotePage() {
   // The step's heading: the page title in the empty state, "Your price" once quoted, the step title on steps 2 and 3.
   const headingRef = useRef<HTMLHeadingElement>(null);
 
-  // The literals in FALLBACK_PRICING stand in until this lands, and if it fails.
+  // The literals in FALLBACK_PRICING stand in until this lands, and if it fails we show a notice with retry.
   useEffect(() => {
     let cancelled = false;
+    setPricingFailed(false);
     getPricing().then(
       (p) => {
-        if (!cancelled) setPricing(p);
+        if (!cancelled) {
+          setPricing(p);
+          setPricingFailed(false);
+        }
       },
-      () => {},
+      () => {
+        if (!cancelled) setPricingFailed(true);
+      },
     );
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [pricingAttempt]);
 
   const { bigTotes, smallTotes, dollies } = addOns;
   // Self-pickup exists only where the API says it can be booked. Otherwise the choice stays off and hidden.
@@ -385,6 +394,7 @@ export function QuotePage() {
     bigTotes,
     smallTotes,
     dollies,
+    quoteAttempt,
   ]);
 
   // The pickup fee comes from distance, so changing the rental length does not invalidate it.
@@ -755,6 +765,22 @@ export function QuotePage() {
               {(view === 'empty' || view === 'error') && selfReturnSwitch}
             </section>
 
+            {pricingFailed && (
+              <div class="pricing-error" role="alert">
+                <p>
+                  We couldn&apos;t load live pricing or self-pickup options.
+                  Showing standard rates.
+                </p>
+                <button
+                  type="button"
+                  class="dp-secondary"
+                  onClick={() => setPricingAttempt((n) => n + 1)}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
             {view === 'empty' && editing === null && (
               <ul class="trust" aria-label="Why book with us">
                 <li>
@@ -774,7 +800,11 @@ export function QuotePage() {
 
             {view === 'pricing' && <PricingSkeleton />}
             {view === 'error' && (
-              <PriceError errorCode={errorCode} errorStatus={errorStatus} />
+              <PriceError
+                errorCode={errorCode}
+                errorStatus={errorStatus}
+                onRetry={() => setQuoteAttempt((n) => n + 1)}
+              />
             )}
 
             {quoted && (
@@ -824,6 +854,7 @@ export function QuotePage() {
                     <PriceError
                       errorCode={errorCode}
                       errorStatus={errorStatus}
+                      onRetry={() => setQuoteAttempt((n) => n + 1)}
                     />
                   ) : (
                     <p class="updating" role="status">

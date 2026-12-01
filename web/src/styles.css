@@ -3137,3 +3137,30 @@ label,
   font-weight: 600;
   cursor: pointer;
 }
+
+.error-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-8);
+}
+
+.pricing-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8) var(--space-12);
+  background: var(--notice-bg);
+  border: 1px solid var(--notice-border);
+  color: var(--notice-fg);
+  border-radius: var(--radius-10);
+  padding: var(--space-10) var(--space-12);
+  font-size: var(--fs-13);
+  line-height: 1.4;
+}
+
+.pricing-error p {
+  margin: 0;
+  flex: 1 1 12rem;
+}
