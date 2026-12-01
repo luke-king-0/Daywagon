@@ -262,6 +262,7 @@ export function QuotePage() {
   const [step, setStep] = useState<Step>('quote');
   // The address being edited from its summary row. The field replaces the row until it is confirmed again.
   const [editing, setEditing] = useState<'drop' | 'pickup' | null>(null);
+  const savedEdit = useRef<PickedAddress | null>(null);
   const [submitState, setSubmitState] = useState(IDLE_SUBMIT);
   // The booking form's values, kept here so going back to the dates and returning doesn't lose them.
   const [draft, setDraft] = useState(EMPTY_DRAFT);
@@ -549,12 +550,27 @@ export function QuotePage() {
     wasRevealed.current = quoted;
   }, [view]);
 
-  // Edit on a collapsed address closes again when focus leaves its field with an address still confirmed.
+  const startEdit = (which: 'drop' | 'pickup') => {
+    savedEdit.current = which === 'drop' ? dropoff : pickup;
+    setEditing(which);
+  };
+  const cancelEdit = (which: 'drop' | 'pickup') => {
+    const prev = savedEdit.current;
+    if (which === 'drop' && !dropoff && prev) setDropoff(prev);
+    if (which === 'pickup' && !pickup && prev) setPickup(prev);
+    savedEdit.current = null;
+    setEditing(null);
+  };
+  // Edit on a collapsed address closes again when focus leaves its input with an address still confirmed.
   const closeEdit = (which: 'drop' | 'pickup', e: FocusEvent) => {
-    const slot = e.currentTarget as HTMLElement;
+    const inputEl = e.currentTarget as HTMLElement;
+    const slot = inputEl.closest('.slot');
     const to = e.relatedTarget as Node | null;
     if (editing === which && (which === 'drop' ? dropoff : pickup)) {
-      if (!to || !slot.contains(to)) setEditing(null);
+      if (!to || !slot?.contains(to)) {
+        savedEdit.current = null;
+        setEditing(null);
+      }
     }
   };
 
@@ -664,23 +680,34 @@ export function QuotePage() {
                 class="slot route-stop"
                 data-route-tone="drop"
                 hidden={selfPickup}
-                onBlurCapture={(e) => closeEdit('drop', e)}
               >
                 {view !== 'empty' && dropoff && editing !== 'drop' ? (
                   <AddressRow
                     label="Delivery"
                     value={dropoff.label}
-                    onEdit={() => setEditing('drop')}
+                    onEdit={() => startEdit('drop')}
                   />
                 ) : (
                   <AddressField
                     id="dropoff"
                     label="Delivery address (where you're moving from)"
+                    placeholder="e.g. 125 Main St, Batavia, OH"
                     value={dropoff}
                     onChange={(v) => {
                       setDropoff(v);
-                      if (v) setEditing(null);
+                      if (v) {
+                        savedEdit.current = null;
+                        setEditing(null);
+                      }
                     }}
+                    onBlur={
+                      editing === 'drop'
+                        ? (e) => closeEdit('drop', e)
+                        : undefined
+                    }
+                    onCancel={
+                      editing === 'drop' ? () => cancelEdit('drop') : undefined
+                    }
                     autoFocus={editing === 'drop'}
                   />
                 )}
@@ -690,23 +717,36 @@ export function QuotePage() {
                 class="slot route-stop"
                 data-route-tone="pickup"
                 hidden={selfReturn}
-                onBlurCapture={(e) => closeEdit('pickup', e)}
               >
                 {view !== 'empty' && pickup && editing !== 'pickup' ? (
                   <AddressRow
                     label="Collection"
                     value={pickup.label}
-                    onEdit={() => setEditing('pickup')}
+                    onEdit={() => startEdit('pickup')}
                   />
                 ) : (
                   <AddressField
                     id="pickup"
                     label="Collection address (where you're moving to)"
+                    placeholder="e.g. 418 W Main St, Mt Orab, OH"
                     value={pickup}
                     onChange={(v) => {
                       setPickup(v);
-                      if (v) setEditing(null);
+                      if (v) {
+                        savedEdit.current = null;
+                        setEditing(null);
+                      }
                     }}
+                    onBlur={
+                      editing === 'pickup'
+                        ? (e) => closeEdit('pickup', e)
+                        : undefined
+                    }
+                    onCancel={
+                      editing === 'pickup'
+                        ? () => cancelEdit('pickup')
+                        : undefined
+                    }
                     autoFocus={editing === 'pickup'}
                   />
                 )}

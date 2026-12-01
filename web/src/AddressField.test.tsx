@@ -160,4 +160,67 @@ describe('address field keyboard', () => {
     expect(opt.getAttribute('aria-selected')).toBe('true');
     expect(input().getAttribute('aria-activedescendant')).toBe(opt.id);
   });
+
+  it('Enter without ArrowDown resolves the top suggestion with no extra suggest calls', async () => {
+    const f = stubFetch(oneSuggestion);
+    field();
+    type('1 Main');
+    await screen.findByRole('option');
+    expect(suggestCalls(f)).toHaveLength(1);
+    fireEvent.keyDown(input(), { key: 'Enter' });
+    await waitFor(() =>
+      expect(onChange).toHaveBeenCalledWith({
+        placeId: 'p1',
+        label: '1 Main St, Amelia',
+        lat: 39.03,
+        lng: -84.2,
+      }),
+    );
+    expect(suggestCalls(f)).toHaveLength(1);
+  });
+
+  it('blurring an unpicked typed or autofilled address prompts to pick from the list without extra paid calls', async () => {
+    const f = stubFetch(oneSuggestion);
+    field();
+    // Simulate autofill via change event without prior input
+    fireEvent.change(input(), {
+      target: { value: '1 Main St, Batavia, OH' },
+    });
+    await screen.findByRole('option');
+    expect(suggestCalls(f)).toHaveLength(1);
+
+    fireEvent.blur(input());
+    expect(
+      await screen.findByText('Pick an address from the list.'),
+    ).toBeTruthy();
+    expect(input().getAttribute('aria-invalid')).toBe('true');
+    // No resolvePlace call was made on blur
+    expect(
+      f.mock.calls.filter(
+        ([u]) => u.startsWith('/api/places/') && !u.includes('suggest'),
+      ),
+    ).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show list' }));
+    const opt = await screen.findByRole('option');
+    expect(opt.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(input());
+    expect(suggestCalls(f)).toHaveLength(1);
+  });
+
+  it('offers a Try again button when address lookup fails', async () => {
+    let fail = true;
+    const f = stubFetch((url) =>
+      fail ? json({ error: 'unavailable' }, 503) : oneSuggestion(url),
+    );
+    field();
+    type('1 Main');
+    await screen.findByText(/Address lookup is unavailable/);
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(
+      await screen.findByRole('option', { name: '1 Main St' }),
+    ).toBeTruthy();
+    expect(suggestCalls(f)).toHaveLength(2);
+  });
 });

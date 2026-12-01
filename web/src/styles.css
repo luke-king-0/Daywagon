@@ -3099,3 +3099,41 @@ label,
     column-span: all;
   }
 }
+
+/* 18b-W3 */
+.addr-cancel {
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 var(--space-8);
+  border: 0;
+  background: none;
+  color: var(--green);
+  font-size: var(--fs-15);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hint-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4) var(--space-10);
+}
+
+.hint-row .hint {
+  flex: 1 1 auto;
+}
+
+.hint-action {
+  flex: none;
+  min-height: 44px;
+  padding: 0 var(--space-8);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-8);
+  background: var(--surface);
+  color: var(--green);
+  font-size: var(--fs-13);
+  font-weight: 600;
+  cursor: pointer;
+}

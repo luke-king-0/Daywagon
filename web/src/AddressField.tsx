@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { ApiError, resolvePlace, suggestPlaces, type Suggestion } from './api';
 
 const MIN_CHARS = 3;
@@ -22,24 +22,43 @@ interface Props {
   onChange: (value: PickedAddress | null) => void;
   // Focus the input when the field mounts, for Edit on a collapsed address.
   autoFocus?: boolean;
+  placeholder?: string;
+  // Called when focus leaves the input itself (never from an unmounted Edit button).
+  onBlur?: (e: FocusEvent) => void;
+  // When editing an existing quoted address, lets the user cancel back to it.
+  onCancel?: () => void;
 }
 
 // A labelled address input with debounced suggestions in a listbox. Choosing a suggestion resolves it to
 // coordinates and reports {placeId, label, lat, lng}; editing the text reports null.
-export function AddressField({ id, label, value, onChange, autoFocus }: Props) {
+export function AddressField({
+  id,
+  label,
+  value,
+  onChange,
+  autoFocus,
+  placeholder,
+  onBlur,
+  onCancel,
+}: Props) {
   // Starts from the picked address, so the field comes back as it was when the page returns to the quote step.
   const [text, setText] = useState(value?.label ?? '');
   const [term, setTerm] = useState('');
   const [lookup, setLookup] = useState<Lookup>('idle');
+  const [lookupAttempt, setLookupAttempt] = useState(0);
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [pick, setPick] = useState<Pick>('none');
   const [open, setOpen] = useState(false);
+  const [blurred, setBlurred] = useState(false);
   const [active, setActive] = useState(-1);
   const pickSeq = useRef(0);
+  const lastSuggestion = useRef<Suggestion | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const listId = `${id}-list`;
+  const hintId = `${id}-hint`;
 
-  useEffect(() => {
+  // Synchronous focus during commit so Edit opens cleanly before any blur settles.
+  useLayoutEffect(() => {
     if (autoFocus) input.current?.focus();
   }, []);
 
@@ -72,13 +91,15 @@ export function AddressField({ id, label, value, onChange, autoFocus }: Props) {
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [term]);
+  }, [term, lookupAttempt]);
 
   function choose(s: Suggestion) {
     const seq = ++pickSeq.current;
+    lastSuggestion.current = s;
     setText(s.label);
     setTerm('');
     setOpen(false);
+    setBlurred(false);
     setPick('resolving');
     resolvePlace(s.placeId).then(
       (p) => {
@@ -102,11 +123,23 @@ export function AddressField({ id, label, value, onChange, autoFocus }: Props) {
     );
   }
 
+  function applyText(next: string) {
+    // Invalidate any in-flight pick so a late resolve can't land.
+    pickSeq.current++;
+    setPick('none');
+    setBlurred(false);
+    setOpen(true);
+    setText(next);
+    setTerm(next);
+    if (value) onChange(null);
+  }
+
   const listShown = open && lookup === 'ok';
 
   function onKeyDown(e: KeyboardEvent) {
     if (e.key === 'Escape') {
-      setOpen(false);
+      if (listShown) setOpen(false);
+      else onCancel?.();
     } else if (!listShown && e.key === 'ArrowDown' && lookup === 'ok') {
       e.preventDefault();
       setOpen(true);
@@ -117,11 +150,17 @@ export function AddressField({ id, label, value, onChange, autoFocus }: Props) {
     } else if (listShown && e.key === 'ArrowUp') {
       e.preventDefault();
       setActive((i) => Math.max(0, i - 1));
-    } else if (listShown && e.key === 'Enter' && active >= 0) {
+    } else if (e.key === 'Enter' && lookup === 'ok' && suggestions.length > 0) {
+      // Pressing Enter picks the highlighted suggestion, or the top one if none was highlighted.
       e.preventDefault();
-      choose(suggestions[active]);
+      choose(suggestions[active >= 0 ? active : 0]);
     }
   }
+
+  const trimmed = text.trim();
+  const unpicked = !value && trimmed.length > 0 && pick === 'none';
+  const unpickedIdle = unpicked && !open && lookup === 'idle';
+  const unpickedOk = unpicked && !open && lookup === 'ok';
 
   const unavailable =
     'Address lookup is unavailable right now. Try again in a moment.';
@@ -135,13 +174,25 @@ export function AddressField({ id, label, value, onChange, autoFocus }: Props) {
     status = 'No matches. Check the spelling or add the town.';
   else if (lookup === 'unavailable') status = unavailable;
   else if (value) status = 'Address confirmed';
+  else if (unpickedOk) status = 'Pick an address from the list.';
+  else if (unpickedIdle && trimmed.length < MIN_CHARS)
+    status = `Type at least ${MIN_CHARS} characters, then pick your address.`;
+  else if (unpickedIdle) status = 'Pick an address from the list.';
   else if (text === '')
     status = `Type at least ${MIN_CHARS} characters, then pick your address.`;
+
   const isError =
     pick === 'notfound' ||
     pick === 'unavailable' ||
     lookup === 'unavailable' ||
-    lookup === 'empty';
+    lookup === 'empty' ||
+    unpickedOk ||
+    (unpickedIdle && blurred);
+
+  const canRetryLookup =
+    lookup === 'unavailable' && term.trim().length >= MIN_CHARS;
+  const canRetryPick =
+    pick === 'unavailable' && lastSuggestion.current !== null;
 
   return (
     <div class="address">
@@ -159,21 +210,33 @@ export function AddressField({ id, label, value, onChange, autoFocus }: Props) {
           aria-activedescendant={
             listShown && active >= 0 ? `${id}-opt-${active}` : undefined
           }
+          aria-describedby={status ? hintId : undefined}
+          aria-invalid={isError || undefined}
+          placeholder={placeholder}
           maxLength={MAX_CHARS}
           value={text}
-          onInput={(e) => {
-            // Invalidate any in-flight pick so a late resolve can't land.
-            pickSeq.current++;
-            setPick('none');
-            setOpen(true);
-            setText(e.currentTarget.value);
-            setTerm(e.currentTarget.value);
-            if (value) onChange(null);
+          onInput={(e) => applyText(e.currentTarget.value)}
+          onChange={(e) => {
+            // Some browser autofills emit change without input; avoid duplicating suggest calls.
+            if (e.currentTarget.value !== text)
+              applyText(e.currentTarget.value);
           }}
-          onFocus={() => setOpen(true)}
-          onBlur={() => setOpen(false)}
+          onFocus={() => {
+            setOpen(true);
+            setBlurred(false);
+          }}
+          onBlurCapture={(e) => {
+            setOpen(false);
+            setBlurred(true);
+            onBlur?.(e);
+          }}
           onKeyDown={onKeyDown}
         />
+        {onCancel && (
+          <button type="button" class="addr-cancel" onClick={onCancel}>
+            Cancel
+          </button>
+        )}
       </div>
       <ul
         id={listId}
@@ -198,12 +261,44 @@ export function AddressField({ id, label, value, onChange, autoFocus }: Props) {
             </li>
           ))}
       </ul>
-      <p
-        class={isError ? 'hint error' : value ? 'hint ok' : 'hint'}
-        aria-live="polite"
-      >
-        {status}
-      </p>
+      <div class="hint-row">
+        <p
+          id={hintId}
+          class={isError ? 'hint error' : value ? 'hint ok' : 'hint'}
+          aria-live="polite"
+        >
+          {status}
+        </p>
+        {unpickedOk && suggestions.length > 0 && (
+          <button
+            type="button"
+            class="hint-action"
+            onClick={() => {
+              setOpen(true);
+              setBlurred(false);
+              setActive(0);
+              input.current?.focus();
+            }}
+          >
+            Show list
+          </button>
+        )}
+        {(canRetryLookup || canRetryPick) && (
+          <button
+            type="button"
+            class="hint-action"
+            onClick={() => {
+              if (canRetryPick && lastSuggestion.current) {
+                choose(lastSuggestion.current);
+              } else if (canRetryLookup) {
+                setLookupAttempt((n) => n + 1);
+              }
+            }}
+          >
+            Try again
+          </button>
+        )}
+      </div>
     </div>
   );
 }

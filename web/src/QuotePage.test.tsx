@@ -553,4 +553,43 @@ describe('quote screen, step action and edit focus', () => {
     ).toBeTruthy();
     expect(screen.queryByText('Updating price…')).toBeNull();
   });
+
+  it('keeps the edited field open even if blur fires from the removed Edit button', async () => {
+    stub();
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    const editBtn = screen.getByRole('button', {
+      name: 'Edit delivery address',
+    });
+    const slot = editBtn.closest('.slot')!;
+    editBtn.focus();
+    fireEvent.click(editBtn);
+    // Simulate Chromium firing a capture-phase blur with relatedTarget=null when .addr-edit unmounts.
+    slot.dispatchEvent(new FocusEvent('blur', { relatedTarget: null }));
+    const field = screen.getByLabelText(DROP) as HTMLInputElement;
+    expect(field).toBeTruthy();
+    expect(document.activeElement).toBe(field);
+  });
+
+  it('Cancel while editing restores the previous address and closes the field', async () => {
+    stub();
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Edit delivery address' }),
+    );
+    fireEvent.input(screen.getByLabelText(DROP), { target: { value: 'typo' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByLabelText(DROP)).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Edit delivery address' }),
+    ).toBeTruthy();
+    expect(document.querySelector('.addr-value')?.textContent).toBe(
+      PLACES.d1.label,
+    );
+  });
 });
