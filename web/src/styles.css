@@ -3513,6 +3513,8 @@ label,
     align-self: start;
     max-height: 28rem;
   }
+}
+
 /* 18b-W4 */
 .admin-jump {
   gap: var(--space-8);
