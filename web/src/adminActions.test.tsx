@@ -357,6 +357,16 @@ describe('cancel', () => {
     }),
   });
 
+  it('says pick-up, not delivery, in the cancel terms of a self-pickup booking', async () => {
+    openBooking({ ...BOOKING, selfPickup: true });
+    click(await find('Cancel booking'));
+    expect(
+      screen.getByText(
+        "Our terms: full deposit back if cancelled 72+ hours before pick-up, or if we can't serve the booking.",
+      ),
+    ).toBeTruthy();
+  });
+
   it('is disabled until a choice is made, and neither is preselected', async () => {
     openBooking(BOOKING);
     click(await find('Cancel booking'));

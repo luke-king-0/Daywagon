@@ -358,7 +358,7 @@ describe('quote screen, pricing and revealed', () => {
       screen.getByRole('button', { name: 'Edit collection address' }),
     );
     const field = screen.getByLabelText(PICK);
-    fireEvent.blur(field, { relatedTarget: null });
+    fireEvent.focusOut(field, { relatedTarget: null });
     await waitFor(() => expect(screen.queryByLabelText(PICK)).toBeNull());
     expect(
       screen.getByRole('button', { name: 'Edit collection address' }),
@@ -558,7 +558,7 @@ describe('quote screen, step action and edit focus', () => {
       screen.getByRole('button', { name: 'Edit collection address' }),
     );
     fireEvent.input(screen.getByLabelText(PICK), { target: { value: '' } });
-    fireEvent.blur(screen.getByLabelText(PICK), { relatedTarget: null });
+    fireEvent.focusOut(screen.getByLabelText(PICK), { relatedTarget: null });
     await new Promise((r) => setTimeout(r, 30));
     expect(screen.getByLabelText(PICK)).toBeTruthy();
   });
@@ -596,6 +596,33 @@ describe('quote screen, step action and edit focus', () => {
     const field = screen.getByLabelText(DROP) as HTMLInputElement;
     expect(field).toBeTruthy();
     expect(document.activeElement).toBe(field);
+  });
+
+  it('leaves edit mode when focus Tabs from the unchanged address to Cancel and then out', async () => {
+    stub();
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Edit delivery address' }),
+    );
+    const field = screen.getByLabelText(DROP);
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    const outside = screen.getByRole('button', {
+      name: 'Edit collection address',
+    });
+    // Tab from the input to Cancel stays inside the editor.
+    field.focus();
+    fireEvent.focusOut(field, { relatedTarget: cancel });
+    cancel.focus();
+    expect(screen.getByLabelText(DROP)).toBeTruthy();
+    // Tab on out of Cancel closes the editor, with the address unchanged.
+    fireEvent.focusOut(cancel, { relatedTarget: outside });
+    await waitFor(() => expect(screen.queryByLabelText(DROP)).toBeNull());
+    expect(document.querySelector('.addr-value')?.textContent).toBe(
+      PLACES.d1.label,
+    );
   });
 
   it('Cancel while editing restores the previous address and closes the field', async () => {
@@ -673,5 +700,58 @@ describe('quote screen, step action and edit focus', () => {
     expect(
       screen.queryByText(/couldn't load live pricing or self-pickup/),
     ).toBeNull();
+  });
+});
+
+describe('quote screen, saved snapshot', () => {
+  const saved = () => {
+    const raw = sessionStorage.getItem('rb.quote.v1');
+    return raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+  };
+
+  it('saves only a settled quote for the current inputs, never one priced for another plan', async () => {
+    let hold: ((r: Response) => void) | undefined;
+    let n = 0;
+    stub(() => {
+      if (++n === 1) return json(QUOTE);
+      return new Promise<Response>((r) => (hold = r));
+    });
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    await waitFor(() => expect(saved()?.plan).toBe('1w'));
+    // The plan is switched and its price is in flight: the old plan's snapshot must not be restorable.
+    fireEvent.click(screen.getByRole('radio', { name: '2 weeks (+$50)' }));
+    await waitFor(() => expect(hold).toBeDefined());
+    await waitFor(() => expect(saved()).toBeNull());
+    hold!(json({ ...QUOTE, totalCents: 15000 }));
+    await waitFor(() => expect(saved()?.plan).toBe('2w'));
+    expect((saved()?.result as { totalCents: number }).totalCents).toBe(15000);
+  });
+
+  it('does not restore a snapshot older than 30 minutes', async () => {
+    stub();
+    const first = render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    await waitFor(() => expect(saved()).not.toBeNull());
+    const old = { ...saved(), savedAt: Date.now() - 31 * 60 * 1000 };
+    sessionStorage.setItem('rb.quote.v1', JSON.stringify(old));
+    first.unmount();
+    window.history.replaceState(null, '', '/?step=dates');
+    stub();
+    render(<App />);
+    await screen.findByText(/Your quote stays in the tab where you started/);
+    // A fresh one is restored.
+    cleanup();
+    window.history.replaceState(null, '', '/?step=dates');
+    sessionStorage.setItem(
+      'rb.quote.v1',
+      JSON.stringify({ ...old, savedAt: Date.now() - 5 * 60 * 1000 }),
+    );
+    render(<App />);
+    expect(await screen.findByText('Step 2 of 3 · Dates')).toBeTruthy();
   });
 });
