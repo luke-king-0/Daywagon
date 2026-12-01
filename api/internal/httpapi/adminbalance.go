@@ -75,7 +75,36 @@ type extraRequest struct {
 }
 
 func validExtraKind(k string) bool {
-	return k == bookings.ExtraExtension || k == bookings.ExtraLate || k == bookings.ExtraDamage
+	return k == bookings.ExtraExtension || k == bookings.ExtraLate || k == bookings.ExtraDamage || k == bookings.ExtraAdjustment
+}
+
+// adminSettleBalance marks a short party delivery's original quoted balance settled ("none") after the owner collects
+// an adjusted charge or waives the balance.
+func adminSettleBalance(store bookings.Store, pay payments.Checkout) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), moneyTimeout)
+		defer cancel()
+		b, ok := bookingForAction(ctx, w, r, store)
+		if !ok {
+			return
+		}
+		if !balanceView(b).CanSettle {
+			wrongStatus(w)
+			return
+		}
+		status, err := (balance.Engine{Store: store, Pay: pay}).SettleShortDelivery(ctx, b.ID)
+		switch {
+		case errors.Is(err, bookings.ErrWrongStatus):
+			wrongStatus(w)
+		case errors.Is(err, balance.ErrProviderUnavailable):
+			unavailable(w, http.StatusServiceUnavailable)
+		case err != nil:
+			logOperationError(ctx, "balance.settle", "settle", "short-delivery balance settle failed", err)
+			storeUnavailable(w, "booking_unavailable")
+		default:
+			writeJSON(w, http.StatusOK, map[string]string{"id": b.ID, "balance": status})
+		}
+	}
 }
 
 // adminAddCharge records the client's submission ID before attempting an extra on the saved card.

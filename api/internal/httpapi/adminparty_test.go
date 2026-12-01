@@ -291,6 +291,17 @@ func TestManageShortDeliveryHidesPinnedBalanceAndBlockWarnsOnPartyReturn(t *test
 		t.Fatal(err)
 	}
 
+	// Confirmed party booking cannot charge or settle balance before delivery counts are recorded.
+	preDetail := e.get("/bookings/" + id)
+	if bal := preDetail["balance"].(map[string]any); bal["canCharge"] != false {
+		t.Fatalf("confirmed party balance.canCharge = %v, want false", bal["canCharge"])
+	}
+	wantStatus(t, e.act(id, "charge-balance", nil), http.StatusConflict, "wrong_status")
+	wantStatus(t, e.act(id, "settle-balance", nil), http.StatusConflict, "wrong_status")
+	if len(pay.Confirmations()) != 0 || pay.CreatedCharges() != 0 {
+		t.Fatalf("confirmed party charge-balance ran before delivery: confirmations=%+v charges=%d", pay.Confirmations(), pay.CreatedCharges())
+	}
+
 	// Closing the party self-return window warns the owner about the existing return appointment.
 	blkRes := e.do(adminReq{method: http.MethodPost, path: "/blocks", cookie: e.cookie, body: map[string]string{"date": pick.String(), "windowId": "wke-1400", "reason": "Closed"}})
 	wantStatus(t, blkRes, http.StatusCreated, "")
@@ -338,4 +349,37 @@ func TestManageShortDeliveryHidesPinnedBalanceAndBlockWarnsOnPartyReturn(t *test
 	payRes := httptest.NewRecorder()
 	e.h.ServeHTTP(payRes, payReq)
 	wantStatus(t, payRes, http.StatusConflict, "wrong_status")
+
+	// Owner can charge an adjusted balance as an extra charge and mark the original full-quote balance settled.
+	adjRes := e.act(id, "charges", map[string]any{
+		"submissionId": "11111111-1111-4111-8111-111111111111",
+		"kind":         bookings.ExtraAdjustment,
+		"amountCents":  7300,
+		"note":         "20 of 24 chairs delivered",
+	})
+	wantStatus(t, adjRes, http.StatusCreated, "")
+	if adj := decode(t, adjRes); adj["status"] != bookings.ExtraPaid || adj["kind"] != bookings.ExtraAdjustment {
+		t.Fatalf("adjusted charge = %v", adj)
+	}
+
+	detailBefore := e.get("/bookings/" + id)
+	if bal := detailBefore["balance"].(map[string]any); bal["canSettle"] != true {
+		t.Fatalf("short delivery balance.canSettle = %v, want true", bal["canSettle"])
+	}
+	settleRes := e.act(id, "settle-balance", nil)
+	wantStatus(t, settleRes, http.StatusOK, "")
+	if got := decode(t, settleRes); got["balance"] != bookings.BalanceNone {
+		t.Fatalf("settle-balance = %v, want balance=none", got)
+	}
+	detailAfter := e.get("/bookings/" + id)
+	if bal := detailAfter["balance"].(map[string]any); bal["status"] != bookings.BalanceNone || bal["cents"] != float64(0) || bal["canSettle"] == true {
+		t.Fatalf("detail balance after settle = %v", bal)
+	}
+	viewRes2 := httptest.NewRecorder()
+	e.h.ServeHTTP(viewRes2, httptest.NewRequest(http.MethodGet, "/api/manage/"+token, nil))
+	wantStatus(t, viewRes2, http.StatusOK, "")
+	viewBody2 := decode(t, viewRes2)
+	if viewBody2["balanceStatus"] != bookings.BalanceNone || viewBody2["balanceCents"] != float64(0) || viewBody2["dueLaterCents"] != float64(0) {
+		t.Fatalf("manage view after settle = %v", viewBody2)
+	}
 }

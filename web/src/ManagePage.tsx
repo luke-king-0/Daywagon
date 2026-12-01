@@ -394,6 +394,7 @@ function Money({
     b.status === 'confirmed' &&
     b.dueLaterCents > 0 &&
     b.balanceStatus !== 'paid' &&
+    b.balanceStatus !== 'none' &&
     !needsYou &&
     !b.canPayBalance;
   return (
@@ -406,6 +407,8 @@ function Money({
         {b.status !== 'cancelled' &&
           (b.balanceStatus === 'paid' ? (
             <Row label="Balance paid">{formatMoney(b.balanceCents)}</Row>
+          ) : b.balanceStatus === 'none' ? (
+            <Row label="Balance">Nothing due</Row>
           ) : (
             <Row label={needsYou ? 'Balance' : `Balance due on ${day}`}>
               {formatMoney(b.dueLaterCents)}

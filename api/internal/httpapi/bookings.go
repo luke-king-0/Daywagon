@@ -1054,6 +1054,9 @@ func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			SelfPickup:         b.SelfPickup,
 			SelfReturn:         b.SelfReturn,
 		}
+		if bookings.EffectiveBalanceStatus(b) == bookings.BalanceNone {
+			out.BalanceCents = 0
+		}
 		if isParty(b) {
 			out.Product, out.Items = productParty, partyItemsOf(b)
 		}

@@ -1332,4 +1332,21 @@ describe('party rentals', () => {
     ).toBeTruthy();
     expect(screen.queryByText(/Return by Mon Dec 21/)).toBeNull();
   });
+
+  it('shows Nothing due when a short-delivery party balance has been settled', async () => {
+    stub({
+      [`GET ${MANAGE}`]: json(
+        partyView({
+          status: 'delivered',
+          balanceStatus: 'none',
+          balanceCents: 0,
+          dueLaterCents: 0,
+        }),
+      ),
+    });
+    open();
+    await screen.findByText('Your party rental');
+    expect(screen.getByText('Nothing due')).toBeTruthy();
+    expect(screen.queryByText(/Balance due on/)).toBeNull();
+  });
 });

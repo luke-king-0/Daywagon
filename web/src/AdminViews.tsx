@@ -621,8 +621,10 @@ function Detail(props: {
         <p class="admin-warn" role="status">
           <strong>Short delivery.</strong> Fewer items went out (
           {countsText(b.countsOut ?? {}, b.product)}) than ordered (
-          {countsText(itemsOf(b), b.product)}). Automatic balance charging is
-          paused until you adjust the charge.
+          {countsText(itemsOf(b), b.product)}).{' '}
+          {b.balance.status === 'none' || b.balance.status === 'paid'
+            ? 'The original quoted balance is settled.'
+            : 'Automatic balance charging is paused. Charge an adjusted amount below or settle outside Stripe, then mark the original balance settled.'}
         </p>
       )}
       <BookingActions b={b} busy={props.busy} run={props.run} />

@@ -519,7 +519,7 @@ func TestDailyJobSkipsConfirmedPartyAndPinnedShortDelivery(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv()
 
-	// Confirmed party booking past dropoff date waits for delivery counts before automatic collection.
+	// Confirmed party booking past dropoff date waits for delivery counts before automatic or manual collection.
 	partyID := e.confirmed(t, yesterday, func(b *bookings.Booking) {
 		b.Product = pricing.Party
 		b.Items = map[string]int{"chairs": 24, "tables6": 4, "coolers": 1}
@@ -531,6 +531,13 @@ func TestDailyJobSkipsConfirmedPartyAndPinnedShortDelivery(t *testing.T) {
 	}
 	if sum.Paid != 0 || len(e.pay.Confirmations()) != 0 || e.pay.CreatedCharges() != 0 {
 		t.Fatalf("confirmed party booking was auto-charged: sum=%+v confirmations=%+v", sum, e.pay.Confirmations())
+	}
+	bPre, err := e.store.Get(ctx, partyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := Charge(ctx, e.store, e.pay, e.note, bPre, 0); err != nil || res != ResultSkipped || len(e.pay.Confirmations()) != 0 {
+		t.Fatalf("confirmed party manual Charge = (%s, %v) confirmations=%+v, want skipped", res, err, e.pay.Confirmations())
 	}
 
 	// Even if a balance intent was already pinned before a short delivery was recorded, neither Charge, the daily job,
@@ -590,5 +597,15 @@ func TestDailyJobSkipsConfirmedPartyAndPinnedShortDelivery(t *testing.T) {
 	}
 	if sum.Paid != 0 || len(e.pay.Confirmations()) != 0 {
 		t.Fatalf("daily job confirmed pinned short-delivery intent: sum=%+v confirmations=%+v", sum, e.pay.Confirmations())
+	}
+
+	// Owner can settle the short-delivery balance, retiring the pinned intent and clearing BalanceStatus to none.
+	settled, err := (Engine{Store: e.store, Pay: e.pay}).SettleShortDelivery(ctx, partyID)
+	if err != nil || settled != bookings.BalanceNone {
+		t.Fatalf("SettleShortDelivery = (%s, %v), want (none, nil)", settled, err)
+	}
+	bAfter, _ := e.store.Get(ctx, partyID)
+	if bAfter.BalanceStatus != bookings.BalanceNone || bAfter.BalancePaymentIntentID != "" {
+		t.Fatalf("after settle: status=%s intent=%s", bAfter.BalanceStatus, bAfter.BalancePaymentIntentID)
 	}
 }

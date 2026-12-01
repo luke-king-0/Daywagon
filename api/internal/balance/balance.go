@@ -15,7 +15,6 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
 )
 
@@ -230,17 +229,16 @@ func needsWork(b bookings.Booking, today calendar.Date) bool {
 }
 
 // dueNow is true when the job should charge b: it was delivered or collected, or (for tote rentals) it is confirmed
-// with a drop-off date before today. Party rentals wait for delivery counts before automatic balance collection, and
-// a short delivery pauses automatic collection until the owner adjusts the balance.
+// with a drop-off date before today. Party rentals wait for delivery counts, and short deliveries pause until settled.
 func dueNow(b bookings.Booking, today calendar.Date) bool {
-	if b.IsShortDelivery() {
+	if b.BalanceBlocked() {
 		return false
 	}
 	switch b.Status {
 	case bookings.StatusDelivered, bookings.StatusCollected:
 		return true
 	case bookings.StatusConfirmed:
-		return b.Product != pricing.Party && b.Trip.DropoffDate < today
+		return b.Trip.DropoffDate < today
 	}
 	return false
 }

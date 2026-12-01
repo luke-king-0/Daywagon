@@ -178,9 +178,11 @@ export interface BalanceInfo {
   refundStatus?: string;
   // True when "Charge balance now" would make an attempt.
   canCharge: boolean;
+  // True when a short delivery's paused original balance can be marked settled.
+  canSettle?: boolean;
 }
 
-export type ExtraKind = 'extension' | 'late' | 'damage';
+export type ExtraKind = 'extension' | 'late' | 'damage' | 'adjustment';
 
 export interface ExtraCharge {
   id: string;
@@ -308,6 +310,7 @@ export const adminApi = {
   refund: (id: string) => act(id, 'refund'),
   refundBalance: (id: string) => act(id, 'refund-balance'),
   chargeBalance: (id: string) => act(id, 'charge-balance'),
+  settleBalance: (id: string) => act(id, 'settle-balance'),
   addCharge: (
     id: string,
     charge: {
@@ -354,6 +357,7 @@ const MONEY_VERBS = [
   'refund',
   'delivered',
   'charge-balance',
+  'settle-balance',
   'refund-balance',
 ];
 

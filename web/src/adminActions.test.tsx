@@ -1906,4 +1906,34 @@ describe('party rentals in the admin', () => {
       items: { chairs: 8, tables6: 1, coolers: 0 },
     });
   });
+
+  it('lets the owner mark a short party delivery balance settled', async () => {
+    const { calls } = openBooking(
+      {
+        ...BOOKING,
+        status: 'delivered',
+        product: 'party',
+        items: { chairs: 24, tables6: 4, coolers: 0 },
+        countsOut: { chairs: 20, tables6: 4, coolers: 0 },
+        shortDelivery: true,
+        balance: {
+          ...BOOKING.balance,
+          cents: 8300,
+          status: 'due',
+          canCharge: false,
+          canSettle: true,
+        },
+      },
+      {
+        'POST /api/admin/bookings/abc/settle-balance': json({
+          id: 'abc',
+          balance: 'none',
+        }),
+      },
+    );
+    click(await find('Mark balance settled'));
+    click('Yes, mark settled');
+    await screen.findByText('Original balance marked settled.');
+    expect(post(calls, 'settle-balance')).toBeTruthy();
+  });
 });

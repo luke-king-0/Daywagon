@@ -390,8 +390,10 @@ type balanceJSON struct {
 	PaidAt       string `json:"paidAt,omitempty"`
 	Refunded     bool   `json:"refunded"`
 	RefundStatus string `json:"refundStatus,omitempty"`
-	// CanCharge is true when "Charge balance now" would make an attempt.
+	// CanCharge is true when "Charge balance now" would make an attempt. CanSettle is true when a short party
+	// delivery's paused original balance can be marked settled after adjustment or waiver.
 	CanCharge bool `json:"canCharge"`
+	CanSettle bool `json:"canSettle,omitempty"`
 }
 
 type extraJSON struct {
@@ -406,13 +408,19 @@ type extraJSON struct {
 
 // balanceView is the admin's view of a booking's balance.
 func balanceView(b bookings.Booking) balanceJSON {
+	status := bookings.EffectiveBalanceStatus(b)
+	cents := bookings.BalanceCents(b.Quote)
+	if status == bookings.BalanceNone {
+		cents = 0
+	}
 	out := balanceJSON{
-		Cents: bookings.BalanceCents(b.Quote), Status: bookings.EffectiveBalanceStatus(b), Attempts: b.BalanceAttempts,
+		Cents: cents, Status: status, Attempts: b.BalanceAttempts,
 		MaxAttempts: balance.MaxAttempts, RefundStatus: b.BalanceRefundStatus, ErrorKind: b.BalanceErrorKind, PaidAt: b.BalancePaidAt, Refunded: b.BalanceRefundID != "",
 	}
 	switch out.Status {
 	case bookings.BalanceDue, bookings.BalanceFailed, bookings.BalanceActionRequired, bookings.BalanceCharging:
-		out.CanCharge = bookings.BalanceChargeable(b.Status) && !b.IsShortDelivery()
+		out.CanCharge = bookings.BalanceChargeable(b.Status) && !b.BalanceBlocked()
+		out.CanSettle = b.IsShortDelivery() && bookings.BalanceChargeable(b.Status)
 	}
 	return out
 }

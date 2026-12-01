@@ -271,8 +271,12 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 	out.BalanceCents = bookings.BalanceCents(b.Quote)
 	if bookings.BalanceChargeable(b.Status) {
 		out.BalanceStatus = bookings.EffectiveBalanceStatus(b)
+		if out.BalanceStatus == bookings.BalanceNone {
+			out.BalanceCents = 0
+			out.DueLaterCents = 0
+		}
 		out.CanPayBalance = (cfg.StripePublishableKey != "" || cfg.FakePaymentsEnabled) &&
-			!b.IsShortDelivery() &&
+			!b.BalanceBlocked() &&
 			b.BalancePaymentIntentID != "" && (out.BalanceStatus == bookings.BalanceFailed || out.BalanceStatus == bookings.BalanceActionRequired)
 	}
 	out.CanReschedule = canRescheduleStatus(b.Status) && used < bookings.MaxReschedules &&
