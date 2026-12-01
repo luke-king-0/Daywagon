@@ -327,7 +327,7 @@ func TestHoldNilStore(t *testing.T) {
 func TestExpiredHoldIsSweptOnNextRequest(t *testing.T) {
 	sat := nextSaturday(3)
 	days := calendar.HeldDays(sat, sat.AddDays(1), 1)
-	mem := newMem()
+	mem := stock.NewMemoryWithClock(stock.DefaultConfig().Limits, func() time.Time { return time.Now().Add(-2 * time.Minute) })
 	// A stale hold took the last big totes and is already past its expiry.
 	if _, err := mem.Hold(context.Background(), stock.HoldReq{
 		Days: days, Need: stock.Need{stock.BigTotes: 30}, ExpiresAt: time.Now().Add(-time.Minute),
@@ -344,7 +344,7 @@ func TestExpiredHoldIsSweptOnNextRequest(t *testing.T) {
 	}
 
 	// Availability sweeps too.
-	mem2 := newMem()
+	mem2 := stock.NewMemoryWithClock(stock.DefaultConfig().Limits, func() time.Time { return time.Now().Add(-2 * time.Minute) })
 	if _, err := mem2.Hold(context.Background(), stock.HoldReq{
 		Days: days, Need: stock.Need{stock.BigTotes: 30}, ExpiresAt: time.Now().Add(-time.Minute),
 	}); err != nil {
@@ -388,11 +388,11 @@ func (f failStore) Extend(ctx context.Context, id string, until time.Time) error
 	return f.Store.Extend(ctx, id, until)
 }
 
-func (f failStore) Confirm(ctx context.Context, id string) error {
+func (f failStore) ConfirmForBooking(ctx context.Context, id, bookingID string) error {
 	if f.confirmErr != nil {
 		return f.confirmErr
 	}
-	return f.Store.Confirm(ctx, id)
+	return f.Store.ConfirmForBooking(ctx, id, bookingID)
 }
 
 func (f failStore) Hold(ctx context.Context, req stock.HoldReq) (string, error) {
@@ -402,11 +402,11 @@ func (f failStore) Hold(ctx context.Context, req stock.HoldReq) (string, error) 
 	return f.Store.Hold(ctx, req)
 }
 
-func (f failStore) Used(ctx context.Context, from, to calendar.Date) (map[calendar.Date]map[string]int, error) {
+func (f failStore) Capacity(ctx context.Context, need stock.Need, from, to calendar.Date) (map[calendar.Date]map[string]int, stock.Need, error) {
 	if f.usedErr != nil {
-		return nil, f.usedErr
+		return nil, nil, f.usedErr
 	}
-	return f.Store.Used(ctx, from, to)
+	return f.Store.Capacity(ctx, need, from, to)
 }
 
 func (f failStore) Sweep(ctx context.Context, now time.Time, limit int) (int, error) {
@@ -421,6 +421,13 @@ func (f failStore) Release(ctx context.Context, id string) error {
 		return f.releaseErr
 	}
 	return f.Store.Release(ctx, id)
+}
+
+func (f failStore) ReleaseForBooking(ctx context.Context, id, bookingID string) error {
+	if f.releaseErr != nil {
+		return f.releaseErr
+	}
+	return f.Store.ReleaseForBooking(ctx, id, bookingID)
 }
 
 var errBoom = errors.New("boom")

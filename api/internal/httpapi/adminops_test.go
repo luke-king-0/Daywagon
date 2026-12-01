@@ -18,18 +18,23 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
-// flakyStock fails the first FreeDays or ReleaseConfirmed call, then works.
+// flakyStock fails the first ShortenTo or ReleaseConfirmed call, then works. A non-nil freeErr fails every ShortenTo, and
+// ReleaseConfirmedForBooking follows failRelease like ReleaseConfirmed.
 type flakyStock struct {
 	stock.Store
 	failFree, failRelease bool
+	freeErr               error
 }
 
-func (f *flakyStock) FreeDays(ctx context.Context, id string, days []calendar.Date) error {
+func (f *flakyStock) ShortenTo(ctx context.Context, id string, lastHeld calendar.Date) error {
+	if f.freeErr != nil {
+		return f.freeErr
+	}
 	if f.failFree {
 		f.failFree = false
 		return errors.New("boom")
 	}
-	return f.Store.FreeDays(ctx, id, days)
+	return f.Store.ShortenTo(ctx, id, lastHeld)
 }
 
 func (f *flakyStock) ReleaseConfirmed(ctx context.Context, id string) error {
@@ -38,6 +43,14 @@ func (f *flakyStock) ReleaseConfirmed(ctx context.Context, id string) error {
 		return errors.New("boom")
 	}
 	return f.Store.ReleaseConfirmed(ctx, id)
+}
+
+func (f *flakyStock) ReleaseConfirmedForBooking(ctx context.Context, id, bookingID string) error {
+	if f.failRelease {
+		f.failRelease = false
+		return errors.New("boom")
+	}
+	return f.Store.ReleaseConfirmedForBooking(ctx, id, bookingID)
 }
 
 type opsEnv struct {
@@ -51,6 +64,7 @@ func newOpsEnv(t *testing.T) *opsEnv {
 	t.Helper()
 	d := newDayEnv(t)
 	m := newMem()
+	d.store = bookings.NewMemoryWithStock(m)
 	e := &opsEnv{dayEnv: d, stock: m, flaky: &flakyStock{Store: m}, blocks: blocks.NewMemory()}
 	d.h = NewRouter(config.Config{}, nil, nil, nil, nil, e.flaky, nil, d.store, nil, nil, nil, WithAdmin(d.svc), WithBlocks(e.blocks))
 	return e
@@ -70,9 +84,6 @@ func (e *opsEnv) seedOps(t *testing.T, drop, pick calendar.Date, status string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.stock.Confirm(ctx, hid); err != nil {
-		t.Fatal(err)
-	}
 	review := status == bookings.StatusPendingReview
 	st := status
 	if review {
@@ -85,6 +96,9 @@ func (e *opsEnv) seedOps(t *testing.T, drop, pick calendar.Date, status string) 
 			b.Status, b.Mode = bookings.StatusPendingReview, bookings.ModeSetup
 		}
 	})
+	if err := e.stock.ConfirmForBooking(ctx, hid, id); err != nil {
+		t.Fatal(err)
+	}
 	if review {
 		if err := e.store.MarkCardSaved(ctx, id); err != nil {
 			t.Fatal(err)
@@ -230,7 +244,7 @@ func TestCollectedEarlyFreesLaterDaysButKeepsTheBufferDay(t *testing.T) {
 		}
 	}
 	info, _ := e.stock.Get(context.Background(), hold)
-	if info.Status != stock.StatusConfirmed || len(info.Freed) != 5 {
+	if info.Status != stock.StatusConfirmed || info.EndsAt != today().AddDays(2).String()+"T00:00" {
 		t.Errorf("hold = %+v", info)
 	}
 
@@ -242,7 +256,7 @@ func TestCollectedEarlyFreesLaterDaysButKeepsTheBufferDay(t *testing.T) {
 	if again := e.used(t, drop, pick.AddDays(1)); !sameUsed(again, used) {
 		t.Errorf("a repeat changed stock: %v", again)
 	}
-	if err := e.stock.FreeDays(context.Background(), hold, calendar.HeldDays(drop, pick, 1)[3:]); err != nil {
+	if err := e.stock.ShortenTo(context.Background(), hold, today().AddDays(1)); err != nil {
 		t.Fatal(err)
 	}
 	// Freeing every day again, which includes already freed ones, only takes the days not freed yet.
@@ -712,7 +726,9 @@ func TestCollectedAllowsMissingOrReleasedHold(t *testing.T) {
 
 	t.Run("missing hold", func(t *testing.T) {
 		e := newOpsEnv(t)
-		id := e.seed("ffffffffffffffffffffffffffffffff", bookings.StatusDelivered, nil)
+		id, _ := e.seedOps(t, today().AddDays(-2), today().AddDays(5), bookings.StatusDelivered)
+		// A router over stock that never held it: the booking's hold is missing there.
+		e.h = NewRouter(config.Config{}, nil, nil, nil, nil, newMem(), nil, e.store, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
 		wantStatus(t, e.act(id, "collected", body), http.StatusOK, "")
 		if e.booking(t, id).Status != bookings.StatusCollected {
 			t.Errorf("status = %s", e.booking(t, id).Status)
@@ -723,7 +739,7 @@ func TestCollectedAllowsMissingOrReleasedHold(t *testing.T) {
 		e := newOpsEnv(t)
 		drop, pick := today().AddDays(-2), today().AddDays(5)
 		id, hid := e.seedOps(t, drop, pick, bookings.StatusDelivered)
-		if err := e.stock.ReleaseConfirmed(context.Background(), hid); err != nil {
+		if err := e.stock.ReleaseConfirmedForBooking(context.Background(), hid, id); err != nil {
 			t.Fatal(err)
 		}
 		wantStatus(t, e.act(id, "collected", body), http.StatusOK, "")
@@ -756,5 +772,19 @@ func TestBlocksReadFailureFailsClosed(t *testing.T) {
 	wantStatus(t, w, http.StatusServiceUnavailable, "hold_unavailable")
 	if used, _ := st.Used(context.Background(), sat, sat.AddDays(9)); len(used) != 0 {
 		t.Errorf("stock written on block read failure: %v", used)
+	}
+}
+
+// A conflicted write is a failure the owner can retry, never a silent 200.
+func TestAdminActionWriteConflictIsNotSuccess(t *testing.T) {
+	e := newOpsEnv(t)
+	id, _ := e.seedOps(t, today().AddDays(3), today().AddDays(10), bookings.StatusConfirmed)
+	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, e.flaky, nil, applyConflict{Store: e.store}, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	w := e.act(id, "delivered", nil)
+	if w.Code != http.StatusServiceUnavailable && w.Code != http.StatusConflict {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body)
+	}
+	if got := e.booking(t, id).Status; got != bookings.StatusConfirmed {
+		t.Errorf("status = %q", got)
 	}
 }

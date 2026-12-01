@@ -26,8 +26,8 @@ const (
 //
 // An event that was already marked is acknowledged without work. Otherwise it is processed, and only then marked, so
 // a delivery that fails or is cut off midway gets a 500 or no answer and Stripe retries it. Every step below is safe to
-// repeat: stock Confirm and Release are idempotent, SetStatus only moves a booking out of the expected status, and
-// completed handles awaiting_payment confirmation plus late/duplicate payment refunds before returning early on
+// repeat: ConfirmForBooking and ReleaseForBooking require the matching hold owner, and SetStatus requires the
+// expected booking status. completed handles awaiting_payment and late or duplicate payments before returning on
 // confirmed, settled, or card-saved bookings.
 func stripeWebhook(pay payments.Checkout, store bookings.Store, holds stock.Store, notifier notify.Notifier) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -280,7 +280,11 @@ func completed(ctx context.Context, ev payments.Event, b bookings.Booking, pay p
 	if b.Status == bookings.StatusConfirmed || bookings.Settled(b.Status) || (b.Mode == bookings.ModeSetup && b.CardSaved) {
 		return nil // already handled by an earlier delivery
 	}
-	if err := holds.Confirm(ctx, b.HoldID); err != nil {
+	if err := holds.ConfirmForBooking(ctx, b.HoldID, b.ID); err != nil {
+		if errors.Is(err, stock.ErrOwnerChanged) {
+			RequestLogger(ctx).WarnContext(ctx, "webhook hold owned by another booking", "event", "stock.hold", "operation", "confirm", "outcome", "owner_changed")
+			return nil
+		}
 		if !errors.Is(err, stock.ErrNotPending) {
 			return err
 		}
@@ -358,14 +362,13 @@ func expired(ctx context.Context, b bookings.Booking, store bookings.Store, hold
 		return nil // never undo a booking that went through
 	}
 	// Release the hold only while this booking still owns it. A failed booking's hold may back a newer one.
-	owner, err := store.HoldOwner(ctx, b.HoldID)
-	if err != nil && !errors.Is(err, bookings.ErrNotFound) {
-		return err
-	}
-	if owner == b.ID {
-		if err := holds.Release(ctx, b.HoldID); err != nil {
+	if err := holds.ReleaseForBooking(ctx, b.HoldID, b.ID); err != nil {
+		if errors.Is(err, stock.ErrOwnerChanged) {
+			logOperation(ctx, "stock.hold", "release", "owner_changed")
+		} else if !errors.Is(err, stock.ErrNotFound) {
 			return err
 		}
+	} else {
 		logOperation(ctx, "stock.hold", "release", "accepted")
 	}
 	for _, from := range []string{bookings.StatusPendingPayment, bookings.StatusPendingReview} {

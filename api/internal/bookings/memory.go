@@ -2,38 +2,37 @@ package bookings
 
 import (
 	"context"
+	"errors"
+	"sort"
 	"sync"
 	"time"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
-// Memory is an in-memory Store with the same conditional semantics as AWS. Used by tests.
+// Memory is an in-memory Store with the same conditional semantics as AWS. Used by tests. With a stock.Memory it claims
+// and moves the real hold through that store's own transaction conditions; without one it keeps a plain claim map.
 type Memory struct {
 	mu       sync.Mutex
 	bookings map[string]Booking
 	events   map[string]struct{}
-	claims   map[string]string       // holdID to bookingID
-	schedule map[string]ScheduleItem // pk|sk to item
-	// tokens maps a booking id to its raw manage token, and manage maps the token hash to its lookup record.
-	tokens map[string]memToken
-	manage map[string]manageRecord
-	now    func() time.Time
+	claims   map[string]string // holdID to bookingID, only without a stock store
+	schedule map[StopKey]ScheduleItem
+	stock    *stock.Memory
+	now      func() time.Time
 }
 
-type memToken struct {
-	token  string
-	issued time.Time
-}
-
-type manageRecord struct {
-	bookingID string
-	expires   time.Time
-}
-
-// NewMemory returns an empty store.
+// NewMemory returns an empty store with no stock store.
 func NewMemory() *Memory {
-	return &Memory{bookings: map[string]Booking{}, events: map[string]struct{}{}, claims: map[string]string{}, schedule: map[string]ScheduleItem{}, tokens: map[string]memToken{}, manage: map[string]manageRecord{}, now: time.Now}
+	return &Memory{bookings: map[string]Booking{}, events: map[string]struct{}{}, claims: map[string]string{}, schedule: map[StopKey]ScheduleItem{}, now: time.Now}
+}
+
+// NewMemoryWithStock returns an empty store whose claims and reschedules run against the stock store's holds.
+func NewMemoryWithStock(s *stock.Memory) *Memory {
+	m := NewMemory()
+	m.stock = s
+	return m
 }
 
 // SetNow replaces the clock the store uses to stamp bookings and to expire manage tokens. For tests.
@@ -44,28 +43,59 @@ func (m *Memory) SetNow(now func() time.Time) {
 }
 
 // Create implements Store.
-func (m *Memory) Create(_ context.Context, b Booking, replaces string) (string, error) {
+func (m *Memory) Create(ctx context.Context, b Booking, replaces string) (string, error) {
 	id, err := newID(defaultRand)
 	if err != nil {
 		return "", err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if owner, ok := m.claims[b.HoldID]; ok && owner != replaces {
-		return "", ErrHoldClaimed
-	}
-	m.claims[b.HoldID] = id
 	b.ID = id
 	b.CreatedAt = m.now().UTC().Format(time.RFC3339)
 	b.SessionID, b.CheckoutURL = "", ""
-	m.bookings[id] = b
+	b.Revision, b.StopKeys, b.OperationID = 0, nil, id
+	b.ManageTokenHash, b.manageToken, b.ManageIssuedAt, b.ManageExpiresAt = "", "", time.Time{}, time.Time{}
+	store := func() error {
+		if replaces != "" {
+			if prev, ok := m.bookings[replaces]; !ok || prev.Status != StatusFailed {
+				return ErrHoldClaimed
+			}
+		}
+		m.bookings[id] = b
+		return nil
+	}
+	if m.stock == nil {
+		if owner, ok := m.claims[b.HoldID]; ok != (replaces != "") || (ok && owner != replaces) {
+			return "", ErrHoldClaimed
+		}
+		if err := store(); err != nil {
+			return "", err
+		}
+		m.claims[b.HoldID] = id
+		return id, nil
+	}
+	switch err := m.stock.ClaimForBooking(ctx, b.HoldID, replaces, id, store); {
+	case errors.Is(err, stock.ErrNotPending):
+		return "", ErrHoldNotPending
+	case errors.Is(err, stock.ErrOwnerChanged):
+		return "", ErrHoldClaimed
+	case err != nil:
+		return "", err
+	}
 	return id, nil
 }
 
 // HoldOwner implements Store.
-func (m *Memory) HoldOwner(_ context.Context, holdID string) (string, error) {
+func (m *Memory) HoldOwner(ctx context.Context, holdID string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.stock != nil {
+		h, err := m.stock.Get(ctx, holdID)
+		if errors.Is(err, stock.ErrNotFound) || (err == nil && h.BookingID == "") {
+			return "", ErrNotFound
+		}
+		return h.BookingID, err
+	}
 	id, ok := m.claims[holdID]
 	if !ok {
 		return "", ErrNotFound
@@ -84,6 +114,27 @@ func (m *Memory) Get(_ context.Context, id string) (Booking, error) {
 	return b, nil
 }
 
+// put stores the next state of a booking: it moves the stop rows exactly as AWS does (deletes of old-only keys, puts of
+// the current stops), records the keys and bumps the revision. Callers hold the lock.
+func (m *Memory) put(prev, next Booking) {
+	sched := ScheduleItems(next)
+	fresh := map[StopKey]bool{}
+	for _, k := range StopKeys(sched) {
+		fresh[k] = true
+	}
+	for _, k := range prev.StopKeys {
+		if !fresh[k] {
+			delete(m.schedule, k)
+		}
+	}
+	for _, s := range sched {
+		m.schedule[StopKey{s.PK(), s.SK()}] = s
+	}
+	next.StopKeys = StopKeys(sched)
+	next.Revision = prev.Revision + 1
+	m.bookings[next.ID] = next
+}
+
 // SetStatus implements Store.
 func (m *Memory) SetStatus(_ context.Context, id, from, to string) error {
 	m.mu.Lock()
@@ -92,10 +143,10 @@ func (m *Memory) SetStatus(_ context.Context, id, from, to string) error {
 	if !ok || b.Status != from {
 		return ErrWrongStatus
 	}
-	b.Status = to
-	m.ensureToken(&b)
-	m.bookings[id] = b
-	m.syncSchedule(b)
+	next := b
+	next.Status = to
+	m.ensureToken(&next)
+	m.put(b, next)
 	return nil
 }
 
@@ -110,30 +161,27 @@ func (m *Memory) Apply(_ context.Context, id string, t Transition) error {
 	if t.OnlyIfNoRefund && b.RefundID != "" {
 		return ErrRefundRecorded
 	}
-	if t.From == StatusAwaitingPayment && t.To == StatusConfirmed {
-		// Paying the link starts the public manage window anew, as the AWS store does in its transaction.
-		if tok, ok := m.tokens[id]; ok {
-			tok.issued = m.now()
-			m.tokens[id] = tok
-		}
+	next := b
+	if t.From == StatusAwaitingPayment && t.To == StatusConfirmed && b.ManageTokenHash != "" {
+		// Paying the link starts the public manage window anew, as the AWS store does in its update.
+		next.ManageIssuedAt = m.now()
 	}
-	b.Status = t.To
-	b.History = append(append([]HistoryEntry(nil), b.History...), t.Entry)
+	next.Status = t.To
+	next.History = append(append([]HistoryEntry(nil), b.History...), t.Entry)
 	if t.CountsOut != nil {
 		c := *t.CountsOut
-		b.CountsOut = &c
+		next.CountsOut = &c
 	}
 	if t.CountsReturned != nil {
 		c := *t.CountsReturned
-		b.CountsReturned = &c
-		b.MissingItems = t.MissingItems
+		next.CountsReturned = &c
+		next.MissingItems = t.MissingItems
 	}
 	if t.Payment != nil {
-		applyPayment(&b, *t.Payment)
+		applyPayment(&next, *t.Payment)
 	}
-	m.ensureToken(&b)
-	m.bookings[id] = b
-	m.syncSchedule(b)
+	m.ensureToken(&next)
+	m.put(b, next)
 	return nil
 }
 
@@ -172,16 +220,6 @@ func (m *Memory) SetPayment(_ context.Context, id string, p PaymentFields) error
 	return nil
 }
 
-// syncSchedule rewrites the booking's schedule items to match its status, as AWS does in its transaction.
-func (m *Memory) syncSchedule(b Booking) {
-	for _, st := range Stops(b) {
-		delete(m.schedule, st.PK()+"|"+st.SK())
-	}
-	for _, st := range ScheduleItems(b) {
-		m.schedule[st.PK()+"|"+st.SK()] = st
-	}
-}
-
 // Schedule implements Store.
 func (m *Memory) Schedule(_ context.Context, from, to calendar.Date) ([]ScheduleItem, error) {
 	m.mu.Lock()
@@ -192,6 +230,7 @@ func (m *Memory) Schedule(_ context.Context, from, to calendar.Date) ([]Schedule
 			out = append(out, it)
 		}
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PK()+out[i].SK() < out[j].PK()+out[j].SK() })
 	return out, nil
 }
 
@@ -219,10 +258,13 @@ func (m *Memory) MarkCardSaved(_ context.Context, id string) error {
 	if !ok {
 		return ErrNotFound
 	}
-	b.CardSaved = true
-	m.ensureToken(&b)
-	m.bookings[id] = b
-	m.syncSchedule(b)
+	if b.CardSaved {
+		return nil
+	}
+	next := b
+	next.CardSaved = true
+	m.ensureToken(&next)
+	m.put(b, next)
 	return nil
 }
 
@@ -245,69 +287,67 @@ func (m *Memory) HasEvent(_ context.Context, eventID string) (bool, error) {
 	return ok, nil
 }
 
-// ensureToken gives b a manage token when its status wants one and it has none, as the AWS store does in its
-// transaction. Callers hold the lock.
+// ensureToken gives b a manage token when its status wants one and it has none, as the AWS store does in its update.
+// Callers hold the lock.
 func (m *Memory) ensureToken(b *Booking) {
 	if b.ManageTokenHash != "" || !WantsToken(b.Status, b.CardSaved) {
 		return
 	}
-	token, hash, err := NewManageToken(defaultRand)
+	token, hash, err := NewManageToken(defaultRand, b.ID)
 	if err != nil {
 		return
 	}
-	b.ManageTokenHash = hash
-	m.tokens[b.ID] = memToken{token: token, issued: m.now()}
-	m.manage[hash] = manageRecord{bookingID: b.ID, expires: ManageExpiry(*b, m.now())}
+	b.ManageTokenHash, b.manageToken = hash, token
+	b.ManageIssuedAt, b.ManageExpiresAt = m.now(), ManageExpiry(*b, m.now())
 }
 
 // ManageToken implements Store.
 func (m *Memory) ManageToken(_ context.Context, id string) (string, time.Time, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	t, ok := m.tokens[id]
-	if !ok {
-		return "", time.Time{}, ErrNotFound
-	}
-	if rec, ok := m.manage[HashManageToken(t.token)]; ok && !rec.expires.After(m.now()) {
-		return "", time.Time{}, ErrNotFound
-	}
-	return t.token, t.issued, nil
-}
-
-// LookupManage implements Store.
-func (m *Memory) LookupManage(_ context.Context, hash string) (string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	rec, ok := m.manage[hash]
-	if !ok || !rec.expires.After(m.now()) {
-		return "", ErrNotFound
-	}
-	return rec.bookingID, nil
-}
-
-// Reschedule implements Store.
-func (m *Memory) Reschedule(_ context.Context, id string, r Reschedule) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	b, ok := m.bookings[id]
-	if !ok || (b.Status != StatusConfirmed && b.Status != StatusAwaitingPayment) {
-		return ErrWrongStatus
+	if !ok || b.manageToken == "" || !b.ManageExpiresAt.After(m.now()) {
+		return "", time.Time{}, ErrNotFound
 	}
-	if DatesOf(b.Trip) != r.From {
-		return ErrTripChanged
+	return b.manageToken, b.ManageIssuedAt, nil
+}
+
+// Reschedule implements Store. With a stock store the hold moves through its own commit, and the booking and stops
+// change in the callback it runs under the stock lock, so both land or neither does.
+func (m *Memory) Reschedule(ctx context.Context, id string, r Reschedule) error {
+	op, err := newID(defaultRand)
+	if err != nil {
+		return err
 	}
-	old := Stops(b)
-	b.Trip.DropoffDate, b.Trip.DropoffWindow = r.To.DropoffDate, r.To.DropoffWindow
-	b.Trip.PickupDate, b.Trip.PickupWindow = r.To.PickupDate, r.To.PickupWindow
-	b.History = append(append([]HistoryEntry(nil), b.History...), r.Entry)
-	for _, st := range old {
-		delete(m.schedule, st.PK()+"|"+st.SK())
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for pass := 0; pass < reschedulePasses; pass++ {
+		b, ok := m.bookings[id]
+		if !ok || (b.Status != StatusConfirmed && b.Status != StatusAwaitingPayment) {
+			return ErrWrongStatus
+		}
+		if DatesOf(b.Trip) != r.From {
+			return ErrTripChanged
+		}
+		next := b
+		next.Trip.DropoffDate, next.Trip.DropoffWindow = r.To.DropoffDate, r.To.DropoffWindow
+		next.Trip.PickupDate, next.Trip.PickupWindow = r.To.PickupDate, r.To.PickupWindow
+		next.History = append(append([]HistoryEntry(nil), b.History...), r.Entry)
+		next.OperationID = op
+		if b.ManageTokenHash != "" {
+			next.ManageExpiresAt = ManageExpiry(next, m.now())
+		}
+		apply := func() error { m.put(b, next); return nil }
+		if m.stock == nil {
+			return apply()
+		}
+		items, err := m.stock.BuildReschedule(ctx, b.HoldID, id, op, b.Trip, next.Trip, r.Days)
+		if err == nil {
+			err = m.stock.CommitReschedule(ctx, items, apply)
+		}
+		if !errors.Is(err, stock.ErrConflict) {
+			return err
+		}
 	}
-	m.bookings[id] = b
-	m.syncSchedule(b)
-	if rec, ok := m.manage[b.ManageTokenHash]; ok {
-		rec.expires = ManageExpiry(b, m.now())
-		m.manage[b.ManageTokenHash] = rec
-	}
-	return nil
+	return stock.ErrConflict
 }

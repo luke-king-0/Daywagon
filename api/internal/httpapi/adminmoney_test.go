@@ -264,7 +264,11 @@ func TestApproveFailures(t *testing.T) {
 			wantStatus(t, e.act(id, "approve", nil), http.StatusConflict, "wrong_status")
 		}
 		// In review but the card is not saved yet.
-		id := e.seed("a0000000000000000000000000000abc", bookings.StatusPendingPayment, func(b *bookings.Booking) {
+		hid, err := e.stock.Hold(context.Background(), stock.HoldReq{Days: calendar.HeldDays(moneyDrop().AddDays(120), moneyPick().AddDays(120), 1), Need: opsNeed(), ExpiresAt: time.Now().Add(time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := e.seed(hid, bookings.StatusPendingPayment, func(b *bookings.Booking) {
 			b.Status, b.Mode = bookings.StatusPendingReview, bookings.ModeSetup
 		})
 		wantStatus(t, e.act(id, "approve", nil), http.StatusConflict, "wrong_status")

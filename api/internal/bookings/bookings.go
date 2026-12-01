@@ -53,6 +53,8 @@ var (
 	ErrNotFound = errors.New("booking not found")
 	// ErrWrongStatus means SetStatus or Apply found the booking in a different status than expected, or missing.
 	ErrWrongStatus = errors.New("booking is not in the expected status")
+	// ErrWriteConflict means the booking still allows the action, but concurrent writes exhausted the retries.
+	ErrWriteConflict = errors.New("booking write conflicted")
 	// ErrRefundRecorded means Apply with OnlyIfNoRefund found a refund already recorded, and wrote nothing.
 	ErrRefundRecorded = errors.New("refund already recorded")
 	// ErrTripChanged means Reschedule found the booking's dates or windows different from the ones the caller read, so
@@ -60,6 +62,9 @@ var (
 	ErrTripChanged = errors.New("booking dates changed")
 	// ErrHoldClaimed means another booking already owns the hold, so Create wrote nothing.
 	ErrHoldClaimed = errors.New("hold already has a booking")
+	// ErrHoldNotPending means the hold is not a live pending hold (settled, released, expired or missing), so Create
+	// wrote nothing.
+	ErrHoldNotPending = errors.New("hold is not a live pending hold")
 )
 
 // Contact is the customer's details. They are personal data: never log them.
@@ -143,9 +148,17 @@ type Booking struct {
 	RefundAttempt    string
 	PayLinkAttempt   string
 	PayLinkExpiresAt string
-	// ManageTokenHash is the SHA-256 (hex) of the customer's manage token, empty until one is made. The token itself
-	// is never part of the booking; see ManageToken on the store.
+	// ManageTokenHash is the SHA-256 (hex) of the customer's manage token, empty until one is made. ManageIssuedAt and
+	// ManageExpiresAt bound the token's use. The token itself is only readable through ManageToken on the store.
 	ManageTokenHash string
+	ManageIssuedAt  time.Time
+	ManageExpiresAt time.Time
+	manageToken     string
+	// StopKeys are the exact schedule rows the booking occupies, and Revision counts the writes that move them. Every
+	// stop-affecting write is conditioned on the revision it read and bumps it; OperationID names the last reschedule.
+	StopKeys    []StopKey
+	Revision    int
+	OperationID string
 	// History is the admin actions on the booking, oldest first.
 	History []HistoryEntry
 }
@@ -206,6 +219,8 @@ type Reschedule struct {
 	To   TripDates
 	// Entry is appended to the history.
 	Entry HistoryEntry
+	// Days are the days the hold covers after the move, cleaning days included.
+	Days []calendar.Date
 }
 
 // Transition is a status change made by an admin action. The status, the history entry, the counts and the
@@ -245,8 +260,8 @@ type PaymentFields struct {
 type Store interface {
 	// Create saves b under a new random id, which it returns, and in the same step claims b.HoldID for it, so a hold
 	// has at most one live booking. replaces is the id of a failed booking that owns the claim now, or empty. If
-	// the hold is claimed by any other booking, Create writes nothing and returns ErrHoldClaimed. b.ID and
-	// b.CreatedAt are ignored.
+	// another booking claims the hold, Create returns ErrHoldClaimed. A missing, expired, or settled hold
+	// returns ErrHoldNotPending. Create writes nothing in either case. It ignores b.ID and b.CreatedAt.
 	Create(ctx context.Context, b Booking, replaces string) (id string, err error)
 	// HoldOwner returns the id of the booking that owns the hold, or ErrNotFound.
 	HoldOwner(ctx context.Context, holdID string) (string, error)
@@ -271,18 +286,16 @@ type Store interface {
 	// MarkCardSaved sets CardSaved on a setup-mode booking and, in the same transaction, writes its schedule items
 	// (a pending_review booking enters the index here). It is idempotent. An unknown id returns ErrNotFound.
 	MarkCardSaved(ctx context.Context, id string) error
-	// Reschedule moves a confirmed or awaiting_payment booking to r.To in one transaction: the dates and windows, the
-	// history entry, the schedule items (old stops deleted, new ones put) and the expiry of both manage token items,
-	// which follows the new pickup date. ErrWrongStatus when the booking is in another status or missing, and
-	// ErrTripChanged when its dates are not r.From.
+	// Reschedule moves a confirmed or awaiting_payment booking to r.To in ONE transaction with the hold's stock: the
+	// stock write set (versions, allocations, mirror, hold revision), the booking's dates, history and token expiry,
+	// and the schedule stops (old-only keys deleted, new ones put). ErrWrongStatus when the booking is in another
+	// status or missing, ErrTripChanged when its dates are not r.From, and the stock errors (ErrSoldOut,
+	// ErrNotConfirmed, ErrNotFound, ErrConflict) when the hold cannot move; nothing is written then.
 	Reschedule(ctx context.Context, id string, r Reschedule) error
-	// ManageToken returns the raw manage token kept for the booking and when it was issued, or ErrNotFound when it has
-	// none or it expired. It exists only so the public booking status (within ManagePublicWindow of issue) and the
+	// ManageToken returns the raw manage token kept on the booking row and when it was issued, or ErrNotFound when it
+	// has none or it expired. It exists only so the public booking status (within ManagePublicWindow of issue) and the
 	// admin booking detail can show the link.
 	ManageToken(ctx context.Context, id string) (string, time.Time, error)
-	// LookupManage returns the id of the booking whose manage token has this SHA-256 hex hash, or ErrNotFound when it
-	// is unknown or past its expiry.
-	LookupManage(ctx context.Context, hash string) (string, error)
 	// Schedule lists the schedule items whose date is from..to inclusive, in any order.
 	Schedule(ctx context.Context, from, to calendar.Date) ([]ScheduleItem, error)
 	// HasEvent reports whether the webhook event id was marked.
@@ -295,8 +308,6 @@ type Store interface {
 const (
 	// eventTTL is how long a webhook event marker lives. Stripe retries for up to 3 days.
 	eventTTL = 30 * 24 * time.Hour
-	// claimTTL is how long a hold claim lives. A hold never lasts a day.
-	claimTTL = 24 * time.Hour
 )
 
 // ValidID reports whether id has the shape every store generates: 32 lowercase hex digits.

@@ -10,22 +10,18 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
-// Key shapes, all in the one table. Credentials and recovery codes share the partition pk=ADMIN so a Query finds
-// them; everything keyed by a secret uses the hash of that secret in the pk. Items with a ttl attribute expire
-// through the table's TTL (lazy), and reads also check the expiry.
+// Key shapes, all in the one admin table: partition key kind, sort key id. Credentials and recovery codes are queried
+// by kind; everything keyed by a secret uses the hash of that secret as its id. Items with a deleteAfter attribute
+// (epoch seconds) expire through the table's TTL (lazy), and reads also check the expiry.
 const (
-	adminPK        = "ADMIN"
-	credPrefix     = "CRED#"
-	recoveryPrefix = "RECOVERY#"
-	metaSK         = "META" // pk=ADMIN: credCount (live credentials) and recoveryGen (the live recovery code set)
-	enrolPrefix    = "ADMINENROL#"
-	enrolSK        = "ENROL"
-	sessionPrefix  = "ADMINSESSION#"
-	sessionSK      = "SESSION"
-	ceremonyPrefix = "ADMINCEREMONY#"
-	ceremonySK     = "CEREMONY"
-	attemptPrefix  = "ADMINATTEMPT#"
-	attemptSK      = "ATTEMPT"
+	kindCredential = "credential"
+	kindRecovery   = "recovery-code"
+	kindMeta       = "meta" // id metaID: credCount (live credentials) and recoveryGen (the live recovery code set)
+	metaID         = "meta"
+	kindEnrol      = "enrol-token"
+	kindSession    = "session"
+	kindCeremony   = "ceremony"
+	kindAttempts   = "login-attempts"
 )
 
 // client is the slice of the DynamoDB client we use. TransactWriteItems is authorised per item action, and the
@@ -50,21 +46,19 @@ func NewAWS(c *dynamodb.Client, table string) *AWS { return newAWS(c, table) }
 
 func newAWS(c client, table string) *AWS { return &AWS{c: c, table: table} }
 
-func key(pk, sk string) map[string]types.AttributeValue {
-	return map[string]types.AttributeValue{"pk": str(pk), "sk": str(sk)}
+func key(kind, id string) map[string]types.AttributeValue {
+	return map[string]types.AttributeValue{"kind": str(kind), "id": str(id)}
 }
 
-// credItem is the stored shape of a credential: pk=ADMIN, sk=CRED#<id>.
+// credItem is the stored shape of a credential: kind=credential, id=<credential id>.
 func credItem(c Credential) map[string]types.AttributeValue {
-	item := key(adminPK, credPrefix+c.ID)
+	item := key(kindCredential, c.ID)
 	item["publicKey"] = &types.AttributeValueMemberB{Value: c.PublicKey}
 	item["signCount"] = num(int64(c.SignCount))
-	item["uv"] = &types.AttributeValueMemberBOOL{Value: c.UserVerified}
-	item["be"] = &types.AttributeValueMemberBOOL{Value: c.BackupEligible}
-	item["bs"] = &types.AttributeValueMemberBOOL{Value: c.BackupState}
+	item["userVerified"] = &types.AttributeValueMemberBOOL{Value: c.UserVerified}
+	item["backupEligible"] = &types.AttributeValueMemberBOOL{Value: c.BackupEligible}
+	item["backupState"] = &types.AttributeValueMemberBOOL{Value: c.BackupState}
 	item["createdAt"] = str(c.CreatedAt.UTC().Format(time.RFC3339))
-	item["type"] = str("admin_credential") // legacy discriminator; nothing reads it
-	item["recordType"] = str("adminCredential")
 	if len(c.AAGUID) > 0 {
 		item["aaguid"] = &types.AttributeValueMemberB{Value: c.AAGUID}
 	}
@@ -87,7 +81,7 @@ func (a *AWS) AddCredential(ctx context.Context, c Credential) error {
 		return err
 	}
 	_, err := a.c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
-		{Put: &types.Put{TableName: &a.table, Item: credItem(c), ConditionExpression: ptr("attribute_not_exists(pk)")}},
+		{Put: &types.Put{TableName: &a.table, Item: credItem(c), ConditionExpression: ptr("attribute_not_exists(id)")}},
 		{Update: a.bumpCount()},
 	}})
 	if cancelled(err, 0) {
@@ -98,7 +92,7 @@ func (a *AWS) AddCredential(ctx context.Context, c Credential) error {
 
 func (a *AWS) bumpCount() *types.Update {
 	return &types.Update{
-		TableName: &a.table, Key: key(adminPK, metaSK), UpdateExpression: ptr("ADD credCount :one"),
+		TableName: &a.table, Key: key(kindMeta, metaID), UpdateExpression: ptr("ADD credCount :one"),
 		ExpressionAttributeValues: map[string]types.AttributeValue{":one": num(1)},
 	}
 }
@@ -111,12 +105,12 @@ func (a *AWS) EnrolCredential(ctx context.Context, tokenHash string, now time.Ti
 	}
 	_, err := a.c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
 		{Delete: &types.Delete{
-			TableName: &a.table, Key: key(enrolPrefix+tokenHash, enrolSK),
-			ConditionExpression:       ptr("attribute_exists(pk) AND #ttl > :now"),
-			ExpressionAttributeNames:  map[string]string{"#ttl": "ttl"},
+			TableName: &a.table, Key: key(kindEnrol, tokenHash),
+			ConditionExpression:       ptr("attribute_exists(id) AND #exp > :now"),
+			ExpressionAttributeNames:  map[string]string{"#exp": "deleteAfter"},
 			ExpressionAttributeValues: map[string]types.AttributeValue{":now": num(now.Unix())},
 		}},
-		{Put: &types.Put{TableName: &a.table, Item: credItem(c), ConditionExpression: ptr("attribute_not_exists(pk)")}},
+		{Put: &types.Put{TableName: &a.table, Item: credItem(c), ConditionExpression: ptr("attribute_not_exists(id)")}},
 		{Update: a.bumpCount()},
 	}})
 	switch {
@@ -131,7 +125,7 @@ func (a *AWS) EnrolCredential(ctx context.Context, tokenHash string, now time.Ti
 // ensureMeta creates the META counter from a count of the credentials when it has none, so the count can't start
 // wrong for credentials written before it existed. Losing the race to another creator is fine.
 func (a *AWS) ensureMeta(ctx context.Context) error {
-	res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{TableName: &a.table, Key: key(adminPK, metaSK), ConsistentRead: ptr(true)})
+	res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{TableName: &a.table, Key: key(kindMeta, metaID), ConsistentRead: ptr(true)})
 	if err != nil {
 		return err
 	}
@@ -143,10 +137,10 @@ func (a *AWS) ensureMeta(ctx context.Context) error {
 		return err
 	}
 	_, err = a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName: &a.table, Key: key(adminPK, metaSK),
-		UpdateExpression:          ptr("SET credCount = :n, recordType = :t"),
+		TableName: &a.table, Key: key(kindMeta, metaID),
+		UpdateExpression:          ptr("SET credCount = :n"),
 		ConditionExpression:       ptr("attribute_not_exists(credCount)"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{":n": num(int64(count)), ":t": str("adminMeta")},
+		ExpressionAttributeValues: map[string]types.AttributeValue{":n": num(int64(count))},
 	})
 	if isConditional(err) {
 		return nil
@@ -164,12 +158,12 @@ func cancelled(err error, i int) bool {
 	return c != nil && *c == "ConditionalCheckFailed"
 }
 
-// Credentials queries pk=ADMIN with sk beginning CRED#.
+// Credentials queries kind=credential.
 func (a *AWS) Credentials(ctx context.Context) ([]Credential, error) {
 	res, err := a.c.Query(ctx, &dynamodb.QueryInput{
 		TableName:                 &a.table,
-		KeyConditionExpression:    ptr("pk = :pk AND begins_with(sk, :p)"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{":pk": str(adminPK), ":p": str(credPrefix)},
+		KeyConditionExpression:    ptr("kind = :k"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":k": str(kindCredential)},
 		ConsistentRead:            ptr(true),
 	})
 	if err != nil {
@@ -185,7 +179,7 @@ func (a *AWS) Credentials(ctx context.Context) ([]Credential, error) {
 // CredentialByID reads one credential.
 func (a *AWS) CredentialByID(ctx context.Context, id string) (Credential, error) {
 	res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: &a.table, Key: key(adminPK, credPrefix+id), ConsistentRead: ptr(true),
+		TableName: &a.table, Key: key(kindCredential, id), ConsistentRead: ptr(true),
 	})
 	if err != nil {
 		return Credential{}, err
@@ -200,9 +194,9 @@ func (a *AWS) CredentialByID(ctx context.Context, id string) (Credential, error)
 func (a *AWS) TouchCredential(ctx context.Context, id string, signCount uint32, backupState bool, at time.Time) error {
 	_, err := a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName:           &a.table,
-		Key:                 key(adminPK, credPrefix+id),
-		UpdateExpression:    ptr("SET signCount = :sc, bs = :bs, lastUsedAt = :at"),
-		ConditionExpression: ptr("attribute_exists(pk)"),
+		Key:                 key(kindCredential, id),
+		UpdateExpression:    ptr("SET signCount = :sc, backupState = :bs, lastUsedAt = :at"),
+		ConditionExpression: ptr("attribute_exists(id)"),
 		ExpressionAttributeValues: map[string]types.AttributeValue{
 			":sc": num(int64(signCount)), ":bs": &types.AttributeValueMemberBOOL{Value: backupState}, ":at": str(at.UTC().Format(time.RFC3339)),
 		},
@@ -220,9 +214,9 @@ func (a *AWS) DeleteCredential(ctx context.Context, id string) error {
 		return err
 	}
 	_, err := a.c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
-		{Delete: &types.Delete{TableName: &a.table, Key: key(adminPK, credPrefix+id), ConditionExpression: ptr("attribute_exists(pk)")}},
+		{Delete: &types.Delete{TableName: &a.table, Key: key(kindCredential, id), ConditionExpression: ptr("attribute_exists(id)")}},
 		{Update: &types.Update{
-			TableName: &a.table, Key: key(adminPK, metaSK),
+			TableName: &a.table, Key: key(kindMeta, metaID),
 			UpdateExpression:          ptr("ADD credCount :neg"),
 			ConditionExpression:       ptr("credCount > :one"),
 			ExpressionAttributeValues: map[string]types.AttributeValue{":neg": num(-1), ":one": num(1)},
@@ -241,27 +235,26 @@ func (a *AWS) DeleteCredential(ctx context.Context, id string) error {
 func (a *AWS) credCount(ctx context.Context, id string) (n int, found bool, err error) {
 	res, err := a.c.Query(ctx, &dynamodb.QueryInput{
 		TableName:                 &a.table,
-		KeyConditionExpression:    ptr("pk = :pk AND begins_with(sk, :p)"),
-		ProjectionExpression:      ptr("sk"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{":pk": str(adminPK), ":p": str(credPrefix)},
+		KeyConditionExpression:    ptr("kind = :k"),
+		ProjectionExpression:      ptr("id"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":k": str(kindCredential)},
 		ConsistentRead:            ptr(true),
 	})
 	if err != nil {
 		return 0, false, err
 	}
 	for _, it := range res.Items {
-		if s(it, "sk") == credPrefix+id {
+		if s(it, "id") == id {
 			found = true
 		}
 	}
 	return len(res.Items), found, nil
 }
 
-// PutEnrolToken writes pk=ADMINENROL#<hash>, sk=ENROL with a ttl. infra/admin-invite.sh writes the same shape.
+// PutEnrolToken writes kind=enrol-token, id=<hash> with deleteAfter. infra/admin-invite.sh writes the same shape.
 func (a *AWS) PutEnrolToken(ctx context.Context, hash string, expires time.Time) error {
-	item := key(enrolPrefix+hash, enrolSK)
-	item["recordType"] = str("adminEnrolToken")
-	item["ttl"] = num(expires.Unix())
+	item := key(kindEnrol, hash)
+	item["deleteAfter"] = num(expires.Unix())
 	_, err := a.c.PutItem(ctx, &dynamodb.PutItemInput{TableName: &a.table, Item: item})
 	return err
 }
@@ -269,12 +262,12 @@ func (a *AWS) PutEnrolToken(ctx context.Context, hash string, expires time.Time)
 // CheckEnrolToken reads the token item without consuming it.
 func (a *AWS) CheckEnrolToken(ctx context.Context, hash string, now time.Time) error {
 	res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: &a.table, Key: key(enrolPrefix+hash, enrolSK), ConsistentRead: ptr(true),
+		TableName: &a.table, Key: key(kindEnrol, hash), ConsistentRead: ptr(true),
 	})
 	if err != nil {
 		return err
 	}
-	if res.Item == nil || n(res.Item, "ttl") <= now.Unix() {
+	if res.Item == nil || n(res.Item, "deleteAfter") <= now.Unix() {
 		return ErrNotFound
 	}
 	return nil
@@ -282,14 +275,14 @@ func (a *AWS) CheckEnrolToken(ctx context.Context, hash string, now time.Time) e
 
 // ConsumeEnrolToken deletes the token only while it is live, so exactly one caller succeeds.
 func (a *AWS) ConsumeEnrolToken(ctx context.Context, hash string, now time.Time) error {
-	return a.deleteLive(ctx, enrolPrefix+hash, enrolSK, now)
+	return a.deleteLive(ctx, kindEnrol, hash, now)
 }
 
-func (a *AWS) deleteLive(ctx context.Context, pk, sk string, now time.Time) error {
+func (a *AWS) deleteLive(ctx context.Context, kind, id string, now time.Time) error {
 	_, err := a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-		TableName: &a.table, Key: key(pk, sk),
-		ConditionExpression:       ptr("attribute_exists(pk) AND #ttl > :now"),
-		ExpressionAttributeNames:  map[string]string{"#ttl": "ttl"},
+		TableName: &a.table, Key: key(kind, id),
+		ConditionExpression:       ptr("attribute_exists(id) AND #exp > :now"),
+		ExpressionAttributeNames:  map[string]string{"#exp": "deleteAfter"},
 		ExpressionAttributeValues: map[string]types.AttributeValue{":now": num(now.Unix())},
 	})
 	if isConditional(err) {
@@ -314,20 +307,18 @@ func (a *AWS) ReplaceRecoveryCodes(ctx context.Context, hashes []string) error {
 	}
 	removeNew := func() {
 		for _, h := range hashes {
-			_, _ = a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: &a.table, Key: key(adminPK, recoveryPrefix+h)})
+			_, _ = a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: &a.table, Key: key(kindRecovery, h)})
 		}
 	}
 	for _, h := range hashes {
-		item := key(adminPK, recoveryPrefix+h)
+		item := key(kindRecovery, h)
 		item["gen"] = str(gen)
-		item["type"] = str("admin_recovery") // legacy discriminator; nothing reads it
-		item["recordType"] = str("adminRecoveryCode")
 		if _, err := a.c.PutItem(ctx, &dynamodb.PutItemInput{TableName: &a.table, Item: item}); err != nil {
 			return err
 		}
 	}
 	upd := &dynamodb.UpdateItemInput{
-		TableName: &a.table, Key: key(adminPK, metaSK), UpdateExpression: ptr("SET recoveryGen = :g"),
+		TableName: &a.table, Key: key(kindMeta, metaID), UpdateExpression: ptr("SET recoveryGen = :g"),
 		ConditionExpression:       ptr("attribute_not_exists(recoveryGen)"),
 		ExpressionAttributeValues: map[string]types.AttributeValue{":g": str(gen)},
 	}
@@ -345,23 +336,23 @@ func (a *AWS) ReplaceRecoveryCodes(ctx context.Context, hashes []string) error {
 	// Best effort: anything left over has an old generation, so it no longer counts or signs anyone in.
 	res, err := a.c.Query(ctx, &dynamodb.QueryInput{
 		TableName:                 &a.table,
-		KeyConditionExpression:    ptr("pk = :pk AND begins_with(sk, :p)"),
+		KeyConditionExpression:    ptr("kind = :k"),
 		FilterExpression:          ptr("gen <> :g"),
-		ProjectionExpression:      ptr("sk"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{":pk": str(adminPK), ":p": str(recoveryPrefix), ":g": str(gen)},
+		ProjectionExpression:      ptr("id"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":k": str(kindRecovery), ":g": str(gen)},
 		ConsistentRead:            ptr(true),
 	})
 	if err != nil {
 		return nil
 	}
 	for _, it := range res.Items {
-		_, _ = a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: &a.table, Key: key(adminPK, s(it, "sk"))})
+		_, _ = a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: &a.table, Key: key(kindRecovery, s(it, "id"))})
 	}
 	return nil
 }
 
 func (a *AWS) recoveryGen(ctx context.Context) (string, error) {
-	res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{TableName: &a.table, Key: key(adminPK, metaSK), ConsistentRead: ptr(true)})
+	res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{TableName: &a.table, Key: key(kindMeta, metaID), ConsistentRead: ptr(true)})
 	if err != nil {
 		return "", err
 	}
@@ -378,8 +369,8 @@ func (a *AWS) ConsumeRecoveryCode(ctx context.Context, hash string) error {
 		return ErrNotFound
 	}
 	_, err = a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-		TableName: &a.table, Key: key(adminPK, recoveryPrefix+hash),
-		ConditionExpression:       ptr("attribute_exists(pk) AND gen = :g"),
+		TableName: &a.table, Key: key(kindRecovery, hash),
+		ConditionExpression:       ptr("attribute_exists(id) AND gen = :g"),
 		ExpressionAttributeValues: map[string]types.AttributeValue{":g": str(gen)},
 	})
 	if isConditional(err) {
@@ -396,10 +387,10 @@ func (a *AWS) CountRecoveryCodes(ctx context.Context) (int, error) {
 	}
 	res, err := a.c.Query(ctx, &dynamodb.QueryInput{
 		TableName:                 &a.table,
-		KeyConditionExpression:    ptr("pk = :pk AND begins_with(sk, :p)"),
+		KeyConditionExpression:    ptr("kind = :k"),
 		FilterExpression:          ptr("gen = :g"),
 		Select:                    types.SelectCount,
-		ExpressionAttributeValues: map[string]types.AttributeValue{":pk": str(adminPK), ":p": str(recoveryPrefix), ":g": str(gen)},
+		ExpressionAttributeValues: map[string]types.AttributeValue{":k": str(kindRecovery), ":g": str(gen)},
 		ConsistentRead:            ptr(true),
 	})
 	if err != nil {
@@ -408,12 +399,11 @@ func (a *AWS) CountRecoveryCodes(ctx context.Context) (int, error) {
 	return int(res.Count), nil
 }
 
-// PutSession writes pk=ADMINSESSION#<hash of id>, sk=SESSION with the method and a ttl.
+// PutSession writes kind=session, id=<hash of id> with the method and deleteAfter.
 func (a *AWS) PutSession(ctx context.Context, hash string, sess Session) error {
-	item := key(sessionPrefix+hash, sessionSK)
-	item["recordType"] = str("adminSession")
+	item := key(kindSession, hash)
 	item["method"] = str(sess.Method)
-	item["ttl"] = num(sess.Expires.Unix())
+	item["deleteAfter"] = num(sess.Expires.Unix())
 	if sess.CredID != "" {
 		item["credId"] = str(sess.CredID)
 	}
@@ -424,30 +414,29 @@ func (a *AWS) PutSession(ctx context.Context, hash string, sess Session) error {
 // GetSession reads a live session.
 func (a *AWS) GetSession(ctx context.Context, hash string, now time.Time) (Session, error) {
 	res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: &a.table, Key: key(sessionPrefix+hash, sessionSK), ConsistentRead: ptr(true),
+		TableName: &a.table, Key: key(kindSession, hash), ConsistentRead: ptr(true),
 	})
 	if err != nil {
 		return Session{}, err
 	}
-	if res.Item == nil || n(res.Item, "ttl") <= now.Unix() {
+	if res.Item == nil || n(res.Item, "deleteAfter") <= now.Unix() {
 		return Session{}, ErrNotFound
 	}
-	return Session{Method: s(res.Item, "method"), CredID: s(res.Item, "credId"), Expires: time.Unix(n(res.Item, "ttl"), 0)}, nil
+	return Session{Method: s(res.Item, "method"), CredID: s(res.Item, "credId"), Expires: time.Unix(n(res.Item, "deleteAfter"), 0)}, nil
 }
 
 // DeleteSession removes the session item; a missing one is fine.
 func (a *AWS) DeleteSession(ctx context.Context, hash string) error {
-	_, err := a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: &a.table, Key: key(sessionPrefix+hash, sessionSK)})
+	_, err := a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: &a.table, Key: key(kindSession, hash)})
 	return err
 }
 
-// PutCeremony writes pk=ADMINCEREMONY#<hash of challenge id>, sk=CEREMONY with the session data and a ttl.
+// PutCeremony writes kind=ceremony, id=<hash of challenge id> with the session data and deleteAfter.
 func (a *AWS) PutCeremony(ctx context.Context, hash string, c Ceremony) error {
-	item := key(ceremonyPrefix+hash, ceremonySK)
-	item["recordType"] = str("adminCeremony")
-	item["kind"] = str(c.Kind)
+	item := key(kindCeremony, hash)
+	item["ceremonyKind"] = str(c.Kind)
 	item["data"] = &types.AttributeValueMemberB{Value: c.Data}
-	item["ttl"] = num(c.Expires.Unix())
+	item["deleteAfter"] = num(c.Expires.Unix())
 	if c.TokenHash != "" {
 		item["tokenHash"] = str(c.TokenHash)
 	}
@@ -458,9 +447,9 @@ func (a *AWS) PutCeremony(ctx context.Context, hash string, c Ceremony) error {
 // TakeCeremony deletes a live ceremony and returns what it held.
 func (a *AWS) TakeCeremony(ctx context.Context, hash string, now time.Time) (Ceremony, error) {
 	res, err := a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-		TableName: &a.table, Key: key(ceremonyPrefix+hash, ceremonySK),
-		ConditionExpression:       ptr("attribute_exists(pk) AND #ttl > :now"),
-		ExpressionAttributeNames:  map[string]string{"#ttl": "ttl"},
+		TableName: &a.table, Key: key(kindCeremony, hash),
+		ConditionExpression:       ptr("attribute_exists(id) AND #exp > :now"),
+		ExpressionAttributeNames:  map[string]string{"#exp": "deleteAfter"},
 		ExpressionAttributeValues: map[string]types.AttributeValue{":now": num(now.Unix())},
 		ReturnValues:              types.ReturnValueAllOld,
 	})
@@ -470,45 +459,44 @@ func (a *AWS) TakeCeremony(ctx context.Context, hash string, now time.Time) (Cer
 	if err != nil {
 		return Ceremony{}, err
 	}
-	c := Ceremony{Kind: s(res.Attributes, "kind"), TokenHash: s(res.Attributes, "tokenHash"), Expires: time.Unix(n(res.Attributes, "ttl"), 0)}
+	c := Ceremony{Kind: s(res.Attributes, "ceremonyKind"), TokenHash: s(res.Attributes, "tokenHash"), Expires: time.Unix(n(res.Attributes, "deleteAfter"), 0)}
 	if b, ok := res.Attributes["data"].(*types.AttributeValueMemberB); ok {
 		c.Data = b.Value
 	}
 	return c, nil
 }
 
-// Attempts reads the live failure count at pk=ADMINATTEMPT#<scope>, sk=ATTEMPT.
+// Attempts reads the live failure count at kind=login-attempts, id=<scope>.
 func (a *AWS) Attempts(ctx context.Context, scope string, now time.Time) (int, error) {
 	res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: &a.table, Key: key(attemptPrefix+scope, attemptSK), ConsistentRead: ptr(true),
+		TableName: &a.table, Key: key(kindAttempts, scope), ConsistentRead: ptr(true),
 	})
 	if err != nil {
 		return 0, err
 	}
-	if res.Item == nil || n(res.Item, "ttl") <= now.Unix() {
+	if res.Item == nil || n(res.Item, "deleteAfter") <= now.Unix() {
 		return 0, nil
 	}
 	return int(n(res.Item, "count")), nil
 }
 
-// RecordFailure counts one failure. The first failure in a window sets the ttl; a leftover item past its ttl
+// RecordFailure counts one failure. The first failure in a window sets deleteAfter; a leftover item past its ttl
 // (TTL deletion is lazy) is overwritten with a fresh count of one.
 func (a *AWS) RecordFailure(ctx context.Context, scope string, now time.Time, window time.Duration) (int, error) {
 	end := now.Add(window).Unix()
 	res, err := a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName:                 &a.table,
-		Key:                       key(attemptPrefix+scope, attemptSK),
-		UpdateExpression:          ptr("ADD #n :one SET #ttl = if_not_exists(#ttl, :end), recordType = :t"),
-		ConditionExpression:       ptr("attribute_not_exists(pk) OR #ttl > :now"),
-		ExpressionAttributeNames:  map[string]string{"#n": "count", "#ttl": "ttl"},
-		ExpressionAttributeValues: map[string]types.AttributeValue{":one": num(1), ":end": num(end), ":now": num(now.Unix()), ":t": str("adminLoginAttempts")},
+		Key:                       key(kindAttempts, scope),
+		UpdateExpression:          ptr("ADD #n :one SET #exp = if_not_exists(#exp, :end)"),
+		ConditionExpression:       ptr("attribute_not_exists(id) OR #exp > :now"),
+		ExpressionAttributeNames:  map[string]string{"#n": "count", "#exp": "deleteAfter"},
+		ExpressionAttributeValues: map[string]types.AttributeValue{":one": num(1), ":end": num(end), ":now": num(now.Unix())},
 		ReturnValues:              types.ReturnValueAllNew,
 	})
 	if isConditional(err) {
-		item := key(attemptPrefix+scope, attemptSK)
-		item["recordType"] = str("adminLoginAttempts")
+		item := key(kindAttempts, scope)
 		item["count"] = num(1)
-		item["ttl"] = num(end)
+		item["deleteAfter"] = num(end)
 		if _, err := a.c.PutItem(ctx, &dynamodb.PutItemInput{TableName: &a.table, Item: item}); err != nil {
 			return 0, err
 		}
@@ -522,17 +510,17 @@ func (a *AWS) RecordFailure(ctx context.Context, scope string, now time.Time, wi
 
 // ClearAttempts deletes the counter.
 func (a *AWS) ClearAttempts(ctx context.Context, scope string) error {
-	_, err := a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: &a.table, Key: key(attemptPrefix+scope, attemptSK)})
+	_, err := a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: &a.table, Key: key(kindAttempts, scope)})
 	return err
 }
 
 func credFromItem(it map[string]types.AttributeValue) Credential {
 	c := Credential{
-		ID:             s(it, "sk")[len(credPrefix):],
+		ID:             s(it, "id"),
 		SignCount:      uint32(n(it, "signCount")), // #nosec G115 -- written from a uint32
-		UserVerified:   boolean(it, "uv"),
-		BackupEligible: boolean(it, "be"),
-		BackupState:    boolean(it, "bs"),
+		UserVerified:   boolean(it, "userVerified"),
+		BackupEligible: boolean(it, "backupEligible"),
+		BackupState:    boolean(it, "backupState"),
 	}
 	if b, ok := it["publicKey"].(*types.AttributeValueMemberB); ok {
 		c.PublicKey = b.Value

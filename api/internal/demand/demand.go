@@ -62,7 +62,7 @@ func NewAWS(c *dynamodb.Client, table string) *AWS {
 	return &AWS{c: c, table: table, loc: calendar.NewYork(), randRead: rand.Read}
 }
 
-// Record writes the entry with a 400-day TTL.
+// Record writes the entry under kind demand#<yyyy-mm> and id <ts>#<rand>, with deleteAfter 400 days on.
 func (a *AWS) Record(ctx context.Context, e Entry) error {
 	suffix := make([]byte, 4)
 	if _, err := a.randRead(suffix); err != nil {
@@ -70,11 +70,9 @@ func (a *AWS) Record(ctx context.Context, e Entry) error {
 	}
 	t := e.Time.UTC()
 	item := map[string]types.AttributeValue{
-		"pk":          str("DEMAND#" + t.In(a.loc).Format("2006-01")),
-		"sk":          str(t.Format(time.RFC3339Nano) + "#" + hex.EncodeToString(suffix)),
-		"type":        str("demand"), // legacy discriminator; nothing reads it
-		"recordType":  str("demandQuote"),
-		"ttl":         num(strconv.FormatInt(t.AddDate(0, 0, ttlDays).Unix(), 10)),
+		"kind":        str("demand#" + t.In(a.loc).Format("2006-01")),
+		"id":          str(t.Format(time.RFC3339Nano) + "#" + hex.EncodeToString(suffix)),
+		"deleteAfter": num(strconv.FormatInt(t.AddDate(0, 0, ttlDays).Unix(), 10)),
 		"tripMiles":   miles(e.TripMiles),
 		"needsReview": &types.AttributeValueMemberBOOL{Value: e.NeedsReview},
 		"plan":        str(e.Plan),

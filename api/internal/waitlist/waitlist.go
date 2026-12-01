@@ -48,7 +48,7 @@ func NewAWS(c *dynamodb.Client, table string) *AWS {
 	return &AWS{c: c, table: table, randRead: rand.Read}
 }
 
-// Add writes the entry under pk WAITLIST#<product> and sk <createdAt>#<random>. It has no TTL.
+// Add writes the entry under kind waitlist#<product> and id <createdAt>#<random>. It has no deleteAfter.
 func (a *AWS) Add(ctx context.Context, e Entry) error {
 	suffix := make([]byte, 4)
 	if _, err := a.randRead(suffix); err != nil {
@@ -56,13 +56,11 @@ func (a *AWS) Add(ctx context.Context, e Entry) error {
 	}
 	created := e.CreatedAt.UTC().Format(time.RFC3339Nano)
 	item := map[string]types.AttributeValue{
-		"pk":         str("WAITLIST#" + e.Product),
-		"sk":         str(created + "#" + hex.EncodeToString(suffix)),
-		"type":       str("waitlist"), // legacy discriminator; nothing reads it
-		"recordType": str("waitlistEntry"),
-		"email":      str(e.Email),
-		"product":    str(e.Product),
-		"createdAt":  str(created),
+		"kind":      str("waitlist#" + e.Product),
+		"id":        str(created + "#" + hex.EncodeToString(suffix)),
+		"email":     str(e.Email),
+		"product":   str(e.Product),
+		"createdAt": str(created),
 	}
 	if e.EventMonth != "" {
 		item["eventMonth"] = str(e.EventMonth)

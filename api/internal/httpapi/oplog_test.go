@@ -10,7 +10,6 @@ import (
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
@@ -174,13 +173,30 @@ func TestAdminCollectedLogsStockHoldReleased(t *testing.T) {
 	}
 }
 
-type rescheduleStockErr struct {
-	stock.Store
-	err error
-}
+func TestAdminCollectedLogsMissingAndUnconfirmedHold(t *testing.T) {
+	for _, tc := range []struct {
+		name, outcome, msg string
+		err                error
+	}{
+		{"missing", "hold_missing", "collected booking without hold", stock.ErrNotFound},
+		{"unconfirmed", "hold_not_confirmed", "collected booking hold not confirmed", stock.ErrNotConfirmed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newOpsEnv(t)
+			id, _ := e.seedOps(t, today().AddDays(-2), today().AddDays(5), bookings.StatusDelivered)
+			buf := requestLogBuffer(t)
+			e.flaky.freeErr = tc.err
+			need := opsNeed()
+			body := map[string]int{"bigTotes": need[stock.BigTotes], "smallTotes": need[stock.SmallTotes], "dollies": need[stock.Dollies]}
 
-func (s *rescheduleStockErr) Reschedule(context.Context, string, []calendar.Date, stock.Trip) error {
-	return s.err
+			w := e.act(id, "collected", body)
+			wantStatus(t, w, http.StatusOK, "")
+			records := readRequestLogs(t, buf)
+			if !hasOpLogMsg(records, w.Header().Get("X-Request-Id"), "stock.hold", "collection", tc.outcome, "WARN", tc.msg) {
+				t.Fatalf("missing %s in %v", tc.outcome, records)
+			}
+		})
+	}
 }
 
 type rescheduleBookingErr struct {
@@ -195,12 +211,11 @@ func (b *rescheduleBookingErr) Reschedule(context.Context, string, bookings.Resc
 func TestManageRescheduleOperationLogs(t *testing.T) {
 	s := nextSaturday(10)
 
-	t.Run("success and release failure on initial and repeat", func(t *testing.T) {
+	t.Run("successful move and repeat", func(t *testing.T) {
 		e := newActEnv(t, true)
 		buf := requestLogBuffer(t)
 		id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
 
-		e.flaky.failFree = true
 		w := e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm")
 		wantStatus(t, w, http.StatusOK, "")
 		reqID := w.Header().Get("X-Request-Id")
@@ -208,7 +223,6 @@ func TestManageRescheduleOperationLogs(t *testing.T) {
 		for _, want := range []struct{ event, op, out, lvl string }{
 			{"stock.hold", "reschedule", "moved", "INFO"},
 			{"booking.transition", "reschedule_by_customer", "rescheduled_by_customer", "INFO"},
-			{"stock.hold", "reschedule_release", "failed", "ERROR"},
 		} {
 			if !hasOpLog(records, reqID, want.event, want.op, want.out, want.lvl) {
 				t.Errorf("missing %+v in %v", want, records)
@@ -216,23 +230,13 @@ func TestManageRescheduleOperationLogs(t *testing.T) {
 		}
 
 		buf.Reset()
-		e.flaky.failFree = true
+
 		w2 := e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm")
 		wantStatus(t, w2, http.StatusOK, "")
 		reqID2 := w2.Header().Get("X-Request-Id")
 		records2 := readRequestLogs(t, buf)
-		if !hasOpLog(records2, reqID2, "stock.hold", "reschedule_release", "failed", "ERROR") {
-			t.Errorf("missing repeat reschedule_release/failed in %v", records2)
-		}
-
-		buf.Reset()
-		e.flaky.failFree = false
-		w3 := e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm")
-		wantStatus(t, w3, http.StatusOK, "")
-		reqID3 := w3.Header().Get("X-Request-Id")
-		records3 := readRequestLogs(t, buf)
-		if !hasOpLog(records3, reqID3, "stock.hold", "reschedule_release", "released", "INFO") {
-			t.Errorf("missing repeat reschedule_release/released in %v", records3)
+		if hasOpLog(records2, reqID2, "stock.hold", "reschedule", "moved", "INFO") {
+			t.Error("repeat moved stock twice")
 		}
 	})
 
@@ -245,14 +249,13 @@ func TestManageRescheduleOperationLogs(t *testing.T) {
 			{"sold out", "sold_out", "sold_out", "INFO", stock.ErrSoldOut, http.StatusConflict},
 			{"not found", "hold_unavailable", "failed", "ERROR", stock.ErrNotFound, http.StatusServiceUnavailable},
 			{"conflict", "hold_busy", "failed", "ERROR", stock.ErrConflict, http.StatusServiceUnavailable},
-			{"other", "hold_unavailable", "failed", "ERROR", errors.New("ddb down"), http.StatusServiceUnavailable},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				e := newActEnv(t, true)
 				buf := requestLogBuffer(t)
 				id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
 				e.h = NewRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil,
-					&rescheduleStockErr{Store: e.stock, err: tc.err}, e.pay, e.store, nil, nil, nil,
+					e.stock, e.pay, &rescheduleBookingErr{Store: e.store, err: tc.err}, nil, nil, nil,
 					WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
 
 				w := e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm")
@@ -361,57 +364,23 @@ func TestReleaseBookingStockOperationLogs(t *testing.T) {
 	})
 }
 
-type nthRescheduleErr struct {
-	stock.Store
-	failCall int
-	calls    int
-	err      error
-}
-
-func (s *nthRescheduleErr) Reschedule(ctx context.Context, id string, days []calendar.Date, trip stock.Trip) error {
-	s.calls++
-	if s.calls == s.failCall {
-		return s.err
-	}
-	return s.Store.Reschedule(ctx, id, days, trip)
-}
-
-func TestRealignHoldOperationLogs(t *testing.T) {
+func TestRescheduleAtomicOperationLogs(t *testing.T) {
 	s := nextSaturday(10)
 
-	t.Run("realign reschedule failure", func(t *testing.T) {
+	t.Run("conflict answers hold_busy and logs", func(t *testing.T) {
 		e := newActEnv(t, true)
 		id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
-		st := &nthRescheduleErr{Store: e.flaky, failCall: 2, err: errors.New("ddb down")}
 		e.h = NewRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil,
-			st, e.pay, &rescheduleBookingErr{Store: e.store, err: bookings.ErrTripChanged}, nil, nil, nil,
+			e.flaky, e.pay, &rescheduleBookingErr{Store: e.store, err: stock.ErrConflict}, nil, nil, nil,
 			WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
 		buf := requestLogBuffer(t)
 
 		w := e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm")
-		wantStatus(t, w, http.StatusConflict, "trip_changed")
+		wantStatus(t, w, http.StatusServiceUnavailable, "hold_busy")
 		reqID := w.Header().Get("X-Request-Id")
 		records := readRequestLogs(t, buf)
-		if !hasOpLogMsg(records, reqID, "stock.hold", "reschedule", "failed", "ERROR", "reschedule realign failed") {
-			t.Fatalf("missing stock.hold reschedule/failed realign log in %v", records)
-		}
-	})
-
-	t.Run("realign release failure", func(t *testing.T) {
-		e := newActEnv(t, true)
-		id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
-		e.flaky.failFree = true
-		e.h = NewRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil,
-			e.flaky, e.pay, &rescheduleBookingErr{Store: e.store, err: bookings.ErrTripChanged}, nil, nil, nil,
-			WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
-		buf := requestLogBuffer(t)
-
-		w := e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm")
-		wantStatus(t, w, http.StatusConflict, "trip_changed")
-		reqID := w.Header().Get("X-Request-Id")
-		records := readRequestLogs(t, buf)
-		if !hasOpLogMsg(records, reqID, "stock.hold", "reschedule_release", "failed", "ERROR", "reschedule realign release failed") {
-			t.Fatalf("missing stock.hold reschedule_release/failed realign log in %v", records)
+		if !hasOpLogMsg(records, reqID, "stock.hold", "reschedule", "failed", "ERROR", "reschedule stock busy") {
+			t.Fatalf("missing stock.hold reschedule/failed busy log in %v", records)
 		}
 	})
 }

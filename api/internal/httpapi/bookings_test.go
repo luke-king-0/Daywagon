@@ -69,12 +69,13 @@ type bookingEnv struct {
 }
 
 func newBookingEnv() *bookingEnv {
+	m := newMem()
 	return &bookingEnv{
 		cfg:      config.Config{Hub: testHub, PublicBaseURL: "https://rent.example.test"},
 		places:   newFakePlaces(),
 		routes:   newFakeRoutes(),
-		stock:    newMem(),
-		bookings: bookings.NewMemory(),
+		stock:    m,
+		bookings: bookings.NewMemoryWithStock(m),
 		pay:      &payments.Fake{},
 	}
 }

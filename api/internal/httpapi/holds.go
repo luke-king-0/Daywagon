@@ -18,9 +18,10 @@ import (
 )
 
 // Expiry rule for the *Lifetime constants here and in bookings.go and adminmoney.go: a Lifetime is how long something
-// lives, not the DynamoDB "ttl" attribute. For holds and Checkout sessions the logical expiry is the RFC3339
-// "expiresAt" attribute, and the epoch-seconds "ttl" is only a lazy cleanup deadline set later (stock.holdTTLDays).
-// For admin items (enrol, session, ceremony, attempt) "ttl" is both the expiry the reads check and the cleanup.
+// lives, not a DynamoDB TTL attribute. For holds and Checkout sessions the logical expiry is the RFC3339
+// "expiresAt" attribute, and the epoch-seconds "deleteAfter" is only a lazy cleanup deadline (set 30 days out when a
+// hold is released). For admin items (enrol, session, ceremony, attempt) "deleteAfter" is both the expiry the reads
+// check and the cleanup.
 const (
 	holdLifetime  = 30 * time.Minute
 	sweepTimeout  = time.Second
@@ -181,7 +182,7 @@ func availability(cfg config.Config, store stock.Store, blk blocks.Store) http.H
 		last := to.AddDays(maxSpan + cal.BufferDays)
 		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
 		defer cancel()
-		used, err := store.Used(ctx, from, last)
+		used, owned, err := store.Capacity(ctx, need, from, last)
 		if err != nil {
 			logErrorKind(ctx, "availability read failed", err)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "availability_unavailable"})
@@ -193,7 +194,7 @@ func availability(cfg config.Config, store stock.Store, blk blocks.Store) http.H
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "availability_unavailable"})
 			return
 		}
-		fits := stock.Availability(used, scfg.Limits, need, calendar.HeldDays(from, last, 0))
+		fits := stock.Availability(used, owned, need, calendar.HeldDays(from, last, 0))
 		// pickupFits is the day plus its buffer days; days past last are never asked for.
 		pickupFits := func(d calendar.Date) bool {
 			for i := 0; i <= cal.BufferDays; i++ {
@@ -398,6 +399,11 @@ func releaseHold(store stock.Store) http.HandlerFunc {
 		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
 		defer cancel()
 		if err := store.Release(ctx, id); err != nil {
+			if errors.Is(err, stock.ErrOwnerChanged) {
+				logOperation(ctx, "stock.hold", "release", "owner_changed")
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 			logOperationError(ctx, "stock.hold", "release", "hold release failed", err)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_unavailable"})
 			return

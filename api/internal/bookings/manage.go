@@ -5,64 +5,69 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"strconv"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 )
 
-// The manage token is the customer's private link to their booking: 32 random bytes as base64url without padding
-// (43 characters). Only its SHA-256 (hex) is the lookup key, at pk=MANAGE#<hash>, sk=MANAGE. The booking also holds
-// the hash (manageTokenHash). The raw token is kept in one more item, pk=BOOKING#<id>, sk=MANAGETOKEN, which only
-// ManageToken reads; the public GET /api/bookings/{id} and the admin booking detail use it to show the link.
-// The booking id must not become a long-lived cancel or reschedule credential, so the public status endpoint shows
-// the link only for ManagePublicWindow after the token is issued (manageIssuedAt, written with the token): the return
-// page right after checkout or approval. After that only the owner's admin detail returns it. Both items expire (ttl) 30 days after the pickup date, end of day in New York.
+// The manage token is the customer's private link to their booking: "<bookingId>.<secret>", where the secret is 32
+// random bytes as base64url without padding (43 characters). The id lets the handler read the booking strongly and
+// compare the token's SHA-256 (hex, manageTokenHash) in constant time, so no lookup index exists. The booking row also
+// keeps the raw token (manageToken), which only ManageToken reads: the public GET /api/bookings/{id} and the admin
+// booking detail show the link from it. The booking id must not become a long-lived cancel or reschedule credential,
+// so the public status endpoint shows the link only for ManagePublicWindow after issue (manageIssuedAt): the return
+// page right after checkout or approval. After that only the owner's admin detail returns it. The token stops
+// working at manageExpiresAt, 30 days after the pickup date, end of day in New York.
 const (
-	manageLookupPrefix = "MANAGE#"
-	manageLookupSK     = "MANAGE"
-	manageTokenSK      = "MANAGETOKEN"
-	// ManageTokenLen is the length of a raw token.
-	ManageTokenLen = 43
+	// ManageSecretLen is the length of the random part of a token.
+	ManageSecretLen = 43
+	// ManageTokenLen is the length of a whole token: a 32-character booking id, a dot and the secret.
+	ManageTokenLen = 32 + 1 + ManageSecretLen
 	// manageTTLDays is how long after the pickup date a token works.
 	manageTTLDays = 30
 	// ManagePublicWindow is how long after issue the public booking status may show the manage link.
 	ManagePublicWindow = 2 * time.Hour
 )
 
-// NewManageToken makes a token and its hash from the given random source.
-func NewManageToken(read func([]byte) (int, error)) (token, hash string, err error) {
+// NewManageToken makes a token for the booking and its hash from the given random source.
+func NewManageToken(read func([]byte) (int, error), bookingID string) (token, hash string, err error) {
 	raw := make([]byte, 32)
 	if _, err := read(raw); err != nil {
 		return "", "", err
 	}
-	token = base64.RawURLEncoding.EncodeToString(raw)
+	token = bookingID + "." + base64.RawURLEncoding.EncodeToString(raw)
 	return token, HashManageToken(token), nil
 }
 
-// HashManageToken is the hex SHA-256 stored in place of the token.
+// HashManageToken returns the hex SHA-256 used to validate a presented manage token.
 func HashManageToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
 }
 
-// ValidManageToken reports whether s has the shape of a token: 43 base64url characters.
-func ValidManageToken(s string) bool {
-	if len(s) != ManageTokenLen {
-		return false
+// ParseManageToken returns the booking id in a token of the right shape: a booking id, a dot and 43 base64url
+// characters.
+func ParseManageToken(s string) (bookingID string, ok bool) {
+	if len(s) != ManageTokenLen || s[32] != '.' || !ValidID(s[:32]) {
+		return "", false
 	}
-	for i := 0; i < len(s); i++ {
+	for i := 33; i < len(s); i++ {
 		c := s[i]
 		switch {
 		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_':
 		default:
-			return false
+			return "", false
 		}
 	}
-	return true
+	return s[:32], true
+}
+
+// ValidManageToken reports whether s has the shape of a token.
+func ValidManageToken(s string) bool {
+	_, ok := ParseManageToken(s)
+	return ok
 }
 
 // WantsToken reports whether a booking in this status (and card state) gets a manage token: confirmed, awaiting
@@ -92,77 +97,27 @@ func ManageExpiry(b Booking, now time.Time) time.Time {
 	return t.Add(-time.Second)
 }
 
-// manageLookupKey and manageTokenKey are the keys of the two token items.
-func manageLookupKey(hash string) map[string]types.AttributeValue {
-	return map[string]types.AttributeValue{"pk": str(manageLookupPrefix + hash), "sk": str(manageLookupSK)}
-}
-
-func manageTokenKey(id string) map[string]types.AttributeValue {
-	return map[string]types.AttributeValue{"pk": str(bookingPrefix + id), "sk": str(manageTokenSK)}
-}
-
-// tokenPuts are the two token items for booking b, to ride in a transaction. The booking's own hash is set by the
-// caller in its update.
-func tokenPuts(table string, b Booking, token, hash string, expires, issued time.Time) []types.TransactWriteItem {
-	ttl := num(expires.Unix())
-	notExists := ptr("attribute_not_exists(pk)")
-	lookup := manageLookupKey(hash)
-	lookup["recordType"], lookup["bookingId"], lookup["ttl"] = str("manageLookup"), str(b.ID), ttl
-	plain := manageTokenKey(b.ID)
-	plain["recordType"], plain["bookingId"] = str("manageToken"), str(b.ID)
-	plain["token"], plain["ttl"], plain["manageIssuedAt"] = str(token), ttl, num(issued.Unix())
-	return []types.TransactWriteItem{
-		{Put: &types.Put{TableName: &table, Item: lookup, ConditionExpression: notExists}},
-		{Put: &types.Put{TableName: &table, Item: plain, ConditionExpression: notExists}},
-	}
-}
-
-// addTokenToUpdate adds the hash to a booking update, only when the booking still has none, so two deliveries that
-// race cannot both create a token: the loser's transaction is cancelled and it reads again.
-func addTokenToUpdate(u *types.Update, hash string) {
-	expr := *u.UpdateExpression + ", manageTokenHash = :mth"
+// addTokenToUpdate stores the token on the booking row in the update u, only when the booking still has none, so two
+// deliveries that race cannot both create a token: the loser's condition fails and it reads again.
+func addTokenToUpdate(u *types.Update, token, hash string, issued, expires time.Time) {
+	expr := *u.UpdateExpression + ", manageTokenHash = :mth, manageToken = :mt, manageIssuedAt = :mia, manageExpiresAt = :mea"
 	cond := *u.ConditionExpression + " AND attribute_not_exists(manageTokenHash)"
 	u.UpdateExpression, u.ConditionExpression = &expr, &cond
 	u.ExpressionAttributeValues[":mth"] = str(hash)
+	u.ExpressionAttributeValues[":mt"] = str(token)
+	u.ExpressionAttributeValues[":mia"] = num(issued.Unix())
+	u.ExpressionAttributeValues[":mea"] = num(expires.Unix())
 }
 
-// ManageToken reads the raw token kept for the booking and when it was issued, or ErrNotFound when it has none (or it
-// expired). A backfilled token has the zero issue time (the Unix epoch).
+// ManageToken returns the raw token kept on the booking row and when it was issued, or ErrNotFound when it has none or
+// it expired.
 func (a *AWS) ManageToken(ctx context.Context, id string) (string, time.Time, error) {
-	res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{TableName: &a.table, Key: manageTokenKey(id), ConsistentRead: ptr(true)})
+	b, err := a.Get(ctx, id)
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	tok, _ := res.Item["token"].(*types.AttributeValueMemberS)
-	if tok == nil || tok.Value == "" || ttlPassed(res.Item, a.now()) {
+	if b.manageToken == "" || !b.ManageExpiresAt.After(a.now()) {
 		return "", time.Time{}, ErrNotFound
 	}
-	var issued int64
-	if n, ok := res.Item["manageIssuedAt"].(*types.AttributeValueMemberN); ok {
-		issued, _ = strconv.ParseInt(n.Value, 10, 64)
-	}
-	return tok.Value, time.Unix(issued, 0), nil
-}
-
-// LookupManage returns the booking id behind a token hash, or ErrNotFound when unknown or expired. DynamoDB deletes
-// expired items lazily, so the ttl is checked here.
-func (a *AWS) LookupManage(ctx context.Context, hash string) (string, error) {
-	res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{TableName: &a.table, Key: manageLookupKey(hash), ConsistentRead: ptr(true)})
-	if err != nil {
-		return "", err
-	}
-	id, _ := res.Item["bookingId"].(*types.AttributeValueMemberS)
-	if id == nil || id.Value == "" || ttlPassed(res.Item, a.now()) {
-		return "", ErrNotFound
-	}
-	return id.Value, nil
-}
-
-func ttlPassed(it map[string]types.AttributeValue, now time.Time) bool {
-	n, _ := it["ttl"].(*types.AttributeValueMemberN)
-	if n == nil {
-		return false
-	}
-	v, err := strconv.ParseInt(n.Value, 10, 64)
-	return err == nil && v <= now.Unix()
+	return b.manageToken, b.ManageIssuedAt, nil
 }

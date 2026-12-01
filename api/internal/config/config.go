@@ -19,9 +19,10 @@ const (
 
 // Config is read once at startup and passed down explicitly.
 type Config struct {
-	Stage     string
-	TableName string
-	Version   string
+	Stage string
+	// TablePrefix is readyborrow-<stage>; Table(name) gives each table's full name. Empty disables the stores.
+	TablePrefix string
+	Version     string
 	// MapKeyName is the Amazon Location API key resource name; empty disables /api/map-config.
 	MapKeyName string
 	// Region is the Lambda's AWS_REGION, used for the map style URL.
@@ -47,6 +48,9 @@ type Config struct {
 	FakePaymentsEnabled bool
 }
 
+// Table returns the full DynamoDB table name for a short name such as "inventory": <TablePrefix>-<name>.
+func (c Config) Table(name string) string { return c.TablePrefix + "-" + name }
+
 // Deployment returns the deployment metadata fields (Stage and Version) from the environment.
 func Deployment() Config {
 	return Config{
@@ -59,9 +63,9 @@ func Deployment() Config {
 func Load() Config {
 	d := Deployment()
 	return Config{
-		Stage:     d.Stage,
-		TableName: getenv("TABLE_NAME", ""),
-		Version:   d.Version,
+		Stage:       d.Stage,
+		TablePrefix: getenv("TABLE_PREFIX", ""),
+		Version:     d.Version,
 
 		MapKeyName: getenv("MAP_KEY_NAME", ""),
 		Region:     getenv("AWS_REGION", ""),

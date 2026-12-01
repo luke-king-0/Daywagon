@@ -1,5 +1,5 @@
 // Package admin holds the owner's passkey sign-in: credentials, sessions, enrol tokens, recovery codes, WebAuthn
-// ceremonies and attempt counters. Everything is an item in the single table, using only GetItem, PutItem,
+// ceremonies and attempt counters. Everything is an item in the admin table, using only GetItem, PutItem,
 // UpdateItem, DeleteItem and Query. Tokens, codes and session ids are stored as SHA-256 hashes only, and nothing in
 // this package logs.
 package admin

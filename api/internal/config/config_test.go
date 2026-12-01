@@ -13,7 +13,7 @@ var defaultHub = pricing.Point{Lat: 39.028, Lng: -84.218}
 
 func TestLoadDefaults(t *testing.T) {
 	t.Setenv("STAGE", "")
-	t.Setenv("TABLE_NAME", "")
+	t.Setenv("TABLE_PREFIX", "")
 	t.Setenv("VERSION", "")
 	t.Setenv("MAP_KEY_NAME", "")
 	t.Setenv("AWS_REGION", "")
@@ -27,7 +27,7 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("FAKE_PAYMENTS_ENABLED", "")
 
 	got := Load()
-	want := Config{Stage: "local", TableName: "", Version: "dev", Hub: defaultHub}
+	want := Config{Stage: "local", Version: "dev", Hub: defaultHub}
 	if got != want {
 		t.Fatalf("Load() = %+v, want %+v", got, want)
 	}
@@ -35,7 +35,7 @@ func TestLoadDefaults(t *testing.T) {
 
 func TestLoadFromEnv(t *testing.T) {
 	t.Setenv("STAGE", "dev")
-	t.Setenv("TABLE_NAME", "rb-dev")
+	t.Setenv("TABLE_PREFIX", "readyborrow-dev")
 	t.Setenv("VERSION", "abc123")
 	t.Setenv("MAP_KEY_NAME", "rb-dev-map")
 	t.Setenv("AWS_REGION", "us-east-1")
@@ -48,7 +48,7 @@ func TestLoadFromEnv(t *testing.T) {
 
 	got := Load()
 	want := Config{ //nolint:gosec // SSM parameter names, not credentials
-		Stage: "dev", TableName: "rb-dev", Version: "abc123", MapKeyName: "rb-dev-map", Region: "us-east-1",
+		Stage: "dev", TablePrefix: "readyborrow-dev", Version: "abc123", MapKeyName: "rb-dev-map", Region: "us-east-1",
 		Hub:               pricing.Point{Lat: 39.1, Lng: -84.5},
 		StripeSecretParam: "/rb/dev/stripe/secret", StripeWebhookParam: "/rb/dev/stripe/webhook",
 		OriginVerifyParam: "/rb/dev/origin-verify", PublicBaseURL: "https://dev.example.test",
@@ -167,5 +167,12 @@ func TestLoadFakePaymentsEnabled(t *testing.T) {
 		if got := Load().FakePaymentsEnabled; got != tc.want {
 			t.Errorf("STAGE=%q FAKE_PAYMENTS_ENABLED=%q: got %v, want %v", tc.stage, tc.val, got, tc.want)
 		}
+	}
+}
+
+func TestTable(t *testing.T) {
+	c := Config{TablePrefix: "readyborrow-dev"}
+	if got := c.Table("inventory"); got != "readyborrow-dev-inventory" {
+		t.Errorf("Table = %q", got)
 	}
 }

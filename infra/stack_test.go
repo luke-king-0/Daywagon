@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -38,37 +39,98 @@ func synthProps(t *testing.T, p StackProps) assertions.Template {
 
 func m(v map[string]any) *map[string]any { return &v }
 
-func TestTable(t *testing.T) {
-	tpl := synth(t, "dev")
-	tpl.ResourceCountIs(jsii.String("AWS::DynamoDB::Table"), jsii.Number(1))
-	tpl.HasResourceProperties(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{
-		"BillingMode": "PAY_PER_REQUEST",
-		"KeySchema": []any{
-			map[string]any{"AttributeName": "pk", "KeyType": "HASH"},
-			map[string]any{"AttributeName": "sk", "KeyType": "RANGE"},
-		},
-		"AttributeDefinitions": []any{
-			map[string]any{"AttributeName": "pk", "AttributeType": "S"},
-			map[string]any{"AttributeName": "sk", "AttributeType": "S"},
-		},
-		"TimeToLiveSpecification":          map[string]any{"AttributeName": "ttl", "Enabled": true},
-		"PointInTimeRecoverySpecification": map[string]any{"PointInTimeRecoveryEnabled": false},
-		"DeletionProtectionEnabled":        false,
-	}))
-	tpl.HasResource(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{
-		"DeletionPolicy": "Delete",
-	}))
+// tableByName returns the synthesized properties of the table named name.
+func tableByName(t *testing.T, tpl assertions.Template, name string) map[string]any {
+	t.Helper()
+	for _, r := range *tpl.FindResources(jsii.String("AWS::DynamoDB::Table"), nil) {
+		props := (*r)["Properties"].(map[string]any)
+		if props["TableName"] == name {
+			return props
+		}
+	}
+	t.Fatalf("no table %q", name)
+	return nil
 }
 
-func TestProdTable(t *testing.T) {
+func keySchema(pk, sk string) []any {
+	ks := []any{map[string]any{"AttributeName": pk, "KeyType": "HASH"}}
+	if sk != "" {
+		ks = append(ks, map[string]any{"AttributeName": sk, "KeyType": "RANGE"})
+	}
+	return ks
+}
+
+func TestTables(t *testing.T) {
+	tpl := synth(t, "dev")
+	tpl.ResourceCountIs(jsii.String("AWS::DynamoDB::Table"), jsii.Number(8))
+	want := map[string]struct{ pk, sk, ttl string }{
+		"inventory":    {"itemId", "", ""},
+		"reservations": {"itemId", "reservationId", ""},
+		"holds":        {"holdId", "", "deleteAfter"},
+		"bookings":     {"bookingId", "", ""},
+		"schedule":     {"serviceMonth", "stopId", ""},
+		"admin":        {"kind", "id", "deleteAfter"},
+		"webhooks":     {"eventId", "", "deleteAfter"},
+		"analytics":    {"kind", "id", "deleteAfter"},
+	}
+	for name, w := range want {
+		props := tableByName(t, tpl, "readyborrow-dev-"+name)
+		if props["BillingMode"] != "PAY_PER_REQUEST" {
+			t.Errorf("%s billing = %v", name, props["BillingMode"])
+		}
+		if !reflect.DeepEqual(props["KeySchema"], keySchema(w.pk, w.sk)) {
+			t.Errorf("%s key schema = %v", name, props["KeySchema"])
+		}
+		ttl, has := props["TimeToLiveSpecification"]
+		if w.ttl == "" && has {
+			t.Errorf("%s has TTL %v, want none", name, ttl)
+		}
+		if w.ttl != "" && !reflect.DeepEqual(ttl, map[string]any{"AttributeName": w.ttl, "Enabled": true}) {
+			t.Errorf("%s TTL = %v", name, ttl)
+		}
+		if props["DeletionProtectionEnabled"] != false {
+			t.Errorf("%s deletion protection in dev", name)
+		}
+		if props["PointInTimeRecoverySpecification"].(map[string]any)["PointInTimeRecoveryEnabled"] != false {
+			t.Errorf("%s PITR in dev", name)
+		}
+	}
+	tpl.AllResources(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{"DeletionPolicy": "Delete"}))
+}
+
+func TestTableIndexes(t *testing.T) {
+	tpl := synth(t, "dev")
+	holds := tableByName(t, tpl, "readyborrow-dev-holds")
+	wantHolds := []any{map[string]any{
+		"IndexName":  "pending-by-expiry",
+		"KeySchema":  keySchema("pendingQueue", "expiresAt"),
+		"Projection": map[string]any{"ProjectionType": "ALL"},
+	}}
+	if !reflect.DeepEqual(holds["GlobalSecondaryIndexes"], wantHolds) {
+		t.Errorf("holds GSIs = %v", holds["GlobalSecondaryIndexes"])
+	}
+	for _, name := range []string{"inventory", "reservations", "bookings", "schedule", "admin", "webhooks", "analytics"} {
+		if _, has := tableByName(t, tpl, "readyborrow-dev-"+name)["GlobalSecondaryIndexes"]; has {
+			t.Errorf("%s has a GSI", name)
+		}
+	}
+}
+
+func TestProdTables(t *testing.T) {
 	tpl := synth(t, "prod")
-	tpl.HasResourceProperties(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{
-		"PointInTimeRecoverySpecification": map[string]any{"PointInTimeRecoveryEnabled": true},
-		"DeletionProtectionEnabled":        true,
-	}))
-	tpl.HasResource(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{
-		"DeletionPolicy": "Retain",
-	}))
+	tpl.ResourceCountIs(jsii.String("AWS::DynamoDB::Table"), jsii.Number(8))
+	tpl.AllResources(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{"DeletionPolicy": "Retain"}))
+	pitr := map[string]bool{"inventory": true, "reservations": true, "holds": true, "bookings": true, "schedule": true,
+		"admin": true, "webhooks": false, "analytics": false}
+	for name, want := range pitr {
+		props := tableByName(t, tpl, "readyborrow-prod-"+name)
+		if got := props["PointInTimeRecoverySpecification"].(map[string]any)["PointInTimeRecoveryEnabled"]; got != want {
+			t.Errorf("%s PITR = %v, want %v", name, got, want)
+		}
+		if props["DeletionProtectionEnabled"] != true {
+			t.Errorf("%s deletion protection off in prod", name)
+		}
+	}
 }
 
 func TestLambda(t *testing.T) {
@@ -82,7 +144,7 @@ func TestLambda(t *testing.T) {
 		"Environment": map[string]any{
 			"Variables": map[string]any{
 				"STAGE":               "dev",
-				"TABLE_NAME":          assertions.Match_AnyValue(),
+				"TABLE_PREFIX":        "readyborrow-dev",
 				"VERSION":             "dev",
 				"MAP_KEY_NAME":        "ReadyBorrow-dev-map",
 				"HUB_LAT":             "39.028",
@@ -430,20 +492,29 @@ func statements(tpl assertions.Template) []map[string]any {
 
 func TestDynamoPolicyIsScoped(t *testing.T) {
 	tpl := synth(t, "dev")
-	tableID := tpl.GetResourceId(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{}))
-	want := map[string]any{
-		"Effect":   "Allow",
-		"Action":   []any{"dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Query"},
-		"Resource": map[string]any{"Fn::GetAtt": []any{*tableID, "Arn"}},
-	}
 	var found int
 	for _, stmt := range statements(tpl) {
 		if !strings.Contains(fmt.Sprint(stmt["Action"]), "dynamodb:") {
 			continue
 		}
 		found++
-		if !reflect.DeepEqual(stmt, want) {
-			t.Fatalf("dynamodb statement = %v, want %v", stmt, want)
+		wantActions := []any{"dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"}
+		if stmt["Effect"] != "Allow" || !reflect.DeepEqual(stmt["Action"], wantActions) {
+			t.Fatalf("dynamodb statement = %v", stmt)
+		}
+		// Each of the 8 tables appears as its ARN and as <arn>/index/*.
+		res, ok := stmt["Resource"].([]any)
+		if !ok || len(res) != 16 {
+			t.Fatalf("Resource = %v, want 16 entries", stmt["Resource"])
+		}
+		for _, spec := range tableSpecs {
+			id := tpl.GetResourceId(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{"Properties": map[string]any{"TableName": "readyborrow-dev-" + spec.name}}))
+			arn := map[string]any{"Fn::GetAtt": []any{*id, "Arn"}}
+			idx := map[string]any{"Fn::Join": []any{"", []any{arn, "/index/*"}}}
+			if !slices.ContainsFunc(res, func(r any) bool { return reflect.DeepEqual(r, arn) }) ||
+				!slices.ContainsFunc(res, func(r any) bool { return reflect.DeepEqual(r, idx) }) {
+				t.Errorf("%s: ARN or index ARN missing from %v", spec.name, res)
+			}
 		}
 	}
 	if found != 1 {
@@ -607,4 +678,40 @@ func viewerRequestFns(behaviour map[string]any) []string {
 		}
 	}
 	return out
+}
+
+// siteStack builds the site stack with the given Env, for the account and region it resolves to.
+func siteStack(t *testing.T, env *awscdk.Environment) awscdk.Stack {
+	t.Helper()
+	apiDir, webDir := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(apiDir, "bootstrap"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(webDir, "index.html"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return NewSiteStack(awscdk.NewApp(nil), StackProps{Stage: "dev", Env: env, APIAssetPath: apiDir, WebAssetPath: webDir})
+}
+
+func TestStackEnv(t *testing.T) {
+	env := &awscdk.Environment{Account: jsii.String("707729288322"), Region: jsii.String("us-east-2")}
+	for name, stack := range map[string]awscdk.Stack{
+		"site":    siteStack(t, env),
+		"account": NewAccountStack(awscdk.NewApp(nil), AccountStackProps{AlertEmail: testAlertEmail, Env: env}),
+	} {
+		if got := *stack.Account(); got != "707729288322" {
+			t.Errorf("%s account = %q", name, got)
+		}
+		if got := *stack.Region(); got != "us-east-2" {
+			t.Errorf("%s region = %q", name, got)
+		}
+	}
+	for name, stack := range map[string]awscdk.Stack{
+		"site":    siteStack(t, nil),
+		"account": NewAccountStack(awscdk.NewApp(nil), AccountStackProps{AlertEmail: testAlertEmail}),
+	} {
+		if !*awscdk.Token_IsUnresolved(stack.Account()) || !*awscdk.Token_IsUnresolved(stack.Region()) {
+			t.Errorf("%s without Env resolved to %q in %q", name, *stack.Account(), *stack.Region())
+		}
+	}
 }

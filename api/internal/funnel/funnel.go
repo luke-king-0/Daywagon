@@ -39,10 +39,11 @@ type Counter interface {
 	Add(ctx context.Context, name string, at time.Time) error
 }
 
-// Key returns the item key for the day of at in New York. The item has no TTL.
-func Key(at time.Time, loc *time.Location) (pk, sk string) {
+// Key returns the analytics table key for the day of at in New York: kind funnel#<yyyy-mm>, id <yyyy-mm-dd>. The
+// item has no deleteAfter.
+func Key(at time.Time, loc *time.Location) (kind, id string) {
 	t := at.In(loc)
-	return "FUNNEL#" + t.Format("2006-01"), "DAY#" + t.Format("2006-01-02")
+	return "funnel#" + t.Format("2006-01"), t.Format("2006-01-02")
 }
 
 type client interface {
@@ -63,13 +64,13 @@ func NewAWS(c *dynamodb.Client, table string) *AWS {
 
 // Add implements Counter. The name must be valid; the handler checks it.
 func (a *AWS) Add(ctx context.Context, name string, at time.Time) error {
-	pk, sk := Key(at, a.loc)
+	kind, id := Key(at, a.loc)
 	expr := "ADD #n :one"
 	_, err := a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName: &a.table,
 		Key: map[string]types.AttributeValue{
-			"pk": &types.AttributeValueMemberS{Value: pk},
-			"sk": &types.AttributeValueMemberS{Value: sk},
+			"kind": &types.AttributeValueMemberS{Value: kind},
+			"id":   &types.AttributeValueMemberS{Value: id},
 		},
 		UpdateExpression:          &expr,
 		ExpressionAttributeNames:  map[string]string{"#n": name},
@@ -81,7 +82,7 @@ func (a *AWS) Add(ctx context.Context, name string, at time.Time) error {
 // Memory is an in-memory Counter. Used by tests.
 type Memory struct {
 	mu     sync.Mutex
-	counts map[string]int64 // "pk|sk|name"
+	counts map[string]int64 // "kind|id|name"
 	loc    *time.Location
 }
 
@@ -90,10 +91,10 @@ func NewMemory() *Memory { return &Memory{counts: map[string]int64{}, loc: calen
 
 // Add implements Counter.
 func (m *Memory) Add(_ context.Context, name string, at time.Time) error {
-	pk, sk := Key(at, m.loc)
+	kind, id := Key(at, m.loc)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.counts[pk+"|"+sk+"|"+name]++
+	m.counts[kind+"|"+id+"|"+name]++
 	return nil
 }
 
@@ -101,5 +102,5 @@ func (m *Memory) Add(_ context.Context, name string, at time.Time) error {
 func (m *Memory) Count(month, day, name string) int64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.counts["FUNNEL#"+month+"|DAY#"+day+"|"+name]
+	return m.counts["funnel#"+month+"|"+day+"|"+name]
 }

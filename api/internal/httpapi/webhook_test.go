@@ -321,7 +321,7 @@ func TestWebhookHoldFailureRetries(t *testing.T) {
 func TestWebhookSweptHoldNeedsAttention(t *testing.T) {
 	e := newWebhookEnv()
 	id, holdID := e.book(t, "near")
-	if err := e.stock.Release(context.Background(), holdID); err != nil {
+	if err := e.stock.ReleaseForBooking(context.Background(), holdID, id); err != nil {
 		t.Fatal(err)
 	}
 	e.event("evt_1", payments.EventCompleted, id)
@@ -449,7 +449,7 @@ func TestWebhookDoesNotLogPersonalData(t *testing.T) {
 		rt.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/stripe/webhook", strings.NewReader("{}")))
 		return w.Header().Get("X-Request-Id")
 	}
-	_ = e.stock.Release(context.Background(), holdID)
+	_ = e.stock.ReleaseForBooking(context.Background(), holdID, id)
 	e.event("evt_1", payments.EventCompleted, id)
 	lateRequest := h(NewRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil))
 	e.event("evt_2", payments.EventCompleted, "ffffffffffffffffffffffffffffffff")
@@ -653,16 +653,6 @@ func TestWebhookExpiredReleaseFailure(t *testing.T) {
 	}
 }
 
-func TestWebhookExpiredOwnerLookupFailure(t *testing.T) {
-	e := newWebhookEnv()
-	id, _ := e.book(t, "near")
-	e.event("evt_1", payments.EventExpired, id)
-	e.bookings = &failBookings{Store: e.bookings, holdOwnerErr: errBoom}
-	if w := e.hook("{}"); w.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d", w.Code)
-	}
-}
-
 // The first booking failed and a second took over the hold. The first one's session expiring must not release the
 // hold the second one is paying for.
 func TestWebhookExpiredLeavesAnotherBookingsHold(t *testing.T) {
@@ -700,6 +690,38 @@ func TestWebhookExpiredLeavesAnotherBookingsHold(t *testing.T) {
 	e.hook("{}")
 	if got := e.holdStatus(t, holdID); got != stock.StatusReleased {
 		t.Errorf("hold = %q", got)
+	}
+}
+
+// A late paid event for the failed predecessor, after a replacement claimed the hold, must change nothing.
+func TestWebhookLateCompletionOfPredecessorChangesNothing(t *testing.T) {
+	e := newWebhookEnv()
+	e.pay.CreateErr = errors.New("stripe down")
+	holdID, _ := e.hold(t)
+	if w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, "")); w.Code != http.StatusBadGateway {
+		t.Fatalf("first booking: %d %s", w.Code, w.Body)
+	}
+	first := e.pay.Inputs()[0].BookingID
+	e.pay.CreateErr = nil
+	w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, ""))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("second booking: %d %s", w.Code, w.Body)
+	}
+	var second bookingResp
+	_ = json.Unmarshal(w.Body.Bytes(), &second)
+
+	e.event("evt_late", payments.EventCompleted, first)
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if got := e.holdStatus(t, holdID); got != stock.StatusPending {
+		t.Errorf("hold = %q, the replacement's hold was confirmed", got)
+	}
+	if got := e.booking(t, first).Status; got != bookings.StatusFailed {
+		t.Errorf("first status = %q", got)
+	}
+	if got := e.booking(t, second.BookingID).Status; got != bookings.StatusPendingPayment {
+		t.Errorf("second status = %q", got)
 	}
 }
 
@@ -997,4 +1019,45 @@ func TestWebhookSecondPaymentIsRefunded(t *testing.T) {
 	if b := e.booking(t, id); !b.RefundFailed || b.History[len(b.History)-1].Action != "refund_failed" {
 		t.Errorf("booking = %+v", b)
 	}
+}
+
+// A write that stays conflicted after the store's retries must not be acknowledged: Stripe redelivers the event, and the
+// event is not marked handled.
+func TestWebhookWriteConflictIsRetried(t *testing.T) {
+	t.Run("set status", func(t *testing.T) {
+		e := newWebhookEnv()
+		id, _ := e.book(t, "near")
+		e.event("evt_1", payments.EventCompleted, id)
+		fb := &failBookings{Store: e.bookings, setStatusErr: bookings.ErrWriteConflict}
+		e.bookings = fb
+		if w := e.hook("{}"); w.Code < 500 {
+			t.Fatalf("status = %d, want a 5xx so Stripe retries", w.Code)
+		}
+		if has, _ := fb.HasEvent(context.Background(), "evt_1"); has {
+			t.Error("a conflicted event was marked")
+		}
+		fb.setStatusErr = nil
+		if w := e.hook("{}"); w.Code != http.StatusOK || e.booking(t, id).Status != bookings.StatusConfirmed {
+			t.Fatalf("retry = %d, status %q", w.Code, e.booking(t, id).Status)
+		}
+	})
+	t.Run("apply", func(t *testing.T) {
+		e := newWebhookEnv()
+		id := e.awaitingBooking(t)
+		e.bookings = &applyConflict{Store: e.bookings}
+		e.event("evt_paid", payments.EventCompleted, id)
+		e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = "payment", "pi_conflict"
+		if w := e.hook("{}"); w.Code < 500 {
+			t.Fatalf("status = %d, want a 5xx so Stripe retries", w.Code)
+		}
+		if got := e.booking(t, id).Status; got != bookings.StatusAwaitingPayment {
+			t.Errorf("status = %q", got)
+		}
+	})
+}
+
+type applyConflict struct{ bookings.Store }
+
+func (applyConflict) Apply(context.Context, string, bookings.Transition) error {
+	return bookings.ErrWriteConflict
 }

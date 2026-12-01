@@ -51,7 +51,7 @@ func TestAWSAddShape(t *testing.T) {
 	if *in.TableName != "tbl" || *in.UpdateExpression != "ADD #n :one" || in.ExpressionAttributeNames["#n"] != "quote_shown" {
 		t.Fatalf("input = %+v", in)
 	}
-	if in.Key["pk"].(*types.AttributeValueMemberS).Value != "FUNNEL#2026-11" || in.Key["sk"].(*types.AttributeValueMemberS).Value != "DAY#2026-11-30" {
+	if in.Key["kind"].(*types.AttributeValueMemberS).Value != "funnel#2026-11" || in.Key["id"].(*types.AttributeValueMemberS).Value != "2026-11-30" {
 		t.Errorf("key = %v", in.Key)
 	}
 	if in.ExpressionAttributeValues[":one"].(*types.AttributeValueMemberN).Value != "1" {

@@ -1,7 +1,13 @@
 package bookings
 
 import (
+	"context"
+	"fmt"
+
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/schedule"
 )
 
 // Schedule kinds: what the owner does at a stop. See stock.Trip for the dropoff/pickup naming: KindDropoff is a
@@ -14,15 +20,13 @@ const (
 	KindSelfReturn    = "self_return"
 )
 
-// Schedule legs: the second part of a schedule item's sort key.
+// Schedule legs: whether a stop is the drop-off or pickup half of a booking.
 const (
 	LegDropoff = "dropoff"
 	LegPickup  = "pickup"
 )
 
-const schedulePrefix = "SCHEDULE#"
-
-// ScheduleItem is one stop in the schedule index, stored at pk=SCHEDULE#<yyyy-mm>, sk=<yyyy-mm-dd>#<leg>#<bookingId>.
+// ScheduleItem is one stop in the schedule index, stored at serviceMonth and stopId.
 // It carries what a listing needs without reading the booking. Status mirrors the booking's status attribute.
 type ScheduleItem struct {
 	Date      calendar.Date
@@ -36,15 +40,18 @@ type ScheduleItem struct {
 // PK is the month partition.
 func (s ScheduleItem) PK() string { return SchedulePK(s.Date) }
 
-// SK sorts by date, then leg, then booking.
-func (s ScheduleItem) SK() string { return string(s.Date) + "#" + s.Leg + "#" + s.BookingID }
+// SK sorts by date, then local start time, kind, then booking.
+func (s ScheduleItem) SK() string {
+	start, _ := s.times()
+	return string(s.Date) + "#" + start + "#" + s.Kind + "#" + s.BookingID
+}
 
 // SchedulePK is the partition for the month of d.
 func SchedulePK(d calendar.Date) string {
 	if len(d) < 7 {
-		return schedulePrefix
+		return ""
 	}
-	return schedulePrefix + string(d)[:7]
+	return string(d)[:7]
 }
 
 // Indexed reports whether a booking in this status, with or without a saved card, belongs in the schedule index:
@@ -91,4 +98,91 @@ func ScheduleItems(b Booking) []ScheduleItem {
 		return nil
 	}
 	return Stops(b)
+}
+
+func (s ScheduleItem) times() (string, string) {
+	// Self-return selects a date. The form sends a placeholder pickup window.
+	if s.Kind == KindSelfReturn {
+		return "00:00", "00:00"
+	}
+	for _, w := range calendar.DefaultConfig().DropoffWindows(s.Kind == KindHandoffPickup) {
+		if w.ID == s.WindowID {
+			return fmt.Sprintf("%02d:%02d", w.StartMinute/60, w.StartMinute%60), fmt.Sprintf("%02d:%02d", w.EndMinute/60, w.EndMinute%60)
+		}
+	}
+	// Unspecified windows occupy the calendar day.
+	return "00:00", "00:00"
+}
+
+// StopKey is the primary key of a stop row in the schedule table.
+type StopKey struct {
+	ServiceMonth string `dynamodbav:"serviceMonth" json:"serviceMonth"`
+	StopID       string `dynamodbav:"stopId" json:"stopId"`
+}
+
+// StopKeys lists the keys a booking's stops occupy, so a later write can delete exactly the ones it leaves.
+func StopKeys(stops []ScheduleItem) []StopKey {
+	var keys []StopKey
+	for _, s := range stops {
+		keys = append(keys, StopKey{s.PK(), s.SK()})
+	}
+	return keys
+}
+func (k StopKey) attrs() map[string]types.AttributeValue {
+	return map[string]types.AttributeValue{"serviceMonth": str(k.ServiceMonth), "stopId": str(k.StopID)}
+}
+
+// StopWrites deletes old-only keys and puts each current stop, including status-only changes.
+func StopWrites(table string, old []StopKey, next []ScheduleItem) []types.TransactWriteItem {
+	fresh := map[StopKey]bool{}
+	for _, k := range StopKeys(next) {
+		fresh[k] = true
+	}
+	var out []types.TransactWriteItem
+	for _, k := range old {
+		if !fresh[k] {
+			out = append(out, types.TransactWriteItem{Delete: &types.Delete{TableName: &table, Key: k.attrs()}})
+		}
+	}
+	for _, s := range next {
+		start, end := s.times()
+		endDate := s.Date
+		if end <= start {
+			endDate = endDate.AddDays(1)
+		}
+		row := StopKey{s.PK(), s.SK()}.attrs()
+		for k, v := range map[string]string{"date": string(s.Date), "kind": s.Kind, "leg": s.Leg, "windowId": s.WindowID, "startsAt": string(s.Date) + "T" + start, "endsAt": string(endDate) + "T" + end, "status": s.Status, "bookingId": s.BookingID} {
+			row[k] = str(v)
+		}
+		out = append(out, types.TransactWriteItem{Put: &types.Put{TableName: &table, Item: row}})
+	}
+	return out
+}
+
+// Schedule reads the stops dated from..to, through the whole final day, in key order.
+func (a *AWS) Schedule(ctx context.Context, from, to calendar.Date) ([]ScheduleItem, error) {
+	var out []ScheduleItem
+	err := schedule.Read(ctx, a.c, a.scheduleTable, from, to, false, func(it map[string]types.AttributeValue) {
+		if s, ok := decodeSchedule(it); ok {
+			out = append(out, s)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+func decodeSchedule(it map[string]types.AttributeValue) (ScheduleItem, bool) {
+	s := func(k string) string {
+		v, _ := it[k].(*types.AttributeValueMemberS)
+		if v == nil {
+			return ""
+		}
+		return v.Value
+	}
+	si := ScheduleItem{
+		Date: calendar.Date(s("date")), Leg: s("leg"), Kind: s("kind"), WindowID: s("windowId"),
+		Status: s("status"), BookingID: s("bookingId"),
+	}
+	return si, si.Date.Valid() && si.BookingID != "" && si.Kind != ""
 }

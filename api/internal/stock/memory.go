@@ -2,314 +2,269 @@ package stock
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
-type memHold struct {
-	status    string
-	expiresAt time.Time
-	days      []calendar.Date
-	need      Need
-	trip      Trip
-	freed     map[calendar.Date]bool
-}
-
-// Memory is an in-memory Store with the same all-or-nothing and conditional semantics as AWS. Used by tests.
+// Memory runs the stock transaction builder against an in-memory DynamoDB-shaped client.
 type Memory struct {
-	mu       sync.Mutex
-	limits   map[string]int
-	counters map[calendar.Date]map[string]int
-	holds    map[string]*memHold
-	seq      int
-	now      func() time.Time
+	*AWS
+	db *memoryDB
 }
 
-// NewMemory returns an empty store with the given per-type limits.
-func NewMemory(limits map[string]int) *Memory {
-	return &Memory{
-		limits:   limits,
-		counters: map[calendar.Date]map[string]int{},
-		holds:    map[string]*memHold{},
-		now:      time.Now,
-	}
+const (
+	tableInventory    = "inventory"
+	tableReservations = "reservations"
+	tableHolds        = "holds"
+)
+
+type rowKey struct{ table, partition, sort string }
+type memoryDB struct {
+	mu   sync.Mutex
+	rows map[rowKey]item
 }
 
-// Hold implements Store.
-func (m *Memory) Hold(_ context.Context, req HoldReq) (string, error) {
-	if err := validate(m.limits, req); err != nil {
-		return "", err
+// NewMemory is an in-memory store seeded with limits as owned counts.
+func NewMemory(limits map[string]int) *Memory { return NewMemoryWithClock(limits, time.Now) }
+
+// NewMemoryWithClock supplies the same clock for expiry, pruning and transaction deadlines.
+func NewMemoryWithClock(limits map[string]int, now func() time.Time) *Memory {
+	db := &memoryDB{rows: map[rowKey]item{}}
+	for sku, n := range limits {
+		db.rows[rowKey{tableInventory, sku, ""}] = initialRow(sku, n)
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if overLimit(m.limits, req.Need) {
-		return "", ErrSoldOut
-	}
-	for _, d := range req.Days {
-		for t, q := range req.Need {
-			if q > 0 && m.counters[d][t]+q > m.limits[t] {
-				return "", ErrSoldOut
-			}
-		}
-	}
-	for _, d := range req.Days {
-		if m.counters[d] == nil {
-			m.counters[d] = map[string]int{}
-		}
-		for t, q := range req.Need {
-			if q > 0 {
-				m.counters[d][t] += q
-			}
-		}
-	}
-	m.seq++
-	id := fmt.Sprintf("%032x", m.seq)
-	need := Need{}
-	for t, q := range req.Need {
-		if q > 0 {
-			need[t] = q
-		}
-	}
-	m.holds[id] = &memHold{status: StatusPending, expiresAt: req.ExpiresAt, days: append([]calendar.Date(nil), req.Days...), need: need, trip: req.Trip}
-	return id, nil
+	return &Memory{&AWS{c: db, inventory: tableInventory, reservations: tableReservations, holds: tableHolds, skus: slices.Sorted(maps.Keys(limits)), now: now}, db}
 }
 
-// Release implements Store.
-func (m *Memory) Release(_ context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.release(id)
-	return nil
+// CommitReschedule validates the prepared stock conditions under the stock lock, then calls applyBooking.
+// The caller holds its booking lock through this call; its callback applies the booking and stops together,
+// leaving them unchanged on error. After callback success the stock writes cannot fail.
+func (m *Memory) CommitReschedule(ctx context.Context, items []types.TransactWriteItem, applyBooking func() error) error {
+	if len(items) == 0 || applyBooking == nil {
+		return ErrInvalid
+	}
+	err := m.db.transact(ctx, items, applyBooking)
+	if cancelled(err) {
+		return ErrConflict
+	}
+	return err
 }
 
-func (m *Memory) release(id string) bool {
-	h := m.holds[id]
-	if h == nil || h.status != StatusPending {
-		return false
+// ClaimForBooking is the memory counterpart of a booking Put + hold claim. Pass an empty predecessor for
+// the first claim. The callback checks the failed predecessor (for replacement) and writes the new booking
+// under the caller's booking lock. On callback error the hold is unchanged.
+func (m *Memory) ClaimForBooking(ctx context.Context, holdID, predecessor, bookingID string, applyBooking func() error) error {
+	if bookingID == "" || applyBooking == nil {
+		return ErrInvalid
 	}
-	for _, d := range h.days {
-		for t, q := range h.need {
-			m.counters[d][t] -= q
-		}
+	m.db.mu.Lock()
+	defer m.db.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	h.status = StatusReleased
-	return true
-}
-
-// Confirm implements Store.
-func (m *Memory) Confirm(_ context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	h := m.holds[id]
+	k := rowKey{tableHolds, holdID, ""}
+	h := m.db.rows[k]
 	if h == nil {
 		return ErrNotPending
 	}
-	switch h.status {
-	case StatusPending:
-		if !h.expiresAt.After(m.now()) {
-			return ErrNotPending
-		}
-		h.status = StatusConfirmed
-		return nil
-	case StatusConfirmed:
-		return nil
+	if field(h, "bookingId") != predecessor {
+		return ErrOwnerChanged
 	}
-	return ErrNotPending
-}
-
-// Get implements Store.
-func (m *Memory) Get(_ context.Context, id string) (Info, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	h := m.holds[id]
-	if h == nil {
-		return Info{}, ErrNotFound
-	}
-	need := make(Need, len(h.need))
-	for t, q := range h.need {
-		need[t] = q
-	}
-	return Info{Status: h.status, ExpiresAt: h.expiresAt, Days: append([]calendar.Date(nil), h.days...), Need: need, Trip: h.trip, Freed: freedList(h.days, h.freed)}, nil
-}
-
-// Extend implements Store.
-func (m *Memory) Extend(_ context.Context, id string, until time.Time) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	h := m.holds[id]
-	if h == nil || h.status != StatusPending || !h.expiresAt.After(m.now()) {
+	if field(h, "status") != StatusPending || field(h, "expiresAt") <= expiry(m.now()) {
 		return ErrNotPending
 	}
-	h.expiresAt = until
+	if err := applyBooking(); err != nil {
+		return err
+	}
+	h = maps.Clone(h)
+	h["bookingId"] = str(bookingID)
+	m.db.rows[k] = h
 	return nil
 }
 
-// Used implements Store.
-func (m *Memory) Used(_ context.Context, from, to calendar.Date) (map[calendar.Date]map[string]int, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := map[calendar.Date]map[string]int{}
-	for d, c := range m.counters {
-		if d < from || d > to {
+func memKey(table string, v item) rowKey {
+	if table == tableHolds {
+		return rowKey{table, field(v, "holdId"), ""}
+	}
+	return rowKey{table, field(v, "itemId"), field(v, "reservationId")}
+}
+
+func (d *memoryDB) GetItem(ctx context.Context, in *dynamodb.GetItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if in.ConsistentRead == nil || !*in.ConsistentRead {
+		return nil, errors.New("stock memory: expected a consistent read")
+	}
+	return &dynamodb.GetItemOutput{Item: maps.Clone(d.rows[memKey(*in.TableName, in.Key)])}, ctx.Err()
+}
+
+func (d *memoryDB) Query(ctx context.Context, in *dynamodb.QueryInput, _ ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := &dynamodb.QueryOutput{}
+	v := in.ExpressionAttributeValues
+	for k, row := range d.rows {
+		if k.table != *in.TableName {
 			continue
 		}
-		cp := make(map[string]int, len(c))
-		for t, q := range c {
-			cp[t] = q
-		}
-		out[d] = cp
-	}
-	return out, nil
-}
-
-// Sweep implements Store.
-func (m *Memory) Sweep(_ context.Context, now time.Time, limit int) (int, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	var ids []string
-	for id, h := range m.holds {
-		if h.status == StatusPending && !h.expiresAt.After(now) {
-			ids = append(ids, id)
-		}
-	}
-	sort.Slice(ids, func(i, j int) bool {
-		a, b := m.holds[ids[i]], m.holds[ids[j]]
-		if !a.expiresAt.Equal(b.expiresAt) {
-			return a.expiresAt.Before(b.expiresAt)
-		}
-		return ids[i] < ids[j]
-	})
-	if limit > 0 && len(ids) > limit {
-		ids = ids[:limit]
-	}
-	n := 0
-	for _, id := range ids {
-		if m.release(id) {
-			n++
-		}
-	}
-	return n, nil
-}
-
-func freedList(days []calendar.Date, freed map[calendar.Date]bool) []calendar.Date {
-	var out []calendar.Date
-	for _, d := range days {
-		if freed[d] {
-			out = append(out, d)
-		}
-	}
-	return out
-}
-
-// FreeDays implements Store.
-func (m *Memory) FreeDays(_ context.Context, id string, days []calendar.Date) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	h := m.holds[id]
-	if h == nil {
-		return ErrNotFound
-	}
-	if h.status != StatusConfirmed {
-		return ErrNotConfirmed
-	}
-	m.free(h, days)
-	return nil
-}
-
-// free subtracts the hold's need on each of its days that is in days and not yet freed.
-func (m *Memory) free(h *memHold, days []calendar.Date) {
-	if h.freed == nil {
-		h.freed = map[calendar.Date]bool{}
-	}
-	want := map[calendar.Date]bool{}
-	for _, d := range days {
-		want[d] = true
-	}
-	for _, d := range h.days {
-		if !want[d] || h.freed[d] {
-			continue
-		}
-		for t, q := range h.need {
-			m.counters[d][t] -= q
-		}
-		h.freed[d] = true
-	}
-}
-
-// ReleaseConfirmed implements Store.
-func (m *Memory) ReleaseConfirmed(_ context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	h := m.holds[id]
-	if h == nil {
-		return ErrNotFound
-	}
-	switch h.status {
-	case StatusReleased:
-		return nil
-	case StatusPending:
-		return ErrNotConfirmed
-	}
-	m.free(h, h.days)
-	h.status = StatusReleased
-	return nil
-}
-
-// Reschedule implements Store.
-func (m *Memory) Reschedule(_ context.Context, id string, newDays []calendar.Date, trip Trip) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	h := m.holds[id]
-	if h == nil {
-		return ErrNotFound
-	}
-	if h.status != StatusConfirmed {
-		return ErrNotConfirmed
-	}
-	if len(newDays) == 0 {
-		return ErrInvalid
-	}
-	seen := map[calendar.Date]bool{}
-	for _, d := range newDays {
-		if !d.Valid() || seen[d] {
-			return ErrInvalid
-		}
-		seen[d] = true
-	}
-	var freed []calendar.Date
-	for _, d := range h.days {
-		if h.freed[d] {
-			freed = append(freed, d)
-		}
-	}
-	all, stillFreed, extra := moveDays(h.days, freed, newDays)
-	if len(extra) > MaxFreeDaysPerTx {
-		return ErrInvalid
-	}
-	for _, d := range extra {
-		for t, q := range h.need {
-			if q > 0 && m.counters[d][t]+q > m.limits[t] {
-				return ErrSoldOut
+		if in.IndexName != nil {
+			if *in.IndexName != "pending-by-expiry" || field(row, "pendingQueue") != field(v, ":queue") || field(row, "expiresAt") > field(v, ":cutoff") {
+				continue
 			}
+		} else if k.partition != field(v, ":sku") || k.sort < field(v, ":start") || field(row, "endsAt") <= field(v, ":start") || field(row, "startsAt") >= field(v, ":end") {
+			continue
+		}
+		out.Items = append(out.Items, maps.Clone(row))
+	}
+	if in.IndexName != nil {
+		slices.SortFunc(out.Items, func(a, b item) int {
+			return strings.Compare(field(a, "expiresAt")+field(a, "holdId"), field(b, "expiresAt")+field(b, "holdId"))
+		})
+		if start := field(in.ExclusiveStartKey, "holdId"); start != "" {
+			after := field(in.ExclusiveStartKey, "expiresAt") + start
+			out.Items = slices.DeleteFunc(out.Items, func(r item) bool { return field(r, "expiresAt")+field(r, "holdId") <= after })
+		}
+		if in.Limit != nil && len(out.Items) > int(*in.Limit) {
+			out.Items = out.Items[:*in.Limit]
+			last := out.Items[len(out.Items)-1]
+			out.LastEvaluatedKey = item{"holdId": last["holdId"], "pendingQueue": last["pendingQueue"], "expiresAt": last["expiresAt"]}
 		}
 	}
-	for _, d := range extra {
-		if m.counters[d] == nil {
-			m.counters[d] = map[string]int{}
+	return out, ctx.Err()
+}
+
+// conditions interprets the small expression subset emitted by the stock builder; unsupported clauses fail closed.
+func conditions(row item, expr string, names map[string]string, values item) (bool, error) {
+	for _, clause := range strings.Split(expr, " AND ") {
+		if k, ok := strings.CutPrefix(clause, "attribute_not_exists("); ok {
+			if row[strings.TrimSuffix(k, ")")] != nil {
+				return false, nil
+			}
+			continue
 		}
-		for t, q := range h.need {
-			m.counters[d][t] += q
+		f := strings.Fields(clause)
+		if len(f) != 3 {
+			return false, fmt.Errorf("unsupported condition %q", clause)
+		}
+		k := f[0]
+		if strings.HasPrefix(k, "#") {
+			k = names[k]
+		}
+		switch f[1] {
+		case "=":
+			if row[k] == nil || !reflect.DeepEqual(row[k], values[f[2]]) {
+				return false, nil
+			}
+		case "<=":
+			if row[k] == nil || field(row, k) > field(values, f[2]) {
+				return false, nil
+			}
+		case ">":
+			if row[k] == nil || field(row, k) <= field(values, f[2]) {
+				return false, nil
+			}
+		default:
+			return false, fmt.Errorf("unsupported comparison %q", f[1])
 		}
 	}
-	h.days = all
-	h.trip = trip
-	h.freed = map[calendar.Date]bool{}
-	for _, d := range stillFreed {
-		h.freed[d] = true
+	return true, nil
+}
+
+func (d *memoryDB) transact(ctx context.Context, items writes, apply func() error) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	changed := map[rowKey]item{}
+	for _, action := range items {
+		var key rowKey
+		var row, values item
+		var cond string
+		var names map[string]string
+		switch {
+		case action.ConditionCheck != nil:
+			c := action.ConditionCheck
+			key = memKey(*c.TableName, c.Key)
+			row = d.rows[key]
+			cond = *c.ConditionExpression
+			names = c.ExpressionAttributeNames
+			values = c.ExpressionAttributeValues
+		case action.Put != nil:
+			p := action.Put
+			key = memKey(*p.TableName, p.Item)
+			row = maps.Clone(p.Item)
+			cond = *p.ConditionExpression
+			names = p.ExpressionAttributeNames
+			values = p.ExpressionAttributeValues
+		case action.Delete != nil:
+			del := action.Delete
+			key = memKey(*del.TableName, del.Key)
+			cond = *del.ConditionExpression
+			names = del.ExpressionAttributeNames
+			values = del.ExpressionAttributeValues
+		case action.Update != nil:
+			u := action.Update
+			key = memKey(*u.TableName, u.Key)
+			cond = *u.ConditionExpression
+			names = u.ExpressionAttributeNames
+			values = u.ExpressionAttributeValues
+			row = maps.Clone(d.rows[key])
+			if row == nil {
+				row = maps.Clone(u.Key)
+			}
+			set, remove, _ := strings.Cut(strings.TrimPrefix(*u.UpdateExpression, "SET "), " REMOVE ")
+			for _, s := range strings.Split(set, ", ") {
+				k, v, ok := strings.Cut(s, " = ")
+				if !ok || names[k] == "" || values[v] == nil {
+					return errors.New("invalid stock SET expression")
+				}
+				row[names[k]] = values[v]
+			}
+			if remove != "" {
+				for _, s := range strings.Split(remove, ", ") {
+					delete(row, names[s])
+				}
+			}
+		default:
+			return errors.New("unsupported stock transaction action")
+		}
+		if _, ok := changed[key]; ok {
+			return errors.New("duplicate transaction key")
+		}
+		ok, err := conditions(d.rows[key], cond, names, values)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return &types.TransactionCanceledException{CancellationReasons: []types.CancellationReason{{Code: ptr("ConditionalCheckFailed")}}}
+		}
+		changed[key] = row
+	}
+	if apply != nil {
+		if err := apply(); err != nil {
+			return err
+		}
+	}
+	for k, row := range changed {
+		if row == nil {
+			delete(d.rows, k)
+		} else {
+			d.rows[k] = row
+		}
 	}
 	return nil
+}
+
+func (d *memoryDB) TransactWriteItems(ctx context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
+	return &dynamodb.TransactWriteItemsOutput{}, d.transact(ctx, in.TransactItems, nil)
 }

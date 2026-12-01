@@ -1,4 +1,4 @@
-.PHONY: test lint build dev test-api lint-api build-api dev-api test-web lint-web build-web dev-web test-infra lint-infra synth origin-secret admin-invite backfill-schedule deploy-dev destroy-dev deploy-account
+.PHONY: test lint build dev test-api lint-api build-api dev-api test-web lint-web build-web dev-web test-infra lint-infra synth check-aws-account origin-secret admin-invite seed-inventory deploy-dev destroy-dev deploy-account
 
 test: test-api test-web test-infra
 lint: lint-api lint-web lint-infra
@@ -15,8 +15,12 @@ infra/node_modules: infra/package-lock.json
 	cd infra && npm ci
 	touch infra/node_modules
 
-# Selects the stage for synth, origin-secret, admin-invite and backfill-schedule; deploy-dev/destroy-dev are fixed to dev by name.
+# deploy-dev and destroy-dev always target Sandbox.
 STAGE ?= dev
+CDK_REQUIRE_APPROVAL ?= broadening
+DEV_AWS_ACCOUNT := 707729288322
+PROD_AWS_ACCOUNT := 171160171853
+STAGE_AWS_ACCOUNT := $(if $(filter prod,$(STAGE)),$(PROD_AWS_ACCOUNT),$(DEV_AWS_ACCOUNT))
 
 test-api:
 	cd api && go test -race ./...
@@ -56,9 +60,17 @@ lint-infra:
 synth: build infra/node_modules
 	cd infra && npx cdk synth -c stage=$(STAGE) --quiet
 
+check-aws-account:
+	@case "$(STAGE)" in \
+		dev|prod) expected="$(STAGE_AWS_ACCOUNT)" ;; \
+		*) echo "Invalid STAGE '$(STAGE)'. Use dev or prod." >&2; exit 1 ;; \
+	esac; \
+	actual=$$(aws sts get-caller-identity --query Account --output text) || exit 1; \
+	test "$$actual" = "$$expected" || { echo "STAGE=$(STAGE) requires AWS account $$expected (active: $$actual)." >&2; exit 1; }
+
 # Creates the origin-verify secret as a plain SSM String only if missing (never overwrites; rotate by hand, see README).
 # The value goes from openssl straight to aws on stdin (--value file:///dev/stdin): no argv, no variable, no output.
-origin-secret:
+origin-secret: check-aws-account
 	@if aws ssm get-parameter --name /readyborrow/$(STAGE)/origin-verify --query Parameter.Name --output text >/dev/null 2>&1; then \
 		echo "origin-secret: /readyborrow/$(STAGE)/origin-verify exists"; \
 	else \
@@ -67,27 +79,27 @@ origin-secret:
 			&& echo "origin-secret: created /readyborrow/$(STAGE)/origin-verify"; \
 	fi
 
+# Creates only missing inventory rows, preserving live stock counts and allocations.
+seed-inventory: check-aws-account
+	cd api && TABLE_PREFIX=readyborrow-$(STAGE) go run ./cmd/seed-inventory
+
 # Founder-run only. Writes a one-time admin enrol token (hash only, 1 hour) and prints the enrol link once, then as a QR
 # code for the phone. Works for any STAGE (stack ReadyBorrow-<stage>). See README.
-admin-invite:
+admin-invite: check-aws-account
 	@sh infra/admin-invite.sh $(STAGE)
-
-# Founder-run only. Indexes existing bookings into the schedule. A dry run that prints counts; add APPLY=-apply to write.
-backfill-schedule:
-	@sh infra/backfill-schedule.sh $(STAGE) $(APPLY)
 
 # The founder has approved agents to run dev deployments. The secret must exist first so the dynamic reference resolves.
 deploy-dev: build infra/node_modules
 	$(MAKE) origin-secret STAGE=dev
 	cd infra && acl="$$(sh web-acl.sh ReadyBorrow-dev)" && origin="$$(sh site-origin.sh ReadyBorrow-dev)" \
-		&& npx cdk deploy ReadyBorrow-dev -c stage=dev -c webAclArn="$$acl" -c siteOrigin="$$origin"
+		&& npx cdk deploy ReadyBorrow-dev -c stage=dev -c targetAccount=$(DEV_AWS_ACCOUNT) -c webAclArn="$$acl" -c siteOrigin="$$origin" --require-approval "$(CDK_REQUIRE_APPROVAL)"
 
 # Dev teardown requires explicit founder approval.
 destroy-dev: build infra/node_modules
-	cd infra && npx cdk destroy ReadyBorrow-dev -c stage=dev
+	$(MAKE) check-aws-account STAGE=dev
+	cd infra && npx cdk destroy ReadyBorrow-dev -c stage=dev -c targetAccount=$(DEV_AWS_ACCOUNT)
 
-# Founder-run only. Account-wide budget and cost guardrails; deploy once. The account stack ignores the stage; `-c stage=dev`
-# only satisfies the CDK app's required context. Usage: make deploy-account ALERT_EMAIL=<address>
-deploy-account: build infra/node_modules
+# Founder-run only. Deploy the budget to the account selected by STAGE.
+deploy-account: check-aws-account build infra/node_modules
 	@test -n "$(ALERT_EMAIL)" || { echo "deploy-account: ALERT_EMAIL is required, e.g. make deploy-account ALERT_EMAIL=<address>" >&2; exit 1; }
-	cd infra && npx cdk deploy ReadyBorrow-account -c stage=dev -c alertEmail=$(ALERT_EMAIL)
+	cd infra && npx cdk deploy ReadyBorrow-account -c stage=$(STAGE) -c targetAccount=$(STAGE_AWS_ACCOUNT) -c alertEmail="$(ALERT_EMAIL)"

@@ -355,7 +355,7 @@ func finishCancel(ctx context.Context, w http.ResponseWriter, store bookings.Sto
 	if !repeat && pay != nil && b.Status == bookings.StatusAwaitingPayment && b.PaySessionID != "" {
 		expireSession(ctx, pay, b.PaySessionID)
 	}
-	if !releaseBookingStock(ctx, w, holdStore, b.HoldID, releaseMsg) {
+	if !releaseBookingStock(ctx, w, holdStore, b.HoldID, b.ID, releaseMsg) {
 		return cancelResult{}, false
 	}
 	res := cancelResult{refunded: b.RefundID != ""}
@@ -372,12 +372,16 @@ func finishCancel(ctx context.Context, w http.ResponseWriter, store bookings.Sto
 }
 
 // releaseBookingStock gives a booking's stock back after it is declined or cancelled, writing the 503 itself on
-// failure. A confirmed hold is released with ReleaseConfirmed. One that is still pending (a setup session that never
-// completed) is released with Release. A hold that is gone is fine.
-func releaseBookingStock(ctx context.Context, w http.ResponseWriter, holdStore stock.Store, holdID, msg string) bool {
-	err := holdStore.ReleaseConfirmed(ctx, holdID)
+// failure. A confirmed hold is released with ReleaseConfirmedForBooking; one still pending uses ReleaseForBooking.
+// A hold that is gone or owned by a replacement booking is left alone.
+func releaseBookingStock(ctx context.Context, w http.ResponseWriter, holdStore stock.Store, holdID, bookingID, msg string) bool {
+	err := holdStore.ReleaseConfirmedForBooking(ctx, holdID, bookingID)
 	if errors.Is(err, stock.ErrNotConfirmed) {
-		err = holdStore.Release(ctx, holdID)
+		err = holdStore.ReleaseForBooking(ctx, holdID, bookingID)
+	}
+	if errors.Is(err, stock.ErrOwnerChanged) {
+		logOperation(ctx, "stock.hold", "release", "owner_changed")
+		return true
 	}
 	if err != nil && !errors.Is(err, stock.ErrNotFound) {
 		logOperationError(ctx, "stock.hold", "release", msg, err)
