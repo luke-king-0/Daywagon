@@ -104,13 +104,22 @@ function DayRow(props: { d: DayCounts; blocked: boolean }) {
       <a
         class={d.total === 0 ? 'admin-row admin-row--empty' : 'admin-row'}
         href={`#/admin/day/${d.date}`}
-        aria-label={`${formatLongDay(d.date)}: ${countsText(d) || 'nothing scheduled'}${d.needsAttention ? ', needs attention' : ''}${blocked ? ', blocked' : ''}`}
       >
-        <span class="admin-row-day">{formatDay(d.date)}</span>
+        <span class="admin-row-day">{formatDay(d.date)}</span>{' '}
         <span class="admin-row-counts">
           {countsText(d) || 'Nothing scheduled'}
-          {d.needsAttention > 0 && <span class="badge">Needs attention</span>}
-          {blocked && <span class="badge">Blocked</span>}
+          {d.needsAttention > 0 && (
+            <>
+              {' '}
+              <span class="badge">Needs attention</span>
+            </>
+          )}
+          {blocked && (
+            <>
+              {' '}
+              <span class="badge">Blocked</span>
+            </>
+          )}
         </span>
       </a>
     </li>

@@ -65,6 +65,7 @@ export interface Device {
   id: string;
   createdAt: string;
   lastUsedAt: string | null;
+  current?: boolean;
 }
 
 // "pickup" is the owner collecting the kit (Collection); "handoff_pickup" is the customer collecting it at the handoff

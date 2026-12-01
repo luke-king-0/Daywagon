@@ -1195,7 +1195,7 @@ describe('blocked dates', () => {
     window.history.replaceState(null, '', '/#/admin');
     render(<App />);
     const row = await screen.findByRole('link', {
-      name: /Monday, December 7.*blocked/,
+      name: /Mon Dec 7.*Blocked/,
     });
     expect(within(row).getByText('Blocked')).toBeTruthy();
     expect(calls.some((c) => c.key === 'GET /api/admin/blocks')).toBe(true);
@@ -1212,7 +1212,7 @@ describe('blocked dates', () => {
       await screen.findByText("Couldn't check blocked dates"),
     ).toBeTruthy();
     expect(
-      screen.getAllByRole('link', { name: /Saturday|Sunday/ }).length,
+      screen.getAllByRole('link', { name: /^(Sat|Sun) / }).length,
     ).toBeGreaterThan(0);
     expect(calls.some((c) => c.key === 'GET /api/admin/blocks')).toBe(true);
   });

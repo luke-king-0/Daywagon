@@ -395,9 +395,12 @@ describe('dashboard', () => {
     open('#/admin');
     await screen.findByRole('heading', { name: 'Next 14 days' });
     const rows = await screen.findAllByRole('link', {
-      name: /Saturday|Sunday|Monday|Tuesday|Wednesday|Thursday|Friday/,
+      name: /^(Sat|Sun|Mon|Tue|Wed|Thu|Fri) /,
     });
     expect(rows).toHaveLength(14);
+    for (const row of rows) {
+      expect(row.getAttribute('aria-label')).toBeNull();
+    }
     expect(calls.some((c) => c.key === 'GET /api/admin/upcoming?days=60')).toBe(
       true,
     );
@@ -836,6 +839,37 @@ describe('devices', () => {
     expect(
       await screen.findByRole('button', { name: 'Sign in with passkey' }),
     ).toBeTruthy();
+  });
+
+  it('marks the current device and warns before signing out on removal', async () => {
+    const calls = stub(
+      signedIn({
+        'GET /api/admin/devices': json({
+          devices: [
+            { ...device('d1'), current: true },
+            { ...device('d2'), current: false },
+          ],
+        }),
+        'DELETE /api/admin/devices/d1': json({ status: 'removed' }),
+      }),
+    );
+    open('#/admin/devices');
+    expect(await screen.findByText('This phone')).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Remove phone 1 (this phone)' }),
+    );
+    expect(screen.getByText('Remove Phone 1 (this phone)?')).toBeTruthy();
+    expect(screen.getByText(/Removing it will sign you out/)).toBeTruthy();
+    expect(calls.some((c) => c.key.startsWith('DELETE'))).toBe(false);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Yes, remove and sign out' }),
+    );
+    expect(
+      await screen.findByRole('button', { name: 'Sign in with passkey' }),
+    ).toBeTruthy();
+    expect(calls.some((c) => c.key === 'DELETE /api/admin/devices/d1')).toBe(
+      true,
+    );
   });
 });
 

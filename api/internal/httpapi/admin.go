@@ -352,20 +352,31 @@ type deviceJSON struct {
 	ID         string  `json:"id"`
 	CreatedAt  string  `json:"createdAt"`
 	LastUsedAt *string `json:"lastUsedAt"`
+	Current    bool    `json:"current"`
 }
 
 func listDevices(svc *admin.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), adminTimeout)
 		defer cancel()
+		sess, err := svc.Session(ctx, sessionID(r))
+		if err != nil {
+			adminError(ctx, w, "admin devices failed", err)
+			return
+		}
 		devices, err := svc.Devices(ctx)
 		if err != nil {
 			adminError(ctx, w, "admin devices failed", err)
 			return
 		}
+		cur := sess.DeviceID()
 		out := make([]deviceJSON, len(devices))
 		for i, d := range devices {
-			out[i] = deviceJSON{ID: d.ID, CreatedAt: d.CreatedAt.UTC().Format(time.RFC3339)}
+			out[i] = deviceJSON{
+				ID:        d.ID,
+				CreatedAt: d.CreatedAt.UTC().Format(time.RFC3339),
+				Current:   cur != "" && d.ID == cur,
+			}
 			if !d.LastUsedAt.IsZero() {
 				used := d.LastUsedAt.UTC().Format(time.RFC3339)
 				out[i].LastUsedAt = &used
