@@ -82,12 +82,10 @@ func newAPIHandler(cfg config.Config) http.Handler {
 	var blockStore blocks.Store
 	var manageLimiter httpapi.AttemptLimiter
 	if cfg.TablePrefix != "" {
-		// todo: 12c C6 rewires stores to the per-table names; until then they share one name built from the prefix.
-		table := cfg.Table("legacy")
 		ddb := dynamodb.NewFromConfig(awsCfg)
 		rec = demand.NewAWS(ddb, cfg.Table("analytics"))
 		holdStore = stock.NewAWS(ddb, cfg.Table("inventory"), cfg.Table("reservations"), cfg.Table("holds"))
-		bookingStore = bookings.NewAWS(ddb, table, cfg.Table("schedule"))
+		bookingStore = bookings.NewAWS(ddb, cfg.Table("bookings"), cfg.Table("holds"), cfg.Table("schedule"), cfg.Table("webhooks"), holdStore)
 		counter = funnel.NewAWS(ddb, cfg.Table("analytics"))
 		waitlistStore = waitlist.NewAWS(ddb, cfg.Table("analytics"))
 		blockStore = blocks.NewAWS(ddb, cfg.Table("schedule"))

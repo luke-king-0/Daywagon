@@ -6,6 +6,9 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
 func strAttr(it map[string]types.AttributeValue, k string) string {
@@ -111,7 +114,7 @@ func TestStopsSelfPickupAndSelfReturn(t *testing.T) {
 }
 
 func TestScheduleMonthEndCrossingBothStores(t *testing.T) {
-	for name, mk := range map[string]func() Store{"memory": func() Store { return NewMemory() }, "aws": func() Store { return newAWS(&fakeDDB{}, "tbl", "sched") }} {
+	for name, mk := range map[string]func() Store{"memory": func() Store { return NewMemory() }, "aws": func() Store { return newPlainAWS(&fakeDDB{}) }} {
 		t.Run(name, func(t *testing.T) {
 			s := mk()
 			id := newBooking(t, s, "a0000000000000000000000000000001", func(b *Booking) {
@@ -136,22 +139,43 @@ func TestScheduleMonthEndCrossingBothStores(t *testing.T) {
 }
 
 func TestRescheduleWindowOnlyMoveBothStores(t *testing.T) {
-	for name, mk := range map[string]func() Store{"memory": func() Store { return NewMemory() }, "aws": func() Store { return newAWS(&fakeDDB{}, "tbl", "sched") }} {
+	for name, mk := range map[string]func() (Store, func(string)){
+		"memory": func() (Store, func(string)) { return NewMemory(), func(string) {} },
+		"aws": func() (Store, func(string)) {
+			f := &fakeDDB{}
+			a := newPlainAWS(f)
+			return a, func(holdID string) { f.items["holds|"+holdID]["status"] = str(stock.StatusConfirmed) }
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
-			s := mk()
-			id := newBooking(t, s, "a0000000000000000000000000000001", nil)
+			s, confirmHold := mk()
+			holdID := "a0000000000000000000000000000001"
+			id := newBooking(t, s, holdID, nil)
+			confirmHold(holdID)
 			if err := s.SetStatus(ctx, id, StatusPendingPayment, StatusConfirmed); err != nil {
 				t.Fatal(err)
 			}
-			b, _ := s.Get(ctx, id)
-			to := DatesOf(b.Trip)
+			before, _ := s.Get(ctx, id)
+			to := DatesOf(before.Trip)
 			to.DropoffWindow = "sat-pm"
-			if err := s.Reschedule(ctx, id, Reschedule{From: DatesOf(b.Trip), To: to, Entry: HistoryEntry{Action: "moved"}}); err != nil {
+			days := calendar.HeldDays(to.DropoffDate, to.PickupDate, 1)
+			if err := s.Reschedule(ctx, id, Reschedule{From: DatesOf(before.Trip), To: to, Entry: HistoryEntry{Action: "moved"}, Days: days}); err != nil {
 				t.Fatal(err)
 			}
 			got := scheduleOf(t, s)
 			if len(got) != 2 || got[0].WindowID != "sat-pm" || got[0].Kind != KindDropoff {
 				t.Fatalf("schedule = %+v", got)
+			}
+			after, _ := s.Get(ctx, id)
+			if after.Revision != before.Revision+1 {
+				t.Errorf("revision = %d, want %d", after.Revision, before.Revision+1)
+			}
+			wantKeys := []StopKey{
+				{ServiceMonth: "2026-12", StopID: "2026-12-05#13:00#dropoff#" + id},
+				{ServiceMonth: "2026-12", StopID: "2026-12-12#13:00#pickup#" + id},
+			}
+			if !reflect.DeepEqual(after.StopKeys, wantKeys) {
+				t.Errorf("stopKeys = %+v, want %+v", after.StopKeys, wantKeys)
 			}
 		})
 	}
@@ -162,7 +186,7 @@ func TestScheduleFollowsEmptyFilteredPages(t *testing.T) {
 	f := &fakeDDB{items: map[string]map[string]types.AttributeValue{}}
 	a := newTestAWS(f)
 	for _, d := range []string{"2026-12-01", "2026-12-02", "2026-12-03"} {
-		f.items["SCHEDULE#2026-12|"+d+"#block#day"] = map[string]types.AttributeValue{
+		f.items["schedule|2026-12|"+d+"#block#day"] = map[string]types.AttributeValue{
 			"serviceMonth": str("2026-12"), "stopId": str(d + "#block#day"), "kind": str("block"), "date": str(d),
 		}
 	}

@@ -141,9 +141,6 @@ type Store interface {
 	Sweep(context.Context, time.Time, int) (int, error)
 	Used(context.Context, calendar.Date, calendar.Date) (map[calendar.Date]map[string]int, error)
 	Capacity(ctx context.Context, need Need, from, to calendar.Date) (map[calendar.Date]map[string]int, Need, error)
-	// Temporary adapters for the split reschedule caller until C3 composes the booking transaction.
-	Reschedule(context.Context, string, []calendar.Date, Trip) error
-	FreeDays(context.Context, string, []calendar.Date) error
 }
 
 // Availability reports, per day, whether need fits on top of used.
@@ -160,17 +157,6 @@ func Availability(used map[calendar.Date]map[string]int, limits map[string]int, 
 		out[d] = ok
 	}
 	return out
-}
-
-// Leftover supports the split reschedule caller during the bookings migration.
-func Leftover(info Info, keep []calendar.Date) []calendar.Date {
-	var left []calendar.Date
-	for _, d := range info.Days {
-		if !slices.Contains(keep, d) {
-			left = append(left, d)
-		}
-	}
-	return left
 }
 
 const maxLines = 30

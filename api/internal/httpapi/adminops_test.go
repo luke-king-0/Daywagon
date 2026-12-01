@@ -44,6 +44,14 @@ func (f *flakyStock) ReleaseConfirmed(ctx context.Context, id string) error {
 	return f.Store.ReleaseConfirmed(ctx, id)
 }
 
+func (f *flakyStock) ReleaseConfirmedForBooking(ctx context.Context, id, bookingID string) error {
+	if f.failRelease {
+		f.failRelease = false
+		return errors.New("boom")
+	}
+	return f.Store.ReleaseConfirmedForBooking(ctx, id, bookingID)
+}
+
 type opsEnv struct {
 	*dayEnv
 	stock  *stock.Memory
@@ -55,6 +63,7 @@ func newOpsEnv(t *testing.T) *opsEnv {
 	t.Helper()
 	d := newDayEnv(t)
 	m := newMem()
+	d.store = bookings.NewMemoryWithStock(m)
 	e := &opsEnv{dayEnv: d, stock: m, flaky: &flakyStock{Store: m}, blocks: blocks.NewMemory()}
 	d.h = NewRouter(config.Config{}, nil, nil, nil, nil, e.flaky, nil, d.store, nil, nil, nil, WithAdmin(d.svc), WithBlocks(e.blocks))
 	return e
@@ -74,9 +83,6 @@ func (e *opsEnv) seedOps(t *testing.T, drop, pick calendar.Date, status string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.stock.Confirm(ctx, hid); err != nil {
-		t.Fatal(err)
-	}
 	review := status == bookings.StatusPendingReview
 	st := status
 	if review {
@@ -89,6 +95,9 @@ func (e *opsEnv) seedOps(t *testing.T, drop, pick calendar.Date, status string) 
 			b.Status, b.Mode = bookings.StatusPendingReview, bookings.ModeSetup
 		}
 	})
+	if err := e.stock.ConfirmForBooking(ctx, hid, id); err != nil {
+		t.Fatal(err)
+	}
 	if review {
 		if err := e.store.MarkCardSaved(ctx, id); err != nil {
 			t.Fatal(err)
@@ -716,7 +725,9 @@ func TestCollectedAllowsMissingOrReleasedHold(t *testing.T) {
 
 	t.Run("missing hold", func(t *testing.T) {
 		e := newOpsEnv(t)
-		id := e.seed("ffffffffffffffffffffffffffffffff", bookings.StatusDelivered, nil)
+		id, _ := e.seedOps(t, today().AddDays(-2), today().AddDays(5), bookings.StatusDelivered)
+		// A router over stock that never held it: the booking's hold is missing there.
+		e.h = NewRouter(config.Config{}, nil, nil, nil, nil, newMem(), nil, e.store, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
 		wantStatus(t, e.act(id, "collected", body), http.StatusOK, "")
 		if e.booking(t, id).Status != bookings.StatusCollected {
 			t.Errorf("status = %s", e.booking(t, id).Status)
@@ -727,7 +738,7 @@ func TestCollectedAllowsMissingOrReleasedHold(t *testing.T) {
 		e := newOpsEnv(t)
 		drop, pick := today().AddDays(-2), today().AddDays(5)
 		id, hid := e.seedOps(t, drop, pick, bookings.StatusDelivered)
-		if err := e.stock.ReleaseConfirmed(context.Background(), hid); err != nil {
+		if err := e.stock.ReleaseConfirmedForBooking(context.Background(), hid, id); err != nil {
 			t.Fatal(err)
 		}
 		wantStatus(t, e.act(id, "collected", body), http.StatusOK, "")

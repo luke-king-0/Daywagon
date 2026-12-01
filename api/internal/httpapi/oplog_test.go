@@ -10,7 +10,6 @@ import (
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
@@ -200,15 +199,6 @@ func TestAdminCollectedLogsMissingAndUnconfirmedHold(t *testing.T) {
 	}
 }
 
-type rescheduleStockErr struct {
-	stock.Store
-	err error
-}
-
-func (s *rescheduleStockErr) Reschedule(context.Context, string, []calendar.Date, stock.Trip) error {
-	return s.err
-}
-
 type rescheduleBookingErr struct {
 	bookings.Store
 	err error
@@ -259,14 +249,13 @@ func TestManageRescheduleOperationLogs(t *testing.T) {
 			{"sold out", "sold_out", "sold_out", "INFO", stock.ErrSoldOut, http.StatusConflict},
 			{"not found", "hold_unavailable", "failed", "ERROR", stock.ErrNotFound, http.StatusServiceUnavailable},
 			{"conflict", "hold_busy", "failed", "ERROR", stock.ErrConflict, http.StatusServiceUnavailable},
-			{"other", "hold_unavailable", "failed", "ERROR", errors.New("ddb down"), http.StatusServiceUnavailable},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				e := newActEnv(t, true)
 				buf := requestLogBuffer(t)
 				id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
 				e.h = NewRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil,
-					&rescheduleStockErr{Store: e.stock, err: tc.err}, e.pay, e.store, nil, nil, nil,
+					e.stock, e.pay, &rescheduleBookingErr{Store: e.store, err: tc.err}, nil, nil, nil,
 					WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
 
 				w := e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm")
@@ -375,42 +364,25 @@ func TestReleaseBookingStockOperationLogs(t *testing.T) {
 	})
 }
 
-type nthRescheduleErr struct {
-	stock.Store
-	failCall int
-	calls    int
-	err      error
-}
-
-func (s *nthRescheduleErr) Reschedule(ctx context.Context, id string, days []calendar.Date, trip stock.Trip) error {
-	s.calls++
-	if s.calls == s.failCall {
-		return s.err
-	}
-	return s.Store.Reschedule(ctx, id, days, trip)
-}
-
-func TestRealignHoldOperationLogs(t *testing.T) {
+func TestRescheduleAtomicOperationLogs(t *testing.T) {
 	s := nextSaturday(10)
 
-	t.Run("realign reschedule failure", func(t *testing.T) {
+	t.Run("conflict answers hold_busy and logs", func(t *testing.T) {
 		e := newActEnv(t, true)
 		id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
-		st := &nthRescheduleErr{Store: e.flaky, failCall: 2, err: errors.New("ddb down")}
 		e.h = NewRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil,
-			st, e.pay, &rescheduleBookingErr{Store: e.store, err: bookings.ErrTripChanged}, nil, nil, nil,
+			e.flaky, e.pay, &rescheduleBookingErr{Store: e.store, err: stock.ErrConflict}, nil, nil, nil,
 			WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
 		buf := requestLogBuffer(t)
 
 		w := e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm")
-		wantStatus(t, w, http.StatusConflict, "trip_changed")
+		wantStatus(t, w, http.StatusServiceUnavailable, "hold_busy")
 		reqID := w.Header().Get("X-Request-Id")
 		records := readRequestLogs(t, buf)
-		if !hasOpLogMsg(records, reqID, "stock.hold", "reschedule", "failed", "ERROR", "reschedule realign failed") {
-			t.Fatalf("missing stock.hold reschedule/failed realign log in %v", records)
+		if !hasOpLogMsg(records, reqID, "stock.hold", "reschedule", "failed", "ERROR", "reschedule stock busy") {
+			t.Fatalf("missing stock.hold reschedule/failed busy log in %v", records)
 		}
 	})
-
 }
 
 func TestCreateBookingExtendOperationLogs(t *testing.T) {

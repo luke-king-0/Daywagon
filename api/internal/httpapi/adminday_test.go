@@ -104,7 +104,7 @@ func TestWebhookNeverIndexesExpiredOrFailed(t *testing.T) {
 func TestWebhookNeedsAttentionIsListedWithItsStatus(t *testing.T) {
 	e := newWebhookEnv()
 	id, holdID := e.book(t, "near")
-	if err := e.stock.Release(context.Background(), holdID); err != nil {
+	if err := e.stock.ReleaseForBooking(context.Background(), holdID, id); err != nil {
 		t.Fatal(err)
 	}
 	e.event("evt_1", payments.EventCompleted, id)

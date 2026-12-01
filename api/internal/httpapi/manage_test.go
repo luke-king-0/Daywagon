@@ -257,13 +257,19 @@ func TestManageNotFound(t *testing.T) {
 	e := newManageEnv(t)
 	id := e.seed(bookings.StatusConfirmed, 30, nil)
 	good := e.token(id)
-	// A real booking id, a token one character short or long, and bad characters all look the same as an unknown token.
+	// Tamper the secret while keeping the valid bookingId prefix (constant-time hash compare must reject).
+	tampered := good[:len(good)-1] + "A"
+	if tampered == good {
+		tampered = good[:len(good)-1] + "B"
+	}
+	// A real booking id, unknown booking id, tampered secret, short/long, and bad chars all answer 404.
 	for name, tok := range map[string]string{
-		"unknown":    strings.Repeat("A", 43),
-		"short":      good[:42],
+		"unknown":    strings.Repeat("a", 32) + "." + strings.Repeat("A", 43),
+		"tampered":   tampered,
+		"short":      good[:len(good)-1],
 		"long":       good + "A",
-		"bad chars":  strings.Repeat("A", 42) + "!",
-		"padded":     good[:42] + "=",
+		"bad chars":  id + "." + strings.Repeat("A", 42) + "!",
+		"padded":     good[:len(good)-1] + "=",
 		"booking id": id,
 	} {
 		w := e.get(tok)
@@ -278,9 +284,10 @@ func TestManageNotFound(t *testing.T) {
 	// The token works through the end of the 30th day after the pickup date, New York time, and not after.
 	b, _ := e.store.Get(context.Background(), id)
 	pick, _ := time.ParseInLocation("2006-01-02", b.Trip.PickupDate.String(), calendar.NewYork())
-	e.store.SetNow(func() time.Time { return pick.AddDate(0, 0, 31) })
+	t.Cleanup(func() { manageNow = time.Now })
+	manageNow = func() time.Time { return pick.AddDate(0, 0, 31) }
 	wantStatus(t, e.get(good), http.StatusNotFound, "not_found")
-	e.store.SetNow(func() time.Time { return pick.AddDate(0, 0, 30).Add(23*time.Hour + 59*time.Minute) })
+	manageNow = func() time.Time { return pick.AddDate(0, 0, 30).Add(23*time.Hour + 59*time.Minute) }
 	wantStatus(t, e.get(good), http.StatusOK, "")
 	// Methods other than GET are not allowed on the path.
 	w := httptest.NewRecorder()
@@ -317,8 +324,8 @@ func TestManageRateLimitCountsMisses(t *testing.T) {
 	wantStatus(t, e.get(good, viewerIPHeader, "198.51.100.1"), http.StatusTooManyRequests, "too_many_attempts")
 }
 
-// managePathRe is the shape of the manage link path.
-var managePathRe = regexp.MustCompile(`^/\?manage=([A-Za-z0-9_-]{43})$`)
+// managePathRe is the shape of the manage link path (<bookingId>.<secret>).
+var managePathRe = regexp.MustCompile(`^/\?manage=([0-9a-f]{32}\.[A-Za-z0-9_-]{43})$`)
 
 func getManagePath(t *testing.T, e *bookingEnv, id string) string {
 	t.Helper()
@@ -441,8 +448,10 @@ func TestDevFakePaymentsCreateManageTokens(t *testing.T) {
 			if m := managePathRe.FindStringSubmatch(decode(t, w)["managePath"].(string)); m == nil || m[1] != tok {
 				t.Errorf("public manage url wrong: %s", w.Body)
 			}
-			if _, err := ops.store.LookupManage(ctx, bookings.HashManageToken(tok)); err != nil {
-				t.Errorf("lookup: %v", err)
+			w = httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/manage/"+tok, nil))
+			if w.Code != http.StatusOK {
+				t.Errorf("manage view with token = %d %s", w.Code, w.Body)
 			}
 		})
 	}

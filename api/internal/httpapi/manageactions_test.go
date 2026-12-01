@@ -33,8 +33,8 @@ type actEnv struct {
 
 func newActEnv(t *testing.T, withPay bool) *actEnv {
 	t.Helper()
-	store := bookings.NewMemory()
 	m := newMem()
+	store := bookings.NewMemoryWithStock(m)
 	e := &actEnv{
 		manageEnv: &manageEnv{t: t, store: store}, stock: m, flaky: &flakyStock{Store: m},
 		blocks: blocks.NewMemory(), pay: &payments.Fake{}, log: &bytes.Buffer{},
@@ -56,18 +56,19 @@ func newActEnv(t *testing.T, withPay bool) *actEnv {
 func (e *actEnv) seedTrip(status string, drop, pick calendar.Date, win string, paid bool) (id, holdID string) {
 	e.t.Helper()
 	ctx := context.Background()
-	hid, err := e.stock.Hold(ctx, stock.HoldReq{Days: calendar.HeldDays(drop, pick, 1), Need: opsNeed(), ExpiresAt: time.Now().Add(time.Hour)})
+	trip := stock.Trip{DropoffDate: drop, DropoffWindow: win, PickupDate: pick, PickupWindow: "sat-pm", Plan: "1w"}
+	hid, err := e.stock.Hold(ctx, stock.HoldReq{Days: calendar.HeldDays(drop, pick, 1), Need: opsNeed(), ExpiresAt: time.Now().Add(time.Hour), Trip: trip})
 	if err != nil {
-		e.t.Fatal(err)
-	}
-	if err := e.stock.Confirm(ctx, hid); err != nil {
 		e.t.Fatal(err)
 	}
 	id = e.seed(status, 30, func(b *bookings.Booking) {
 		b.HoldID = hid
-		b.Trip = stock.Trip{DropoffDate: drop, DropoffWindow: win, PickupDate: pick, PickupWindow: "sat-pm", Plan: "1w"}
+		b.Trip = trip
 		b.AddOns = opsAddOns
 	})
+	if err := e.stock.ConfirmForBooking(ctx, hid, id); err != nil {
+		e.t.Fatal(err)
+	}
 	if paid {
 		e.paid(id)
 	}
@@ -206,9 +207,10 @@ func TestRescheduleMovesTheStock(t *testing.T) {
 			// The token works until 30 days after the NEW pickup date, not the old one.
 			tok := e.token(id)
 			pickT, _ := time.ParseInLocation("2006-01-02", c.pick.String(), calendar.NewYork())
-			e.store.SetNow(func() time.Time { return pickT.AddDate(0, 0, 30).Add(23*time.Hour + 59*time.Minute) })
+			t.Cleanup(func() { manageNow = time.Now })
+			manageNow = func() time.Time { return pickT.AddDate(0, 0, 30).Add(23*time.Hour + 59*time.Minute) }
 			wantStatus(t, e.get(tok), http.StatusOK, "")
-			e.store.SetNow(func() time.Time { return pickT.AddDate(0, 0, 31) })
+			manageNow = func() time.Time { return pickT.AddDate(0, 0, 31) }
 			wantStatus(t, e.get(tok), http.StatusNotFound, "not_found")
 		})
 	}
@@ -221,7 +223,8 @@ func TestRescheduleExtendsTokenPastTheOldExpiry(t *testing.T) {
 	tok := e.token(id)
 	wantStatus(t, e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusOK, "")
 	oldPick, _ := time.ParseInLocation("2006-01-02", s.AddDays(7).String(), calendar.NewYork())
-	e.store.SetNow(func() time.Time { return oldPick.AddDate(0, 0, 40) })
+	t.Cleanup(func() { manageNow = time.Now })
+	manageNow = func() time.Time { return oldPick.AddDate(0, 0, 40) }
 	wantStatus(t, e.get(tok), http.StatusOK, "")
 }
 
@@ -446,19 +449,21 @@ func TestRescheduleSelfPickupUsesHandoffWindows(t *testing.T) {
 			WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
 	}
 	e.h = router(true)
-	hid, err := e.stock.Hold(context.Background(), stock.HoldReq{Days: calendar.HeldDays(s, s.AddDays(7), 1), Need: opsNeed(), ExpiresAt: time.Now().Add(time.Hour)})
+	// The hold stores the trip the reschedule is conditioned on.
+	trip := stock.Trip{DropoffDate: s, DropoffWindow: "pickup-sat-am", PickupDate: s.AddDays(7), PickupWindow: "sat-pm", Plan: "1w", SelfPickup: true}
+	hid, err := e.stock.Hold(context.Background(), stock.HoldReq{Days: calendar.HeldDays(s, s.AddDays(7), 1), Need: opsNeed(), ExpiresAt: time.Now().Add(time.Hour), Trip: trip})
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := e.stock.Confirm(context.Background(), hid); err != nil {
 		t.Fatal(err)
 	}
 	id := e.seed(bookings.StatusConfirmed, 30, func(b *bookings.Booking) {
 		b.HoldID, b.AddOns = hid, opsAddOns
 		b.SelfPickup, b.Dropoff = true, bookings.Address{}
 		b.Handoff = &bookings.Handoff{Label: "Porch", Address: "9 Hub Rd", Instructions: "Ring"}
-		b.Trip = stock.Trip{DropoffDate: s, DropoffWindow: "pickup-sat-am", PickupDate: s.AddDays(7), PickupWindow: "sat-pm", Plan: "1w", SelfPickup: true}
+		b.Trip = trip
 	})
+	if err := e.stock.ConfirmForBooking(context.Background(), hid, id); err != nil {
+		t.Fatal(err)
+	}
 	// A delivery window is not a handoff window; a handoff window is.
 	wantStatus(t, e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusBadRequest, "invalid_window")
 	// With the handoff off, a hold is refused the same way.
@@ -820,14 +825,12 @@ func TestRescheduleLosingTheBookingRaceLeavesTheStockExact(t *testing.T) {
 					}
 					return
 				}
-				trip := e.booking(id).Trip
-				trip.DropoffDate, trip.PickupDate = winDrop, winPick
-				if err := e.stock.Reschedule(ctx, hold, calendar.HeldDays(winDrop, winPick, 1), trip); err != nil {
-					t.Error(err)
-				}
 				from := bookings.DatesOf(e.booking(id).Trip)
 				to := bookings.TripDates{DropoffDate: winDrop, DropoffWindow: "sat-am", PickupDate: winPick, PickupWindow: "sat-pm"}
-				if err := e.store.Reschedule(ctx, id, bookings.Reschedule{From: from, To: to, Entry: nowEntry(actionRescheduledByCustomer, bookings.HistoryDetails{From: &from, To: &to})}); err != nil {
+				if err := e.store.Reschedule(ctx, id, bookings.Reschedule{
+					From: from, To: to, Entry: nowEntry(actionRescheduledByCustomer, bookings.HistoryDetails{From: &from, To: &to}),
+					Days: calendar.HeldDays(winDrop, winPick, 1),
+				}); err != nil {
 					t.Error(err)
 				}
 			}
@@ -835,8 +838,7 @@ func TestRescheduleLosingTheBookingRaceLeavesTheStockExact(t *testing.T) {
 			w := e.reschedule(id, loseDrop, "sat-am", losePick, "sat-pm")
 			if status == "cancelled" {
 				wantStatus(t, w, http.StatusConflict, "wrong_status")
-				// The cancel frees what the hold holds; here only the loser's extra days could remain, and realign skips them.
-				if err := e.stock.ReleaseConfirmed(context.Background(), hold); err != nil {
+				if err := e.stock.ReleaseConfirmedForBooking(context.Background(), hold, id); err != nil {
 					t.Fatal(err)
 				}
 				e.expectHeld(s.AddDays(-1), s.AddDays(40))
@@ -850,9 +852,6 @@ func TestRescheduleLosingTheBookingRaceLeavesTheStockExact(t *testing.T) {
 			if b.Trip.DropoffDate != winDrop || info.Trip != b.Trip {
 				t.Errorf("booking trip %+v, hold trip %+v", b.Trip, info.Trip)
 			}
-			if l := stock.Leftover(info, calendar.HeldDays(winDrop, winPick, 1)); len(l) != 0 {
-				t.Errorf("leftover = %v", l)
-			}
 			if a := e.actionsOf(id); len(a) != 1 {
 				t.Errorf("history = %v", a)
 			}
@@ -863,24 +862,34 @@ func TestRescheduleLosingTheBookingRaceLeavesTheStockExact(t *testing.T) {
 func TestRescheduleWithAMissingOrUnconfirmedHold(t *testing.T) {
 	s := nextSaturday(10)
 	e := newActEnv(t, true)
-	// A hold that does not exist.
-	id := e.seed(bookings.StatusConfirmed, 30, func(b *bookings.Booking) {
-		b.HoldID = strings.Repeat("f", 32)
-		b.Trip = stock.Trip{DropoffDate: s, DropoffWindow: "sat-am", PickupDate: s.AddDays(7), PickupWindow: "sat-pm", Plan: "1w"}
+	// The reschedule store returns ErrNotFound to simulate a hold disappearing after booking creation.
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+	eMissing := NewRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil, e.flaky, e.pay,
+		&rescheduleBookingErr{Store: e.store, err: stock.ErrNotFound}, nil, nil, nil,
+		WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
+	raw, _ := json.Marshal(map[string]string{
+		"dropoffDate": s.AddDays(14).String(), "dropoffWindow": "sat-am", "pickupDate": s.AddDays(21).String(), "pickupWindow": "sat-pm",
 	})
-	wantStatus(t, e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusServiceUnavailable, "hold_unavailable")
+	req := httptest.NewRequest(http.MethodPost, "/api/manage/"+e.token(id)+"/reschedule", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	eMissing.ServeHTTP(w, req)
+	wantStatus(t, w, http.StatusServiceUnavailable, "hold_unavailable")
 	// A hold that is still pending (not confirmed): the booking is not in a state to move.
-	hid, err := e.stock.Hold(context.Background(), stock.HoldReq{Days: calendar.HeldDays(s, s.AddDays(7), 1), Need: opsNeed(), ExpiresAt: time.Now().Add(time.Hour)})
+	// Its days sit apart from the first booking's, so the two holds never compete for stock.
+	s2 := s.AddDays(14)
+	trip := stock.Trip{DropoffDate: s2, DropoffWindow: "sat-am", PickupDate: s2.AddDays(7), PickupWindow: "sat-pm", Plan: "1w"}
+	hid, err := e.stock.Hold(context.Background(), stock.HoldReq{Days: calendar.HeldDays(s2, s2.AddDays(7), 1), Need: opsNeed(), ExpiresAt: time.Now().Add(time.Hour), Trip: trip})
 	if err != nil {
 		t.Fatal(err)
 	}
 	id2 := e.seed(bookings.StatusConfirmed, 30, func(b *bookings.Booking) {
 		b.HoldID = hid
-		b.Trip = stock.Trip{DropoffDate: s, DropoffWindow: "sat-am", PickupDate: s.AddDays(7), PickupWindow: "sat-pm", Plan: "1w"}
+		b.Trip = trip
 	})
-	wantStatus(t, e.reschedule(id2, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusConflict, "wrong_status")
-	for _, i := range []string{id, id2} {
-		if len(e.actionsOf(i)) != 0 || e.booking(i).Trip.DropoffDate != s {
+	wantStatus(t, e.reschedule(id2, s2.AddDays(7), "sat-am", s2.AddDays(14), "sat-pm"), http.StatusConflict, "wrong_status")
+	for i, want := range map[string]calendar.Date{id: s, id2: s2} {
+		if len(e.actionsOf(i)) != 0 || e.booking(i).Trip.DropoffDate != want {
 			t.Error("booking changed")
 		}
 	}

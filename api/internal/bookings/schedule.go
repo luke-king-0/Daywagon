@@ -155,11 +155,6 @@ func StopWrites(table string, old []StopKey, next []ScheduleItem) []types.Transa
 	return out
 }
 
-// scheduleWrites is the stop writes for b against its own current keys.
-func (a *AWS) scheduleWrites(b Booking) []types.TransactWriteItem {
-	return StopWrites(a.scheduleTable, StopKeys(Stops(b)), ScheduleItems(b))
-}
-
 // Schedule reads the stops dated from..to, through the whole final day, in key order.
 func (a *AWS) Schedule(ctx context.Context, from, to calendar.Date) ([]ScheduleItem, error) {
 	var out []ScheduleItem

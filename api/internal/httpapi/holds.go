@@ -399,6 +399,11 @@ func releaseHold(store stock.Store) http.HandlerFunc {
 		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
 		defer cancel()
 		if err := store.Release(ctx, id); err != nil {
+			if errors.Is(err, stock.ErrOwnerChanged) {
+				logOperation(ctx, "stock.hold", "release", "owner_changed")
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 			logOperationError(ctx, "stock.hold", "release", "hold release failed", err)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_unavailable"})
 			return

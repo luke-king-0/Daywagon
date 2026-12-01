@@ -363,6 +363,10 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_mismatch"})
 			return
 		}
+		if errors.Is(err, bookings.ErrHoldNotPending) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_expired"})
+			return
+		}
 		if err != nil {
 			logOperationError(r.Context(), "booking.transition", "create", "booking create failed", err)
 			storeUnavailable(w, "booking_unavailable")
@@ -461,7 +465,9 @@ func confirmDevFake(ctx context.Context, w http.ResponseWriter, pay payments.Che
 	if err := processEvent(wctx, ev, pay, store, holdStore, notifier); err != nil {
 		logErrorKind(wctx, "dev fake booking confirm failed", err)
 		failed()
-		_ = holdStore.ReleaseConfirmed(wctx, holdID)
+		if rerr := holdStore.ReleaseConfirmedForBooking(wctx, holdID, id); errors.Is(rerr, stock.ErrNotConfirmed) {
+			_ = holdStore.ReleaseForBooking(wctx, holdID, id)
+		}
 		storeUnavailable(w, "booking_unavailable")
 		return false
 	}

@@ -385,7 +385,7 @@ func TestSeededOperationMix(t *testing.T) {
 			now = now.Add(time.Minute)
 			_, err = m.Sweep(ctx, now, 25)
 		case 6:
-			err = m.Reschedule(ctx, hid, days, Trip{DropoffDate: d})
+			err = m.change(ctx, hid, change{status: "move", trip: Trip{DropoffDate: d}, days: days})
 		case 7:
 			err = m.ShortenTo(ctx, hid, d)
 		case 8:

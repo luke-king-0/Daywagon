@@ -3,7 +3,6 @@ package stock
 import (
 	"context"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -253,30 +252,6 @@ func (a *AWS) BuildReschedule(ctx context.Context, holdID, bookingID, operationI
 	}
 	m, err := a.buildChange(ctx, holdID, operationID, change{status: "move", owner: bookingID, from: &from, trip: to, days: days})
 	return m.items, err
-}
-
-// Reschedule is the stand-alone stock move used by the pre-C3 caller.
-func (a *AWS) Reschedule(ctx context.Context, id string, days []calendar.Date, trip Trip) error {
-	return a.change(ctx, id, change{status: "move", trip: trip, days: days})
-}
-
-// FreeDays adapts suffix-only callers during the booking migration.
-func (a *AWS) FreeDays(ctx context.Context, id string, days []calendar.Date) error {
-	if len(days) == 0 {
-		return nil
-	}
-	start, _, err := dateRange(days)
-	if err != nil {
-		return err
-	}
-	h, err := a.Get(ctx, id)
-	if err != nil {
-		return err
-	}
-	if !slices.Contains(days, calendar.Date(h.EndsAt[:10]).AddDays(-1)) {
-		return ErrInvalid
-	}
-	return a.ShortenTo(ctx, id, calendar.Date(start[:10]).AddDays(-1))
 }
 
 // Sweep releases up to limit (max 25) pending holds that expired by cutoff.

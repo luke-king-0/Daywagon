@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"net/http"
 	"strings"
@@ -14,6 +15,9 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 )
+
+// manageNow is the clock manage handlers use for expiry and rate-limit windows; tests replace it.
+var manageNow = time.Now
 
 const (
 	// manageMissLimit is how many unknown, expired or malformed manage tokens one viewer IP may try per window.
@@ -169,21 +173,12 @@ func manageBooking(w http.ResponseWriter, r *http.Request, store bookings.Store,
 		return bookings.Booking{}, false
 	}
 	token := chi.URLParam(r, "token")
-	if !bookings.ValidManageToken(token) {
+	id, ok := bookings.ParseManageToken(token)
+	if !ok {
 		return miss()
-	}
-	hash := bookings.HashManageToken(token)
-	id, err := store.LookupManage(ctx, hash)
-	if errors.Is(err, bookings.ErrNotFound) {
-		return miss()
-	}
-	if err != nil {
-		logErrorKind(ctx, "manage lookup failed", err)
-		storeUnavailable(w, "booking_unavailable")
-		return bookings.Booking{}, false
 	}
 	b, err := store.Get(ctx, id)
-	if errors.Is(err, bookings.ErrNotFound) || (err == nil && b.ManageTokenHash != hash) {
+	if errors.Is(err, bookings.ErrNotFound) {
 		return miss()
 	}
 	if err != nil {
@@ -191,12 +186,16 @@ func manageBooking(w http.ResponseWriter, r *http.Request, store bookings.Store,
 		storeUnavailable(w, "booking_unavailable")
 		return bookings.Booking{}, false
 	}
+	hash := bookings.HashManageToken(token)
+	if b.ManageTokenHash == "" || subtle.ConstantTimeCompare([]byte(b.ManageTokenHash), []byte(hash)) != 1 || !b.ManageExpiresAt.After(now) {
+		return miss()
+	}
 	return b, true
 }
 
 func manageView(cfg config.Config, store bookings.Store, limiter AttemptLimiter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		now := time.Now()
+		now := manageNow()
 		b, ok := manageBooking(w, r, store, limiter, now)
 		if !ok {
 			return

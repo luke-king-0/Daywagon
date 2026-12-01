@@ -67,11 +67,14 @@ func (m *Memory) ClaimForBooking(ctx context.Context, holdID, predecessor, booki
 	}
 	k := rowKey{"holds", holdID, ""}
 	h := m.db.rows[k]
-	if field(h, "status") != StatusPending || field(h, "expiresAt") <= expiry(m.now()) {
+	if h == nil {
 		return ErrNotPending
 	}
 	if field(h, "bookingId") != predecessor {
 		return ErrOwnerChanged
+	}
+	if field(h, "status") != StatusPending || field(h, "expiresAt") <= expiry(m.now()) {
+		return ErrNotPending
 	}
 	if err := applyBooking(); err != nil {
 		return err

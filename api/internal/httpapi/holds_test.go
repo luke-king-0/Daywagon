@@ -388,11 +388,11 @@ func (f failStore) Extend(ctx context.Context, id string, until time.Time) error
 	return f.Store.Extend(ctx, id, until)
 }
 
-func (f failStore) Confirm(ctx context.Context, id string) error {
+func (f failStore) ConfirmForBooking(ctx context.Context, id, bookingID string) error {
 	if f.confirmErr != nil {
 		return f.confirmErr
 	}
-	return f.Store.Confirm(ctx, id)
+	return f.Store.ConfirmForBooking(ctx, id, bookingID)
 }
 
 func (f failStore) Hold(ctx context.Context, req stock.HoldReq) (string, error) {
@@ -421,6 +421,13 @@ func (f failStore) Release(ctx context.Context, id string) error {
 		return f.releaseErr
 	}
 	return f.Store.Release(ctx, id)
+}
+
+func (f failStore) ReleaseForBooking(ctx context.Context, id, bookingID string) error {
+	if f.releaseErr != nil {
+		return f.releaseErr
+	}
+	return f.Store.ReleaseForBooking(ctx, id, bookingID)
 }
 
 var errBoom = errors.New("boom")

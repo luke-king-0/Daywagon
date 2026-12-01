@@ -247,7 +247,7 @@ func adminDecline(store bookings.Store, holdStore stock.Store) http.HandlerFunc 
 			wrongStatus(w)
 			return
 		}
-		if !releaseBookingStock(ctx, w, holdStore, b.HoldID, "admin decline stock release failed") {
+		if !releaseBookingStock(ctx, w, holdStore, b.HoldID, b.ID, "admin decline stock release failed") {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"id": b.ID, "status": bookings.StatusDeclined})
