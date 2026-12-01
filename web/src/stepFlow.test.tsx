@@ -717,6 +717,20 @@ describe('step flow', () => {
     ).toEqual([PLACES.d1.label, PLACES.p1.label]);
   });
 
+  it('forgets the saved quote and its street addresses once the page leaves for checkout', async () => {
+    vi.stubGlobal('location', { ...window.location, assign });
+    stub();
+    render(<App />);
+    await toDetails();
+    expect(sessionStorage.getItem('rb.quote.v1')).toContain('Drop St');
+    fillContact();
+    fireEvent.click(screen.getByRole('button', { name: 'Pay $25 deposit' }));
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith('https://pay.example/s'),
+    );
+    expect(sessionStorage.getItem('rb.quote.v1')).toBeNull();
+  });
+
   it('returns to the dates with a notice when the booking finds the hold gone', async () => {
     stub({ bookingError: 'hold_expired' });
     render(<App />);

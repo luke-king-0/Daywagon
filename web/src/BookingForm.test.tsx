@@ -576,10 +576,14 @@ describe('booking form', () => {
     pay();
     await screen.findByRole('alert');
     // The same request again: the lost-answer retry keeps its id.
-    await waitFor(() => expect(payButton().hasAttribute('disabled')).toBe(false));
+    await waitFor(() =>
+      expect(payButton().hasAttribute('disabled')).toBe(false),
+    );
     pay();
     await waitFor(() => expect(bookingBodies(f)).toHaveLength(2));
-    await waitFor(() => expect(payButton().hasAttribute('disabled')).toBe(false));
+    await waitFor(() =>
+      expect(payButton().hasAttribute('disabled')).toBe(false),
+    );
     const [a, b] = bookingBodies(f);
     expect(a.submissionId).toMatch(UUID_V4);
     expect(b.submissionId).toBe(a.submissionId);

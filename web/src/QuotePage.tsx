@@ -229,6 +229,8 @@ function ServiceSwitch(props: {
 const spotKey = (a: PickedAddress) => `${a.lat},${a.lng}`;
 
 const QUOTE_STORAGE_KEY = 'rb.quote.v1';
+// A saved quote is dropped after this long, so a stale price or address never comes back from an old tab.
+const QUOTE_SNAPSHOT_TTL_MS = 30 * 60 * 1000;
 
 interface SavedQuote {
   dropoff: PickedAddress | null;
@@ -240,6 +242,8 @@ interface SavedQuote {
   result: Quote;
   spots: QuotedSpots | null;
   pricing: Pricing;
+  // When it was saved (ms since the epoch).
+  savedAt: number;
 }
 
 function readSavedQuote(): SavedQuote | null {
@@ -249,6 +253,9 @@ function readSavedQuote(): SavedQuote | null {
     const parsed = JSON.parse(raw) as Partial<SavedQuote>;
     if (
       !parsed ||
+      typeof parsed.savedAt !== 'number' ||
+      Date.now() - parsed.savedAt > QUOTE_SNAPSHOT_TTL_MS ||
+      parsed.savedAt > Date.now() + 60_000 ||
       !parsed.result ||
       typeof parsed.result.totalCents !== 'number' ||
       !Array.isArray(parsed.result.lines) ||
@@ -271,17 +278,21 @@ function readSavedQuote(): SavedQuote | null {
       result: parsed.result,
       spots: parsed.spots ?? null,
       pricing: parsed.pricing ?? FALLBACK_PRICING,
+      savedAt: parsed.savedAt,
     };
   } catch {
     return null;
   }
 }
 
-function writeSavedQuote(saved: SavedQuote | null): void {
+function writeSavedQuote(saved: Omit<SavedQuote, 'savedAt'> | null): void {
   try {
     if (!saved) window.sessionStorage?.removeItem(QUOTE_STORAGE_KEY);
     else
-      window.sessionStorage?.setItem(QUOTE_STORAGE_KEY, JSON.stringify(saved));
+      window.sessionStorage?.setItem(
+        QUOTE_STORAGE_KEY,
+        JSON.stringify({ ...saved, savedAt: Date.now() }),
+      );
   } catch {
     // private mode or quota errors must not break quoting
   }
@@ -326,6 +337,22 @@ export function QuotePage() {
     },
   );
   const [result, setResult] = useState<Quote | null>(saved?.result ?? null);
+  // The inputs the current result was priced for. Only a result that matches the current inputs is saved.
+  const [resultKey, setResultKey] = useState<string | null>(
+    saved
+      ? quoteInputKey({
+          dropoff: saved.dropoff,
+          pickup: saved.pickup,
+          selfReturn: saved.selfReturn,
+          selfPickup:
+            saved.pricing.selfPickupAvailable === true && saved.selfPickupOn,
+          plan: saved.plan,
+          addOns: saved.addOns,
+        })
+      : null,
+  );
+  // Set once the page leaves for checkout: nothing is saved after that.
+  const leaving = useRef(false);
   // A quote has landed for these addresses. It survives a failed re-price, so the options stay on screen to retry.
   const [hadQuote, setHadQuote] = useState(Boolean(saved));
   // The pickup trip's fee from the latest non-self-return quote, tagged with the inputs it was quoted for.
@@ -455,6 +482,7 @@ export function QuotePage() {
           // the signal check also covers a fetch that ignores abort, so only the latest response lands.
           if (ctrl.signal.aborted) return;
           setResult(q);
+          setResultKey(inputKey);
           if (!selfReturn && pickup) {
             const t = q.trips.find((x) => x.kind === 'pickup');
             setPickupSaving(
@@ -520,9 +548,16 @@ export function QuotePage() {
     quoteAttempt,
   ]);
 
-  // Persist the active quote in sessionStorage so reloading or duplicating ?step=dates keeps the quote.
+  // Persist the settled quote in sessionStorage so reloading or duplicating ?step=dates keeps it. A quote still
+  // loading, failed, or priced for other inputs (the plan was switched while pricing was in flight) is never saved,
+  // and neither is anything once the page is off to checkout.
   useEffect(() => {
-    if (!result) return;
+    if (!result || leaving.current) return;
+    if (resultKey !== inputKey) {
+      writeSavedQuote(null); // the old snapshot no longer matches what is chosen
+      return;
+    }
+    if (status !== 'ready') return;
     writeSavedQuote({
       dropoff,
       pickup,
@@ -546,6 +581,9 @@ export function QuotePage() {
     dollies,
     spots,
     pricing,
+    status,
+    resultKey,
+    inputKey,
   ]);
 
   // The pickup fee comes from distance, so changing the rental length does not invalidate it.
@@ -1151,7 +1189,12 @@ export function QuotePage() {
                     quote={result}
                     depositCents={pricing.depositCents}
                     termsVersion={pricing.termsVersion}
-                    onRedirect={selection.keepForCheckout}
+                    onRedirect={() => {
+                      // The street addresses must not outlive checkout in this tab's storage.
+                      leaving.current = true;
+                      writeSavedQuote(null);
+                      selection.keepForCheckout();
+                    }}
                     isCurrentStep={() => intendedStep() === 'details'}
                     onHoldLost={selection.holdLost}
                   />

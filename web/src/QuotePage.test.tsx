@@ -675,3 +675,56 @@ describe('quote screen, step action and edit focus', () => {
     ).toBeNull();
   });
 });
+
+describe('quote screen, saved snapshot', () => {
+  const saved = () => {
+    const raw = sessionStorage.getItem('rb.quote.v1');
+    return raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+  };
+
+  it('saves only a settled quote for the current inputs, never one priced for another plan', async () => {
+    let hold: ((r: Response) => void) | undefined;
+    let n = 0;
+    stub(() => {
+      if (++n === 1) return json(QUOTE);
+      return new Promise<Response>((r) => (hold = r));
+    });
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    await waitFor(() => expect(saved()?.plan).toBe('1w'));
+    // The plan is switched and its price is in flight: the old plan's snapshot must not be restorable.
+    fireEvent.click(screen.getByRole('radio', { name: '2 weeks (+$50)' }));
+    await waitFor(() => expect(hold).toBeDefined());
+    await waitFor(() => expect(saved()).toBeNull());
+    hold!(json({ ...QUOTE, totalCents: 15000 }));
+    await waitFor(() => expect(saved()?.plan).toBe('2w'));
+    expect((saved()?.result as { totalCents: number }).totalCents).toBe(15000);
+  });
+
+  it('does not restore a snapshot older than 30 minutes', async () => {
+    stub();
+    const first = render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await priceHeading();
+    await waitFor(() => expect(saved()).not.toBeNull());
+    const old = { ...saved(), savedAt: Date.now() - 31 * 60 * 1000 };
+    sessionStorage.setItem('rb.quote.v1', JSON.stringify(old));
+    first.unmount();
+    window.history.replaceState(null, '', '/?step=dates');
+    stub();
+    render(<App />);
+    await screen.findByText(/Your quote stays in the tab where you started/);
+    // A fresh one is restored.
+    cleanup();
+    window.history.replaceState(null, '', '/?step=dates');
+    sessionStorage.setItem(
+      'rb.quote.v1',
+      JSON.stringify({ ...old, savedAt: Date.now() - 5 * 60 * 1000 }),
+    );
+    render(<App />);
+    expect(await screen.findByText('Step 2 of 3 · Dates')).toBeTruthy();
+  });
+});
