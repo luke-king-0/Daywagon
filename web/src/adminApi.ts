@@ -86,6 +86,9 @@ export interface Stop {
   // "party" on a party rental, which has items (chairs, tables6, coolers) and no tote packs.
   product?: string;
   items?: Record<string, number>;
+  // Recorded outbound counts once delivered; collection quick actions use this as the baseline.
+  countsOut?: Counts;
+  shortDelivery?: boolean;
   handoffLabel?: string;
   // The balance state of a confirmed or delivered booking with a balance: due, charging, paid, failed or action_required.
   balanceStatus?: string;
@@ -146,6 +149,7 @@ export interface BookingDetail {
   countsOut?: Counts;
   countsReturned?: Counts;
   missingItems: boolean;
+  shortDelivery?: boolean;
   // Admin actions in chronological order.
   history: HistoryEntry[];
   // Payment state. Stripe ids are never returned directly; duplicate-payment history entries include the PaymentIntent id in details.reason.

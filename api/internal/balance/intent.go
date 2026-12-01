@@ -87,7 +87,7 @@ func (e Engine) retrieve(ctx context.Context, b bookings.Booking, t target, id s
 
 func (e Engine) attach(ctx context.Context, b bookings.Booking, t target) error {
 	_, amount, i := t.locate(b)
-	if amount <= 0 || b.StripeCustomerID == "" || !bookings.BalanceChargeable(b.Status) {
+	if amount <= 0 || b.StripeCustomerID == "" || !bookings.BalanceChargeable(b.Status) || (t.extraID == "" && b.IsShortDelivery()) {
 		return bookings.ErrBalanceNotDue
 	}
 	if (t.extraID == "" && b.BalanceAttempts > 0 && b.BalanceIntentGeneration == 0) || (t.extraID != "" && !bookings.ValidSubmissionID(t.extraID)) {

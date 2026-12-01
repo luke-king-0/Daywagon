@@ -64,10 +64,13 @@ type stopJSON struct {
 	Address       *addressJSON   `json:"address,omitempty"`
 	Packs         itemCountsJSON `json:"packs"`
 	// Product is "party" for a party rental and absent for a tote rental. Items counts a party's chairs, tables6 and
-	// coolers; its Packs are zero, as a party has no tote kit.
-	Product      string         `json:"product,omitempty"`
-	Items        map[string]int `json:"items,omitempty"`
-	HandoffLabel string         `json:"handoffLabel,omitempty"`
+	// coolers; its Packs are zero, as a party has no tote kit. CountsOut carries the actual delivered counts once
+	// recorded, so collection quick actions start from what went out rather than what was ordered.
+	Product       string           `json:"product,omitempty"`
+	Items         map[string]int   `json:"items,omitempty"`
+	CountsOut     *bookings.Counts `json:"countsOut,omitempty"`
+	ShortDelivery bool             `json:"shortDelivery,omitempty"`
+	HandoffLabel  string           `json:"handoffLabel,omitempty"`
 	// BalanceStatus is the balance state of a booking that went out or is confirmed (due, charging, paid, failed or
 	// action_required), so the owner sees a card that needs chasing. Empty when there is no balance to track.
 	BalanceStatus string `json:"balanceStatus,omitempty"`
@@ -174,6 +177,11 @@ func dayStops(ctx context.Context, cal calendar.Config, store bookings.Store, da
 		if isParty(b) {
 			st.Product, st.Items = productParty, partyItemsOf(b)
 		}
+		if b.CountsOut != nil {
+			out := b.CountsOut.Clone()
+			st.CountsOut = &out
+		}
+		st.ShortDelivery = b.IsShortDelivery()
 		if bookings.BalanceChargeable(b.Status) {
 			if bs := bookings.EffectiveBalanceStatus(b); bs != bookings.BalanceNone {
 				st.BalanceStatus = bs
@@ -349,10 +357,11 @@ type bookingDetailJSON struct {
 	// HasSession is whether a Checkout session exists. The session id itself is never returned.
 	HasSession bool   `json:"hasSession"`
 	CreatedAt  string `json:"createdAt"`
-	// CountsOut, CountsReturned and MissingItems are set once the kit is collected.
+	// CountsOut, CountsReturned, MissingItems and ShortDelivery track what went out and what came back.
 	CountsOut      *bookings.Counts        `json:"countsOut,omitempty"`
 	CountsReturned *bookings.Counts        `json:"countsReturned,omitempty"`
 	MissingItems   bool                    `json:"missingItems"`
+	ShortDelivery  bool                    `json:"shortDelivery,omitempty"`
 	History        []bookings.HistoryEntry `json:"history"`
 	// Payment state. Stripe ids are never returned directly; duplicate-payment history entries include the PaymentIntent
 	// id in details.reason. Otherwise only paid/refunded flags and the awaiting-payment pay link are returned.
@@ -403,7 +412,7 @@ func balanceView(b bookings.Booking) balanceJSON {
 	}
 	switch out.Status {
 	case bookings.BalanceDue, bookings.BalanceFailed, bookings.BalanceActionRequired, bookings.BalanceCharging:
-		out.CanCharge = bookings.BalanceChargeable(b.Status)
+		out.CanCharge = bookings.BalanceChargeable(b.Status) && !b.IsShortDelivery()
 	}
 	return out
 }
@@ -443,7 +452,7 @@ func adminBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			HasSavedCard: b.CardSaved || (b.StripeCustomerID != "" && b.PaymentMethodID != ""),
 			HasSession:   b.SessionID != "", CreatedAt: b.CreatedAt,
 		}
-		out.CountsOut, out.CountsReturned, out.MissingItems = b.CountsOut, b.CountsReturned, b.MissingItems
+		out.CountsOut, out.CountsReturned, out.MissingItems, out.ShortDelivery = b.CountsOut, b.CountsReturned, b.MissingItems, b.IsShortDelivery()
 		if isParty(b) {
 			out.Product, out.Items = productParty, partyItemsOf(b)
 		}

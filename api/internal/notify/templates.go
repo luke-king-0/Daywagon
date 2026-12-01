@@ -80,16 +80,22 @@ func Confirmation(b bookings.Booking, d Details) Message {
 	fmt.Fprintf(&s, "Hi %s,\n\n", firstName(b))
 	if isParty(b) {
 		fmt.Fprintf(&s, "Your party rental is confirmed: %s.\n\n", PartyItemsLine(b.Items))
-		fmt.Fprintf(&s, "Delivery: %s\n", dayLine(b.Trip.DropoffDate.String(), d.DropoffWindowLabel))
 		if b.SelfPickup {
-			s.WriteString("(You'll pick the items up from us.)\n")
+			fmt.Fprintf(&s, "Pick-up: %s\n", dayLine(b.Trip.DropoffDate.String(), d.DropoffWindowLabel))
+			fmt.Fprintf(&s, "Return: %s\n\n", dayLine(b.Trip.PickupDate.String(), d.PickupWindowLabel))
+			s.WriteString("Pick up and return your items at our handoff spot during the windows you chose. " +
+				"Please wipe off food, stack the chairs and fold the tables before returning them.\n\n")
+			s.WriteString("Weather: cancel at least 48 hours before pick-up for a full deposit refund, or move to another date free, " +
+				"subject to availability.\n")
+		} else {
+			fmt.Fprintf(&s, "Delivery: %s\n", dayLine(b.Trip.DropoffDate.String(), d.DropoffWindowLabel))
+			fmt.Fprintf(&s, "Collection: %s\n\n", dayLine(b.Trip.PickupDate.String(), d.PickupWindowLabel))
+			s.WriteString("We leave everything stacked at a ground-level spot within about 50 feet of our vehicle. " +
+				"Please wipe off food, stack the chairs and fold the tables before we collect them. " +
+				"Setup and takedown are not included.\n\n")
+			s.WriteString("Weather: cancel at least 48 hours before delivery for a full deposit refund, or move to another date free, " +
+				"subject to availability.\n")
 		}
-		fmt.Fprintf(&s, "Collection: %s\n\n", dayLine(b.Trip.PickupDate.String(), d.PickupWindowLabel))
-		s.WriteString("We leave everything stacked at a ground-level spot within about 50 feet of our vehicle. " +
-			"Please wipe off food, stack the chairs and fold the tables before we collect them. " +
-			"Setup and takedown are not included.\n\n")
-		s.WriteString("Weather: cancel at least 48 hours before delivery for a full deposit refund, or move to another date free, " +
-			"subject to availability.\n")
 	} else {
 		s.WriteString("Your tote rental is confirmed.\n\n")
 		fmt.Fprintf(&s, "Delivery: %s\n", dayLine(b.Trip.DropoffDate.String(), d.DropoffWindowLabel))

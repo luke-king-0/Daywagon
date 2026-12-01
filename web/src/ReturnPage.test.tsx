@@ -525,4 +525,27 @@ describe('return page manage card', () => {
     expect(screen.getByText('Booking confirmed')).toBeTruthy();
     expect(screen.queryByText('Manage your booking')).toBeNull();
   });
+
+  it('shows will-call handoff wording and return window for a self-pickup party booking', async () => {
+    vi.useFakeTimers();
+    visit('?booking=b1&status=success', [
+      () =>
+        json(
+          booking({
+            product: 'party',
+            items: { chairs: 16, tables6: 3 },
+            selfPickup: true,
+            selfReturn: true,
+            handoffLabel: 'DEV TEST handoff spot',
+          }),
+        ),
+    ]);
+    await flush();
+    expect(screen.getByText('Return: Sat Dec 12, 1–4 PM')).toBeTruthy();
+    expect(
+      screen.getByText(/Pick up and return your items at our handoff spot/),
+    ).toBeTruthy();
+    expect(screen.getByText(/48 hours before pick-up/)).toBeTruthy();
+    expect(screen.queryByText(/50 feet/)).toBeNull();
+  });
 });

@@ -115,6 +115,7 @@ func adminDelivered(store bookings.Store, pay payments.Checkout, notifier notify
 		}
 		t := bookings.Transition{From: bookings.StatusConfirmed, To: bookings.StatusDelivered, Entry: nowEntry("delivered", bookings.HistoryDetails{}), ExpectedRevision: req.Revision}
 		resp := map[string]any{"id": b.ID, "status": bookings.StatusDelivered}
+		shortDelivery := false
 		if isParty(b) {
 			left, ok := parseCounts(req.Items, partyItemKeys)
 			if !ok {
@@ -123,7 +124,8 @@ func adminDelivered(store bookings.Store, pay payments.Checkout, notifier notify
 			}
 			t.CountsOut = &left
 			t.Entry = nowEntry("delivered", bookings.HistoryDetails{Counts: &left})
-			resp["countsOut"], resp["shortDelivery"] = left, left.Short(orderedCounts(b))
+			shortDelivery = left.Short(orderedCounts(b))
+			resp["countsOut"], resp["shortDelivery"] = left, shortDelivery
 		} else if len(req.Items) > 0 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_counts"})
 			return
@@ -131,7 +133,12 @@ func adminDelivered(store bookings.Store, pay payments.Checkout, notifier notify
 		if !applyOrFail(ctx, w, store, b.ID, t) {
 			return
 		}
-		resp["balance"] = chargeOnDelivery(r.Context(), store, pay, notifier, b)
+		if shortDelivery {
+			// Pause automatic balance collection when fewer items were left than ordered, so the owner adjusts before charging.
+			resp["balance"] = "held"
+		} else {
+			resp["balance"] = chargeOnDelivery(r.Context(), store, pay, notifier, b)
+		}
 		writeJSON(w, http.StatusOK, resp)
 	}
 }

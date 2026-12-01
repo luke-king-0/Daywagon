@@ -10,6 +10,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/schedule"
 )
 
@@ -35,14 +36,15 @@ func parseSlotKey(k string) (Slot, bool) {
 }
 
 // TripSlots returns the window slots occupied by a trip's owner stops. Drop-off (doorstep delivery or self-pickup
-// handoff appointment) counts as one stop; doorstep collection counts as one stop; self-return needs no owner trip
-// and does not count. A zero Trip claims no slots.
+// handoff appointment) counts as one stop; doorstep collection counts as one stop; party self-return also claims its
+// handoff return window so the owner can count returned items; moving tote self-return needs no owner appointment.
+// A zero Trip claims no slots.
 func TripSlots(t Trip) map[Slot]int {
 	out := map[Slot]int{}
 	if t.DropoffDate.Valid() && t.DropoffWindow != "" {
 		out[Slot{Date: t.DropoffDate, WindowID: t.DropoffWindow}]++
 	}
-	if !t.SelfReturn && t.PickupDate.Valid() && t.PickupWindow != "" {
+	if (!t.SelfReturn || t.Plan == pricing.PartyPlan) && t.PickupDate.Valid() && t.PickupWindow != "" {
 		out[Slot{Date: t.PickupDate, WindowID: t.PickupWindow}]++
 	}
 	return out
@@ -100,8 +102,8 @@ func (a *AWS) SetStopsPerWindow(n int) {
 	a.stopsPerWindow = n
 }
 
-// tripBlockWindows includes both stops, even unchanged during reschedule. A
-// self-return does not need an open owner window, but still needs an open day.
+// tripBlockWindows includes both stops, even unchanged during reschedule. A moving tote self-return needs an open
+// day only; doorstep collection and party self-return handoff appointments also need the chosen return window open.
 func tripBlockWindows(t Trip) map[calendar.Date][]string {
 	out := map[calendar.Date][]string{}
 	if t.DropoffDate.Valid() {
@@ -114,7 +116,7 @@ func tripBlockWindows(t Trip) map[calendar.Date][]string {
 		if _, ok := out[t.PickupDate]; !ok {
 			out[t.PickupDate] = nil
 		}
-		if !t.SelfReturn && t.PickupWindow != "" && !slices.Contains(out[t.PickupDate], t.PickupWindow) {
+		if (!t.SelfReturn || t.Plan == pricing.PartyPlan) && t.PickupWindow != "" && !slices.Contains(out[t.PickupDate], t.PickupWindow) {
 			out[t.PickupDate] = append(out[t.PickupDate], t.PickupWindow)
 		}
 	}

@@ -13,7 +13,12 @@ import { formatDay, formatDeadline, shortLabel } from './dates';
 import { formatMoney } from './money';
 import { SiteHeader } from './SiteHeader';
 import { clearSubmission } from './submission';
-import { balanceDay, firstStopLabel, handedOverWord } from './wording';
+import {
+  balanceDay,
+  firstStopLabel,
+  handedOverWord,
+  stopName,
+} from './wording';
 
 const POLL_MS = 2000;
 const POLL_LIMIT_MS = 30_000;
@@ -39,8 +44,16 @@ const SETTLED = [
 // The last stop. A self-return has only a return-by day (its window is a placeholder); a doorstep pickup keeps its
 // window. The doorstep stop is always called a collection.
 function LastStop({ b }: { b: Booking }) {
-  if (b.selfReturn)
+  if (b.selfReturn) {
+    if (b.product === 'party') {
+      return (
+        <li class="route-stop">
+          Return: {formatDay(b.pickupDate)}, {shortLabel(b.pickupWindowLabel)}
+        </li>
+      );
+    }
     return <li class="route-stop">Return by: {formatDay(b.pickupDate)}</li>;
+  }
   return (
     <li class="route-stop" data-route-tone="pickup">
       Collection: {formatDay(b.pickupDate)}, {shortLabel(b.pickupWindowLabel)}
@@ -150,14 +163,23 @@ function PartyCard({ b }: { b: Booking }) {
       <p>
         <strong>{countsText(b.items ?? {}, 'party')}</strong>
       </p>
+      {b.selfPickup ? (
+        <p>
+          One price covers the weekend. Pick up and return your items at our
+          handoff spot during the windows you chose, and please wipe off food,
+          stack the chairs and fold the tables before returning them.
+        </p>
+      ) : (
+        <p>
+          One price covers the weekend. We leave everything stacked at a
+          ground-level spot within about 50 feet of our vehicle, so please wipe
+          off food, stack the chairs and fold the tables before we collect them.
+        </p>
+      )}
       <p>
-        One price covers the weekend. We leave everything stacked at a
-        ground-level spot within about 50 feet of our vehicle, so please wipe
-        off food, stack the chairs and fold the tables before we collect them.
-      </p>
-      <p>
-        Weather: cancel at least 48 hours before delivery for a full deposit
-        refund, or move to another date free, subject to availability.
+        Weather: cancel at least 48 hours before {stopName(b.selfPickup)} for a
+        full deposit refund, or move to another date free, subject to
+        availability.
       </p>
     </section>
   );

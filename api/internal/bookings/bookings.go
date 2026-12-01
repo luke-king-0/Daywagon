@@ -197,6 +197,11 @@ type Booking struct {
 	Extras []ExtraCharge
 }
 
+// IsShortDelivery reports whether a party booking recorded fewer delivered items than were ordered.
+func (b Booking) IsShortDelivery() bool {
+	return b.Product == pricing.Party && b.CountsOut != nil && b.CountsOut.Short(Counts(b.Items))
+}
+
 // Counts is a count per rentable item, keyed by the stock SKU: bigTotes, smallTotes and dollies on a tote booking,
 // chairs, tables6 and coolers on a party booking. The keys match the JSON and DynamoDB attribute names the three tote
 // counts always had, so stored bookings read unchanged. A missing key is zero.

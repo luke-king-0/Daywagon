@@ -3704,3 +3704,16 @@ label,
   margin: 0 0 var(--space-12);
   color: var(--muted);
 }
+
+.stepper .count-input {
+  width: 3.2em;
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-6);
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  text-align: center;
+  appearance: textfield;
+}

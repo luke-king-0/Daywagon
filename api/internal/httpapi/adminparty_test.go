@@ -9,6 +9,8 @@ import (
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
@@ -184,5 +186,70 @@ func TestPublicBookingStatusNamesAPartyRental(t *testing.T) {
 	}
 	if _, ok := tote["items"]; ok {
 		t.Errorf("tote status has items: %v", tote)
+	}
+}
+
+func TestShortPartyDeliveryHoldsBalanceAndExposesCountsOutOnDayStop(t *testing.T) {
+	e := newOpsEnv(t)
+	pay := &payments.Fake{}
+	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, e.flaky, pay, e.store, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	drop, pick := today().AddDays(3), today().AddDays(5)
+	ctx := context.Background()
+	hid, err := e.stock.Hold(ctx, stock.HoldReq{Days: calendar.HeldDays(drop, pick, 1), Need: opsNeed(), ExpiresAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := e.seed(hid, bookings.StatusConfirmed, func(b *bookings.Booking) {
+		b.Trip.DropoffDate, b.Trip.PickupDate = drop, pick
+		b.Product, b.Items = "party", map[string]int{"chairs": 24, "tables6": 4, "coolers": 1}
+		b.StripeCustomerID = "cus_party_short"
+		b.PaymentMethodID = "pm_party_short"
+		b.Quote.TotalCents = 15799
+		b.Quote.DepositCents = 2500
+		b.Quote.DueLaterCents = 13299
+		b.BalanceStatus = bookings.BalanceDue
+	})
+	if err := e.stock.ConfirmForBooking(ctx, hid, id); err != nil {
+		t.Fatal(err)
+	}
+	b := e.booking(t, id)
+
+	w := e.act(id, "delivered", map[string]any{
+		"revision": b.Revision,
+		"items":    map[string]int{"chairs": 20, "tables6": 4, "coolers": 1},
+	})
+	wantStatus(t, w, http.StatusOK, "")
+	got := decode(t, w)
+	if got["shortDelivery"] != true || got["balance"] != "held" {
+		t.Fatalf("short delivery response = %v, want shortDelivery=true balance=held", got)
+	}
+	if len(pay.Confirmations()) != 0 || pay.CreatedCharges() != 0 {
+		t.Fatalf("short delivery charged balance automatically: confirmations=%+v charges=%d", pay.Confirmations(), pay.CreatedCharges())
+	}
+
+	// Booking detail marks shortDelivery and disables CanCharge; manual charge-balance is rejected.
+	detail := e.get("/bookings/" + id)
+	if detail["shortDelivery"] != true {
+		t.Errorf("detail shortDelivery = %v, want true", detail["shortDelivery"])
+	}
+	if bal := detail["balance"].(map[string]any); bal["canCharge"] != false {
+		t.Errorf("detail balance.canCharge = %v, want false", bal["canCharge"])
+	}
+	wantStatus(t, e.act(id, "charge-balance", nil), http.StatusConflict, "wrong_status")
+	if len(pay.Confirmations()) != 0 || pay.CreatedCharges() != 0 {
+		t.Fatalf("manual charge-balance ran on short delivery: confirmations=%+v charges=%d", pay.Confirmations(), pay.CreatedCharges())
+	}
+
+	// Collection day stop exposes actual countsOut (20 chairs, not ordered 24) and shortDelivery.
+	stops := e.get("/day?date=" + pick.String())["stops"].([]any)
+	if len(stops) != 1 {
+		t.Fatalf("collection stops = %v", stops)
+	}
+	st := stops[0].(map[string]any)
+	if st["shortDelivery"] != true {
+		t.Errorf("stop shortDelivery = %v, want true", st["shortDelivery"])
+	}
+	if out := st["countsOut"].(map[string]any); out["chairs"] != float64(20) {
+		t.Errorf("stop countsOut = %v, want chairs=20", out)
 	}
 }

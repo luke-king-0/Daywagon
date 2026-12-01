@@ -381,7 +381,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			storeUnavailable(w, "hold_unavailable")
 			return
 		}
-		if tripBlocked(blocked, hold.Trip.DropoffDate, hold.Trip.DropoffWindow, hold.Trip.PickupDate, hold.Trip.PickupWindow, req.SelfReturn) {
+		if tripBlocked(blocked, hold.Trip.DropoffDate, hold.Trip.DropoffWindow, hold.Trip.PickupDate, hold.Trip.PickupWindow, req.SelfReturn, hold.Trip.Plan) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "date_blocked"})
 			return
 		}

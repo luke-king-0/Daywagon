@@ -76,7 +76,7 @@ export function TermsPage({ version }: { version: string | null }) {
           you return them by the date you chose.
         </p>
       </Section>
-      <Section title="Care of totes">
+      <Section title="Care of totes (moving rentals)">
         <p>
           Keep the totes and lids clean and dry. Stack the empty totes with
           their lids for collection.
@@ -91,16 +91,21 @@ export function TermsPage({ version }: { version: string | null }) {
       <Section title="Cancellation">
         <ul>
           <li>
-            Cancel at least 72 hours before delivery and your full deposit is
-            refunded.
+            Moving tote rentals: cancel at least 72 hours before delivery and
+            your full deposit is refunded.
           </li>
           <li>
-            Change your dates free up to 72 hours before delivery, up to 2
-            times. Your deposit moves with you.
+            Moving tote rentals: change your dates free up to 72 hours before
+            delivery, up to 2 times. Your deposit moves with you.
           </li>
           <li>
-            Inside 72 hours of delivery the deposit is kept, because we have
-            already reserved your kit and cleaning time.
+            Moving tote rentals: inside 72 hours of delivery the deposit is
+            kept, because we have already reserved your kit and cleaning time.
+          </li>
+          <li>
+            Party rentals: cancel or change your dates free at least 48 hours
+            before delivery (or pick-up) for a full deposit refund, subject to
+            availability. Inside 48 hours the deposit is kept.
           </li>
           <li>
             If ReadyBorrow can&apos;t serve your booking, your full deposit is
@@ -146,10 +151,11 @@ export function TermsPage({ version }: { version: string | null }) {
             collection.
           </li>
           <li>
-            Weather: cancel at least 48 hours before delivery and your full
-            deposit is refunded, or move to another date free, subject to
-            availability. After delivery there are no weather refunds. Please
-            stand tables on end or bring items under cover overnight.
+            Weather and cancellation: cancel at least 48 hours before delivery
+            (or pick-up) and your full deposit is refunded, or move to another
+            date free, subject to availability. Inside 48 hours the deposit is
+            kept, and after delivery there are no weather refunds. Please stand
+            tables on end or bring items under cover overnight.
           </li>
           <li>
             Cleaning: wipe off food, stack the chairs and fold the tables. If

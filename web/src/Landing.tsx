@@ -59,7 +59,7 @@ function partyFaqs(p: Pricing): { q: string; a: string }[] {
     },
     {
       q: 'What if something is damaged?',
-      a: 'Normal wear is free. Replacement is $30 for a chair, $75 for a table and $80 for a cooler. Items returned with food or grime may have a $25 cleaning fee.',
+      a: 'Normal wear is free. Draft replacement charges ($30 chair, $75 table, $80 cooler) and cleaning fee ($25 for food or grime) are [FOUNDER TO CONFIRM] in our rental terms.',
     },
     {
       q: 'Can I add totes to the same booking?',

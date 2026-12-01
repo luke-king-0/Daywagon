@@ -349,8 +349,11 @@ export function QuotePage() {
   });
   const saved = boot.saved;
 
-  const [dropoff, setDropoff] = useState<PickedAddress | null>(
-    saved?.dropoff ?? null,
+  const [movingDropoff, setMovingDropoff] = useState<PickedAddress | null>(
+    saved?.party ? null : (saved?.dropoff ?? null),
+  );
+  const [partyAddress, setPartyAddress] = useState<PickedAddress | null>(
+    saved?.party ? (saved?.dropoff ?? null) : null,
   );
   const [pickup, setPickup] = useState<PickedAddress | null>(
     saved?.pickup ?? null,
@@ -492,6 +495,11 @@ export function QuotePage() {
   // Party rentals are offered only when the price list has them (the API's flag). Until it answers, a party link waits.
   const party = rent === 'party' && (partyCfg !== undefined || !pricingSettled);
   const partyOffered = partyCfg !== undefined;
+  const dropoff = party ? partyAddress : movingDropoff;
+  const setDropoff = party ? setPartyAddress : setMovingDropoff;
+  useEffect(() => {
+    if (party && partyOffered) track('page_view', 'party');
+  }, [party, partyOffered]);
   const selfPickup = pickupAvailable && (party ? partySelf : selfPickupOn);
   // A party has one address and both self flags equal; moving has two addresses.
   const selfReturn = party ? selfPickup : selfReturnOn;
@@ -1037,30 +1045,26 @@ export function QuotePage() {
                 class="addresses card-plain route-rail"
                 aria-label={party ? 'Party location' : 'Addresses'}
               >
-                {/* Hidden, not unmounted, so a typed drop-off survives toggling self-pickup. */}
+                {/* Separate hidden slots keep moving and party addresses (and typed drafts) independent across mode switches. */}
                 <div
                   class="slot route-stop"
                   data-route-tone="drop"
-                  hidden={selfPickup}
+                  hidden={party || selfPickup}
                 >
-                  {view !== 'empty' && dropoff && editing !== 'drop' ? (
+                  {view !== 'empty' && movingDropoff && editing !== 'drop' ? (
                     <AddressRow
-                      label={party ? 'Party address' : 'Delivery'}
-                      value={dropoff.label}
+                      label="Delivery"
+                      value={movingDropoff.label}
                       onEdit={() => startEdit('drop')}
                     />
                   ) : (
                     <AddressField
                       id="dropoff"
-                      label={
-                        party
-                          ? 'Party address'
-                          : "Delivery address (where you're moving from)"
-                      }
+                      label="Delivery address (where you're moving from)"
                       placeholder="e.g. 125 Main St, Batavia, OH"
-                      value={dropoff}
+                      value={movingDropoff}
                       onChange={(v) => {
-                        setDropoff(v);
+                        setMovingDropoff(v);
                         if (v) {
                           savedEdit.current = null;
                           setEditing(null);
@@ -1074,11 +1078,10 @@ export function QuotePage() {
                           ? () => cancelEdit('drop')
                           : undefined
                       }
-                      autoFocus={editing === 'drop'}
+                      autoFocus={!party && editing === 'drop'}
                     />
                   )}
                 </div>
-                {/* Hidden, not unmounted, so a picked pickup survives toggling self-return. */}
                 <div
                   class="slot route-stop"
                   data-route-tone="pickup"
@@ -1114,6 +1117,42 @@ export function QuotePage() {
                           : undefined
                       }
                       autoFocus={editing === 'pickup'}
+                    />
+                  )}
+                </div>
+                <div
+                  class="slot route-stop"
+                  data-route-tone="drop"
+                  hidden={!party || selfPickup}
+                >
+                  {view !== 'empty' && partyAddress && editing !== 'drop' ? (
+                    <AddressRow
+                      label="Party address"
+                      value={partyAddress.label}
+                      onEdit={() => startEdit('drop')}
+                    />
+                  ) : (
+                    <AddressField
+                      id="party-address"
+                      label="Party address"
+                      placeholder="e.g. 125 Main St, Batavia, OH"
+                      value={partyAddress}
+                      onChange={(v) => {
+                        setPartyAddress(v);
+                        if (v) {
+                          savedEdit.current = null;
+                          setEditing(null);
+                        }
+                      }}
+                      onLeave={
+                        editing === 'drop' ? () => closeEdit('drop') : undefined
+                      }
+                      onCancel={
+                        editing === 'drop'
+                          ? () => cancelEdit('drop')
+                          : undefined
+                      }
+                      autoFocus={party && editing === 'drop'}
                     />
                   )}
                 </div>

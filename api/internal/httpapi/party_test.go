@@ -245,7 +245,17 @@ func TestPartyAvailabilityHoldBookingAndManageFlow(t *testing.T) {
 		t.Fatalf("manage availability: %d %s", maw.Code, maw.Body)
 	}
 
-	// 7. Manage reschedule to next Saturday (Fri -> Mon) updates partyDate and stock atomically.
+	// 7. Manage reschedule requires explicit partyDate on party bookings.
+	noPartyResch := httptest.NewRequest(http.MethodPost, "/api/manage/"+token+"/reschedule", strings.NewReader(
+		`{"dropoffDate":"`+fri2.String()+`","dropoffWindow":"wkd-1700","pickupDate":"`+mon2.String()+`","pickupWindow":"wkd-1900"}`))
+	noPartyResch.Header.Set("Content-Type", "application/json")
+	noPartyRw := httptest.NewRecorder()
+	r.ServeHTTP(noPartyRw, noPartyResch)
+	if noPartyRw.Code != http.StatusBadRequest || errCode(t, noPartyRw) != "invalid_date" {
+		t.Fatalf("reschedule without partyDate: %d %s", noPartyRw.Code, noPartyRw.Body)
+	}
+
+	// Manage reschedule to next Saturday (Fri -> Mon) updates partyDate and stock atomically.
 	reschReq := httptest.NewRequest(http.MethodPost, "/api/manage/"+token+"/reschedule", strings.NewReader(
 		`{"partyDate":"`+sat2.String()+`","dropoffDate":"`+fri2.String()+`","dropoffWindow":"wkd-1700","pickupDate":"`+mon2.String()+`","pickupWindow":"wkd-1900"}`))
 	reschReq.Header.Set("Content-Type", "application/json")

@@ -1829,6 +1829,35 @@ describe('party rentals in the admin', () => {
     });
   });
 
+  it('Collected prefills actual countsOut after a short delivery instead of ordered items', async () => {
+    const calls = openDay(
+      [
+        {
+          ...PARTY_STOP,
+          kind: 'pickup',
+          status: 'delivered',
+          countsOut: { chairs: 20, tables6: 4, coolers: 1 },
+          shortDelivery: true,
+        },
+      ],
+      {
+        'POST /api/admin/bookings/abc/collected': json({
+          id: 'abc',
+          missingItems: false,
+        }),
+      },
+    );
+    expect(await screen.findByText('Short delivery')).toBeTruthy();
+    click(await find('Collected for Ann Lee'));
+    click('Yes, mark collected');
+    await screen.findByText('Ann Lee: Marked collected.');
+    expect(post(calls, 'collected')?.body).toEqual({
+      chairs: 20,
+      tables6: 4,
+      coolers: 1,
+    });
+  });
+
   it('the booking detail lists the items and the counts went out and came back', async () => {
     openBooking({
       ...BOOKING,

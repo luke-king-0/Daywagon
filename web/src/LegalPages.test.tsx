@@ -38,7 +38,7 @@ describe('terms page', () => {
       "What's included",
       'Deposit and balance',
       'Delivery and collection windows',
-      'Care of totes',
+      'Care of totes (moving rentals)',
       'Damage or lost items',
       'Late return',
       'Cancellation',
@@ -104,9 +104,10 @@ describe('terms cancellation policy', () => {
   it('states the decided cancellation policy', () => {
     const { container } = visit('?page=terms');
     const text = container.textContent ?? '';
-    expect(text).toContain('Cancel at least 72 hours before delivery');
-    expect(text).toContain('Change your dates free');
+    expect(text).toMatch(/cancel at least 72 hours before delivery/i);
+    expect(text).toMatch(/change your dates free/i);
     expect(text).toContain('the deposit is kept');
+    expect(text).toMatch(/Party rentals:.*48 hours/i);
     expect(text).toContain("can't serve your booking, your full deposit");
     expect(text).toContain('original card');
     expect(text).toMatch(/nobody is there.*\[FOUNDER TO CONFIRM\]/);

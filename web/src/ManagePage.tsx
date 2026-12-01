@@ -145,7 +145,12 @@ function Row(props: { label: string; children: ComponentChildren }) {
 function Trip({ b }: { b: ManageBooking }) {
   const isParty = b.product === 'party';
   const last = b.selfReturn
-    ? ['Return by', formatDay(b.pickupDate)]
+    ? isParty
+      ? [
+          'Return',
+          `${formatDay(b.pickupDate)}, ${shortLabel(b.pickupWindowLabel)}`,
+        ]
+      : ['Return by', formatDay(b.pickupDate)]
     : [
         'Collection',
         `${formatDay(b.pickupDate)}, ${shortLabel(b.pickupWindowLabel)}`,
@@ -547,8 +552,8 @@ function useReschedulePick(b: ManageBooking, reload: number, token: string) {
     [isParty, pickDays, drop, planDays, selfReturn],
   );
   const partyDayOptions = useMemo(
-    () => (isParty && days ? partyOptions(days, selfPickup, selfReturn) : []),
-    [isParty, days, selfPickup, selfReturn],
+    () => (isParty && days ? partyOptions(days, selfPickup) : []),
+    [isParty, days, selfPickup],
   );
   const partyDeliveries = useMemo(
     () =>
@@ -558,15 +563,9 @@ function useReschedulePick(b: ManageBooking, reload: number, token: string) {
   const partyCollections = useMemo(
     () =>
       isParty && days && partyDate && drop
-        ? partyCollectionsFor(
-            days,
-            partyDate,
-            drop.date,
-            selfPickup,
-            selfReturn,
-          )
+        ? partyCollectionsFor(days, partyDate, drop.date, selfPickup)
         : [],
-    [isParty, days, partyDate, drop, selfPickup, selfReturn],
+    [isParty, days, partyDate, drop, selfPickup],
   );
   return {
     days,

@@ -206,26 +206,24 @@ function partyFeasible(
   return byDate.get(pick)?.pickupFits === true;
 }
 
-// The collection days a delivery on `drop` can use.
+// The collection or return handoff days a delivery/pick-up on `drop` can use. Both doorstep collection and party
+// self-return handoff appointments require an open window (the owner counts returned party items).
 export function partyCollectionsFor(
   days: AvailabilityDay[],
   party: string,
   drop: string,
   selfPickup: boolean,
-  selfReturn: boolean,
 ): DayOption[] {
   return partyCollectionDays(days, party, selfPickup).map((day) => ({
     day,
-    enabled:
-      partyFeasible(days, drop, day.date) && (selfReturn || hasOpenWindow(day)),
+    enabled: partyFeasible(days, drop, day.date) && hasOpenWindow(day),
   }));
 }
 
-// The Friday, Saturday and Sunday party dates, enabled when some delivery window and collection fit.
+// The Friday, Saturday and Sunday party dates, enabled when some delivery window and collection/return window fit.
 export function partyOptions(
   days: AvailabilityDay[],
   selfPickup: boolean,
-  selfReturn: boolean,
 ): DayOption[] {
   return days
     .filter((d) => [FRI, SAT, SUN].includes(weekdayOf(d.date)))
@@ -233,13 +231,9 @@ export function partyOptions(
       const enabled = partyDeliveryDays(days, day.date).some(
         (dd) =>
           dd.windows.some((w) => w.available !== false) &&
-          partyCollectionsFor(
-            days,
-            day.date,
-            dd.date,
-            selfPickup,
-            selfReturn,
-          ).some((o) => o.enabled),
+          partyCollectionsFor(days, day.date, dd.date, selfPickup).some(
+            (o) => o.enabled,
+          ),
       );
       return { day, enabled };
     });
@@ -604,8 +598,8 @@ export function useDateSelection({
   const anyPickup = pickOptions.some((o) => o.enabled);
 
   const partyDayOptions = useMemo<DayOption[]>(
-    () => (party && days ? partyOptions(days, selfPickup, selfReturn) : []),
-    [party, days, selfPickup, selfReturn],
+    () => (party && days ? partyOptions(days, selfPickup) : []),
+    [party, days, selfPickup],
   );
   const partyDeliveries = useMemo(
     () =>
@@ -615,15 +609,9 @@ export function useDateSelection({
   const partyCollections = useMemo(
     () =>
       party && days && partyDate && drop
-        ? partyCollectionsFor(
-            days,
-            partyDate,
-            drop.date,
-            selfPickup,
-            selfReturn,
-          )
+        ? partyCollectionsFor(days, partyDate, drop.date, selfPickup)
         : [],
-    [party, days, partyDate, drop, selfPickup, selfReturn],
+    [party, days, partyDate, drop, selfPickup],
   );
   const choosePartyDate = (date: string) => {
     setPartyDate(date);
@@ -721,7 +709,9 @@ export function useDateSelection({
     ? `${party && partyDate ? `Party ${formatDay(partyDate)} · ` : ''}${selfPickup ? 'Pick-up' : 'Delivery'} ${formatDay(drop.date)}${selfPickup ? ' · ' : ', '}${drop.label}` +
       (pick
         ? selfReturn
-          ? ` · Return by ${formatDay(pick.date)}`
+          ? party
+            ? ` · Return ${formatDay(pick.date)}, ${pick.label}`
+            : ` · Return by ${formatDay(pick.date)}`
           : ` · Collection ${formatDay(pick.date)}, ${pick.label}`
         : '')
     : '';
@@ -1016,12 +1006,12 @@ export function PartyDayChoices({ sel }: { sel: PartyDayChoicesSel }) {
       {drop && (
         <div class="dp-next">
           <h2 class="dp-step" tabIndex={-1}>
-            3. {selfReturn ? 'Return by' : 'Collection time'}
+            3. {selfReturn ? 'Return time' : 'Collection time'}
           </h2>
           {!sel.partyCollections.some((o) => o.enabled) ? (
             <p class="dp-note">
-              No collection times fit that {stop.toLowerCase()}. Pick another
-              time.
+              No {selfReturn ? 'return' : 'collection'} times fit that{' '}
+              {stop.toLowerCase()}. Pick another time.
             </p>
           ) : (
             sel.partyCollections
@@ -1029,29 +1019,12 @@ export function PartyDayChoices({ sel }: { sel: PartyDayChoicesSel }) {
               .map(({ day }) => (
                 <div key={day.date}>
                   <p class="dp-day-h">{formatLongDay(day.date)}</p>
-                  {selfReturn ? (
-                    <button
-                      type="button"
-                      class={pick?.date === day.date ? 'dp-win on' : 'dp-win'}
-                      aria-pressed={pick?.date === day.date}
-                      onClick={() =>
-                        sel.choosePick({
-                          date: day.date,
-                          windowId: day.windows[0].id,
-                          label: shortLabel(day.windows[0].label),
-                        })
-                      }
-                    >
-                      Return by {formatDay(day.date)}
-                    </button>
-                  ) : (
-                    <Windows
-                      day={day}
-                      chosen={pick}
-                      verb="Collection"
-                      onChoose={sel.choosePick}
-                    />
-                  )}
+                  <Windows
+                    day={day}
+                    chosen={pick}
+                    verb={selfReturn ? 'Return' : 'Collection'}
+                    onChoose={sel.choosePick}
+                  />
                 </div>
               ))
           )}

@@ -133,7 +133,7 @@ describe('party date rules', () => {
   });
 
   it('offers Friday, Saturday and Sunday parties that fit', () => {
-    const opts = partyOptions(DAYS, false, false);
+    const opts = partyOptions(DAYS, false);
     expect(opts.map((o) => o.day.date)).toEqual([
       '2026-12-11',
       '2026-12-12',
@@ -160,11 +160,10 @@ describe('party rentals', () => {
     stub({ ...PARTY_PRICING, party: undefined });
     window.history.replaceState(null, '', '/?rent=party');
     render(<App />);
-    await screen.findByLabelText("Delivery address (where you're moving from)");
+    expect(
+      await screen.findByRole('heading', { level: 1, name: /Moving totes/ }),
+    ).toBeTruthy();
     expect(screen.queryByRole('radiogroup', { name: /renting/ })).toBeNull();
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toMatch(
-      /Moving totes/,
-    );
   });
 
   it('shows the switch and swaps to party from ?rent=party', async () => {
@@ -255,5 +254,105 @@ describe('party rentals', () => {
     const add = await screen.findByRole('button', { name: 'Add a chair' });
     fireEvent.click(add);
     expect((await screen.findAllByText(/more for delivery/))[0]).toBeTruthy();
+  });
+
+  it('keeps separate moving and party addresses when switching back and forth', async () => {
+    const { urls } = stub();
+    render(<App />);
+    // Pick address A on Moving.
+    const moveDrop = (await screen.findByLabelText(
+      "Delivery address (where you're moving from)",
+    )) as HTMLInputElement;
+    fireEvent.input(moveDrop, { target: { value: '10 Drop' } });
+    fireEvent.click(await screen.findByRole('option'));
+    expect(moveDrop.value).toContain('10 Drop St');
+
+    // Switch to Party: party address is empty, not address A.
+    fireEvent.click(
+      await screen.findByRole('radio', { name: /Party tables & chairs/i }),
+    );
+    const partyInput = screen.getByLabelText(
+      'Party address',
+    ) as HTMLInputElement;
+    expect(partyInput.value).toBe('');
+    // Pick address in Party mode.
+    fireEvent.input(partyInput, { target: { value: '10 Drop' } });
+    fireEvent.click(await screen.findByRole('option'));
+    expect(partyInput.value).toContain('10 Drop St');
+
+    // Switch back to Moving: moving address is preserved, and party page_view was recorded.
+    fireEvent.click(screen.getByRole('radio', { name: /Moving totes/i }));
+    expect(
+      (
+        screen.getByLabelText(
+          "Delivery address (where you're moving from)",
+        ) as HTMLInputElement
+      ).value,
+    ).toContain('10 Drop St');
+    expect(urls.some((u) => u === '/api/events')).toBe(true);
+  });
+
+  it('supports Custom chip, direct numeric chair entry, and party page_view on deep link', async () => {
+    const { bodies } = stub();
+    window.history.replaceState(null, '', '/?rent=party');
+    render(<App />);
+    const customBtn = await screen.findByRole('button', { name: 'Custom' });
+    fireEvent.click(customBtn);
+    const chairInput = screen.getByLabelText(
+      'White folding chair count',
+    ) as HTMLInputElement;
+    fireEvent.input(chairInput, { target: { value: '39' } });
+    expect(chairInput.value).toBe('39');
+    expect(customBtn.getAttribute('aria-pressed')).toBe('true');
+
+    await waitFor(() =>
+      expect(
+        (bodies['/api/events'] ?? []).some(
+          (e) =>
+            (e as { name?: string; product?: string }).name === 'page_view' &&
+            (e as { product?: string }).product === 'party',
+        ),
+      ).toBe(true),
+    );
+  });
+
+  it('uses pick-up day wording on a self-pickup party quote', async () => {
+    const selfQuote = {
+      ...QUOTE,
+      lines: [
+        {
+          code: 'chairs',
+          label: '24 × White folding chair',
+          amountCents: 6000,
+          why: 'One party period',
+        },
+      ],
+      trips: [],
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        if (url === '/api/events')
+          return Promise.resolve(new Response(null, { status: 204 }));
+        if (url === '/api/pricing')
+          return Promise.resolve(
+            json({
+              ...PARTY_PRICING,
+              selfPickupAvailable: true,
+              handoffLabel: 'DEV TEST handoff spot',
+            }),
+          );
+        if (url === '/api/map-config') return Promise.resolve(json({}, 503));
+        if (url === '/api/quote') return Promise.resolve(json(selfQuote));
+        throw new Error(`unexpected ${url}`);
+      }),
+    );
+    window.history.replaceState(null, '', '/?rent=party');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: '24' }));
+    fireEvent.click(
+      await screen.findByRole('switch', { name: /I'll pick up and return/i }),
+    );
+    expect(await screen.findByText(/charged on pick-up day/)).toBeTruthy();
   });
 });

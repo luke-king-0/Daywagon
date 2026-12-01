@@ -85,3 +85,20 @@ func TestBalanceFailedCustomerWording(t *testing.T) {
 		t.Errorf("no-link body = %q", m.Body)
 	}
 }
+
+func TestPartySelfPickupConfirmationUsesWillCallCopy(t *testing.T) {
+	b := party()
+	b.SelfPickup = true
+	b.SelfReturn = true
+	m := Confirmation(b, details)
+	for _, want := range []string{"Pick-up: Fri, May 14, Fri 5–8 PM", "Return: Mon, May 17, Mon 5–8 PM", "handoff spot", "48 hours before pick-up"} {
+		if !strings.Contains(m.Body, want) {
+			t.Errorf("will-call confirmation missing %q:\n%s", want, m.Body)
+		}
+	}
+	for _, bad := range []string{"50 feet", "before we collect them", "48 hours before delivery"} {
+		if strings.Contains(m.Body, bad) {
+			t.Errorf("will-call confirmation still says %q:\n%s", bad, m.Body)
+		}
+	}
+}

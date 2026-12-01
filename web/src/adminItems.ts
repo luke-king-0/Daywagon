@@ -73,6 +73,17 @@ export function itemsOf(x: {
   return isParty(x.product) ? (x.items ?? {}) : { ...x.packs };
 }
 
+// The actual outbound counts if recorded at delivery, otherwise the ordered counts.
+export function deliveredItemsOf(x: {
+  product?: string;
+  items?: ItemCountMap;
+  countsOut?: ItemCountMap;
+  packs: { bigTotes: number; smallTotes: number; dollies: number };
+}): ItemCountMap {
+  if (x.countsOut) return { ...x.countsOut };
+  return itemsOf(x);
+}
+
 // "24 chairs, 4 6 ft tables, 1 cooler". Zero counts are left out.
 export function countsText(counts: ItemCountMap, product?: string): string {
   const parts = rowsFor(product)

@@ -1,3 +1,4 @@
+import { useRef } from 'preact/hooks';
 import type { PartyItems, PartyPricing } from './api';
 import { dollars } from './pricing';
 import { Stepper } from './Stepper';
@@ -43,10 +44,18 @@ export function PartyPicker(props: {
   selfService: boolean;
 }) {
   const { cfg, items } = props;
+  const chairRef = useRef<HTMLInputElement>(null);
   const total = itemsCents(items, cfg);
   const short =
     !props.selfService && hasPartyBasics(items) && total < cfg.minOrderCents;
-  const guests = items.chairs ?? 0;
+  const matchedPreset = GUEST_PICKS.find((g) => {
+    const p = itemsForGuests(g, cfg);
+    return (
+      (items.chairs ?? 0) === (p.chairs ?? 0) &&
+      (items.tables6 ?? 0) === (p.tables6 ?? 0)
+    );
+  });
+  const isCustom = matchedPreset === undefined && hasPartyBasics(items);
   return (
     <section class="party-picker" aria-label="Party items">
       <div class="group">
@@ -58,13 +67,24 @@ export function PartyPicker(props: {
             <button
               key={g}
               type="button"
-              class={guests === g ? 'guest-pick on' : 'guest-pick'}
-              aria-pressed={guests === g}
+              class={matchedPreset === g ? 'guest-pick on' : 'guest-pick'}
+              aria-pressed={matchedPreset === g}
               onClick={() => props.onChange(itemsForGuests(g, cfg))}
             >
               {g}
             </button>
           ))}
+          <button
+            type="button"
+            class={isCustom ? 'guest-pick on' : 'guest-pick'}
+            aria-pressed={isCustom}
+            onClick={() => {
+              chairRef.current?.focus();
+              chairRef.current?.select();
+            }}
+          >
+            Custom
+          </button>
         </div>
       </div>
       <div class="addons">
@@ -84,6 +104,8 @@ export function PartyPicker(props: {
               noun={NOUN[sku]?.(1) ?? item.label}
               max={item.max}
               count={n}
+              editable={sku === 'chairs'}
+              inputRef={sku === 'chairs' ? chairRef : undefined}
               onChange={(v) =>
                 props.onChange({
                   ...items,

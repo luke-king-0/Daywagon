@@ -21,7 +21,13 @@ import {
   useAction,
   type Notice,
 } from './AdminActions';
-import { countsText, itemsOf, isParty, rowsFor } from './adminItems';
+import {
+  countsText,
+  deliveredItemsOf,
+  itemsOf,
+  isParty,
+  rowsFor,
+} from './adminItems';
 import { BalanceCard, balanceLabel } from './AdminBalance';
 import { LoadState, Title, formatWhen, useAdminData } from './AdminParts';
 import { AdminMap } from './AdminMap';
@@ -277,6 +283,7 @@ function StopCard(props: {
         <strong>{KIND_LABEL[stop.kind] ?? stop.kind}</strong>
         <StatusBadge status={stop.status} />
         {isParty(stop.product) && <span class="badge">Party</span>}
+        {stop.shortDelivery && <span class="badge">Short delivery</span>}
         {(stop.balanceStatus === 'failed' ||
           stop.balanceStatus === 'action_required' ||
           stop.balanceStatus === 'charging') && (
@@ -302,14 +309,16 @@ function StopCard(props: {
       {stop.handoffLabel && (
         <p class="admin-addr">Handoff: {stop.handoffLabel}</p>
       )}
-      <p class="admin-packs">{countsText(itemsOf(stop), stop.product)}</p>
+      <p class="admin-packs">
+        {countsText(deliveredItemsOf(stop), stop.product)}
+      </p>
       <QuickAction
         bookingId={stop.bookingId}
         revision={stop.revision}
         kind={stop.kind}
         status={stop.status}
         name={stop.customerName}
-        packs={itemsOf(stop)}
+        packs={deliveredItemsOf(stop)}
         product={stop.product}
         busy={props.busy}
         run={props.run}
@@ -603,9 +612,18 @@ function Detail(props: {
       <p>
         <StatusBadge status={b.status} />
         {q.needsReview && <span class="badge">Price needs review</span>}
+        {b.shortDelivery && <span class="badge">Short delivery</span>}
         {b.missingItems && <span class="badge">Items missing</span>}
         {b.refundFailed && <span class="badge">Refund failed</span>}
       </p>
+      {b.shortDelivery && (
+        <p class="admin-warn" role="status">
+          <strong>Short delivery.</strong> Fewer items went out (
+          {countsText(b.countsOut ?? {}, b.product)}) than ordered (
+          {countsText(itemsOf(b), b.product)}). Automatic balance charging is
+          paused until you adjust the charge.
+        </p>
+      )}
       <BookingActions b={b} busy={props.busy} run={props.run} />
       <BalanceCard b={b} busy={props.busy} run={props.run} />
       {b.countsReturned && (

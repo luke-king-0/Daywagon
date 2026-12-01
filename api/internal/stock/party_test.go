@@ -83,3 +83,31 @@ func TestPartyHoldPeakAndTripPartyDate(t *testing.T) {
 		t.Errorf("overlapping fitting party: %v", err)
 	}
 }
+
+func TestPartySelfReturnClaimsReturnWindowSlot(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, calendar.NewYork())
+	m := NewMemoryWithClock(DefaultConfig().Limits, func() time.Time { return now })
+
+	trip1 := Trip{
+		PartyDate: "2026-12-12", DropoffDate: "2026-12-11", DropoffWindow: "wkd-1700",
+		PickupDate: "2026-12-13", PickupWindow: "wke-1400", Plan: pricing.PartyPlan,
+		SelfPickup: true, SelfReturn: true,
+	}
+	slots := TripSlots(trip1)
+	if slots[Slot{Date: "2026-12-11", WindowID: "wkd-1700"}] != 1 || slots[Slot{Date: "2026-12-13", WindowID: "wke-1400"}] != 1 {
+		t.Fatalf("party self-return TripSlots = %v, want both pickup and return windows", slots)
+	}
+	if _, err := m.Hold(ctx, HoldReq{Days: calendar.HeldDays("2026-12-11", "2026-12-13", 1), Need: Need{Chairs: 16, Tables6: 2}, ExpiresAt: now.Add(time.Hour), Trip: trip1}); err != nil {
+		t.Fatalf("hold 1: %v", err)
+	}
+	// Another booking sharing the same return window must hit ErrWindowFull.
+	trip2 := Trip{
+		PartyDate: "2026-12-12", DropoffDate: "2026-12-11", DropoffWindow: "wkd-1900",
+		PickupDate: "2026-12-13", PickupWindow: "wke-1400", Plan: pricing.PartyPlan,
+		SelfPickup: true, SelfReturn: true,
+	}
+	if _, err := m.Hold(ctx, HoldReq{Days: calendar.HeldDays("2026-12-11", "2026-12-13", 1), Need: Need{Chairs: 16, Tables6: 2}, ExpiresAt: now.Add(time.Hour), Trip: trip2}); !errors.Is(err, ErrWindowFull) {
+		t.Errorf("second hold in same party self-return window: got %v, want ErrWindowFull", err)
+	}
+}

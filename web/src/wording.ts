@@ -14,9 +14,14 @@ export const firstStopLabel = (selfPickup?: boolean) =>
 export const balanceDay = (selfPickup?: boolean) =>
   `${stopName(selfPickup)} day`;
 
-// Whether a quote's lines are for a self-pickup trip (the server adds the self_pickup line only then).
+const PARTY_LINE_CODES = new Set(['chairs', 'tables6', 'coolers']);
+
+// Whether a quote's lines are for a self-pickup trip: moving quotes include a self_pickup credit line, while party
+// self-pickup quotes include party SKU lines without a party_delivery line.
 export const quoteIsSelfPickup = (lines: QuoteLine[]) =>
-  lines.some((l) => l.code === 'self_pickup');
+  lines.some((l) => l.code === 'self_pickup') ||
+  (lines.some((l) => PARTY_LINE_CODES.has(l.code)) &&
+    !lines.some((l) => l.code === 'party_delivery'));
 
 // The status after the kit has gone out: "Delivered" or, for self-pickup, "Picked up".
 export const handedOverWord = (selfPickup?: boolean) =>

@@ -81,9 +81,6 @@ func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.S
 			DropoffDate: calendar.Date(req.DropoffDate), DropoffWindow: req.DropoffWindow,
 			PickupDate: calendar.Date(req.PickupDate), PickupWindow: req.PickupWindow,
 		}
-		if b.Product == pricing.Party && to.PartyDate == "" {
-			to.PartyDate = calendar.InferPartyDate(cal, b.SelfPickup, to.DropoffDate, to.DropoffWindow, to.PickupDate)
-		}
 		from := bookings.DatesOf(b.Trip)
 		if to == from {
 			if last, ok := lastReschedule(b); ok && last == to {
@@ -106,12 +103,7 @@ func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.S
 			return
 		}
 		if b.Product == pricing.Party {
-			if req.PartyDate != "" {
-				if err := calendar.ValidatePartyTrip(cal, now, b.SelfPickup, to.PartyDate, to.DropoffDate, to.DropoffWindow, to.PickupDate, to.PickupWindow, b.Trip.Plan); err != nil {
-					writeHoldError(ctx, w, err)
-					return
-				}
-			} else if err := calendar.ValidateTrip(cal, now, b.SelfPickup, to.DropoffDate, to.DropoffWindow, to.PickupDate, to.PickupWindow, b.Trip.Plan); err != nil {
+			if err := calendar.ValidatePartyTrip(cal, now, b.SelfPickup, to.PartyDate, to.DropoffDate, to.DropoffWindow, to.PickupDate, to.PickupWindow, b.Trip.Plan); err != nil {
 				writeHoldError(ctx, w, err)
 				return
 			}
@@ -135,7 +127,7 @@ func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.S
 			storeUnavailable(w, "hold_unavailable")
 			return
 		}
-		if tripBlocked(blocked, to.DropoffDate, to.DropoffWindow, to.PickupDate, to.PickupWindow, b.SelfReturn) {
+		if tripBlocked(blocked, to.DropoffDate, to.DropoffWindow, to.PickupDate, to.PickupWindow, b.SelfReturn, b.Trip.Plan) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "date_blocked"})
 			return
 		}

@@ -229,8 +229,11 @@ func needsWork(b bookings.Booking, today calendar.Date) bool {
 }
 
 // dueNow is true when the job should charge b: it was delivered or collected, or it is confirmed with a drop-off date
-// before today.
+// before today. A short delivery pauses automatic balance collection until the owner adjusts the balance.
 func dueNow(b bookings.Booking, today calendar.Date) bool {
+	if b.IsShortDelivery() {
+		return false
+	}
 	switch b.Status {
 	case bookings.StatusDelivered, bookings.StatusCollected:
 		return true

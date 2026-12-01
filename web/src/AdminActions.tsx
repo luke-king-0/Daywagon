@@ -265,6 +265,8 @@ export function balanceNote(r: ActionResult): string {
   switch (r.balance) {
     case 'paid':
       return ' Balance charged.';
+    case 'held':
+      return ' Automatic balance charge paused for owner adjustment.';
     case 'failed':
     case 'action_required':
       return " The balance couldn't be charged: see the booking.";
