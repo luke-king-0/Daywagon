@@ -95,6 +95,33 @@ describe('quote feedback', () => {
   });
 });
 
+describe('balance charge day', () => {
+  it('says delivery day for a doorstep quote and pick-up day for self-pickup', () => {
+    const doorstep = render(<PriceHeadline quote={quote} reviewMiles={30} />);
+    expect(doorstep.container.textContent).toContain(
+      '$130 charged on delivery day',
+    );
+    cleanup();
+    const selfPickup: Quote = {
+      ...quote,
+      lines: [
+        ...quote.lines,
+        {
+          code: 'self_pickup',
+          label: 'You pick up',
+          amountCents: -1000,
+          why: 'Pick-up',
+        },
+      ],
+    };
+    const pickup = render(
+      <PriceHeadline quote={selfPickup} reviewMiles={30} />,
+    );
+    expect(pickup.container.textContent).not.toContain('delivery day');
+    expect(pickup.container.textContent).toMatch(/charged on pick-up day/i);
+  });
+});
+
 describe('quote errors and retry', () => {
   it('returns specific messages for invalid_location, self_pickup_unavailable and 429', () => {
     expect(quoteErrorMessage('invalid_location', 400)).toContain(
