@@ -136,3 +136,12 @@ func TestExecutionRole(t *testing.T) {
 		"DependsOn": []any{*budgetID, *execPolicyID},
 	}))
 }
+
+func TestAlertsTopic(t *testing.T) {
+	tpl := synthAccount(t)
+	tpl.HasResourceProperties(jsii.String("AWS::SNS::Topic"), m(map[string]any{"TopicName": alertsTopicName}))
+	tpl.HasResourceProperties(jsii.String("AWS::SNS::Subscription"), m(map[string]any{
+		"Protocol": "email", "Endpoint": testAlertEmail,
+	}))
+	tpl.ResourceCountIs(jsii.String("AWS::SNS::TopicPolicy"), jsii.Number(1))
+}

@@ -91,8 +91,8 @@ func TestTables(t *testing.T) {
 		if props["DeletionProtectionEnabled"] != false {
 			t.Errorf("%s deletion protection in dev", name)
 		}
-		if props["PointInTimeRecoverySpecification"].(map[string]any)["PointInTimeRecoveryEnabled"] != false {
-			t.Errorf("%s PITR in dev", name)
+		if got := props["PointInTimeRecoverySpecification"].(map[string]any)["PointInTimeRecoveryEnabled"]; got != (name != "webhooks" && name != "analytics") {
+			t.Errorf("%s PITR = %v in dev", name, got)
 		}
 	}
 	tpl.AllResources(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{"DeletionPolicy": "Delete"}))
@@ -776,4 +776,31 @@ func TestStackEnv(t *testing.T) {
 			t.Errorf("%s without Env resolved to %q in %q", name, *stack.Account(), *stack.Region())
 		}
 	}
+}
+
+func TestAlarms(t *testing.T) {
+	tpl := synth(t, "dev")
+	tpl.ResourceCountIs(jsii.String("AWS::CloudWatch::Alarm"), jsii.Number(5))
+	tpl.ResourceCountIs(jsii.String("AWS::Logs::MetricFilter"), jsii.Number(2))
+	for _, name := range []string{"lambda-errors", "lambda-throttles", "http-5xx", "dynamodb-throttles", "hold-sweep-failed"} {
+		alarms := tpl.FindResources(jsii.String("AWS::CloudWatch::Alarm"), m(map[string]any{
+			"Properties": map[string]any{"AlarmName": "ReadyBorrow-dev-" + name},
+		}))
+		if len(*alarms) != 1 {
+			t.Fatalf("alarm %s: found %d", name, len(*alarms))
+		}
+		for _, a := range *alarms {
+			props := (*a)["Properties"].(map[string]any)
+			if props["TreatMissingData"] != "notBreaching" || props["ComparisonOperator"] != "GreaterThanOrEqualToThreshold" {
+				t.Errorf("alarm %s props = %v", name, props)
+			}
+			acts, ok := props["AlarmActions"].([]any)
+			if !ok || len(acts) != 1 || !strings.Contains(fmt.Sprint(acts[0]), ":ReadyBorrow-alerts") {
+				t.Errorf("alarm %s actions = %v", name, props["AlarmActions"])
+			}
+		}
+	}
+	tpl.HasResourceProperties(jsii.String("AWS::Logs::MetricFilter"), m(map[string]any{
+		"FilterPattern": `{ $.level = "ERROR" && $.operation = "sweep_expired" }`,
+	}))
 }

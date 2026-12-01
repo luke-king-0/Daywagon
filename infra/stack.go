@@ -330,6 +330,8 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	shell.Node().AddDependency(hashedAssets)
 	shell.Node().AddDependency(fonts)
 
+	addAlarms(stack, p.Stage, fn, api, logGroup)
+
 	awscdk.NewCfnOutput(stack, jsii.String("SiteUrl"), &awscdk.CfnOutputProps{
 		Value: jsii.String("https://" + *dist.DistributionDomainName()),
 	})
@@ -350,7 +352,7 @@ type tableSpec struct {
 	name, pk, sk string
 	// ttl is the TTL attribute, empty for none.
 	ttl string
-	// pitr turns on point-in-time recovery in prod.
+	// pitr turns on point-in-time recovery (every stage; founder OK'd dev backups 2026-12-01).
 	pitr bool
 	gsis []gsiSpec
 }
@@ -373,15 +375,15 @@ func stringAttr(name string) *awsdynamodb.Attribute {
 	return &awsdynamodb.Attribute{Name: jsii.String(name), Type: awsdynamodb.AttributeType_STRING}
 }
 
-// newTable adds one on-demand table named <prefix>-<name>. Prod keeps it (RETAIN, deletion protection) and turns on
-// PITR where the spec asks; dev tables are destroyed with the stack.
+// newTable adds one on-demand table named <prefix>-<name>, with PITR where the spec asks. Prod keeps it (RETAIN,
+// deletion protection); dev tables are destroyed with the stack.
 func newTable(scope constructs.Construct, prefix string, spec tableSpec, removal awscdk.RemovalPolicy, isProd bool) awsdynamodb.Table {
 	props := &awsdynamodb.TableProps{
 		TableName:    jsii.String(prefix + "-" + spec.name),
 		PartitionKey: stringAttr(spec.pk),
 		BillingMode:  awsdynamodb.BillingMode_PAY_PER_REQUEST,
 		PointInTimeRecoverySpecification: &awsdynamodb.PointInTimeRecoverySpecification{
-			PointInTimeRecoveryEnabled: jsii.Bool(isProd && spec.pitr),
+			PointInTimeRecoveryEnabled: jsii.Bool(spec.pitr),
 		},
 		DeletionProtection: jsii.Bool(isProd),
 		RemovalPolicy:      removal,
