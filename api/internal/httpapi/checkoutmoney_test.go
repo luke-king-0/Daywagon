@@ -393,3 +393,28 @@ func runMoneyModel(t *testing.T, seed int64) {
 		t.Fatalf("seed %d: every payment was refunded for a booking that took %d", seed, len(paid))
 	}
 }
+
+func TestExpiredSavedCheckoutProtectsOtherSession(t *testing.T) {
+	for _, status := range []string{payments.SessionOpen, payments.SessionComplete} {
+		t.Run(status, func(t *testing.T) {
+			e := newWebhookEnv()
+			id, hold := e.book(t, "near")
+			other, err := e.pay.CreateSession(context.Background(), payments.SessionInput{
+				BookingID: id, Mode: payments.ModePayment, AmountCents: 2500, IdempotencyKey: "checkout-" + id + "-2",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.pay.SetSessionStatus(other.ID, status)
+			e.pay.SetSessionStatus("cs_fake_"+id, payments.SessionExpired)
+			w := e.do(http.MethodPost, "/api/bookings", replayBody(hold, goodContact, "6f0c1d7e-3b1a-4c8e-9a41-2d6f0b7c9e11"))
+			if w.Code != http.StatusConflict {
+				t.Fatalf("different submission: %d %s", w.Code, w.Body)
+			}
+			w = e.do(http.MethodPost, "/api/bookings", replayBody(hold, goodContact, testSubmissionID))
+			if w.Code != http.StatusOK || e.booking(t, id).SessionID != other.ID || len(e.pay.Inputs()) != 2 {
+				t.Fatalf("original submission: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}

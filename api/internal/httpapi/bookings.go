@@ -569,6 +569,17 @@ func burnCheckoutKey(ctx context.Context, store bookings.Store, id string, n int
 	}
 }
 
+func listCheckoutSessions(ctx context.Context, pay payments.Checkout, b bookings.Booking) ([]payments.Session, error) {
+	created, err := time.Parse(time.RFC3339, b.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	lctx, cancel := context.WithTimeout(ctx, sessionTimeout)
+	all, err := pay.ListSessions(lctx, created.Add(-sessionListSlack))
+	cancel()
+	return all, err
+}
+
 // reconcileCheckout lists the Stripe sessions made for the booking since its first attempt and settles what it finds:
 //   - a complete one: adopted, and the app's confirmation page is returned;
 //   - open ones: the one the booking has saved (else the oldest) is kept and returned, and every other open session is
@@ -578,15 +589,7 @@ func burnCheckoutKey(ctx context.Context, store bookings.Store, id string, n int
 // A failed list, save or expiry answers a retryable 503 and leaves the booking pending (done is true): a session may
 // exist that this request cannot see, so no new key may be used.
 func reconcileCheckout(ctx context.Context, w http.ResponseWriter, pay payments.Checkout, store bookings.Store, b bookings.Booking) (found int, done bool) {
-	created, err := time.Parse(time.RFC3339, b.CreatedAt)
-	if err != nil {
-		logOperationError(ctx, "payment.checkout", "reconcile", "booking creation time missing", err)
-		unavailable(w, http.StatusServiceUnavailable)
-		return 0, true
-	}
-	lctx, cancel := context.WithTimeout(ctx, sessionTimeout)
-	all, err := pay.ListSessions(lctx, created.Add(-sessionListSlack))
-	cancel()
+	all, err := listCheckoutSessions(ctx, pay, b)
 	if err != nil {
 		logOperationError(ctx, "payment.checkout", "reconcile", "checkout session list failed", err)
 		unavailable(w, http.StatusServiceUnavailable)
@@ -792,6 +795,17 @@ func existingBooking(parent context.Context, w http.ResponseWriter, pay payments
 		// who changed their details after an unanswered request is not stuck behind a link that can never be paid.
 		if cur.SessionID != "" && !completedBooking(cur) && (cur.Status == bookings.StatusPendingPayment || cur.Status == bookings.StatusPendingReview) {
 			if sess, rerr := pay.RetrieveSession(ctx, cur.SessionID); rerr == nil && sess.Status == payments.SessionExpired {
+				all, err := listCheckoutSessions(parent, pay, cur)
+				if err != nil {
+					unavailable(w, http.StatusServiceUnavailable)
+					return "", nil, true
+				}
+				for _, other := range all {
+					if other.BookingID == owner && other.Status != payments.SessionExpired {
+						holdInUse(w)
+						return "", nil, true
+					}
+				}
 				if serr := store.SetStatus(ctx, owner, cur.Status, bookings.StatusFailed); serr == nil {
 					logOperation(ctx, "booking.transition", "mark_failed", "marked_failed")
 					return owner, nil, false
@@ -818,7 +832,10 @@ func existingBooking(parent context.Context, w http.ResponseWriter, pay payments
 		case payments.SessionComplete:
 			checkoutResponse(w, http.StatusOK, owner, confirmationURL(base, owner, "success"))
 		case payments.SessionExpired:
-			// A definite failure: the link can never be paid, so the hold is free for a new attempt.
+			// An older retry may have created another session for this booking.
+			if _, settled := reconcileCheckout(parent, w, pay, store, cur); settled {
+				return "", nil, true
+			}
 			if serr := store.SetStatus(ctx, owner, cur.Status, bookings.StatusFailed); serr != nil {
 				logOperationError(ctx, "booking.transition", "mark_failed", "booking fail mark failed", serr)
 				storeUnavailable(w, "booking_unavailable")
