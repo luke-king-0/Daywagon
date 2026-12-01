@@ -81,6 +81,11 @@ func windowStart(ws []calendar.Window, id string) int {
 			return w.StartMinute
 		}
 	}
+	for _, w := range calendar.LegacyWindows {
+		if w.ID == id {
+			return w.StartMinute
+		}
+	}
 	return 24 * 60 // an unknown window goes last
 }
 
@@ -115,12 +120,22 @@ func adminDay(cfg config.Config, store bookings.Store) http.HandlerFunc {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), dayTimeout)
 		defer cancel()
-		stops, err := dayStops(ctx, calendarFor(cfg), store, date)
+		cal := calendarFor(cfg)
+		stops, err := dayStops(ctx, cal, store, date)
 		if err != nil {
 			scheduleReadFailed(ctx, w, "admin day read failed", err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"date": date, "stops": stops})
+		type dayWindowJSON struct {
+			ID    string `json:"id"`
+			Label string `json:"label"`
+		}
+		ws := cal.WindowsOn(date)
+		windows := make([]dayWindowJSON, 0, len(ws))
+		for _, win := range ws {
+			windows = append(windows, dayWindowJSON{ID: win.ID, Label: win.Label})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"date": date, "stops": stops, "windows": windows})
 	}
 }
 

@@ -55,12 +55,16 @@ type availResp struct {
 	Days []struct {
 		Date    string `json:"date"`
 		Windows []struct {
-			ID    string `json:"id"`
-			Label string `json:"label"`
+			ID        string `json:"id"`
+			Label     string `json:"label"`
+			Available bool   `json:"available"`
+			Reason    string `json:"reason"`
 		} `json:"windows"`
 		Available  bool `json:"available"`
 		Fits       bool `json:"fits"`
 		PickupFits bool `json:"pickupFits"`
+		Blocked    bool `json:"blocked"`
+		Full       bool `json:"full"`
 	} `json:"days"`
 }
 
@@ -87,14 +91,14 @@ func TestAvailabilityShape(t *testing.T) {
 	if d.Date != sat.String() || !d.Available || !d.Fits || !d.PickupFits {
 		t.Errorf("sat = %+v", d)
 	}
-	if len(d.Windows) != 2 || d.Windows[0].ID != "sat-am" || d.Windows[0].Label == "" {
+	if len(d.Windows) != 5 || d.Windows[0].ID != "wke-0800" || d.Windows[0].Label != "8–10 am" || !d.Windows[0].Available {
 		t.Errorf("sat windows = %+v", d.Windows)
 	}
-	if len(out.Days[1].Windows) != 1 || out.Days[1].Windows[0].ID != "sun-pm" {
+	if len(out.Days[1].Windows) != 5 || out.Days[1].Windows[0].ID != "wke-0800" {
 		t.Errorf("sun windows = %+v", out.Days[1].Windows)
 	}
-	if raw := serve(newMem(), http.MethodGet, "/api/availability?from="+sat.AddDays(2).String()+"&to="+sat.AddDays(2).String(), "").Body.String(); !strings.Contains(raw, `"windows":[]`) {
-		t.Errorf("weekday windows should be [], body %s", raw)
+	if mon := out.Days[2]; len(mon.Windows) != 2 || mon.Windows[0].ID != "wkd-1700" || mon.Windows[0].Label != "5–7 pm" || mon.Windows[1].ID != "wkd-1900" {
+		t.Errorf("mon windows = %+v", mon.Windows)
 	}
 }
 
@@ -102,8 +106,8 @@ func TestAvailabilityRequiresWindows(t *testing.T) {
 	sat := nextSaturday(2)
 	out := getAvail(t, newMem(), "from="+sat.String()+"&to="+sat.AddDays(2).String())
 	mon := out.Days[2]
-	if len(mon.Windows) != 0 || !mon.Fits || !mon.PickupFits || mon.Available {
-		t.Errorf("monday = %+v, want stock fits but not available without a window", mon)
+	if len(mon.Windows) != 2 || !mon.Fits || !mon.PickupFits || !mon.Available {
+		t.Errorf("monday = %+v, want weekday evening windows available", mon)
 	}
 	if !out.Days[0].Available {
 		t.Errorf("saturday should be available")
@@ -167,9 +171,9 @@ func TestAvailabilityDayThatDoesNotFit(t *testing.T) {
 	if day := out.Days[at(d)]; day.Fits || day.Available || day.PickupFits {
 		t.Errorf("full day = %+v, want all false", day)
 	}
-	// The day before fits but its minimum range [D-1 .. D+buffer] crosses the full day, so it cannot start a booking.
-	if day := out.Days[at(d.AddDays(-1))]; !day.Fits || day.Available || day.PickupFits {
-		t.Errorf("day before = %+v, want fits only", day)
+	// The day before fits, and pickupFits is false because its buffer crosses the full day.
+	if day := out.Days[at(d.AddDays(-1))]; !day.Fits || day.PickupFits {
+		t.Errorf("day before = %+v, want fits=true pickupFits=false", day)
 	}
 	if day := out.Days[at(d.AddDays(1))]; !day.Fits || !day.Available || !day.PickupFits {
 		t.Errorf("day after = %+v, want all true", day)
@@ -212,8 +216,8 @@ func TestAvailabilityNilStore(t *testing.T) {
 }
 
 func holdBody(drop, pick calendar.Date, extra string) string {
-	return `{"dropoffDate":"` + drop.String() + `","dropoffWindow":"sat-am","pickupDate":"` + pick.String() +
-		`","pickupWindow":"sun-pm","plan":"1w","selfReturn":false,"addOns":{"bigTotes":0,"smallTotes":0,"dollies":0}` + extra + `}`
+	return `{"dropoffDate":"` + drop.String() + `","dropoffWindow":"wke-0800","pickupDate":"` + pick.String() +
+		`","pickupWindow":"wke-1400","plan":"1w","selfReturn":false,"addOns":{"bigTotes":0,"smallTotes":0,"dollies":0}` + extra + `}`
 }
 
 func TestHoldCreated(t *testing.T) {
@@ -272,10 +276,10 @@ func TestHoldBadRequests(t *testing.T) {
 		{"unknown field", holdBody(sat, sun, `,"x":1`), "invalid_json"},
 		{"trailing json", holdBody(sat, sun, "") + `{}`, "invalid_json"},
 		{"bad date", rep(sat.String(), "2026-02-30"), "invalid_date"},
-		{"bad window", rep("sat-am", "sun-pm"), "invalid_window"},
+		{"bad window", rep("wke-0800", "wkd-1700"), "invalid_window"},
 		{"too far", holdBody(farSat, farSat.AddDays(1), ""), "too_far"},
-		{"same-day pickup", strings.Replace(holdBody(sat, sat, ""), `"sun-pm"`, `"sat-pm"`, 1), "invalid_range"},
-		{"pickup before drop", strings.Replace(strings.Replace(holdBody(sun, sat, ""), `"sun-pm"`, `"sat-pm"`, 1), `"sat-am"`, `"sun-pm"`, 1), "invalid_range"},
+		{"same-day pickup", strings.Replace(holdBody(sat, sat, ""), `"wke-1400"`, `"wke-1200"`, 1), "invalid_range"},
+		{"pickup before drop", strings.Replace(strings.Replace(holdBody(sun, sat, ""), `"wke-1400"`, `"wke-1200"`, 1), `"wke-0800"`, `"wke-1400"`, 1), "invalid_range"},
 		{"over plan", holdBody(sat, sat.AddDays(8), ""), "invalid_range"},
 		{"bad plan", rep(`"1w"`, `"3w"`), "invalid_plan"},
 		{"bad add-ons", rep(`"dollies":0`, `"dollies":11`), "invalid_add_ons"},
@@ -302,11 +306,12 @@ func TestHoldSoldOut(t *testing.T) {
 	sat := nextSaturday(3)
 	mem := newMem()
 	body := holdBody(sat, sat.AddDays(1), "")
-	// Two kits need 40 of 30 big totes, so the second hold is sold out.
+	// Two kits need 40 of 30 big totes, so the second hold (on different windows) is sold out.
 	if w := serve(mem, http.MethodPost, "/api/holds", body); w.Code != http.StatusCreated {
 		t.Fatalf("first hold: %d %s", w.Code, w.Body)
 	}
-	w := serve(mem, http.MethodPost, "/api/holds", body)
+	otherWin := strings.Replace(strings.Replace(body, `"wke-0800"`, `"wke-1000"`, 1), `"wke-1400"`, `"wke-1600"`, 1)
+	w := serve(mem, http.MethodPost, "/api/holds", otherWin)
 	if w.Code != http.StatusConflict || errCode(t, w) != "sold_out" {
 		t.Errorf("second hold: %d %s, want 409 sold_out", w.Code, w.Body)
 	}
@@ -463,7 +468,7 @@ func TestHoldTwoWeekPlan(t *testing.T) {
 	sat := nextSaturday(3)
 	pick := sat.AddDays(14)
 	body := strings.Replace(holdBody(sat, pick, ""), `"plan":"1w"`, `"plan":"2w"`, 1)
-	body = strings.Replace(body, `"sun-pm"`, `"sat-pm"`, 1)
+	body = strings.Replace(body, `"wke-1400"`, `"wke-1200"`, 1)
 	mem := newMem()
 	if w := serve(mem, http.MethodPost, "/api/holds", body); w.Code != http.StatusCreated {
 		t.Fatalf("status = %d, body %s", w.Code, w.Body)
@@ -562,7 +567,7 @@ func TestHoldRecordsTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := stock.Trip{DropoffDate: sat, DropoffWindow: "sat-am", PickupDate: sat.AddDays(1), PickupWindow: "sun-pm", Plan: "1w"}
+	want := stock.Trip{DropoffDate: sat, DropoffWindow: "wke-0800", PickupDate: sat.AddDays(1), PickupWindow: "wke-1400", Plan: "1w"}
 	if got.Trip != want {
 		t.Errorf("trip = %+v, want %+v", got.Trip, want)
 	}

@@ -340,7 +340,7 @@ func TestWindowUsageCrossMonth(t *testing.T) {
 	exp := clockBase.Add(time.Hour)
 	_, err := m.Hold(ctx, HoldReq{
 		Days: calendar.HeldDays("2026-12-30", "2027-01-02", 1), Need: Need{Dollies: 1}, ExpiresAt: exp,
-		Trip: Trip{DropoffDate: "2026-12-30", DropoffWindow: "wkd-1700", PickupDate: "2027-01-02", PickupWindow: "wke-0800", Plan: "4d"},
+		Trip: Trip{DropoffDate: "2026-12-30", DropoffWindow: "wkd-1700", PickupDate: "2027-01-02", PickupWindow: "wke-0800", Plan: "4d"}, //nolint:gosec // test fixture dates, not credentials
 	})
 	must(t, err)
 	usage, err := m.WindowUsage(ctx, "2026-12-28", "2027-01-05")

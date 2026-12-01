@@ -323,20 +323,27 @@ func adminBlocksList(cfg config.Config, blk blocks.Store) http.HandlerFunc {
 			blocksUnavailable(w)
 			return
 		}
+		cal := calendarFor(cfg)
 		if bs == nil {
 			bs = []blocks.Block{}
+		}
+		for i := range bs {
+			if bs[i].WindowID != "" {
+				bs[i].WindowLabel = windowLabel(cal.Windows, bs[i].WindowID)
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"from": from, "to": to, "blocks": bs})
 	}
 }
 
 type blockRequest struct {
-	Date   string `json:"date"`
-	Reason string `json:"reason"`
+	Date     string `json:"date"`
+	WindowID string `json:"windowId"`
+	Reason   string `json:"reason"`
 }
 
-// adminBlockAdd blocks a date (today or later) and returns the stops already booked that day, so the owner can be
-// warned. Blocking a blocked date replaces its reason.
+// adminBlockAdd blocks a date or single window on a date (today or later) and returns the stops already booked
+// there, so the owner can be warned. Blocking an already blocked date/window replaces its reason.
 func adminBlockAdd(cfg config.Config, store bookings.Store, blk blocks.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req blockRequest
@@ -348,6 +355,19 @@ func adminBlockAdd(cfg config.Config, store bookings.Store, blk blocks.Store) ht
 		if err != nil || date < cal.Today(time.Now()) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_date"})
 			return
+		}
+		if req.WindowID != "" {
+			validWin := false
+			for _, win := range cal.WindowsOn(date) {
+				if win.ID == req.WindowID {
+					validWin = true
+					break
+				}
+			}
+			if !validWin {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_window"})
+				return
+			}
 		}
 		reason, ok := cleanReason(req.Reason)
 		if !ok {
@@ -364,11 +384,14 @@ func adminBlockAdd(cfg config.Config, store bookings.Store, blk blocks.Store) ht
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), dayTimeout)
 		defer cancel()
-		saved, err := blk.Put(ctx, blocks.Block{Date: date, Reason: reason})
+		saved, err := blk.Put(ctx, blocks.Block{Date: date, WindowID: req.WindowID, Reason: reason})
 		if err != nil {
 			logErrorKind(ctx, "admin block add failed", err)
 			blocksUnavailable(w)
 			return
+		}
+		if saved.WindowID != "" {
+			saved.WindowLabel = windowLabel(cal.Windows, saved.WindowID)
 		}
 		stops, err := dayStops(ctx, cal, store, date)
 		if err != nil {
@@ -377,6 +400,15 @@ func adminBlockAdd(cfg config.Config, store bookings.Store, blk blocks.Store) ht
 			writeJSON(w, http.StatusCreated, map[string]any{"block": saved, "existingStops": nil, "stopsUnavailable": true})
 			return
 		}
+		if req.WindowID != "" {
+			var filtered []stopJSON
+			for _, s := range stops {
+				if s.Kind != bookings.KindSelfReturn && s.WindowID == req.WindowID {
+					filtered = append(filtered, s)
+				}
+			}
+			stops = filtered
+		}
 		if stops == nil {
 			stops = []stopJSON{}
 		}
@@ -384,7 +416,8 @@ func adminBlockAdd(cfg config.Config, store bookings.Store, blk blocks.Store) ht
 	}
 }
 
-// adminBlockDelete removes a block. A date with no block answers 204 too.
+// adminBlockDelete removes a whole-day block or (?window=<id>) a single-window block. A date/window with no block
+// answers 204 too.
 func adminBlockDelete(blk blocks.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		date, ok := parseDay(w, chi.URLParam(r, "date"))
@@ -395,9 +428,10 @@ func adminBlockDelete(blk blocks.Store) http.HandlerFunc {
 			blocksUnavailable(w)
 			return
 		}
+		windowID := r.URL.Query().Get("window")
 		ctx, cancel := context.WithTimeout(r.Context(), dayTimeout)
 		defer cancel()
-		if err := blk.Delete(ctx, date); err != nil {
+		if err := blk.Delete(ctx, date, windowID); err != nil {
 			logErrorKind(ctx, "admin block delete failed", err)
 			blocksUnavailable(w)
 			return

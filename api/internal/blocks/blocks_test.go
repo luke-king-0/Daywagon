@@ -49,6 +49,9 @@ func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ 
 	it["startsAt"] = in.ExpressionAttributeValues[":start"]
 	it["endsAt"] = in.ExpressionAttributeValues[":end"]
 	it["fullDay"] = in.ExpressionAttributeValues[":full"]
+	if w, has := in.ExpressionAttributeValues[":win"]; has {
+		it["windowId"] = w
+	}
 	if r, has := in.ExpressionAttributeValues[":r"]; has {
 		it["reason"] = r
 	} else {
@@ -122,7 +125,7 @@ func exercise(t *testing.T, s Store) {
 		t.Errorf("after clear = %+v", got)
 	}
 	for range 2 {
-		if err := s.Delete(ctx, "2026-12-12"); err != nil {
+		if err := s.Delete(ctx, "2026-12-12", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -131,6 +134,24 @@ func exercise(t *testing.T, s Store) {
 	}
 	if set := Set(got2(s)); !set["2026-12-05"] || set["2026-12-12"] {
 		t.Errorf("set = %v", set)
+	}
+	// Single-window blocks live alongside whole-day blocks and delete independently.
+	wb, err := s.Put(ctx, Block{Date: "2026-12-07", WindowID: "wkd-1700", Reason: "Dentist"})
+	if err != nil || wb.WindowID != "wkd-1700" || wb.CreatedAt == "" {
+		t.Fatalf("put window block = %+v, %v", wb, err)
+	}
+	ix := NewIndex(got2(s))
+	if ix.DayBlocked("2026-12-07") || !ix.WindowBlocked("2026-12-07", "wkd-1700") || ix.WindowBlocked("2026-12-07", "wkd-1900") {
+		t.Errorf("index mismatch for single-window block")
+	}
+	if !ix.DayBlocked("2026-12-05") || !ix.WindowBlocked("2026-12-05", "wke-0800") {
+		t.Errorf("index mismatch for whole-day block")
+	}
+	if err := s.Delete(ctx, "2026-12-07", "wkd-1700"); err != nil {
+		t.Fatal(err)
+	}
+	if NewIndex(got2(s)).WindowBlocked("2026-12-07", "wkd-1700") {
+		t.Error("window block still present after delete")
 	}
 }
 
@@ -222,7 +243,7 @@ func TestInvalidDatesDoNotPanic(t *testing.T) {
 		if _, err := NewMemory().Put(ctx, Block{Date: d}); !errors.Is(err, ErrInvalidDate) {
 			t.Errorf("memory Put(%q) = %v", d, err)
 		}
-		if err := a.Delete(ctx, d); err != nil {
+		if err := a.Delete(ctx, d, ""); err != nil {
 			t.Errorf("Delete(%q) = %v", d, err)
 		}
 	}

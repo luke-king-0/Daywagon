@@ -214,9 +214,9 @@ func TestManageRescheduleOperationLogs(t *testing.T) {
 	t.Run("successful move and repeat", func(t *testing.T) {
 		e := newActEnv(t, true)
 		buf := requestLogBuffer(t)
-		id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+		id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "wke-0800", true)
 
-		w := e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm")
+		w := e.reschedule(id, s.AddDays(14), "wke-0800", s.AddDays(21), "wke-1400")
 		wantStatus(t, w, http.StatusOK, "")
 		reqID := w.Header().Get("X-Request-Id")
 		records := readRequestLogs(t, buf)
@@ -231,7 +231,7 @@ func TestManageRescheduleOperationLogs(t *testing.T) {
 
 		buf.Reset()
 
-		w2 := e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm")
+		w2 := e.reschedule(id, s.AddDays(14), "wke-0800", s.AddDays(21), "wke-1400")
 		wantStatus(t, w2, http.StatusOK, "")
 		reqID2 := w2.Header().Get("X-Request-Id")
 		records2 := readRequestLogs(t, buf)
@@ -253,12 +253,12 @@ func TestManageRescheduleOperationLogs(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				e := newActEnv(t, true)
 				buf := requestLogBuffer(t)
-				id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+				id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "wke-0800", true)
 				e.h = NewRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil,
 					e.stock, e.pay, &rescheduleBookingErr{Store: e.store, err: tc.err}, nil, nil, nil,
 					WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
 
-				w := e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm")
+				w := e.reschedule(id, s.AddDays(14), "wke-0800", s.AddDays(21), "wke-1400")
 				wantStatus(t, w, tc.status, tc.errCode)
 				reqID := w.Header().Get("X-Request-Id")
 				records := readRequestLogs(t, buf)
@@ -272,12 +272,12 @@ func TestManageRescheduleOperationLogs(t *testing.T) {
 	t.Run("booking reschedule failure", func(t *testing.T) {
 		e := newActEnv(t, true)
 		buf := requestLogBuffer(t)
-		id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+		id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "wke-0800", true)
 		e.h = NewRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil,
 			e.flaky, e.pay, &rescheduleBookingErr{Store: e.store, err: errors.New("ddb down")}, nil, nil, nil,
 			WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
 
-		w := e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm")
+		w := e.reschedule(id, s.AddDays(14), "wke-0800", s.AddDays(21), "wke-1400")
 		wantStatus(t, w, http.StatusServiceUnavailable, "booking_unavailable")
 		reqID := w.Header().Get("X-Request-Id")
 		records := readRequestLogs(t, buf)
@@ -369,13 +369,13 @@ func TestRescheduleAtomicOperationLogs(t *testing.T) {
 
 	t.Run("conflict answers hold_busy and logs", func(t *testing.T) {
 		e := newActEnv(t, true)
-		id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
+		id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "wke-0800", true)
 		e.h = NewRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil,
 			e.flaky, e.pay, &rescheduleBookingErr{Store: e.store, err: stock.ErrConflict}, nil, nil, nil,
 			WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
 		buf := requestLogBuffer(t)
 
-		w := e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm")
+		w := e.reschedule(id, s.AddDays(14), "wke-0800", s.AddDays(21), "wke-1400")
 		wantStatus(t, w, http.StatusServiceUnavailable, "hold_busy")
 		reqID := w.Header().Get("X-Request-Id")
 		records := readRequestLogs(t, buf)

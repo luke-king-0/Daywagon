@@ -5,6 +5,7 @@ package blocks
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"sync"
 	"time"
@@ -16,54 +17,103 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/schedule"
 )
 
-// Block is one blocked date. Reason is the owner's note and may be empty.
+// Block is one blocked date or single window on a date. WindowID is empty for a whole-day block. Reason is the
+// owner's note and may be empty.
 type Block struct {
-	Date      calendar.Date `json:"date"`
-	Reason    string        `json:"reason"`
-	CreatedAt string        `json:"createdAt"`
+	Date        calendar.Date `json:"date"`
+	WindowID    string        `json:"windowId,omitempty"`
+	WindowLabel string        `json:"windowLabel,omitempty"`
+	Reason      string        `json:"reason"`
+	CreatedAt   string        `json:"createdAt"`
 }
 
 // Store keeps the blocks. Put and Delete are idempotent.
 type Store interface {
 	// List returns the blocks dated from..to inclusive, oldest first, across month partitions.
 	List(ctx context.Context, from, to calendar.Date) ([]Block, error)
-	// Put saves the block, or changes the reason of the block already on that date (its CreatedAt is kept), and
-	// returns it with CreatedAt set.
+	// Put saves the block, or changes the reason of the block already on that date/window (its CreatedAt is kept),
+	// and returns it with CreatedAt set.
 	Put(ctx context.Context, b Block) (Block, error)
-	// Delete removes the block on a date. A date with no block is not an error.
-	Delete(ctx context.Context, date calendar.Date) error
+	// Delete removes the whole-day block (windowID == "") or single-window block on date. Deleting an absent block
+	// is not an error.
+	Delete(ctx context.Context, date calendar.Date, windowID string) error
 }
 
-// Set is the dates in blocks.
+// Set is the whole-day blocked dates in blocks.
 func Set(bs []Block) map[calendar.Date]bool {
 	out := make(map[calendar.Date]bool, len(bs))
 	for _, b := range bs {
-		out[b.Date] = true
+		if b.WindowID == "" {
+			out[b.Date] = true
+		}
 	}
 	return out
+}
+
+// Index indexes whole-day and single-window blocks for lookup.
+type Index struct {
+	days    map[calendar.Date]bool
+	windows map[calendar.Date]map[string]bool
+}
+
+// NewIndex builds an Index from blocks.
+func NewIndex(bs []Block) Index {
+	ix := Index{days: map[calendar.Date]bool{}, windows: map[calendar.Date]map[string]bool{}}
+	for _, b := range bs {
+		if b.WindowID == "" {
+			ix.days[b.Date] = true
+			continue
+		}
+		if ix.windows[b.Date] == nil {
+			ix.windows[b.Date] = map[string]bool{}
+		}
+		ix.windows[b.Date][b.WindowID] = true
+	}
+	return ix
+}
+
+// DayBlocked reports whether the entire day d is blocked.
+func (ix Index) DayBlocked(d calendar.Date) bool { return ix.days[d] }
+
+// WindowBlocked reports whether (d, windowID) is blocked by either a whole-day block or a single-window block.
+func (ix Index) WindowBlocked(d calendar.Date, windowID string) bool {
+	if ix.days[d] {
+		return true
+	}
+	return windowID != "" && ix.windows[d][windowID]
+}
+
+type memKey struct {
+	date     calendar.Date
+	windowID string
 }
 
 // Memory is an in-memory Store for tests.
 type Memory struct {
 	mu  sync.Mutex
-	m   map[calendar.Date]Block
+	m   map[memKey]Block
 	Now func() time.Time
 }
 
 // NewMemory returns an empty store.
-func NewMemory() *Memory { return &Memory{m: map[calendar.Date]Block{}, Now: time.Now} }
+func NewMemory() *Memory { return &Memory{m: map[memKey]Block{}, Now: time.Now} }
 
 // List implements Store.
 func (s *Memory) List(_ context.Context, from, to calendar.Date) ([]Block, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []Block
-	for d, b := range s.m {
-		if d >= from && d <= to {
+	for k, b := range s.m {
+		if k.date >= from && k.date <= to {
 			out = append(out, b)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Date < out[j].Date })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Date != out[j].Date {
+			return out[i].Date < out[j].Date
+		}
+		return out[i].WindowID < out[j].WindowID
+	})
 	return out, nil
 }
 
@@ -74,20 +124,21 @@ func (s *Memory) Put(_ context.Context, b Block) (Block, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if old, ok := s.m[b.Date]; ok {
+	k := memKey{b.Date, b.WindowID}
+	if old, ok := s.m[k]; ok {
 		b.CreatedAt = old.CreatedAt
 	} else {
 		b.CreatedAt = s.Now().UTC().Format(time.RFC3339)
 	}
-	s.m[b.Date] = b
+	s.m[k] = b
 	return b, nil
 }
 
 // Delete implements Store.
-func (s *Memory) Delete(_ context.Context, date calendar.Date) error {
+func (s *Memory) Delete(_ context.Context, date calendar.Date, windowID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.m, date)
+	delete(s.m, memKey{date, windowID})
 	return nil
 }
 
@@ -123,7 +174,7 @@ func (a *AWS) List(ctx context.Context, from, to calendar.Date) ([]Block, error)
 			return v.Value
 		}
 		if d := calendar.Date(get("date")); d.Valid() {
-			out = append(out, Block{Date: d, Reason: get("reason"), CreatedAt: get("createdAt")})
+			out = append(out, Block{Date: d, WindowID: get("windowId"), Reason: get("reason"), CreatedAt: get("createdAt")})
 		}
 	})
 	if err != nil {
@@ -135,9 +186,24 @@ func (a *AWS) List(ctx context.Context, from, to calendar.Date) ([]Block, error)
 // ErrInvalidDate is returned for a block whose date cannot form a key.
 var ErrInvalidDate = errors.New("blocks: invalid date")
 
-// blockKey is the deterministic key of a whole-day block; the caller has checked d.Valid().
-func blockKey(d calendar.Date) map[string]types.AttributeValue {
-	return map[string]types.AttributeValue{"serviceMonth": str(string(d)[:7]), "stopId": str(string(d) + "#block#day")}
+// blockKey is the deterministic key of a whole-day or single-window block; the caller has checked d.Valid().
+func blockKey(d calendar.Date, windowID string) map[string]types.AttributeValue {
+	suffix := "day"
+	if windowID != "" {
+		suffix = windowID
+	}
+	return map[string]types.AttributeValue{"serviceMonth": str(string(d)[:7]), "stopId": str(string(d) + "#block#" + suffix)}
+}
+
+func blockTimes(d calendar.Date, windowID string) (string, string, bool) {
+	if windowID == "" {
+		return string(d) + "T00:00", string(d.AddDays(1)) + "T00:00", true
+	}
+	if w, ok := calendar.DefaultConfig().FindWindow(windowID, false); ok {
+		return fmt.Sprintf("%sT%02d:%02d", d, w.StartMinute/60, w.StartMinute%60),
+			fmt.Sprintf("%sT%02d:%02d", d, w.EndMinute/60, w.EndMinute%60), false
+	}
+	return string(d) + "T00:00", string(d.AddDays(1)) + "T00:00", false
 }
 
 // Put creates the block or changes the reason of an existing one, keeping its original createdAt. A single
@@ -146,8 +212,13 @@ func (a *AWS) Put(ctx context.Context, b Block) (Block, error) {
 	if !b.Date.Valid() {
 		return Block{}, ErrInvalidDate
 	}
+	startsAt, endsAt, fullDay := blockTimes(b.Date, b.WindowID)
 	expr := "SET createdAt = if_not_exists(createdAt, :now), #kind = :t, #date = :date, startsAt = :start, endsAt = :end, fullDay = :full"
-	vals := map[string]types.AttributeValue{":now": str(a.now().UTC().Format(time.RFC3339)), ":t": str("block"), ":date": str(string(b.Date)), ":start": str(string(b.Date) + "T00:00"), ":end": str(string(b.Date.AddDays(1)) + "T00:00"), ":full": &types.AttributeValueMemberBOOL{Value: true}}
+	vals := map[string]types.AttributeValue{":now": str(a.now().UTC().Format(time.RFC3339)), ":t": str("block"), ":date": str(string(b.Date)), ":start": str(startsAt), ":end": str(endsAt), ":full": &types.AttributeValueMemberBOOL{Value: fullDay}}
+	if b.WindowID != "" {
+		expr += ", windowId = :win"
+		vals[":win"] = str(b.WindowID)
+	}
 	if b.Reason != "" {
 		expr += ", reason = :r"
 		vals[":r"] = str(b.Reason)
@@ -156,7 +227,7 @@ func (a *AWS) Put(ctx context.Context, b Block) (Block, error) {
 	}
 	res, err := a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName:                &a.table,
-		Key:                      blockKey(b.Date),
+		Key:                      blockKey(b.Date, b.WindowID),
 		UpdateExpression:         &expr,
 		ExpressionAttributeNames: map[string]string{"#kind": "kind", "#date": "date"}, ExpressionAttributeValues: vals,
 		ReturnValues: types.ReturnValueAllNew,
@@ -171,13 +242,13 @@ func (a *AWS) Put(ctx context.Context, b Block) (Block, error) {
 }
 
 // Delete removes the item; deleting an absent one succeeds.
-func (a *AWS) Delete(ctx context.Context, date calendar.Date) error {
+func (a *AWS) Delete(ctx context.Context, date calendar.Date, windowID string) error {
 	if !date.Valid() {
 		return nil // no block can exist on an invalid date
 	}
 	_, err := a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{
 		TableName: &a.table,
-		Key:       blockKey(date),
+		Key:       blockKey(date, windowID),
 	})
 	return err
 }

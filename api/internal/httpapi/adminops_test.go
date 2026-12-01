@@ -582,7 +582,7 @@ func TestHoldsRefuseBlockedDropoffAndPickupBeforeAnyStockWrite(t *testing.T) {
 	post := func() *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		body := strings.Replace(holdBody(drop, pick, ""), `"plan":"1w"`, `"plan":"2w"`, 1)
-		body = strings.Replace(body, `"sun-pm"`, `"sat-pm"`, 1)
+		body = strings.Replace(body, `"wke-1400"`, `"wke-1600"`, 1)
 		r := httptest.NewRequest(http.MethodPost, "/api/holds", strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
 		blocksRouter(st, blk).ServeHTTP(w, r)
@@ -598,7 +598,7 @@ func TestHoldsRefuseBlockedDropoffAndPickupBeforeAnyStockWrite(t *testing.T) {
 		if st.sweeps.Load() != 0 {
 			t.Error("the sweep ran before the block check")
 		}
-		_ = blk.Delete(context.Background(), blocked)
+		_ = blk.Delete(context.Background(), blocked, "")
 	}
 	// A blocked day in the middle of the stay does not stop the hold.
 	_, _ = blk.Put(context.Background(), blocks.Block{Date: drop.AddDays(3)})
@@ -632,14 +632,14 @@ func TestAvailabilityNeedsSomeFreePickupDayInThePlanRange(t *testing.T) {
 	if a, _ := get(); !a {
 		t.Error("a blocked earliest pickup with a later free one should stay available")
 	}
-	// Every weekend pickup day in the longest plan range is blocked (weekdays stay unblocked).
-	for _, off := range []int{1, 7, 8, 14} {
+	// Every pickup day in the longest plan range is blocked.
+	for off := 1; off <= 14; off++ {
 		put(d.AddDays(off))
 	}
 	if a, bl := get(); a || bl {
 		t.Errorf("all pickups blocked: available %v blocked %v", a, bl)
 	}
-	_ = blk.Delete(context.Background(), d.AddDays(14))
+	_ = blk.Delete(context.Background(), d.AddDays(14), "")
 	if a, _ := get(); !a {
 		t.Error("one free pickup day at the end of the range should make the day available")
 	}
@@ -774,7 +774,7 @@ func TestBlocksReadFailureFailsClosed(t *testing.T) {
 	wantStatus(t, w, http.StatusServiceUnavailable, "availability_unavailable")
 
 	w = httptest.NewRecorder()
-	body := strings.Replace(holdBody(sat, sat.AddDays(7), ""), `"sun-pm"`, `"sat-pm"`, 1)
+	body := strings.Replace(holdBody(sat, sat.AddDays(7), ""), `"wke-1400"`, `"wke-1600"`, 1)
 	req := httptest.NewRequest(http.MethodPost, "/api/holds", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(w, req)
