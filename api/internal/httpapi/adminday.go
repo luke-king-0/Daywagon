@@ -26,7 +26,7 @@ const (
 
 // kindOrder breaks a tie between stops that share a window start.
 var kindOrder = map[string]int{
-	bookings.KindDropoff: 0, bookings.KindHandoffPickup: 1, bookings.KindPickup: 2, bookings.KindSelfReturn: 3,
+	bookings.KindDropoff: 0, bookings.KindHandoffPickup: 1, bookings.KindPickup: 2, bookings.KindHandoffReturn: 3, bookings.KindSelfReturn: 4,
 }
 
 type addressJSON struct {
@@ -40,7 +40,7 @@ func addressOf(a bookings.Address) *addressJSON {
 }
 
 // itemCountsJSON is a count of each rentable item. Under the JSON key "packs" it counts items, kit included; under
-// "addOns" (manage.go) it counts add-on packs only. pricing.AddOns and bookings.Counts hold the same three numbers.
+// "addOns" (manage.go) it counts add-on packs only. pricing.AddOns holds the same three numbers. A party booking's counts are bookings.Counts keyed by item.
 type itemCountsJSON struct {
 	BigTotes   int `json:"bigTotes"`
 	SmallTotes int `json:"smallTotes"`
@@ -63,16 +63,23 @@ type stopJSON struct {
 	CustomerPhone string         `json:"customerPhone"`
 	Address       *addressJSON   `json:"address,omitempty"`
 	Packs         itemCountsJSON `json:"packs"`
-	HandoffLabel  string         `json:"handoffLabel,omitempty"`
+	// Product is "party" for a party rental and absent for a tote rental. Items counts a party's chairs, tables6 and
+	// coolers; its Packs are zero, as a party has no tote kit. CountsOut carries the actual delivered counts once
+	// recorded, so collection quick actions start from what went out rather than what was ordered.
+	Product       string           `json:"product,omitempty"`
+	Items         map[string]int   `json:"items,omitempty"`
+	CountsOut     *bookings.Counts `json:"countsOut,omitempty"`
+	ShortDelivery bool             `json:"shortDelivery,omitempty"`
+	HandoffLabel  string           `json:"handoffLabel,omitempty"`
 	// BalanceStatus is the balance state of a booking that went out or is confirmed (due, charging, paid, failed or
 	// action_required), so the owner sees a card that needs chasing. Empty when there is no balance to track.
 	BalanceStatus string `json:"balanceStatus,omitempty"`
 }
 
-// windowsFor is the window list a stop of this kind draws from: handoff appointments for a self-pickup, else the
-// delivery windows.
+// windowsFor is the window list a stop of this kind draws from: handoff appointments for a self-pickup or timed
+// party return, else the delivery windows.
 func windowsFor(cal calendar.Config, kind string) []calendar.Window {
-	return cal.DropoffWindows(kind == bookings.KindHandoffPickup)
+	return cal.DropoffWindows(kind == bookings.KindHandoffPickup || kind == bookings.KindHandoffReturn)
 }
 
 func windowStart(ws []calendar.Window, id string) int {
@@ -165,8 +172,16 @@ func dayStops(ctx context.Context, cal calendar.Config, store bookings.Store, da
 		ws := windowsFor(cal, it.Kind)
 		st := stopJSON{
 			BookingID: it.BookingID, Revision: b.Revision, Kind: it.Kind, WindowID: it.WindowID, WindowLabel: windowLabel(ws, it.WindowID),
-			Status: b.Status, CustomerName: b.Contact.Name, CustomerPhone: b.Contact.Phone, Packs: packsOf(b),
+			Status: b.Status, CustomerName: b.Contact.Name, CustomerPhone: b.Contact.Phone, Packs: packsView(b),
 		}
+		if isParty(b) {
+			st.Product, st.Items = productParty, partyItemsOf(b)
+		}
+		if b.CountsOut != nil {
+			out := b.CountsOut.Clone()
+			st.CountsOut = &out
+		}
+		st.ShortDelivery = b.IsShortDelivery()
 		if bookings.BalanceChargeable(b.Status) {
 			if bs := bookings.EffectiveBalanceStatus(b); bs != bookings.BalanceNone {
 				st.BalanceStatus = bs
@@ -181,7 +196,7 @@ func dayStops(ctx context.Context, cal calendar.Config, store bookings.Store, da
 			if b.Pickup != nil {
 				st.Address = addressOf(*b.Pickup)
 			}
-		case bookings.KindHandoffPickup:
+		case bookings.KindHandoffPickup, bookings.KindHandoffReturn:
 			if b.Handoff != nil {
 				st.HandoffLabel = b.Handoff.Label
 			}
@@ -273,7 +288,7 @@ func adminUpcoming(cfg config.Config, store bookings.Store) http.HandlerFunc {
 				c.HandoffPickup++
 			case bookings.KindPickup:
 				c.Pickup++
-			case bookings.KindSelfReturn:
+			case bookings.KindSelfReturn, bookings.KindHandoffReturn:
 				c.SelfReturn++
 			default:
 				continue
@@ -330,6 +345,8 @@ type bookingDetailJSON struct {
 	SelfReturn         bool             `json:"selfReturn"`
 	Handoff            *handoffJSON     `json:"handoff,omitempty"`
 	Packs              itemCountsJSON   `json:"packs"`
+	Product            string           `json:"product,omitempty"`
+	Items              map[string]int   `json:"items,omitempty"`
 	Quote              quoteJSON        `json:"quote"`
 	DepositCents       int64            `json:"depositCents"`
 	DueLaterCents      int64            `json:"dueLaterCents"`
@@ -340,10 +357,11 @@ type bookingDetailJSON struct {
 	// HasSession is whether a Checkout session exists. The session id itself is never returned.
 	HasSession bool   `json:"hasSession"`
 	CreatedAt  string `json:"createdAt"`
-	// CountsOut, CountsReturned and MissingItems are set once the kit is collected.
+	// CountsOut, CountsReturned, MissingItems and ShortDelivery track what went out and what came back.
 	CountsOut      *bookings.Counts        `json:"countsOut,omitempty"`
 	CountsReturned *bookings.Counts        `json:"countsReturned,omitempty"`
 	MissingItems   bool                    `json:"missingItems"`
+	ShortDelivery  bool                    `json:"shortDelivery,omitempty"`
 	History        []bookings.HistoryEntry `json:"history"`
 	// Payment state. Stripe ids are never returned directly; duplicate-payment history entries include the PaymentIntent
 	// id in details.reason. Otherwise only paid/refunded flags and the awaiting-payment pay link are returned.
@@ -372,8 +390,10 @@ type balanceJSON struct {
 	PaidAt       string `json:"paidAt,omitempty"`
 	Refunded     bool   `json:"refunded"`
 	RefundStatus string `json:"refundStatus,omitempty"`
-	// CanCharge is true when "Charge balance now" would make an attempt.
+	// CanCharge is true when "Charge balance now" would make an attempt. CanSettle is true when a short party
+	// delivery's paused original balance can be marked settled after adjustment or waiver.
 	CanCharge bool `json:"canCharge"`
+	CanSettle bool `json:"canSettle,omitempty"`
 }
 
 type extraJSON struct {
@@ -388,13 +408,19 @@ type extraJSON struct {
 
 // balanceView is the admin's view of a booking's balance.
 func balanceView(b bookings.Booking) balanceJSON {
+	status := bookings.EffectiveBalanceStatus(b)
+	cents := bookings.BalanceCents(b.Quote)
+	if status == bookings.BalanceNone {
+		cents = 0
+	}
 	out := balanceJSON{
-		Cents: bookings.BalanceCents(b.Quote), Status: bookings.EffectiveBalanceStatus(b), Attempts: b.BalanceAttempts,
+		Cents: cents, Status: status, Attempts: b.BalanceAttempts,
 		MaxAttempts: balance.MaxAttempts, RefundStatus: b.BalanceRefundStatus, ErrorKind: b.BalanceErrorKind, PaidAt: b.BalancePaidAt, Refunded: b.BalanceRefundID != "",
 	}
 	switch out.Status {
 	case bookings.BalanceDue, bookings.BalanceFailed, bookings.BalanceActionRequired, bookings.BalanceCharging:
-		out.CanCharge = bookings.BalanceChargeable(b.Status)
+		out.CanCharge = bookings.BalanceChargeable(b.Status) && !b.BalanceBlocked()
+		out.CanSettle = b.IsShortDelivery() && bookings.BalanceChargeable(b.Status)
 	}
 	return out
 }
@@ -423,9 +449,9 @@ func adminBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			DropoffDate: b.Trip.DropoffDate.String(), DropoffWindow: b.Trip.DropoffWindow,
 			DropoffWindowLabel: windowLabel(cal.DropoffWindows(b.SelfPickup), b.Trip.DropoffWindow),
 			PickupDate:         b.Trip.PickupDate.String(), PickupWindow: b.Trip.PickupWindow,
-			PickupWindowLabel: windowLabel(cal.Windows, b.Trip.PickupWindow),
+			PickupWindowLabel: windowLabel(cal.DropoffWindows(isParty(b) && b.SelfReturn), b.Trip.PickupWindow),
 			Contact:           contactAdminJSON{Name: b.Contact.Name, Phone: b.Contact.Phone, Email: b.Contact.Email},
-			Notes:             b.Contact.Notes, SelfPickup: b.SelfPickup, SelfReturn: b.SelfReturn, Packs: packsOf(b),
+			Notes:             b.Contact.Notes, SelfPickup: b.SelfPickup, SelfReturn: b.SelfReturn, Packs: packsView(b),
 			Quote: quoteJSON{
 				Lines: q.Lines, SubtotalCents: q.SubtotalCents, TaxCents: q.TaxCents, TotalCents: q.TotalCents,
 				DepositCents: q.DepositCents, DueLaterCents: q.DueLaterCents, NeedsReview: q.NeedsReview, PricingVersion: q.PricingVersion,
@@ -434,7 +460,10 @@ func adminBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			HasSavedCard: b.CardSaved || (b.StripeCustomerID != "" && b.PaymentMethodID != ""),
 			HasSession:   b.SessionID != "", CreatedAt: b.CreatedAt,
 		}
-		out.CountsOut, out.CountsReturned, out.MissingItems = b.CountsOut, b.CountsReturned, b.MissingItems
+		out.CountsOut, out.CountsReturned, out.MissingItems, out.ShortDelivery = b.CountsOut, b.CountsReturned, b.MissingItems, b.IsShortDelivery()
+		if isParty(b) {
+			out.Product, out.Items = productParty, partyItemsOf(b)
+		}
 		out.DepositPaid, out.DepositPaidAt = b.DepositPaymentIntentID != "", b.DepositPaidAt
 		out.Refunded, out.RefundedAt, out.RefundFailed = b.DepositRefundID != "", b.DepositRefundedAt, b.DepositRefundFailed
 		if b.Status == bookings.StatusAwaitingPayment {

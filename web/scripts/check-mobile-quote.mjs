@@ -96,7 +96,7 @@ const pricing = {
   ],
   addOns: [],
   version: 'smoke',
-  termsVersion: '2026-11-29.draft',
+  termsVersion: '2026-12-01.draft',
 };
 
 const types = {

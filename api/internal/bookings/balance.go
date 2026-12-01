@@ -22,9 +22,10 @@ const (
 
 // Extra charge kinds and statuses.
 const (
-	ExtraExtension = "extension"
-	ExtraLate      = "late"
-	ExtraDamage    = "damage"
+	ExtraExtension  = "extension"
+	ExtraLate       = "late"
+	ExtraDamage     = "damage"
+	ExtraAdjustment = "adjustment"
 
 	ExtraCharging       = "charging"
 	ExtraPaid           = "paid"
@@ -74,6 +75,22 @@ func EffectiveBalanceStatus(b Booking) string {
 // through delivery and pickup. A cancelled, declined or unconfirmed booking never is.
 func BalanceChargeable(status string) bool {
 	return status == StatusConfirmed || status == StatusDelivered || status == StatusCollected
+}
+
+// BalanceBlocked reports whether collection of the original quoted balance is paused or retired for b. A settled
+// ("none") balance is terminal, party rentals wait until delivery counts are recorded, and short deliveries pause
+// full-quote collection until the owner clears the original balance.
+func (b Booking) BalanceBlocked() bool {
+	if b.BalanceStatus == BalanceNone {
+		return true
+	}
+	if b.Product != pricing.Party {
+		return false
+	}
+	if b.Status == StatusConfirmed {
+		return true
+	}
+	return b.IsShortDelivery() && b.BalanceStatus != BalancePaid
 }
 
 // balanceInit adds the initial balance status to a booking update that confirms the booking. The attribute is kept if

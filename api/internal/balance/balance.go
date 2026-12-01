@@ -228,9 +228,12 @@ func needsWork(b bookings.Booking, today calendar.Date) bool {
 	return slices.ContainsFunc(b.Extras, func(e bookings.ExtraCharge) bool { return e.Status == bookings.ExtraCharging })
 }
 
-// dueNow is true when the job should charge b: it was delivered or collected, or it is confirmed with a drop-off date
-// before today.
+// dueNow is true when the job should charge b: it was delivered or collected, or (for tote rentals) it is confirmed
+// with a drop-off date before today. Party rentals wait for delivery counts, and short deliveries pause until settled.
 func dueNow(b bookings.Booking, today calendar.Date) bool {
+	if b.BalanceBlocked() {
+		return false
+	}
 	switch b.Status {
 	case bookings.StatusDelivered, bookings.StatusCollected:
 		return true

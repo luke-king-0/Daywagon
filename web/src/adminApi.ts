@@ -69,8 +69,9 @@ export interface Device {
 }
 
 // "pickup" is the owner collecting the kit (Collection); "handoff_pickup" is the customer collecting it at the handoff
-// spot. See stock.Trip in the Go API.
-export type StopKind = 'dropoff' | 'handoff_pickup' | 'pickup' | 'self_return';
+// spot; "handoff_return" is a timed party return appointment at the handoff spot. See stock.Trip in the Go API.
+export type StopKind =
+  'dropoff' | 'handoff_pickup' | 'pickup' | 'handoff_return' | 'self_return';
 
 export interface Stop {
   bookingId: string;
@@ -83,6 +84,12 @@ export interface Stop {
   customerPhone: string;
   address?: { label: string; lat: number; lng: number };
   packs: ItemCounts;
+  // "party" on a party rental, which has items (chairs, tables6, coolers) and no tote packs.
+  product?: string;
+  items?: Record<string, number>;
+  // Recorded outbound counts once delivered; collection quick actions use this as the baseline.
+  countsOut?: Counts;
+  shortDelivery?: boolean;
   handoffLabel?: string;
   // The balance state of a confirmed or delivered booking with a balance: due, charging, paid, failed or action_required.
   balanceStatus?: string;
@@ -122,6 +129,8 @@ export interface BookingDetail {
   selfReturn: boolean;
   handoff?: { label: string; address: string; instructions: string };
   packs: ItemCounts;
+  product?: string;
+  items?: Record<string, number>;
   quote: {
     lines: { code: string; label: string; amountCents: number; why: string }[];
     subtotalCents: number;
@@ -141,6 +150,7 @@ export interface BookingDetail {
   countsOut?: Counts;
   countsReturned?: Counts;
   missingItems: boolean;
+  shortDelivery?: boolean;
   // Admin actions in chronological order.
   history: HistoryEntry[];
   // Payment state. Stripe ids are never returned directly; duplicate-payment history entries include the PaymentIntent id in details.reason.
@@ -168,9 +178,11 @@ export interface BalanceInfo {
   refundStatus?: string;
   // True when "Charge balance now" would make an attempt.
   canCharge: boolean;
+  // True when a short delivery's paused original balance can be marked settled.
+  canSettle?: boolean;
 }
 
-export type ExtraKind = 'extension' | 'late' | 'damage';
+export type ExtraKind = 'extension' | 'late' | 'damage' | 'adjustment';
 
 export interface ExtraCharge {
   id: string;
@@ -183,7 +195,8 @@ export interface ExtraCharge {
   createdAt: string;
 }
 
-export type Counts = ItemCounts;
+// A count per item, keyed by item: bigTotes, smallTotes and dollies, or chairs, tables6 and coolers.
+export type Counts = Record<string, number>;
 
 export interface TripDates {
   dropoffDate: string;
@@ -232,6 +245,8 @@ export interface ActionResult {
   balanceRefundFailed?: boolean;
   balanceRefundStatus?: string;
   missingItems?: boolean;
+  // True when a party delivery left fewer items than were ordered.
+  shortDelivery?: boolean;
   // How charging the balance ended on a delivered mark or "Charge balance now": paid, failed, action_required,
   // ambiguous (no answer from Stripe) or none.
   balance?: string;
@@ -283,8 +298,9 @@ export const adminApi = {
     }>('GET', `/day?date=${encodeURIComponent(date)}`),
   booking: (id: string) =>
     call<BookingDetail>('GET', `/bookings/${encodeURIComponent(id)}`),
-  delivered: (id: string, revision: number) =>
-    act(id, 'delivered', { revision }),
+  // A party booking sends the count of each item left at the door.
+  delivered: (id: string, revision: number, items?: Counts) =>
+    act(id, 'delivered', items ? { revision, items } : { revision }),
   collected: (id: string, counts: Counts) => act(id, 'collected', counts),
   decline: (id: string, reason?: string) =>
     act(id, 'decline', reason ? { reason } : {}),
@@ -294,6 +310,7 @@ export const adminApi = {
   refund: (id: string) => act(id, 'refund'),
   refundBalance: (id: string) => act(id, 'refund-balance'),
   chargeBalance: (id: string) => act(id, 'charge-balance'),
+  settleBalance: (id: string) => act(id, 'settle-balance'),
   addCharge: (
     id: string,
     charge: {
@@ -340,6 +357,7 @@ const MONEY_VERBS = [
   'refund',
   'delivered',
   'charge-balance',
+  'settle-balance',
   'refund-balance',
 ];
 

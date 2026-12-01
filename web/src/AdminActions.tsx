@@ -7,6 +7,7 @@ import {
   type BookingDetail,
   type Counts,
 } from './adminApi';
+import { isParty, rowsFor, itemsOf, type CountRow } from './adminItems';
 import { CopyButton } from './CopyButton';
 import { dollars } from './pricing';
 import { stopName } from './wording';
@@ -138,59 +139,80 @@ export function Confirm(props: {
 
 const MAX_COUNT = 200;
 
-const COUNT_ROWS: { key: keyof Counts; label: string; noun: string }[] = [
-  { key: 'bigTotes', label: 'Big totes', noun: 'big totes' },
-  { key: 'smallTotes', label: 'Small totes', noun: 'small totes' },
-  { key: 'dollies', label: 'Dollies', noun: 'dollies' },
-];
-
-// What is short, as one line per item: "Big totes: 1 back of 2, 1 short".
-export function shortfalls(out: Counts, back: Counts): string[] {
-  return COUNT_ROWS.filter((r) => back[r.key] < out[r.key]).map(
-    (r) =>
-      `${r.label}: ${back[r.key]} back of ${out[r.key]}, ${out[r.key] - back[r.key]} short`,
-  );
+// What is short, as one line per item: "Big totes: 1 back of 2, 1 short". At delivery the words are "left of N ordered".
+export function shortfalls(
+  out: Counts,
+  back: Counts,
+  rows: CountRow[] = rowsFor(),
+  variant: CountVariant = 'back',
+): string[] {
+  const word = variant === 'left' ? 'left' : 'back';
+  const of = variant === 'left' ? ' ordered' : '';
+  return rows
+    .filter((r) => (back[r.key] ?? 0) < (out[r.key] ?? 0))
+    .map(
+      (r) =>
+        `${r.label}: ${back[r.key] ?? 0} ${word} of ${out[r.key] ?? 0}${of}, ${(out[r.key] ?? 0) - (back[r.key] ?? 0)} short`,
+    );
 }
 
-// Count steppers prefilled with what went out, and a live warning for anything below it.
+// 'back' counts what came back at collection; 'left' counts what was left at the door at delivery.
+export type CountVariant = 'back' | 'left';
+
+// Count steppers prefilled with what went out (or was ordered), and a live warning for anything below it.
 export function CountForm(props: {
   out: Counts;
   yes: string;
   busy: boolean;
   onSubmit: (c: Counts) => void;
   onCancel: () => void;
+  rows?: CountRow[];
+  variant?: CountVariant;
 }) {
   const { out } = props;
-  const [back, setBack] = useState<Counts>({ ...out });
-  const set = (key: keyof Counts, n: number) =>
+  const rows = props.rows ?? rowsFor();
+  const variant = props.variant ?? 'back';
+  const [back, setBack] = useState<Counts>(() =>
+    Object.fromEntries(rows.map((r) => [r.key, out[r.key] ?? 0])),
+  );
+  const set = (key: string, n: number) =>
     setBack({ ...back, [key]: Math.max(0, Math.min(MAX_COUNT, n || 0)) });
-  const short = shortfalls(out, back);
+  const short = shortfalls(out, back, rows, variant);
+  const left = variant === 'left';
   return (
-    <div class="admin-confirm" role="group" aria-label="Count what came back">
+    <div
+      class="admin-confirm"
+      role="group"
+      aria-label={left ? 'Count what you left' : 'Count what came back'}
+    >
       <p>
-        <strong>How many came back?</strong>
+        <strong>
+          {left ? 'How many did you leave?' : 'How many came back?'}
+        </strong>
       </p>
-      {COUNT_ROWS.map((r) => (
+      {rows.map((r) => (
         <div class="admin-count-row" key={r.key}>
           <span class="addon-text">
             <span class="addon-label">{r.label}</span>
-            <span class="addon-price">{out[r.key]} went out</span>
+            <span class="addon-price">
+              {out[r.key] ?? 0} {left ? 'ordered' : 'went out'}
+            </span>
           </span>
           <span class="stepper">
             <button
               type="button"
-              aria-label={`Fewer ${r.noun} back`}
+              aria-label={`Fewer ${r.noun} ${variant}`}
               disabled={back[r.key] <= 0}
               onClick={() => set(r.key, back[r.key] - 1)}
             >
               −
             </button>
-            <span class="count" aria-label={`${r.label} back`}>
+            <span class="count" aria-label={`${r.label} ${variant}`}>
               {back[r.key]}
             </span>
             <button
               type="button"
-              aria-label={`More ${r.noun} back`}
+              aria-label={`More ${r.noun} ${variant}`}
               disabled={back[r.key] >= MAX_COUNT}
               onClick={() => set(r.key, back[r.key] + 1)}
             >
@@ -208,7 +230,11 @@ export function CountForm(props: {
                 <li key={s}>{s}</li>
               ))}
             </ul>
-            <span>It will be flagged on the booking.</span>
+            <span>
+              {left
+                ? 'The delivery will be flagged as short on the booking.'
+                : 'It will be flagged on the booking.'}
+            </span>
           </div>
         )}
       </div>
@@ -239,6 +265,8 @@ export function balanceNote(r: ActionResult): string {
   switch (r.balance) {
     case 'paid':
       return ' Balance charged.';
+    case 'held':
+      return ' Automatic balance charge paused for owner adjustment.';
     case 'failed':
     case 'action_required':
       return " The balance couldn't be charged: see the booking.";
@@ -247,6 +275,12 @@ export function balanceNote(r: ActionResult): string {
   }
   return '';
 }
+
+// A party delivery that left fewer items than were ordered.
+export const shortDeliveryNote = (r: ActionResult) =>
+  r.shortDelivery
+    ? ' Fewer items than ordered were left: see the booking.'
+    : '';
 
 export const deliveredWords = (self: boolean) =>
   self
@@ -481,7 +515,26 @@ export function BookingActions(props: {
     panel = <PayLink b={b} link={b.payLink} />;
   if (!buttons && !panel) return null;
 
-  if (mode === 'delivered')
+  const party = isParty(b.product);
+  const rows = rowsFor(b.product);
+  if (mode === 'delivered' && party)
+    panel = (
+      <CountForm
+        out={itemsOf(b)}
+        rows={rows}
+        variant="left"
+        yes={del.yes}
+        busy={busy}
+        onSubmit={(c) =>
+          run(
+            () => adminApi.delivered(b.id, b.revision, c),
+            (r) => del.done + shortDeliveryNote(r) + balanceNote(r),
+          )
+        }
+        onCancel={back}
+      />
+    );
+  else if (mode === 'delivered')
     panel = (
       <Confirm
         question={`${del.button}?`}
@@ -499,7 +552,8 @@ export function BookingActions(props: {
   else if (mode === 'collected')
     panel = (
       <CountForm
-        out={b.countsOut ?? b.packs}
+        out={b.countsOut ?? itemsOf(b)}
+        rows={rows}
         yes={col.yes}
         busy={busy}
         onSubmit={(c) =>
@@ -612,7 +666,12 @@ export function quickKind(
     status === 'confirmed'
   )
     return 'delivered';
-  if ((kind === 'pickup' || kind === 'self_return') && status === 'delivered')
+  if (
+    (kind === 'pickup' ||
+      kind === 'handoff_return' ||
+      kind === 'self_return') &&
+    status === 'delivered'
+  )
     return 'collected';
   return null;
 }
@@ -624,6 +683,8 @@ export function QuickAction(props: {
   status: string;
   name: string;
   packs: Counts;
+  // "party" counts chairs, tables and coolers instead of totes. packs then holds the ordered items.
+  product?: string;
   busy: boolean;
   run: (
     call: () => Promise<ActionResult>,
@@ -633,7 +694,10 @@ export function QuickAction(props: {
   const [open, setOpen] = useState(false);
   const q = quickKind(props.kind, props.status);
   if (!q) return null;
-  const self = props.kind === 'handoff_pickup' || props.kind === 'self_return';
+  const self =
+    props.kind === 'handoff_pickup' ||
+    props.kind === 'handoff_return' ||
+    props.kind === 'self_return';
   const del = deliveredWords(self);
   const col = collectedWords(self);
   const label =
@@ -656,6 +720,24 @@ export function QuickAction(props: {
         {label}
       </button>
     );
+  const rows = rowsFor(props.product);
+  if (q === 'delivered' && isParty(props.product))
+    return (
+      <CountForm
+        out={props.packs}
+        rows={rows}
+        variant="left"
+        yes={del.yes}
+        busy={props.busy}
+        onSubmit={(c) =>
+          props.run(
+            () => adminApi.delivered(props.bookingId, props.revision, c),
+            (r) => who + del.done + shortDeliveryNote(r) + balanceNote(r),
+          )
+        }
+        onCancel={() => setOpen(false)}
+      />
+    );
   if (q === 'delivered')
     return (
       <Confirm
@@ -674,6 +756,7 @@ export function QuickAction(props: {
   return (
     <CountForm
       out={props.packs}
+      rows={rows}
       yes={col.yes}
       busy={props.busy}
       onSubmit={(c) =>

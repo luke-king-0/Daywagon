@@ -7,12 +7,18 @@ import {
   track,
   type Booking,
 } from './api';
+import { countsText } from './adminItems';
 import { CopyButton } from './CopyButton';
 import { formatDay, formatDeadline, shortLabel } from './dates';
 import { formatMoney } from './money';
 import { SiteHeader } from './SiteHeader';
 import { clearSubmission } from './submission';
-import { balanceDay, firstStopLabel, handedOverWord } from './wording';
+import {
+  balanceDay,
+  firstStopLabel,
+  handedOverWord,
+  stopName,
+} from './wording';
 
 const POLL_MS = 2000;
 const POLL_LIMIT_MS = 30_000;
@@ -38,8 +44,16 @@ const SETTLED = [
 // The last stop. A self-return has only a return-by day (its window is a placeholder); a doorstep pickup keeps its
 // window. The doorstep stop is always called a collection.
 function LastStop({ b }: { b: Booking }) {
-  if (b.selfReturn)
+  if (b.selfReturn) {
+    if (b.product === 'party') {
+      return (
+        <li class="route-stop">
+          Return: {formatDay(b.pickupDate)}, {shortLabel(b.pickupWindowLabel)}
+        </li>
+      );
+    }
     return <li class="route-stop">Return by: {formatDay(b.pickupDate)}</li>;
+  }
   return (
     <li class="route-stop" data-route-tone="pickup">
       Collection: {formatDay(b.pickupDate)}, {shortLabel(b.pickupWindowLabel)}
@@ -140,6 +154,52 @@ function ManageCard({ path }: { path: string }) {
   );
 }
 
+// What a party rental is, and what the customer does on the day. Draft wording: the terms page has the rules.
+function PartyCard({ b }: { b: Booking }) {
+  if (b.product !== 'party') return null;
+  return (
+    <section class="rp-money" aria-labelledby="rp-party-h">
+      <h2 id="rp-party-h">Your party rental</h2>
+      <p>
+        <strong>{countsText(b.items ?? {}, 'party')}</strong>
+      </p>
+      {b.selfPickup ? (
+        <p>
+          One price covers the weekend. Pick up and return your items at our
+          handoff spot during the windows you chose, and please wipe off food,
+          stack the chairs and fold the tables before returning them.
+        </p>
+      ) : (
+        <p>
+          One price covers the weekend. We leave everything stacked at a
+          ground-level spot within about 50 feet of our vehicle, so please wipe
+          off food, stack the chairs and fold the tables before we collect them.
+        </p>
+      )}
+      <p>
+        Weather: cancel at least 48 hours before {stopName(b.selfPickup)} for a
+        full deposit refund, or move to another date free, subject to
+        availability.
+      </p>
+    </section>
+  );
+}
+
+// One line that offers the other product. A booking holds one product, so a customer who wants both books twice.
+function CrossSell({ b }: { b: Booking }) {
+  const party = b.product === 'party';
+  return (
+    <p class="rp-cross">
+      {party
+        ? 'Moving soon? Rent a tote kit, delivered to your door. '
+        : 'Hosting a housewarming or party? Tables and chairs from $2.50. '}
+      <a class="rp-link" href={party ? '/?rent=moving' : '/?rent=party'}>
+        {party ? 'See moving totes' : 'See party rentals'}
+      </a>
+    </p>
+  );
+}
+
 function Home() {
   return (
     <a class="rp-link" href="/">
@@ -225,7 +285,11 @@ export function ReturnPage(props: {
           }
           if (SETTLED.includes(b.status)) {
             clearSubmission(); // the attempt is complete
-            if (b.status === 'confirmed') track('booking_confirmed_view');
+            if (b.status === 'confirmed')
+              track(
+                'booking_confirmed_view',
+                b.product === 'party' ? 'party' : undefined,
+              );
             setView({ kind: 'booking', booking: b });
             return;
           }
@@ -353,8 +417,10 @@ function BookingView({ b }: { b: Booking }) {
       return (
         <Shell title="Booking confirmed" confirmed>
           <Trip b={b} />
+          <PartyCard b={b} />
           <MoneyCard b={b} />
           {b.managePath && <ManageCard path={b.managePath} />}
+          <CrossSell b={b} />
           <Home />
         </Shell>
       );
@@ -391,6 +457,7 @@ function BookingView({ b }: { b: Booking }) {
         <Shell title="Card saved">
           <p>Card saved. We'll confirm your trip within a day.</p>
           <Trip b={b} />
+          <PartyCard b={b} />
           {b.managePath && <ManageCard path={b.managePath} />}
           <Home />
         </Shell>

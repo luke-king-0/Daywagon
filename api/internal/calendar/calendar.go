@@ -295,16 +295,80 @@ func ValidateBooking(cfg Config, now time.Time, dropDate Date, dropWin string, p
 	return ValidateTrip(cfg, now, false, dropDate, dropWin, pickDate, pickWin, plan)
 }
 
+// partyPairValid reports whether dropDate/dropWin and pickDate form an allowed pair around a Fri/Sat/Sun partyDate:
+// delivery the day before or the morning of the party (window ending by noon), and collection the day after (or
+// Monday for a Saturday party).
+func partyPairValid(cfg Config, selfPickup bool, partyDate, dropDate Date, dropWin string, pickDate Date) bool {
+	weekday := partyDate.Weekday()
+	if weekday != time.Friday && weekday != time.Saturday && weekday != time.Sunday {
+		return false
+	}
+	if dropDate != partyDate && dropDate != partyDate.AddDays(-1) {
+		return false
+	}
+	if pickDate != partyDate.AddDays(1) && (weekday != time.Saturday || pickDate != partyDate.AddDays(2)) {
+		return false
+	}
+	for _, w := range cfg.DropoffWindowsOn(dropDate, selfPickup) {
+		if w.ID == dropWin && (partyDate != dropDate || w.EndMinute <= 720) {
+			return true
+		}
+	}
+	return false
+}
+
+// InferPartyDate returns the first Fri/Sat/Sun event date consistent with dropDate/dropWin and pickDate, or "" if none.
+func InferPartyDate(cfg Config, selfPickup bool, dropDate Date, dropWin string, pickDate Date) Date {
+	for _, event := range []Date{dropDate, dropDate.AddDays(1)} {
+		if partyPairValid(cfg, selfPickup, event, dropDate, dropWin, pickDate) {
+			return event
+		}
+	}
+	return ""
+}
+
+// ValidatePartyTrip checks a party booking's event date, delivery and collection dates and windows.
+func ValidatePartyTrip(cfg Config, now time.Time, selfPickup bool, partyDate, dropDate Date, dropWin string, pickDate Date, pickWin string, plan string) error {
+	if !partyDate.Valid() || !dropDate.Valid() || !pickDate.Valid() {
+		return ErrInvalidDate
+	}
+	if !hasWindow(cfg.DropoffWindowsOn(dropDate, selfPickup), dropWin) || !hasWindow(cfg.DropoffWindowsOn(pickDate, selfPickup), pickWin) {
+		return ErrInvalidWindow
+	}
+	if plan != "party-weekend" {
+		return ErrInvalidPlan
+	}
+	today := cfg.Today(now)
+	if today.DaysUntil(dropDate) < cfg.LeadDays {
+		return ErrTooSoon
+	}
+	if today.DaysUntil(dropDate) > cfg.HorizonDays || today.DaysUntil(pickDate) > cfg.HorizonDays {
+		return ErrTooFar
+	}
+	if !partyPairValid(cfg, selfPickup, partyDate, dropDate, dropWin, pickDate) {
+		return ErrBadRange
+	}
+	return nil
+}
+
 // ValidateTrip is ValidateBooking, except that with selfPickup the first window must be one of the handoff
-// appointment windows instead of a delivery window. The return window is always a delivery-schedule window.
+// appointment windows instead of a delivery window. For party-weekend self-pickup, the return window is also a
+// handoff appointment window; moving returns always use the delivery schedule.
 func ValidateTrip(cfg Config, now time.Time, selfPickup bool, dropDate Date, dropWin string, pickDate Date, pickWin string, plan string) error {
 	if !dropDate.Valid() || !pickDate.Valid() {
 		return ErrInvalidDate
 	}
-	if !hasWindow(cfg.DropoffWindowsOn(dropDate, selfPickup), dropWin) || !hasWindow(cfg.WindowsOn(pickDate), pickWin) {
+	pickWindows := cfg.WindowsOn(pickDate)
+	if plan == "party-weekend" {
+		pickWindows = cfg.DropoffWindowsOn(pickDate, selfPickup)
+	}
+	if !hasWindow(cfg.DropoffWindowsOn(dropDate, selfPickup), dropWin) || !hasWindow(pickWindows, pickWin) {
 		return ErrInvalidWindow
 	}
 	maxDays, ok := cfg.PlanMaxDays[plan]
+	if plan == "party-weekend" {
+		maxDays, ok = 3, true
+	}
 	if !ok {
 		return ErrInvalidPlan
 	}
@@ -316,6 +380,14 @@ func ValidateTrip(cfg Config, now time.Time, selfPickup bool, dropDate Date, dro
 		return ErrTooFar
 	}
 	span := dropDate.DaysUntil(pickDate)
+	if plan == "party-weekend" {
+		for _, event := range []Date{dropDate, dropDate.AddDays(1)} {
+			if partyPairValid(cfg, selfPickup, event, dropDate, dropWin, pickDate) {
+				return nil
+			}
+		}
+		return ErrBadRange
+	}
 	if span < cfg.MinDays || span > maxDays {
 		return ErrBadRange
 	}

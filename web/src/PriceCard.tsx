@@ -119,6 +119,8 @@ export function Cta(props: {
   needsReview: boolean;
   // Both stops are self-service, so nothing is delivered.
   bothSelf?: boolean;
+  // A party rental: the next step is the party date.
+  party?: boolean;
   onClick: () => void;
   disabled?: boolean;
   // The id of the text that says why the button is disabled.
@@ -134,9 +136,11 @@ export function Cta(props: {
     >
       {props.needsReview
         ? "Pick dates (we'll confirm)"
-        : props.bothSelf
-          ? 'Pick your dates'
-          : 'Pick delivery dates'}
+        : props.party
+          ? 'Pick your party date'
+          : props.bothSelf
+            ? 'Pick your dates'
+            : 'Pick delivery dates'}
     </button>
   );
 }

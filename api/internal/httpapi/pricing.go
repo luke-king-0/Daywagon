@@ -26,17 +26,18 @@ type addOnJSON struct {
 }
 
 type pricingResponse struct {
-	FreeRoadMiles           int         `json:"freeRoadMiles"`
-	PerMileCents            int64       `json:"perMileCents"`
-	ReviewRoadMiles         float64     `json:"reviewRoadMiles"`
-	BaseCents               int64       `json:"baseCents"`
-	SelfReturnDiscountCents int64       `json:"selfReturnDiscountCents"`
-	SelfPickupDiscountCents int64       `json:"selfPickupDiscountCents"`
-	DepositCents            int64       `json:"depositCents"`
-	Plans                   []planJSON  `json:"plans"`
-	AddOns                  []addOnJSON `json:"addOns"`
-	Version                 string      `json:"version"`
-	TermsVersion            string      `json:"termsVersion"`
+	Party                   pricing.PartyConfig `json:"party"`
+	FreeRoadMiles           int                 `json:"freeRoadMiles"`
+	PerMileCents            int64               `json:"perMileCents"`
+	ReviewRoadMiles         float64             `json:"reviewRoadMiles"`
+	BaseCents               int64               `json:"baseCents"`
+	SelfReturnDiscountCents int64               `json:"selfReturnDiscountCents"`
+	SelfPickupDiscountCents int64               `json:"selfPickupDiscountCents"`
+	DepositCents            int64               `json:"depositCents"`
+	Plans                   []planJSON          `json:"plans"`
+	AddOns                  []addOnJSON         `json:"addOns"`
+	Version                 string              `json:"version"`
+	TermsVersion            string              `json:"termsVersion"`
 	// SelfPickupAvailable is true only when self-pickup can be booked, so the site offers it only then.
 	SelfPickupAvailable bool `json:"selfPickupAvailable"`
 	// HandoffLabel names the handoff spot. Sent only while self-pickup is available, never a placeholder.
@@ -68,6 +69,7 @@ func pricingConfig(cfg config.Config) http.HandlerFunc {
 			label = cal.Handoff.Label
 		}
 		writeJSON(w, http.StatusOK, pricingResponse{
+			Party:                   c.Party,
 			FreeRoadMiles:           c.FreeRoadMilesPerTrip,
 			PerMileCents:            c.PerMileCents,
 			ReviewRoadMiles:         c.ReviewRoadMiles,

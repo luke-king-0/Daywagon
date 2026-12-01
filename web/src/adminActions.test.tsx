@@ -1757,3 +1757,212 @@ describe('customer manage link', () => {
     ).toBeTruthy();
   });
 });
+
+const PARTY_STOP = {
+  ...STOP,
+  product: 'party',
+  packs: { bigTotes: 0, smallTotes: 0, dollies: 0 },
+  items: { chairs: 24, tables6: 4, coolers: 1 },
+};
+
+describe('party rentals in the admin', () => {
+  it('the day card names the items, not totes', async () => {
+    openDay([{ ...PARTY_STOP, kind: 'dropoff', status: 'confirmed' }]);
+    expect(
+      await screen.findByText('24 chairs, 4 6 ft tables, 1 cooler'),
+    ).toBeTruthy();
+    expect(screen.getByText('Party')).toBeTruthy();
+    expect(screen.queryByText(/tote/)).toBeNull();
+  });
+
+  it('Delivered asks for the count left at the door and sends it', async () => {
+    const calls = openDay(
+      [{ ...PARTY_STOP, kind: 'dropoff', status: 'confirmed' }],
+      {
+        'POST /api/admin/bookings/abc/delivered': json({
+          id: 'abc',
+          shortDelivery: true,
+        }),
+      },
+    );
+    click(await find('Delivered for Ann Lee'));
+    expect(screen.getByText('How many did you leave?')).toBeTruthy();
+    click('Fewer chairs left');
+    expect(
+      screen.getByText('Chairs: 23 left of 24 ordered, 1 short'),
+    ).toBeTruthy();
+    click('Yes, mark delivered');
+    expect(
+      await screen.findByText(
+        'Ann Lee: Marked delivered. Fewer items than ordered were left: see the booking.',
+      ),
+    ).toBeTruthy();
+    expect(post(calls, 'delivered')?.body).toEqual({
+      revision: 12,
+      items: { chairs: 23, tables6: 4, coolers: 1 },
+    });
+  });
+
+  it('Collected counts the party items back and flags a shortfall', async () => {
+    const calls = openDay(
+      [{ ...PARTY_STOP, kind: 'pickup', status: 'delivered' }],
+      {
+        'POST /api/admin/bookings/abc/collected': json({
+          id: 'abc',
+          missingItems: true,
+        }),
+      },
+    );
+    click(await find('Collected for Ann Lee'));
+    click('Fewer 6 ft tables back');
+    expect(screen.getByText('6 ft tables: 3 back of 4, 1 short')).toBeTruthy();
+    click('Yes, mark collected');
+    expect(
+      await screen.findByText(
+        'Ann Lee: Marked collected. Something is short: see the booking.',
+      ),
+    ).toBeTruthy();
+    expect(post(calls, 'collected')?.body).toEqual({
+      chairs: 24,
+      tables6: 3,
+      coolers: 1,
+    });
+  });
+
+  it('Collected prefills actual countsOut after a short delivery instead of ordered items', async () => {
+    const calls = openDay(
+      [
+        {
+          ...PARTY_STOP,
+          kind: 'pickup',
+          status: 'delivered',
+          countsOut: { chairs: 20, tables6: 4, coolers: 1 },
+          shortDelivery: true,
+        },
+      ],
+      {
+        'POST /api/admin/bookings/abc/collected': json({
+          id: 'abc',
+          missingItems: false,
+        }),
+      },
+    );
+    expect(await screen.findByText('Short delivery')).toBeTruthy();
+    click(await find('Collected for Ann Lee'));
+    click('Yes, mark collected');
+    await screen.findByText('Ann Lee: Marked collected.');
+    expect(post(calls, 'collected')?.body).toEqual({
+      chairs: 20,
+      tables6: 4,
+      coolers: 1,
+    });
+  });
+
+  it('the booking detail lists the items and the counts went out and came back', async () => {
+    openBooking({
+      ...BOOKING,
+      status: 'collected',
+      product: 'party',
+      packs: { bigTotes: 0, smallTotes: 0, dollies: 0 },
+      items: { chairs: 24, tables6: 4, coolers: 1 },
+      countsOut: { chairs: 22, tables6: 4, coolers: 1 },
+      countsReturned: { chairs: 20, tables6: 4, coolers: 1 },
+      missingItems: true,
+      history: [
+        {
+          action: 'delivered',
+          at: '2026-12-05T10:00:00Z',
+          details: { counts: { chairs: 22, tables6: 4, coolers: 1 } },
+        },
+      ],
+    });
+    expect(await screen.findByText('Items')).toBeTruthy();
+    expect(
+      screen.getAllByText('24 chairs, 4 6 ft tables, 1 cooler').length,
+    ).toBeGreaterThan(0);
+    expect(screen.getByText('22 chairs, 4 6 ft tables, 1 cooler')).toBeTruthy();
+    expect(screen.getByText('20 chairs, 4 6 ft tables, 1 cooler')).toBeTruthy();
+    expect(screen.getByText(/Chairs: 20 back of 22, 2 short/)).toBeTruthy();
+    expect(
+      screen.getByText(/22 chairs, 4 6 ft tables, 1 cooler left/),
+    ).toBeTruthy();
+    expect(screen.queryByText('Packs')).toBeNull();
+  });
+
+  it('the Mark delivered button on a party booking opens the count form', async () => {
+    const { calls } = openBooking(
+      {
+        ...BOOKING,
+        product: 'party',
+        items: { chairs: 8, tables6: 1, coolers: 0 },
+      },
+      { 'POST /api/admin/bookings/abc/delivered': json({ id: 'abc' }) },
+    );
+    click(await find('Mark delivered'));
+    click('Yes, mark delivered');
+    await waitFor(() => expect(post(calls, 'delivered')).toBeTruthy());
+    expect(post(calls, 'delivered')?.body).toEqual({
+      revision: 12,
+      items: { chairs: 8, tables6: 1, coolers: 0 },
+    });
+  });
+
+  it('lets the owner mark a short party delivery balance settled', async () => {
+    const { calls } = openBooking(
+      {
+        ...BOOKING,
+        status: 'delivered',
+        product: 'party',
+        items: { chairs: 24, tables6: 4, coolers: 0 },
+        countsOut: { chairs: 20, tables6: 4, coolers: 0 },
+        shortDelivery: true,
+        balance: {
+          ...BOOKING.balance,
+          cents: 8300,
+          status: 'due',
+          canCharge: false,
+          canSettle: true,
+        },
+      },
+      {
+        'POST /api/admin/bookings/abc/settle-balance': json({
+          id: 'abc',
+          balance: 'none',
+        }),
+      },
+    );
+    click(await find('Add an extra charge'));
+    expect(
+      screen.queryByRole('option', { name: 'Adjusted balance' }),
+    ).toBeNull();
+    click('Not yet');
+
+    click(await find('Mark balance settled'));
+    click('Yes, mark settled');
+    await screen.findByText('Original balance marked settled.');
+    expect(post(calls, 'settle-balance')).toBeTruthy();
+  });
+
+  it('offers Adjusted balance and labels Original due later once a short delivery balance is settled', async () => {
+    openBooking({
+      ...BOOKING,
+      status: 'delivered',
+      product: 'party',
+      items: { chairs: 24, tables6: 4, coolers: 0 },
+      countsOut: { chairs: 20, tables6: 4, coolers: 0 },
+      shortDelivery: true,
+      balance: {
+        ...BOOKING.balance,
+        cents: 0,
+        status: 'none',
+        canCharge: false,
+        canSettle: false,
+      },
+    });
+    expect(await screen.findByText('Original due later')).toBeTruthy();
+    click(await find('Add an extra charge'));
+    expect(
+      screen.getByRole('option', { name: 'Adjusted balance' }),
+    ).toBeTruthy();
+  });
+});

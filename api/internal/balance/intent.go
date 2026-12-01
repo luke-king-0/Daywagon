@@ -87,7 +87,7 @@ func (e Engine) retrieve(ctx context.Context, b bookings.Booking, t target, id s
 
 func (e Engine) attach(ctx context.Context, b bookings.Booking, t target) error {
 	_, amount, i := t.locate(b)
-	if amount <= 0 || b.StripeCustomerID == "" || !bookings.BalanceChargeable(b.Status) {
+	if amount <= 0 || b.StripeCustomerID == "" || !bookings.BalanceChargeable(b.Status) || (t.extraID == "" && b.BalanceBlocked()) {
 		return bookings.ErrBalanceNotDue
 	}
 	if (t.extraID == "" && b.BalanceAttempts > 0 && b.BalanceIntentGeneration == 0) || (t.extraID != "" && !bookings.ValidSubmissionID(t.extraID)) {
@@ -275,7 +275,7 @@ func (e Engine) run(ctx context.Context, id string, t target, w work) (Result, p
 			return "", payments.Intent{}, err
 		}
 		pin, amount, i := t.locate(b)
-		eligible := bookings.BalanceChargeable(b.Status) && (w.eligible == nil || w.eligible(b))
+		eligible := bookings.BalanceChargeable(b.Status) && (t.extraID != "" || !b.BalanceBlocked()) && (w.eligible == nil || w.eligible(b))
 		if amount <= 0 || (w.eventPI != "" && w.eventPI != pin) {
 			return ResultSkipped, payments.Intent{}, nil
 		}
@@ -468,6 +468,9 @@ func (e Engine) AddExtra(ctx context.Context, id string, extra bookings.ExtraCha
 			if !bookings.BalanceChargeable(b.Status) {
 				return extra, bookings.ErrWrongStatus
 			}
+			if extra.Kind == bookings.ExtraAdjustment && (!b.IsShortDelivery() || b.BalanceStatus != bookings.BalanceNone || b.BalancePaymentIntentID != "") {
+				return extra, bookings.ErrWrongStatus
+			}
 			next := b.Money()
 			next.Extras = append(next.Extras, extra)
 			err = e.Store.SaveMoney(ctx, b, next)
@@ -488,6 +491,67 @@ func (e Engine) AddExtra(ctx context.Context, id string, extra bookings.ExtraCha
 		return b.Extras[extraIndex(b, extra.ID)], nil
 	}
 	return extra, bookings.ErrMoneyChanged
+}
+
+// SettleShortDelivery marks a short party delivery's original quoted balance settled ("none") after the owner collects
+// an adjusted charge or waives the balance. Any pinned PaymentIntent is reconciled and canceled before clearing.
+func (e Engine) SettleShortDelivery(ctx context.Context, id string) (string, error) {
+	for range moneyPasses {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		b, err := e.Store.Get(ctx, id)
+		if err != nil {
+			return "", err
+		}
+		if !b.IsShortDelivery() || !bookings.BalanceChargeable(b.Status) {
+			return "", bookings.ErrWrongStatus
+		}
+		cur := bookings.EffectiveBalanceStatus(b)
+		if cur == bookings.BalanceNone || cur == bookings.BalancePaid {
+			return cur, nil
+		}
+		next := b.Money()
+		if b.BalancePaymentIntentID != "" {
+			if e.Pay == nil {
+				return "", ErrProviderUnavailable
+			}
+			pi, err := e.retrieve(ctx, b, target{}, b.BalancePaymentIntentID)
+			if err != nil {
+				return "", err
+			}
+			switch pi.Status {
+			case payments.IntentSucceeded:
+				if _, err := e.saveObservation(ctx, b, target{}, pi, true); errors.Is(err, bookings.ErrMoneyChanged) {
+					continue
+				} else if err != nil {
+					return "", err
+				}
+				return bookings.BalancePaid, nil
+			case payments.IntentProcessing:
+				return "", bookings.ErrWrongStatus
+			case payments.IntentCanceled:
+				// Already canceled; safe to retire.
+			default:
+				if _, err := e.Pay.CancelIntent(ctx, pi.ID); err != nil {
+					return "", err
+				}
+			}
+			next.IntentID = ""
+			next.IntentGeneration++
+		}
+		next.Status = bookings.BalanceNone
+		next.ErrorKind = ""
+		err = e.Store.SaveMoney(ctx, b, next)
+		if errors.Is(err, bookings.ErrMoneyChanged) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		return bookings.BalanceNone, nil
+	}
+	return "", bookings.ErrMoneyChanged
 }
 
 func timestamp() string {

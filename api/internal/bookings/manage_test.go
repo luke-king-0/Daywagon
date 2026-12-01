@@ -736,7 +736,7 @@ func TestRescheduleTransactionBudget30And31SKUs(t *testing.T) {
 		b.Quote.Lines = append(b.Quote.Lines, pricing.Line{Code: fmt.Sprintf("line-%02d", i), Label: strings.Repeat("x", 80), AmountCents: 1000})
 	}
 	for i := range 20 {
-		b.History = append(b.History, HistoryEntry{Action: "note", At: "2026-12-01T10:00:00Z", Details: HistoryDetails{Reason: strings.Repeat("r", 200), Counts: &Counts{BigTotes: i}}})
+		b.History = append(b.History, HistoryEntry{Action: "note", At: "2026-12-01T10:00:00Z", Details: HistoryDetails{Reason: strings.Repeat("r", 200), Counts: &Counts{"bigTotes": i}}})
 	}
 	if err := sm.ClaimForBooking(ctx, hid, "", b.ID, func() error { return nil }); err != nil {
 		t.Fatal(err)

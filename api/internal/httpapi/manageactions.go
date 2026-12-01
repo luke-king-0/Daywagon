@@ -12,11 +12,22 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
 // cancelPolicy is the customer cancel and reschedule rule the handlers use. Tests replace it to try other numbers.
 var cancelPolicy = bookings.DefaultCancelPolicy
+
+// cancelPolicyFor returns the active cancel/reschedule policy for b: party rentals use the looser 48-hour weather
+// window unless a test overrode cancelPolicy.
+func cancelPolicyFor(b bookings.Booking) bookings.CancelPolicy {
+	p := cancelPolicy()
+	if b.Product == pricing.Party && p == bookings.DefaultCancelPolicy() {
+		return bookings.PartyCancelPolicy()
+	}
+	return p
+}
 
 // History actions the customer's own changes record: a reschedule (with the old and new dates) and a cancel (with the
 // refund and its reason).
@@ -26,6 +37,7 @@ const (
 )
 
 type rescheduleRequest struct {
+	PartyDate     string `json:"partyDate"`
 	DropoffDate   string `json:"dropoffDate"`
 	DropoffWindow string `json:"dropoffWindow"`
 	PickupDate    string `json:"pickupDate"`
@@ -65,6 +77,7 @@ func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.S
 		ctx, cancel := context.WithTimeout(r.Context(), moneyTimeout)
 		defer cancel()
 		to := bookings.TripDates{
+			PartyDate:   calendar.Date(req.PartyDate),
 			DropoffDate: calendar.Date(req.DropoffDate), DropoffWindow: req.DropoffWindow,
 			PickupDate: calendar.Date(req.PickupDate), PickupWindow: req.PickupWindow,
 		}
@@ -81,7 +94,7 @@ func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.S
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "too_many_changes"})
 			return
 		}
-		if !bookings.AtLeastHoursBefore(cal, b, now, cancelPolicy().FullRefundHours) {
+		if !bookings.AtLeastHoursBefore(cal, b, now, cancelPolicyFor(b).FullRefundHours) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "too_late"})
 			return
 		}
@@ -89,9 +102,20 @@ func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.S
 			writeSelfPickupUnavailable(w)
 			return
 		}
-		if err := calendar.ValidateTrip(cal, now, b.SelfPickup, to.DropoffDate, to.DropoffWindow, to.PickupDate, to.PickupWindow, b.Trip.Plan); err != nil {
-			writeHoldError(ctx, w, err)
-			return
+		if b.Product == pricing.Party {
+			if err := calendar.ValidatePartyTrip(cal, now, b.SelfPickup, to.PartyDate, to.DropoffDate, to.DropoffWindow, to.PickupDate, to.PickupWindow, b.Trip.Plan); err != nil {
+				writeHoldError(ctx, w, err)
+				return
+			}
+		} else {
+			if req.PartyDate != "" {
+				writeHoldError(ctx, w, calendar.ErrInvalidDate)
+				return
+			}
+			if err := calendar.ValidateTrip(cal, now, b.SelfPickup, to.DropoffDate, to.DropoffWindow, to.PickupDate, to.PickupWindow, b.Trip.Plan); err != nil {
+				writeHoldError(ctx, w, err)
+				return
+			}
 		}
 		if holdStore == nil {
 			storeUnavailable(w, "hold_unavailable")
@@ -103,7 +127,7 @@ func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.S
 			storeUnavailable(w, "hold_unavailable")
 			return
 		}
-		if tripBlocked(blocked, to.DropoffDate, to.DropoffWindow, to.PickupDate, to.PickupWindow, b.SelfReturn) {
+		if tripBlocked(blocked, to.DropoffDate, to.DropoffWindow, to.PickupDate, to.PickupWindow, b.SelfReturn, b.Trip.Plan) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "date_blocked"})
 			return
 		}
@@ -144,6 +168,7 @@ func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.S
 		}
 		logOperation(ctx, "stock.hold", "reschedule", "moved")
 		logTransition(ctx, actionRescheduledByCustomer)
+		b.Trip.PartyDate = to.PartyDate
 		b.Trip.DropoffDate, b.Trip.DropoffWindow = to.DropoffDate, to.DropoffWindow
 		b.Trip.PickupDate, b.Trip.PickupWindow = to.PickupDate, to.PickupWindow
 		b.History = append(append([]bookings.HistoryEntry(nil), b.History...), entry)
@@ -227,7 +252,7 @@ func manageCancel(cfg config.Config, store bookings.Store, holdStore stock.Store
 			storeUnavailable(w, "hold_unavailable")
 			return
 		}
-		policy := cancelPolicy()
+		policy := cancelPolicyFor(b)
 		ctx, cancel := context.WithTimeout(r.Context(), moneyTimeout)
 		defer cancel()
 

@@ -2,8 +2,9 @@ import type { Pricing } from './api';
 import { formatMoney } from './money';
 
 // Update with the rental terms page and the API's DefaultConfig when the terms change.
-export const TERMS_VERSION = '2026-11-29.draft';
+export const TERMS_VERSION = '2026-12-01.draft';
 
+// Party rentals are left out on purpose: the site offers them only once the live price list says so.
 // Shown while /api/pricing loads or if it fails. Keep in step with the API's DefaultConfig.
 export const FALLBACK_PRICING: Pricing = {
   freeRoadMiles: 12,

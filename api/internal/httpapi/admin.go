@@ -83,6 +83,7 @@ func adminRoutes(svc *admin.Service, cfg config.Config, store bookings.Store, ho
 			r.Post("/bookings/{id}/refund", adminRefund(store, pay))
 			r.Post("/bookings/{id}/refund-balance", adminBalanceRefund(store, pay))
 			r.Post("/bookings/{id}/charge-balance", adminChargeBalance(store, pay, notifier))
+			r.Post("/bookings/{id}/settle-balance", adminSettleBalance(store, pay))
 			r.Post("/bookings/{id}/charges", adminAddCharge(store, pay))
 			r.Get("/blocks", adminBlocksList(cfg, blk))
 			r.Post("/blocks", adminBlockAdd(cfg, store, blk))

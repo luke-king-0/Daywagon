@@ -18,10 +18,13 @@ const (
 	BigTotes   = "bigTotes"
 	SmallTotes = "smallTotes"
 	Dollies    = "dollies"
+	Chairs     = "chairs"
+	Tables6    = "tables6"
+	Coolers    = "coolers"
 )
 
 // Types lists every stock type in a fixed order.
-var Types = []string{BigTotes, SmallTotes, Dollies}
+var Types = []string{BigTotes, SmallTotes, Dollies, Chairs, Tables6, Coolers}
 
 // Errors; callers map them to API error codes.
 var (
@@ -59,8 +62,12 @@ type Config struct {
 // DefaultConfig returns the launch stock. PROPOSED, not founder-confirmed (roadmap D7 and D16): the stock counts
 // and the kit contents (20 big + 5 small totes + 1 dolly).
 func DefaultConfig() Config {
+	limits := map[string]int{BigTotes: 30, SmallTotes: 10, Dollies: 2}
+	for sku, item := range pricing.DefaultConfig().Party.Items {
+		limits[sku] = item.Max
+	}
 	return Config{
-		Limits: map[string]int{BigTotes: 30, SmallTotes: 10, Dollies: 2},
+		Limits: limits,
 		Kit:    Need{BigTotes: 20, SmallTotes: 5, Dollies: 1},
 	}
 }
@@ -106,6 +113,7 @@ type HoldReq struct {
 //     DropoffDate and DropoffWindow are the handoff appointment instead of a delivery.
 //   - bookings.KindHandoffPickup: the schedule stop for that handoff appointment.
 type Trip struct {
+	PartyDate     calendar.Date
 	DropoffDate   calendar.Date
 	DropoffWindow string
 	PickupDate    calendar.Date
@@ -211,4 +219,18 @@ func validate(req HoldReq) error {
 		return ErrInvalid
 	}
 	return nil
+}
+
+// SelectionNeed returns the inventory Need for either a party order or a moving-tote order.
+func SelectionNeed(cfg Config, pc pricing.Config, in pricing.Input) Need {
+	if in.Product == pricing.Party {
+		need := Need{}
+		for k, n := range in.Items {
+			if n > 0 {
+				need[k] = n
+			}
+		}
+		return need
+	}
+	return NeedFor(cfg, pc, in.AddOns)
 }

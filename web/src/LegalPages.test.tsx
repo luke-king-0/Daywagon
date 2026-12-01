@@ -33,12 +33,12 @@ describe('terms page', () => {
       'Rental terms',
     );
     expect(screen.getByText('Draft')).toBeTruthy();
-    expect(screen.getByText('Last updated: 2026-11-29')).toBeTruthy();
+    expect(screen.getByText('Last updated: 2026-12-01')).toBeTruthy();
     for (const h of [
       "What's included",
       'Deposit and balance',
       'Delivery and collection windows',
-      'Care of totes',
+      'Care of totes (moving rentals)',
       'Damage or lost items',
       'Late return',
       'Cancellation',
@@ -65,7 +65,7 @@ describe('privacy page', () => {
   it('lists what is collected, with the placeholders and the Draft badge', () => {
     visit('?page=privacy');
     expect(screen.getByText('Draft')).toBeTruthy();
-    expect(screen.getByText('Last updated: 2026-11-29')).toBeTruthy();
+    expect(screen.getByText('Last updated: 2026-12-01')).toBeTruthy();
     expect(screen.getByText(/handled by Stripe/)).toBeTruthy();
     expect(screen.getByText(/without the addresses/)).toBeTruthy();
     expect(screen.getByText(/Anonymous step counts/)).toBeTruthy();
@@ -104,13 +104,31 @@ describe('terms cancellation policy', () => {
   it('states the decided cancellation policy', () => {
     const { container } = visit('?page=terms');
     const text = container.textContent ?? '';
-    expect(text).toContain('Cancel at least 72 hours before delivery');
-    expect(text).toContain('Change your dates free');
+    expect(text).toMatch(/cancel at least 72 hours before delivery/i);
+    expect(text).toMatch(/change your dates free/i);
     expect(text).toContain('the deposit is kept');
+    expect(text).toMatch(/Party rentals:.*48 hours/i);
     expect(text).toContain("can't serve your booking, your full deposit");
     expect(text).toContain('original card');
     expect(text).toMatch(/nobody is there.*\[FOUNDER TO CONFIRM\]/);
     expect(text).toContain('contact us before disputing a charge');
     expect(screen.getByText('Draft')).toBeTruthy();
+  });
+});
+
+describe('terms party section', () => {
+  it('has a draft party section with the replacement charges still to be confirmed', () => {
+    visit('?page=terms');
+    expect(
+      screen.getByRole('heading', {
+        name: 'Party rentals (tables, chairs and coolers)',
+      }),
+    ).toBeTruthy();
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('Draft party terms');
+    expect(text).toContain('chair $30, table $75, cooler $80');
+    expect(text).toContain('$25 cleaning fee');
+    expect(text).toMatch(/replacement cost[\s\S]*\[FOUNDER TO CONFIRM\]/);
+    expect(text).toContain('at least 48 hours before delivery');
   });
 });

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -120,13 +121,14 @@ func blockedIndex(ctx context.Context, blk blocks.Store, from, to calendar.Date)
 	return blocks.NewIndex(bs), nil
 }
 
-// tripBlocked reports whether either stop of a trip falls on a whole-day block or a single-window block. Self-return
-// has no window stop, so only a whole-day block stops it.
-func tripBlocked(ix blocks.Index, drop calendar.Date, dropWin string, pick calendar.Date, pickWin string, selfReturn bool) bool {
+// tripBlocked reports whether either stop of a trip falls on a whole-day block or a single-window block. Moving
+// self-return has no window stop, so only a whole-day block stops it; party self-return uses an attended return window.
+func tripBlocked(ix blocks.Index, drop calendar.Date, dropWin string, pick calendar.Date, pickWin string, selfReturn bool, plan ...string) bool {
 	if ix.WindowBlocked(drop, dropWin) {
 		return true
 	}
-	if selfReturn {
+	party := len(plan) > 0 && plan[0] == pricing.PartyPlan
+	if selfReturn && !party {
 		return ix.DayBlocked(pick)
 	}
 	return ix.WindowBlocked(pick, pickWin)
@@ -176,10 +178,50 @@ func serveAvailability(w http.ResponseWriter, r *http.Request, cfg config.Config
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_range"})
 		return
 	}
-	addOns, ok := packsFromQuery(q.Get("bigTotes"), q.Get("smallTotes"), q.Get("dollies"))
-	if !ok || pricing.Validate(pricing.DefaultConfig(), defaultPlan, addOns) != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_add_ons"})
-		return
+	pcfg := pricing.DefaultConfig()
+	product := q.Get("product")
+	if product == "" && booking != nil && booking.Product == pricing.Party {
+		product = pricing.Party
+	}
+	var selection pricing.Input
+	if product == pricing.Party {
+		var items map[string]int
+		if q.Get("product") == pricing.Party {
+			var ok bool
+			items, ok = partyItemsFromQuery(q, pcfg.Party)
+			if !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_party_items"})
+				return
+			}
+		} else {
+			items = booking.Items
+		}
+		if q.Get("bigTotes") != "" || q.Get("smallTotes") != "" || q.Get("dollies") != "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_party_items"})
+			return
+		}
+		selection = pricing.Input{
+			Product:    pricing.Party,
+			Items:      items,
+			Plan:       pricing.PartyPlan,
+			SelfPickup: true,
+			SelfReturn: true,
+		}
+		if err := pricing.ValidateSelection(pcfg, selection); err != nil {
+			writeQuoteError(r.Context(), w, err)
+			return
+		}
+	} else {
+		if product != "" && product != "moving-kit" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_party_items"})
+			return
+		}
+		addOns, ok := packsFromQuery(q.Get("bigTotes"), q.Get("smallTotes"), q.Get("dollies"))
+		if !ok || pricing.Validate(pcfg, defaultPlan, addOns) != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_add_ons"})
+			return
+		}
+		selection = pricing.Input{Plan: defaultPlan, AddOns: addOns}
 	}
 	if store == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "availability_unavailable"})
@@ -199,7 +241,7 @@ func serveAvailability(w http.ResponseWriter, r *http.Request, cfg config.Config
 	sweepExpired(r.Context(), store, now)
 
 	scfg := stock.DefaultConfig()
-	need := stock.NeedFor(scfg, pricing.DefaultConfig(), addOns)
+	need := stock.SelectionNeed(scfg, pcfg, selection)
 	// A drop-off is available when some pickup day up to the longest plan later can take the kit, so stock and
 	// blocks are read that far past to, plus the buffer after the last pickup day.
 	maxSpan := 0
@@ -296,8 +338,12 @@ func serveAvailability(w http.ResponseWriter, r *http.Request, cfg config.Config
 	// pickupOK is an allowed pickup day: it has a pickup window, is inside the horizon, is not whole-day blocked,
 	// and the kit fits on it and its buffer days.
 	horizonEnd := today.AddDays(cal.HorizonDays)
+	pickupWindows := cal.WindowsOn
+	if product == productParty && selfPickup {
+		pickupWindows = func(p calendar.Date) []calendar.Window { return cal.DropoffWindowsOn(p, true) }
+	}
 	pickupOK := func(p calendar.Date) bool {
-		return p <= horizonEnd && !blocked.DayBlocked(p) && len(cal.WindowsOn(p)) > 0 && pickupFits(p)
+		return p <= horizonEnd && !blocked.DayBlocked(p) && len(pickupWindows(p)) > 0 && pickupFits(p)
 	}
 	canStart := func(d calendar.Date) bool {
 		for p := d.AddDays(cal.MinDays); p <= d.AddDays(maxSpan); p = p.AddDays(1) {
@@ -347,13 +393,35 @@ func packsFromQuery(big, small, dolly string) (pricing.AddOns, bool) {
 	return pricing.AddOns{BigTotePacks: b, SmallTotePacks: s, DollyPacks: d}, ok1 && ok2 && ok3
 }
 
+// partyItemsFromQuery parses party SKU counts from query parameters; missing SKUs are omitted and non-integers are rejected.
+func partyItemsFromQuery(q url.Values, cfg pricing.PartyConfig) (map[string]int, bool) {
+	items := make(map[string]int, len(cfg.Items))
+	for sku := range cfg.Items {
+		raw := q.Get(sku)
+		if raw == "" {
+			continue
+		}
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			return nil, false
+		}
+		if n > 0 {
+			items[sku] = n
+		}
+	}
+	return items, true
+}
+
 type holdRequest struct {
-	DropoffDate   string `json:"dropoffDate"`
-	DropoffWindow string `json:"dropoffWindow"`
-	PickupDate    string `json:"pickupDate"`
-	PickupWindow  string `json:"pickupWindow"`
-	Plan          string `json:"plan"`
-	SelfReturn    bool   `json:"selfReturn"`
+	Product       string         `json:"product"`
+	Items         map[string]int `json:"items"`
+	PartyDate     string         `json:"partyDate"`
+	DropoffDate   string         `json:"dropoffDate"`
+	DropoffWindow string         `json:"dropoffWindow"`
+	PickupDate    string         `json:"pickupDate"`
+	PickupWindow  string         `json:"pickupWindow"`
+	Plan          string         `json:"plan"`
+	SelfReturn    bool           `json:"selfReturn"`
 	// SelfPickup means the customer collects the kit at the handoff spot; DropoffWindow is then a handoff window.
 	SelfPickup bool       `json:"selfPickup"`
 	AddOns     addOnsJSON `json:"addOns"`
@@ -366,6 +434,9 @@ func holds(cfg config.Config, store stock.Store, blk blocks.Store) http.HandlerF
 		if !decodeJSON(w, r, maxBody, &req) {
 			return
 		}
+		if req.Product == pricing.Party && req.Plan == "" {
+			req.Plan = pricing.PartyPlan
+		}
 		if req.Plan == "" {
 			req.Plan = defaultPlan
 		}
@@ -377,9 +448,22 @@ func holds(cfg config.Config, store stock.Store, blk blocks.Store) http.HandlerF
 		}
 		now := time.Now()
 		drop, pick := calendar.Date(req.DropoffDate), calendar.Date(req.PickupDate)
-		if err := calendar.ValidateTrip(cal, now, req.SelfPickup, drop, req.DropoffWindow, pick, req.PickupWindow, req.Plan); err != nil {
-			writeHoldError(r.Context(), w, err)
-			return
+		var partyDate calendar.Date
+		if req.Product == pricing.Party {
+			partyDate = calendar.Date(req.PartyDate)
+			if err := calendar.ValidatePartyTrip(cal, now, req.SelfPickup, partyDate, drop, req.DropoffWindow, pick, req.PickupWindow, req.Plan); err != nil {
+				writeHoldError(r.Context(), w, err)
+				return
+			}
+		} else {
+			if req.PartyDate != "" {
+				writeHoldError(r.Context(), w, calendar.ErrInvalidDate)
+				return
+			}
+			if err := calendar.ValidateTrip(cal, now, req.SelfPickup, drop, req.DropoffWindow, pick, req.PickupWindow, req.Plan); err != nil {
+				writeHoldError(r.Context(), w, err)
+				return
+			}
 		}
 		pcfg := pricing.DefaultConfig()
 		addOns := pricing.AddOns{
@@ -387,8 +471,9 @@ func holds(cfg config.Config, store stock.Store, blk blocks.Store) http.HandlerF
 			SmallTotePacks: req.AddOns.SmallTotes,
 			DollyPacks:     req.AddOns.Dollies,
 		}
-		if err := pricing.Validate(pcfg, req.Plan, addOns); err != nil {
-			writeHoldError(r.Context(), w, err)
+		selection := pricing.Input{Product: req.Product, Items: req.Items, Plan: req.Plan, AddOns: addOns, SelfPickup: req.SelfPickup, SelfReturn: req.SelfReturn}
+		if err := pricing.ValidateSelection(pcfg, selection); err != nil {
+			writeQuoteError(r.Context(), w, err)
 			return
 		}
 		if store == nil {
@@ -405,7 +490,7 @@ func holds(cfg config.Config, store stock.Store, blk blocks.Store) http.HandlerF
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hold_unavailable"})
 			return
 		}
-		if tripBlocked(blocked, drop, req.DropoffWindow, pick, req.PickupWindow, req.SelfReturn) {
+		if tripBlocked(blocked, drop, req.DropoffWindow, pick, req.PickupWindow, req.SelfReturn, req.Plan) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "date_blocked"})
 			return
 		}
@@ -417,9 +502,10 @@ func holds(cfg config.Config, store stock.Store, blk blocks.Store) http.HandlerF
 		defer cancel()
 		id, err := store.Hold(ctx, stock.HoldReq{
 			Days:      calendar.HeldDays(drop, pick, cal.BufferDays),
-			Need:      stock.NeedFor(stock.DefaultConfig(), pcfg, addOns),
+			Need:      stock.SelectionNeed(stock.DefaultConfig(), pcfg, selection),
 			ExpiresAt: expires,
 			Trip: stock.Trip{
+				PartyDate:   partyDate,
 				DropoffDate: drop, DropoffWindow: req.DropoffWindow,
 				PickupDate: pick, PickupWindow: req.PickupWindow,
 				Plan: req.Plan, SelfPickup: req.SelfPickup, SelfReturn: req.SelfReturn,

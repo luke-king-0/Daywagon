@@ -26,6 +26,7 @@ const EXTRA_LABEL: Record<ExtraKind, string> = {
   extension: 'Extension',
   late: 'Late return',
   damage: 'Damage',
+  adjustment: 'Adjusted balance',
 };
 
 const EXTRA_STATUS: Record<string, string> = {
@@ -119,7 +120,9 @@ export function BalanceCard(props: {
 }) {
   const { b, busy, run } = props;
   const bal = b.balance;
-  const [mode, setMode] = useState<'charge' | 'extra' | 'refund' | null>(null);
+  const [mode, setMode] = useState<
+    'charge' | 'settle' | 'extra' | 'refund' | null
+  >(null);
   const storageKey = `readyborrow.extra.${b.id}`;
   const [pending, setPending] = useState<ExtraSubmission | undefined>(() =>
     readPendingExtra(storageKey),
@@ -163,6 +166,7 @@ export function BalanceCard(props: {
   }, [recovered, resetExtra]);
   if (!bal) return null;
   const canExtra = ['confirmed', 'delivered', 'collected'].includes(b.status);
+  const canAdjust = Boolean(b.shortDelivery && bal.status === 'none');
   if (bal.status === 'none' && !canExtra && b.extras.length === 0) return null;
 
   const submitExtra = () => {
@@ -218,6 +222,13 @@ export function BalanceCard(props: {
     <section class="admin-card" aria-label="Balance and extra charges">
       <h2 class="admin-window">Balance</h2>
       <BalanceStatusRows bal={bal} />
+      {b.product === 'party' &&
+        b.status === 'confirmed' &&
+        bal.status === 'due' && (
+          <p class="due">
+            Record delivered item counts before charging the balance.
+          </p>
+        )}
       {mode === null && (
         <div class="admin-actions">
           {bal.canCharge && (
@@ -228,6 +239,16 @@ export function BalanceCard(props: {
               onClick={() => setMode('charge')}
             >
               Charge balance now
+            </button>
+          )}
+          {bal.canSettle && (
+            <button
+              type="button"
+              class="admin-btn"
+              disabled={busy}
+              onClick={() => setMode('settle')}
+            >
+              Mark balance settled
             </button>
           )}
           {bal.refundStatus === 'failed' && (
@@ -265,6 +286,24 @@ export function BalanceCard(props: {
                 r.balance === 'paid'
                   ? 'Balance charged.'
                   : `Balance not charged.${balanceNote(r)}`,
+            );
+          }}
+          onNo={() => setMode(null)}
+        />
+      )}
+      {mode === 'settle' && (
+        <Confirm
+          question={`Clear the original ${formatMoney(bal.cents)} balance? Once cleared, you can charge an adjusted amount or leave it waived.`}
+          yes="Yes, mark settled"
+          busy={busy}
+          onYes={() => {
+            setMode(null);
+            run(
+              () => adminApi.settleBalance(b.id),
+              (r) =>
+                r.balance === 'paid'
+                  ? 'Balance was already paid.'
+                  : 'Original balance marked settled.',
             );
           }}
           onNo={() => setMode(null)}
@@ -314,6 +353,9 @@ export function BalanceCard(props: {
               <option value="extension">Extension</option>
               <option value="late">Late return</option>
               <option value="damage">Damage</option>
+              {canAdjust && (
+                <option value="adjustment">Adjusted balance</option>
+              )}
             </select>
           </div>
           <div class="bf-field bf">

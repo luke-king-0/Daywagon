@@ -3632,3 +3632,88 @@ label,
   background: var(--green-tint);
   border-radius: var(--radius-10);
 }
+
+/* What are you renting? switch and the party picker */
+.rent-segmented button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 56px;
+  padding: var(--space-6);
+}
+
+.rent-sub {
+  font-size: var(--fs-13);
+  font-weight: 400;
+}
+
+.party-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.guest-picks {
+  display: flex;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+}
+
+.guest-pick {
+  min-width: 64px;
+  min-height: 44px;
+  padding: 0 var(--space-14);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--fg);
+  font-size: var(--fs-15);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.guest-pick.on {
+  background: var(--green-tint);
+  color: var(--green);
+  box-shadow: inset 0 0 0 2px var(--green);
+}
+
+.party-help {
+  margin: 0;
+  font-size: var(--fs-13);
+  color: var(--muted);
+}
+
+.dp-day-h {
+  margin: var(--space-8) 0 var(--space-4);
+  font-size: var(--fs-13);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.bf-field select {
+  width: 100%;
+  min-height: 44px;
+  font: inherit;
+}
+
+/* 19-C4: the cross-sell line on the booking confirmation */
+.rp-cross {
+  margin: 0 0 var(--space-12);
+  color: var(--muted);
+}
+
+.stepper .count-input {
+  width: 3.2em;
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-6);
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  text-align: center;
+  appearance: textfield;
+}

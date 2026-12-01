@@ -14,11 +14,16 @@ import {
 } from './api';
 import {
   DayChoices,
+  PartyDayChoices,
   collectionDays,
   dropoffOptions,
+  partyCollectionsFor,
+  partyDeliveryDays,
+  partyOptions,
   pickupOptions,
   type Choice,
 } from './DatePicker';
+import { countsText } from './adminItems';
 import {
   addDays,
   formatDay,
@@ -138,16 +143,25 @@ function Row(props: { label: string; children: ComponentChildren }) {
 }
 
 function Trip({ b }: { b: ManageBooking }) {
+  const isParty = b.product === 'party';
   const last = b.selfReturn
-    ? ['Return by', formatDay(b.pickupDate)]
+    ? isParty
+      ? [
+          'Return',
+          `${formatDay(b.pickupDate)}, ${shortLabel(b.pickupWindowLabel)}`,
+        ]
+      : ['Return by', formatDay(b.pickupDate)]
     : [
         'Collection',
         `${formatDay(b.pickupDate)}, ${shortLabel(b.pickupWindowLabel)}`,
       ];
   return (
     <section class="mp-card" aria-labelledby="mp-trip">
-      <h2 id="mp-trip">Your trip</h2>
+      <h2 id="mp-trip">{isParty ? 'Your party rental' : 'Your trip'}</h2>
       <dl>
+        {isParty && b.partyDate && (
+          <Row label="Party date">{formatDay(b.partyDate)}</Row>
+        )}
         <Row label={firstStopLabel(b.selfPickup)}>
           {formatDay(b.dropoffDate)}, {shortLabel(b.dropoffWindowLabel)}
         </Row>
@@ -155,9 +169,23 @@ function Trip({ b }: { b: ManageBooking }) {
           <Row label="Pick-up at">{b.handoff.label}</Row>
         )}
         <Row label={last[0]}>{last[1]}</Row>
-        <Row label="Kit">{packsText(b.packs)}</Row>
-        {b.dropoffLabel && <Row label="Delivery address">{b.dropoffLabel}</Row>}
-        {b.pickupLabel && <Row label="Collection address">{b.pickupLabel}</Row>}
+        {isParty ? (
+          <Row label="Items">{countsText(b.items ?? {}, 'party')}</Row>
+        ) : (
+          <Row label="Kit">{packsText(b.packs)}</Row>
+        )}
+        {isParty ? (
+          b.dropoffLabel && <Row label="Party address">{b.dropoffLabel}</Row>
+        ) : (
+          <>
+            {b.dropoffLabel && (
+              <Row label="Delivery address">{b.dropoffLabel}</Row>
+            )}
+            {b.pickupLabel && (
+              <Row label="Collection address">{b.pickupLabel}</Row>
+            )}
+          </>
+        )}
       </dl>
       {b.selfPickup && b.handoff && (
         <div class="rp-handoff">
@@ -366,6 +394,8 @@ function Money({
     b.status === 'confirmed' &&
     b.dueLaterCents > 0 &&
     b.balanceStatus !== 'paid' &&
+    b.balanceStatus !== 'none' &&
+    b.balanceStatus !== 'held' &&
     !needsYou &&
     !b.canPayBalance;
   return (
@@ -378,6 +408,10 @@ function Money({
         {b.status !== 'cancelled' &&
           (b.balanceStatus === 'paid' ? (
             <Row label="Balance paid">{formatMoney(b.balanceCents)}</Row>
+          ) : b.balanceStatus === 'none' ? (
+            <Row label="Balance">Nothing due</Row>
+          ) : b.balanceStatus === 'held' ? (
+            <Row label="Balance">On hold pending review</Row>
           ) : (
             <Row label={needsYou ? 'Balance' : `Balance due on ${day}`}>
               {formatMoney(b.dueLaterCents)}
@@ -385,6 +419,12 @@ function Money({
           ))}
       </dl>
       {b.refund && <RefundLine refund={b.refund} deposit={b.depositCents} />}
+      {b.balanceStatus === 'held' && (
+        <p>
+          Fewer items were delivered than ordered, so your remaining balance is
+          on hold while we adjust it. You don't need to pay anything right now.
+        </p>
+      )}
       {collecting && (
         <p>
           {balanceChargeText(b.dueLaterCents, b.selfPickup)}, to the card you
@@ -459,13 +499,17 @@ function useReschedulePick(b: ManageBooking, reload: number, token: string) {
   const [days, setDays] = useState<AvailabilityDay[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [partyDate, setPartyDate] = useState<string | null>(null);
   const [drop, setDrop] = useState<Choice | null>(null);
   const [pick, setPick] = useState<Choice | null>(null);
   const { selfPickup, selfReturn } = b;
+  const isParty = b.product === 'party';
   const { bigTotes, smallTotes, dollies } = b.addOns;
+  const partyKey = isParty ? JSON.stringify(b.items ?? {}) : '';
   useEffect(() => {
     setDays(null);
     setLoadFailed(false);
+    setPartyDate(null);
     setDrop(null);
     setPick(null);
     const ctrl = new AbortController();
@@ -477,6 +521,7 @@ function useReschedulePick(b: ManageBooking, reload: number, token: string) {
       ctrl.signal,
       selfPickup,
       token,
+      isParty ? (b.items ?? {}) : undefined,
     ).then(
       (d) => {
         if (ctrl.signal.aborted) return;
@@ -487,7 +532,17 @@ function useReschedulePick(b: ManageBooking, reload: number, token: string) {
       },
     );
     return () => ctrl.abort();
-  }, [token, selfPickup, bigTotes, smallTotes, dollies, reload, retry]);
+  }, [
+    token,
+    selfPickup,
+    bigTotes,
+    smallTotes,
+    dollies,
+    isParty,
+    partyKey,
+    reload,
+    retry,
+  ]);
 
   const planDays = rentalDays(b.plan);
   const pickDays = useMemo(
@@ -495,21 +550,50 @@ function useReschedulePick(b: ManageBooking, reload: number, token: string) {
     [days, selfPickup],
   );
   const dropOptions = useMemo(
-    () => dropoffOptions(days ?? [], pickDays ?? [], planDays, selfReturn),
-    [days, pickDays, planDays, selfReturn],
+    () =>
+      isParty
+        ? []
+        : dropoffOptions(days ?? [], pickDays ?? [], planDays, selfReturn),
+    [isParty, days, pickDays, planDays, selfReturn],
   );
   const pickOptions = useMemo(
     () =>
-      drop && pickDays
+      !isParty && drop && pickDays
         ? pickupOptions(pickDays, drop.date, planDays, selfReturn)
         : [],
-    [pickDays, drop, planDays, selfReturn],
+    [isParty, pickDays, drop, planDays, selfReturn],
+  );
+  const partyDayOptions = useMemo(
+    () => (isParty && days ? partyOptions(days) : []),
+    [isParty, days],
+  );
+  const partyDeliveries = useMemo(
+    () =>
+      isParty && days && partyDate ? partyDeliveryDays(days, partyDate) : [],
+    [isParty, days, partyDate],
+  );
+  const partyCollections = useMemo(
+    () =>
+      isParty && days && partyDate && drop
+        ? partyCollectionsFor(days, partyDate, drop.date)
+        : [],
+    [isParty, days, partyDate, drop],
   );
   return {
     days,
     loadFailed,
     retryLoad: () => setRetry((r) => r + 1),
     sel: {
+      isParty,
+      partyDate,
+      partyDayOptions,
+      partyDeliveries,
+      partyCollections,
+      choosePartyDate: (date: string) => {
+        setPartyDate(date);
+        setDrop(null);
+        setPick(null);
+      },
       drop,
       pick,
       summary: drop && pick ? tripText(b, drop, pick).join(' · ') : '',
@@ -541,7 +625,9 @@ function tripText(
   return [
     `${firstStopLabel(b.selfPickup)} ${formatDay(drop.date)}, ${drop.label}`,
     b.selfReturn
-      ? `Return by ${formatDay(pick.date)}`
+      ? b.product === 'party'
+        ? `Return ${formatDay(pick.date)}, ${pick.label}`
+        : `Return by ${formatDay(pick.date)}`
       : `Collection ${formatDay(pick.date)}, ${pick.label}`,
   ];
 }
@@ -572,6 +658,7 @@ function Reschedule(props: {
     setError('');
     try {
       const next = await rescheduleManage(props.token, {
+        ...(sel.isParty && sel.partyDate ? { partyDate: sel.partyDate } : {}),
         dropoffDate: sel.drop.date,
         dropoffWindow: sel.drop.windowId,
         pickupDate: sel.pick.date,
@@ -609,9 +696,19 @@ function Reschedule(props: {
         Change dates
       </h2>
       <p class="mp-note">
-        Pick a new {stopName(b.selfPickup)} and{' '}
-        {b.selfReturn ? 'return-by day' : 'collection'}. Your current days are
-        open for you to keep.
+        {sel.isParty ? (
+          <>
+            Pick a new party day, {stopName(b.selfPickup)} and{' '}
+            {b.selfReturn ? 'return-by day' : 'collection'}. Your current days
+            are open for you to keep.
+          </>
+        ) : (
+          <>
+            Pick a new {stopName(b.selfPickup)} and{' '}
+            {b.selfReturn ? 'return-by day' : 'collection'}. Your current days
+            are open for you to keep.
+          </>
+        )}
       </p>
       <div class="dates mp-dates">
         {days === null && !loadFailed && <p class="dp-note">Loading dates…</p>}
@@ -625,7 +722,12 @@ function Reschedule(props: {
             </button>
           </>
         )}
-        {days !== null && <DayChoices key={reload} sel={sel} />}
+        {days !== null &&
+          (sel.isParty ? (
+            <PartyDayChoices key={reload} sel={sel} />
+          ) : (
+            <DayChoices key={reload} sel={sel} />
+          ))}
       </div>
       {error && (
         <p class="error-box" role="alert">
@@ -675,8 +777,8 @@ export function CancelOutcome({ b }: { b: ManageBooking }) {
     <>
       <p>
         Your {stop} is less than {freeHours(b)} hours away. We've already
-        reserved your kit and cleaning time, so the {deposit} deposit is
-        non-refundable.
+        reserved your {b.product === 'party' ? 'items' : 'kit'} and cleaning
+        time, so the {deposit} deposit is non-refundable.
       </p>
       <p>
         {b.canReschedule

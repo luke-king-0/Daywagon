@@ -96,11 +96,13 @@ type Handoff struct {
 
 // Booking is one booking record. ID, CreatedAt and the Session fields are set by the store or later updates.
 type Booking struct {
-	ID     string
-	Status string
-	Mode   string
-	HoldID string
-	Trip   stock.Trip
+	Product string
+	Items   map[string]int
+	ID      string
+	Status  string
+	Mode    string
+	HoldID  string
+	Trip    stock.Trip
 	// SelfReturn is true when the customer returns the kit and has no pickup address.
 	SelfReturn bool
 	// SelfPickup is true when the customer collects the kit at the handoff spot. Dropoff is then empty, and
@@ -195,16 +197,41 @@ type Booking struct {
 	Extras []ExtraCharge
 }
 
-// Counts is tote and dolly units.
-type Counts struct {
-	BigTotes   int `json:"bigTotes"`
-	SmallTotes int `json:"smallTotes"`
-	Dollies    int `json:"dollies"`
+// IsShortDelivery reports whether a party booking recorded fewer delivered items than were ordered.
+func (b Booking) IsShortDelivery() bool {
+	return b.Product == pricing.Party && b.CountsOut != nil && b.CountsOut.Short(Counts(b.Items))
 }
 
-// Short reports whether any count in c is below the same count in out.
+// Counts is a count per rentable item, keyed by the stock SKU: bigTotes, smallTotes and dollies on a tote booking,
+// chairs, tables6 and coolers on a party booking. The keys match the JSON and DynamoDB attribute names the three tote
+// counts always had, so stored bookings read unchanged. A missing key is zero.
+type Counts map[string]int
+
+// ToteCounts is the three tote counts as a Counts.
+func ToteCounts(bigTotes, smallTotes, dollies int) Counts {
+	return Counts{"bigTotes": bigTotes, "smallTotes": smallTotes, "dollies": dollies}
+}
+
+// Short reports whether any count in out is above the same count in c.
 func (c Counts) Short(out Counts) bool {
-	return c.BigTotes < out.BigTotes || c.SmallTotes < out.SmallTotes || c.Dollies < out.Dollies
+	for k, n := range out {
+		if c[k] < n {
+			return true
+		}
+	}
+	return false
+}
+
+// Clone returns a copy that shares nothing with c. A nil Counts clones to nil.
+func (c Counts) Clone() Counts {
+	if c == nil {
+		return nil
+	}
+	out := make(Counts, len(c))
+	for k, n := range c {
+		out[k] = n
+	}
+	return out
 }
 
 // HistoryEntry is one admin action: what, when (RFC 3339, UTC) and its few details.
@@ -233,6 +260,7 @@ type HistoryDetails struct {
 
 // TripDates are a booking's dates and windows, as a reschedule records them.
 type TripDates struct {
+	PartyDate     calendar.Date `json:"partyDate,omitempty"`
 	DropoffDate   calendar.Date `json:"dropoffDate"`
 	DropoffWindow string        `json:"dropoffWindow"`
 	PickupDate    calendar.Date `json:"pickupDate"`
@@ -241,7 +269,7 @@ type TripDates struct {
 
 // DatesOf is the dates and windows of a trip.
 func DatesOf(t stock.Trip) TripDates {
-	return TripDates{DropoffDate: t.DropoffDate, DropoffWindow: t.DropoffWindow, PickupDate: t.PickupDate, PickupWindow: t.PickupWindow}
+	return TripDates{PartyDate: t.PartyDate, DropoffDate: t.DropoffDate, DropoffWindow: t.DropoffWindow, PickupDate: t.PickupDate, PickupWindow: t.PickupWindow}
 }
 
 // Reschedule is a customer's move of a booking's dates. Entry is the history entry written with it.

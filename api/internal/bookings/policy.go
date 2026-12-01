@@ -30,8 +30,11 @@ type CancelPolicy struct {
 	LateRefundCents int64
 }
 
-// DefaultCancelPolicy is D8.
+// DefaultCancelPolicy is D8 (72 hours for moving totes).
 func DefaultCancelPolicy() CancelPolicy { return CancelPolicy{FullRefundHours: 72, LateRefundCents: 0} }
+
+// PartyCancelPolicy is the looser 48-hour weather/cancel/reschedule window for party rentals.
+func PartyCancelPolicy() CancelPolicy { return CancelPolicy{FullRefundHours: 48, LateRefundCents: 0} }
 
 // DropoffStart is when the booking's drop-off (or self-pickup appointment) window starts, in New York time. ok is
 // false when the date or window is unknown.

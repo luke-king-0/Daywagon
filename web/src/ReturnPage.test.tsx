@@ -126,6 +126,49 @@ describe('return page', () => {
     expect(screen.queryByText(/Checking your payment/)).toBeNull();
   });
 
+  it('names a party rental and cross-sells totes, without any tote wording about the order', async () => {
+    vi.useFakeTimers();
+    visit('?booking=b1&status=success', [
+      () =>
+        json(
+          booking({
+            product: 'party',
+            items: { chairs: 24, tables6: 4, coolers: 1 },
+            totalCents: 15799,
+            balanceCents: 13299,
+          }),
+        ),
+    ]);
+    await flush();
+    expect(
+      screen.getByRole('heading', { name: 'Your party rental' }),
+    ).toBeTruthy();
+    expect(screen.getByText('24 chairs, 4 6 ft tables, 1 cooler')).toBeTruthy();
+    expect(screen.getByText(/stacked at a ground-level spot/)).toBeTruthy();
+    expect(screen.getByText(/at least 48 hours before delivery/)).toBeTruthy();
+    expect(
+      screen
+        .getByRole('link', { name: 'See moving totes' })
+        .getAttribute('href'),
+    ).toBe('/?rent=moving');
+    expect(screen.queryByText(/Hosting a housewarming/)).toBeNull();
+  });
+
+  it('cross-sells party rentals on a tote confirmation and shows no party card', async () => {
+    vi.useFakeTimers();
+    visit('?booking=b1&status=success', [() => json(booking())]);
+    await flush();
+    expect(
+      screen.queryByRole('heading', { name: 'Your party rental' }),
+    ).toBeNull();
+    expect(screen.getByText(/Tables and chairs from \$2\.50/)).toBeTruthy();
+    expect(
+      screen
+        .getByRole('link', { name: 'See party rentals' })
+        .getAttribute('href'),
+    ).toBe('/?rent=party');
+  });
+
   it('shows a confirmed booking with its dates and windows', async () => {
     vi.useFakeTimers();
     const f = visit('?booking=b1&status=success', [() => json(booking())]);
@@ -481,5 +524,28 @@ describe('return page manage card', () => {
     await flush();
     expect(screen.getByText('Booking confirmed')).toBeTruthy();
     expect(screen.queryByText('Manage your booking')).toBeNull();
+  });
+
+  it('shows will-call handoff wording and return window for a self-pickup party booking', async () => {
+    vi.useFakeTimers();
+    visit('?booking=b1&status=success', [
+      () =>
+        json(
+          booking({
+            product: 'party',
+            items: { chairs: 16, tables6: 3 },
+            selfPickup: true,
+            selfReturn: true,
+            handoffLabel: 'DEV TEST handoff spot',
+          }),
+        ),
+    ]);
+    await flush();
+    expect(screen.getByText('Return: Sat Dec 12, 1–4 PM')).toBeTruthy();
+    expect(
+      screen.getByText(/Pick up and return your items at our handoff spot/),
+    ).toBeTruthy();
+    expect(screen.getByText(/48 hours before pick-up/)).toBeTruthy();
+    expect(screen.queryByText(/50 feet/)).toBeNull();
   });
 });

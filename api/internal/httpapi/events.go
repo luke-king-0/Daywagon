@@ -14,12 +14,22 @@ const maxEventBody = 1 << 10
 func recordEvent(counter funnel.Counter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Name string `json:"name"`
+			Name    string `json:"name"`
+			Product string `json:"product"`
 		}
 		if !decodeJSON(w, r, maxEventBody, &req) {
 			return
 		}
 		if !funnel.Valid(req.Name) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_event"})
+			return
+		}
+		name := req.Name
+		switch req.Product {
+		case "", "moving", "moving-kit":
+		case "party":
+			name = "party_" + req.Name
+		default:
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_event"})
 			return
 		}
@@ -29,7 +39,7 @@ func recordEvent(counter funnel.Counter) http.HandlerFunc {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
 		defer cancel()
-		if err := counter.Add(ctx, req.Name, time.Now()); err != nil {
+		if err := counter.Add(ctx, name, time.Now()); err != nil {
 			logErrorKind(ctx, "funnel count failed", err)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "events_unavailable"})
 			return

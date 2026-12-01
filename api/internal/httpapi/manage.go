@@ -14,6 +14,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
 )
 
@@ -67,6 +68,9 @@ func bookingManagePath(ctx context.Context, store bookings.Store, id string, pub
 
 // manageViewJSON is what the manage link shows. It carries no email, phone, coordinates, Stripe ids, history or hash.
 type manageViewJSON struct {
+	Product            string         `json:"product,omitempty"`
+	Items              map[string]int `json:"items,omitempty"`
+	PartyDate          string         `json:"partyDate,omitempty"`
 	FirstName          string         `json:"firstName"`
 	Status             string         `json:"status"`
 	Plan               string         `json:"plan"`
@@ -97,8 +101,8 @@ type manageViewJSON struct {
 	CancelRefundCents int64        `json:"cancelRefundCents"`
 	CancelPolicyText  string       `json:"cancelPolicyText"`
 	// BalanceCents is the part of the total not covered by the deposit. BalanceStatus is where it stands (none, due,
-	// charging, paid, failed or action_required), empty until the booking is confirmed. CanPayBalance is true when the
-	// customer may pay it now from the manage page.
+	// charging, paid, failed, action_required, or held while a short delivery awaits balance adjustment), empty until
+	// the booking is confirmed. CanPayBalance is true when the customer may pay it now from the manage page.
 	BalanceCents  int64  `json:"balanceCents"`
 	BalanceStatus string `json:"balanceStatus"`
 	CanPayBalance bool   `json:"canPayBalance"`
@@ -240,15 +244,20 @@ func manageView(cfg config.Config, store bookings.Store, limiter AttemptLimiter)
 
 func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manageViewJSON {
 	cal := calendarFor(cfg)
-	policy := cancelPolicy()
+	policy := cancelPolicyFor(b)
 	used := reschedulesUsed(b)
+	packs := packsOf(b)
+	if b.Product == pricing.Party {
+		packs = itemCountsJSON{}
+	}
 	out := manageViewJSON{
+		Product: b.Product, Items: b.Items, PartyDate: b.Trip.PartyDate.String(),
 		FirstName: firstName(b.Contact.Name), Status: b.Status, Plan: b.Trip.Plan,
 		DropoffDate: b.Trip.DropoffDate.String(), DropoffWindow: b.Trip.DropoffWindow,
 		DropoffWindowLabel: windowLabel(cal.DropoffWindows(b.SelfPickup), b.Trip.DropoffWindow),
 		PickupDate:         b.Trip.PickupDate.String(), PickupWindow: b.Trip.PickupWindow,
-		PickupWindowLabel: windowLabel(cal.Windows, b.Trip.PickupWindow),
-		Packs:             packsOf(b), AddOns: itemCountsJSON{BigTotes: b.AddOns.BigTotePacks, SmallTotes: b.AddOns.SmallTotePacks, Dollies: b.AddOns.DollyPacks},
+		PickupWindowLabel: windowLabel(cal.DropoffWindows(isParty(b) && b.SelfReturn), b.Trip.PickupWindow),
+		Packs:             packs, AddOns: itemCountsJSON{BigTotes: b.AddOns.BigTotePacks, SmallTotes: b.AddOns.SmallTotePacks, Dollies: b.AddOns.DollyPacks},
 		HeldDays: heldDayStrings(cal, b), SelfPickup: b.SelfPickup, SelfReturn: b.SelfReturn,
 		DepositCents: b.Quote.DepositCents, DepositPaid: b.DepositPaymentIntentID != "", DueLaterCents: b.Quote.DueLaterCents,
 		ReschedulesUsed: used, ReschedulesLeft: max(0, bookings.MaxReschedules-used),
@@ -262,7 +271,15 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 	out.BalanceCents = bookings.BalanceCents(b.Quote)
 	if bookings.BalanceChargeable(b.Status) {
 		out.BalanceStatus = bookings.EffectiveBalanceStatus(b)
+		if b.IsShortDelivery() && out.BalanceStatus != bookings.BalancePaid && out.BalanceStatus != bookings.BalanceNone {
+			out.BalanceStatus = "held"
+		}
+		if out.BalanceStatus == bookings.BalanceNone || out.BalanceStatus == "held" {
+			out.BalanceCents = 0
+			out.DueLaterCents = 0
+		}
 		out.CanPayBalance = (cfg.StripePublishableKey != "" || cfg.FakePaymentsEnabled) &&
+			!b.BalanceBlocked() &&
 			b.BalancePaymentIntentID != "" && (out.BalanceStatus == bookings.BalanceFailed || out.BalanceStatus == bookings.BalanceActionRequired)
 	}
 	out.CanReschedule = canRescheduleStatus(b.Status) && used < bookings.MaxReschedules &&

@@ -60,6 +60,8 @@ type contactJSON struct {
 }
 
 type bookingRequest struct {
+	Product string         `json:"product"`
+	Items   map[string]int `json:"items"`
 	// SubmissionID is the web client's per-attempt UUID v4, kept across retries of one attempt. A retry is a replay
 	// only when it carries the same id and the same request fingerprint.
 	SubmissionID string `json:"submissionId"`
@@ -80,6 +82,7 @@ type bookingRequest struct {
 	Source       attribution.Source `json:"source"`
 	// The dates are optional. When sent they must equal the hold's, which guards a page showing stale dates. The
 	// booking always takes its dates from the hold.
+	PartyDate     string `json:"partyDate"`
 	DropoffDate   string `json:"dropoffDate"`
 	DropoffWindow string `json:"dropoffWindow"`
 	PickupDate    string `json:"pickupDate"`
@@ -91,7 +94,8 @@ type bookingRequest struct {
 // datesMatch is true for each date or window the request sent that equals the hold's.
 func (r bookingRequest) datesMatch(t stock.Trip) bool {
 	same := func(sent, held string) bool { return sent == "" || sent == held }
-	return same(r.DropoffDate, t.DropoffDate.String()) && same(r.DropoffWindow, t.DropoffWindow) &&
+	return same(r.PartyDate, t.PartyDate.String()) &&
+		same(r.DropoffDate, t.DropoffDate.String()) && same(r.DropoffWindow, t.DropoffWindow) &&
 		same(r.PickupDate, t.PickupDate.String()) && same(r.PickupWindow, t.PickupWindow)
 }
 
@@ -118,6 +122,11 @@ func (r bookingRequest) fingerprint(c bookings.Contact, plan string) string {
 		strconv.FormatBool(r.SelfPickup), strconv.FormatBool(r.SelfReturn),
 		drop, pick,
 		c.Name, c.Phone, strings.ToLower(c.Email), c.Notes, r.TermsVersion,
+	}
+	if r.Product == pricing.Party {
+		for _, k := range []string{"chairs", "tables6", "coolers"} {
+			fields = append(fields, strconv.Itoa(r.Items[k]))
+		}
 	}
 	h := sha256.New()
 	for _, f := range fields {
@@ -259,6 +268,9 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "terms_changed"})
 			return
 		}
+		if req.Product == pricing.Party && req.Plan == "" {
+			req.Plan = pricing.PartyPlan
+		}
 		if req.Plan == "" {
 			req.Plan = defaultPlan
 		}
@@ -267,7 +279,8 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			SmallTotePacks: req.AddOns.SmallTotes,
 			DollyPacks:     req.AddOns.Dollies,
 		}
-		if err := pricing.Validate(pcfg, req.Plan, addOns); err != nil {
+		selection := pricing.Input{Product: req.Product, Items: req.Items, Plan: req.Plan, AddOns: addOns, SelfPickup: req.SelfPickup, SelfReturn: req.SelfReturn}
+		if err := pricing.ValidateSelection(pcfg, selection); err != nil {
 			writeQuoteError(r.Context(), w, err)
 			return
 		}
@@ -278,6 +291,9 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		}
 		// A pickup sent with selfReturn is ignored, so it is never looked up or stored.
 		if !req.SelfReturn {
+			if req.Product == pricing.Party {
+				req.Pickup = req.Dropoff
+			}
 			if req.Pickup == nil {
 				writeQuoteError(r.Context(), w, pricing.ErrPickupRequired)
 				return
@@ -329,7 +345,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_expired"})
 			return
 		}
-		need := stock.NeedFor(stock.DefaultConfig(), pcfg, addOns)
+		need := stock.SelectionNeed(stock.DefaultConfig(), pcfg, selection)
 		if !maps.Equal(compactNeed(hold.Need), compactNeed(need)) || hold.Trip.Plan != req.Plan || hold.Trip.SelfPickup != req.SelfPickup || (hold.Trip.SelfReturn != req.SelfReturn && !hold.LegacyCheckout()) ||
 			hold.Trip.DropoffDate == "" || hold.Trip.PickupDate == "" || !req.datesMatch(hold.Trip) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_mismatch"})
@@ -365,7 +381,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			storeUnavailable(w, "hold_unavailable")
 			return
 		}
-		if tripBlocked(blocked, hold.Trip.DropoffDate, hold.Trip.DropoffWindow, hold.Trip.PickupDate, hold.Trip.PickupWindow, req.SelfReturn) {
+		if tripBlocked(blocked, hold.Trip.DropoffDate, hold.Trip.DropoffWindow, hold.Trip.PickupDate, hold.Trip.PickupWindow, req.SelfReturn, hold.Trip.Plan) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "date_blocked"})
 			return
 		}
@@ -383,25 +399,41 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		var pickPlace *places.Place
 		var pickup *pricing.Point
 		if !req.SelfReturn {
-			p, ok := resolveForStorage(r.Context(), w, provider, req.Pickup.PlaceID)
-			if !ok {
-				return
+			if req.Product == pricing.Party && !req.SelfPickup && req.Pickup.PlaceID == req.Dropoff.PlaceID {
+				p := dropPlace
+				pickPlace = &p
+				pickup = dropoff
+			} else {
+				p, ok := resolveForStorage(r.Context(), w, provider, req.Pickup.PlaceID)
+				if !ok {
+					return
+				}
+				pickPlace = &p
+				pickup = &pricing.Point{Lat: p.Lat, Lng: p.Lng}
 			}
-			pickPlace = &p
-			pickup = &pricing.Point{Lat: p.Lat, Lng: p.Lng}
 		}
 		if (dropoff != nil && !validPoint(*dropoff)) || (pickup != nil && !validPoint(*pickup)) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_location"})
 			return
 		}
-		pr, err := priceTrip(r.Context(), cfg.Hub, rp, dropoff, pickup, req.SelfPickup, req.SelfReturn, req.Plan, addOns)
+		pr, err := priceTrip(r.Context(), cfg.Hub, rp, dropoff, pickup, selection)
 		if err != nil {
 			writePriceError(r.Context(), w, err)
 			return
 		}
 
+		var items map[string]int
+		if req.Product == pricing.Party {
+			items = make(map[string]int, len(req.Items))
+			for sku, n := range req.Items {
+				if n > 0 {
+					items[sku] = n
+				}
+			}
+		}
+
 		b := bookings.Booking{
-			Status:       bookings.StatusPendingPayment,
+			Product: req.Product, Items: items, Status: bookings.StatusPendingPayment,
 			Mode:         bookings.ModePayment,
 			HoldID:       req.HoldID,
 			Trip:         hold.Trip,
@@ -933,9 +965,12 @@ func resolveForStorage(parent context.Context, w http.ResponseWriter, p places.P
 }
 
 type bookingStatusJSON struct {
-	Status        string `json:"status"`
-	DropoffDate   string `json:"dropoffDate"`
-	DropoffWindow string `json:"dropoffWindow"`
+	Product       string         `json:"product,omitempty"`
+	Items         map[string]int `json:"items,omitempty"`
+	PartyDate     string         `json:"partyDate,omitempty"`
+	Status        string         `json:"status"`
+	DropoffDate   string         `json:"dropoffDate"`
+	DropoffWindow string         `json:"dropoffWindow"`
 	// The window labels come from the calendar config, e.g. "Sat 8–11 AM".
 	DropoffWindowLabel string `json:"dropoffWindowLabel"`
 	PickupDate         string `json:"pickupDate"`
@@ -1005,23 +1040,30 @@ func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 		cal := calendarFor(cfg)
 		dropWindows := cal.DropoffWindows(b.SelfPickup)
 		out := bookingStatusJSON{
+			PartyDate:          b.Trip.PartyDate.String(),
 			Status:             b.Status,
 			DropoffDate:        b.Trip.DropoffDate.String(),
 			DropoffWindow:      b.Trip.DropoffWindow,
 			DropoffWindowLabel: windowLabel(dropWindows, b.Trip.DropoffWindow),
 			PickupDate:         b.Trip.PickupDate.String(),
 			PickupWindow:       b.Trip.PickupWindow,
-			PickupWindowLabel:  windowLabel(cal.Windows, b.Trip.PickupWindow),
+			PickupWindowLabel:  windowLabel(cal.DropoffWindows(isParty(b) && b.SelfReturn), b.Trip.PickupWindow),
 			DepositCents:       b.Quote.DepositCents,
 			TotalCents:         b.Quote.TotalCents,
 			BalanceCents:       bookings.BalanceCents(b.Quote),
 			SelfPickup:         b.SelfPickup,
 			SelfReturn:         b.SelfReturn,
 		}
+		if bookings.EffectiveBalanceStatus(b) == bookings.BalanceNone {
+			out.BalanceCents = 0
+		}
+		if isParty(b) {
+			out.Product, out.Items = productParty, partyItemsOf(b)
+		}
 		if b.Status == bookings.StatusAwaitingPayment {
 			out.PayLink = b.CheckoutURL
 		}
-		if at, ok := cancelPolicy().Deadline(cal, b); ok {
+		if at, ok := cancelPolicyFor(b).Deadline(cal, b); ok {
 			out.CancelDeadline = at.Format(time.RFC3339)
 		}
 		out.Refunded = b.Status == bookings.StatusCancelled && (b.DepositRefundID != "" || b.DepositRefundFailed)

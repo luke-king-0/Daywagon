@@ -7,16 +7,19 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/schedule"
 )
 
 // Schedule kinds: what the owner does at a stop. See stock.Trip for the dropoff/pickup naming: KindDropoff is a
-// Delivery, KindPickup is the owner collecting the kit (Collection), and KindHandoffPickup is the customer collecting
-// it at the handoff spot (self pickup).
+// Delivery, KindPickup is the owner collecting the kit (Collection), KindHandoffPickup is the customer collecting
+// it at the handoff spot (self pickup), KindHandoffReturn is a timed party self-return appointment at the handoff
+// spot, and KindSelfReturn is an untimed moving tote self-return by date.
 const (
 	KindDropoff       = "dropoff"
 	KindHandoffPickup = "handoff_pickup"
 	KindPickup        = "pickup"
+	KindHandoffReturn = "handoff_return"
 	KindSelfReturn    = "self_return"
 )
 
@@ -81,7 +84,11 @@ func Stops(b Booking) []ScheduleItem {
 	}
 	pick := ScheduleItem{Date: b.Trip.PickupDate, Leg: LegPickup, Kind: KindPickup, WindowID: b.Trip.PickupWindow, Status: b.Status, BookingID: b.ID}
 	if b.SelfReturn {
-		pick.Kind = KindSelfReturn
+		if b.Product == pricing.Party {
+			pick.Kind = KindHandoffReturn
+		} else {
+			pick.Kind = KindSelfReturn
+		}
 	}
 	var out []ScheduleItem
 	for _, s := range []ScheduleItem{drop, pick} {
@@ -101,11 +108,11 @@ func ScheduleItems(b Booking) []ScheduleItem {
 }
 
 func (s ScheduleItem) times() (string, string) {
-	// Self-return selects a date. The form sends a placeholder pickup window.
+	// Moving self-return selects a date. The form sends a placeholder pickup window.
 	if s.Kind == KindSelfReturn {
 		return "00:00", "00:00"
 	}
-	if w, ok := calendar.DefaultConfig().FindWindow(s.WindowID, s.Kind == KindHandoffPickup); ok {
+	if w, ok := calendar.DefaultConfig().FindWindow(s.WindowID, s.Kind == KindHandoffPickup || s.Kind == KindHandoffReturn); ok {
 		return fmt.Sprintf("%02d:%02d", w.StartMinute/60, w.StartMinute%60), fmt.Sprintf("%02d:%02d", w.EndMinute/60, w.EndMinute%60)
 	}
 	// Unspecified windows occupy the calendar day.

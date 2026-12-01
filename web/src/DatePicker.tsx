@@ -15,6 +15,7 @@ import {
   track,
   type AvailabilityDay,
   type AvailabilityWindow,
+  type PartyItems,
   type QuoteRequest,
 } from './api';
 import {
@@ -133,6 +134,101 @@ function windowReasonText(reason?: AvailabilityWindow['reason']): string {
 // from the same response, so no second call is needed.
 export function collectionDays(days: AvailabilityDay[]): AvailabilityDay[] {
   return days.map((d) => ({ ...d, windows: d.deliveryWindows ?? [] }));
+}
+
+// ---- Party rentals: one party date, then a delivery window and a collection window around it. ----
+
+// Mirrors the API's rule: delivery the day before or the morning of the party (a window that ends by noon), and
+// collection the day after, or on Monday for a Saturday party. Parties are Friday, Saturday or Sunday.
+const FRI = 5;
+const SAT = 6;
+const SUN = 0;
+
+function weekdayOf(date: string): number {
+  return new Date(`${date}T12:00:00Z`).getUTCDay();
+}
+
+// True when a window label such as "Sat 8–11 AM" ends at or before noon.
+export function endsByNoon(label: string): boolean {
+  const m = /[–-]\s*(\d{1,2})(?::(\d{2}))?\s*(AM|PM)/i.exec(label);
+  if (!m) return false;
+  const end =
+    (Number(m[1]) % 12) * 60 +
+    Number(m[2] ?? 0) +
+    (m[3].toUpperCase() === 'PM' ? 720 : 0);
+  return end <= 720;
+}
+
+// The delivery days for a party, each with the windows that may be used on it.
+export function partyDeliveryDays(
+  days: AvailabilityDay[],
+  party: string,
+): AvailabilityDay[] {
+  const byDate = new Map(days.map((d) => [d.date, d]));
+  return [addDays(party, -1), party].flatMap((date) => {
+    const day = byDate.get(date);
+    if (!day) return [];
+    const windows =
+      date === party
+        ? day.windows.filter((w) => endsByNoon(w.label))
+        : day.windows;
+    return windows.length > 0 ? [{ ...day, windows }] : [];
+  });
+}
+
+// The collection or handoff-return days for a party, with the windows each offers. Self-pickup availability already
+// carries the handoff appointment schedule in each day's windows, so both modes read `days` directly.
+export function partyCollectionDays(
+  days: AvailabilityDay[],
+  party: string,
+): AvailabilityDay[] {
+  const byDate = new Map(days.map((d) => [d.date, d]));
+  const dates = [addDays(party, 1)];
+  if (weekdayOf(party) === SAT) dates.push(addDays(party, 2));
+  return dates.flatMap((date) => {
+    const day = byDate.get(date);
+    return day && day.windows.length > 0 ? [day] : [];
+  });
+}
+
+// True when the stock fits from delivery through the day before collection, and the collection day (plus its buffer) fits.
+function partyFeasible(
+  days: AvailabilityDay[],
+  drop: string,
+  pick: string,
+): boolean {
+  const byDate = new Map(days.map((d) => [d.date, d]));
+  for (let d = drop; d < pick; d = addDays(d, 1)) {
+    if (byDate.get(d)?.fits !== true) return false;
+  }
+  return byDate.get(pick)?.pickupFits === true;
+}
+
+// The collection or return handoff days a delivery/pick-up on `drop` can use. Both doorstep collection and party
+// self-return handoff appointments require an open window (the owner counts returned party items).
+export function partyCollectionsFor(
+  days: AvailabilityDay[],
+  party: string,
+  drop: string,
+): DayOption[] {
+  return partyCollectionDays(days, party).map((day) => ({
+    day,
+    enabled: partyFeasible(days, drop, day.date) && hasOpenWindow(day),
+  }));
+}
+
+// The Friday, Saturday and Sunday party dates, enabled when some delivery window and collection/return window fit.
+export function partyOptions(days: AvailabilityDay[]): DayOption[] {
+  return days
+    .filter((d) => [FRI, SAT, SUN].includes(weekdayOf(d.date)))
+    .map((day) => {
+      const enabled = partyDeliveryDays(days, day.date).some(
+        (dd) =>
+          dd.windows.some((w) => w.available !== false) &&
+          partyCollectionsFor(days, day.date, dd.date).some((o) => o.enabled),
+      );
+      return { day, enabled };
+    });
 }
 
 // The days as a horizontally scrollable strip of chips, grouped by Monday-start week. The chips are plain buttons, so touch
@@ -350,6 +446,8 @@ interface SelectionInput {
   selfPickup?: boolean;
   handoffLabel?: string;
   addOns: QuoteRequest['addOns'];
+  // A party rental: the items by SKU. Absent for moving totes.
+  party?: PartyItems;
   // Availability is only fetched while the dates step is showing.
   active: boolean;
   // When this changes (addresses, plan, self-return or packs), the selection and any hold are dropped.
@@ -366,6 +464,7 @@ export function useDateSelection({
   selfPickup = false,
   handoffLabel,
   addOns,
+  party,
   active,
   resetKey,
 }: SelectionInput) {
@@ -374,6 +473,8 @@ export function useDateSelection({
   const [reload, setReload] = useState(0);
   const [drop, setDrop] = useState<Choice | null>(null);
   const [pick, setPick] = useState<Choice | null>(null);
+  // Party only: the day of the party itself.
+  const [partyDate, setPartyDate] = useState<string | null>(null);
   const [hold, setHold] = useState<{ id: string; expiresAt: number } | null>(
     null,
   );
@@ -386,6 +487,7 @@ export function useDateSelection({
   const generation = useRef(0);
 
   const { bigTotes, smallTotes, dollies } = addOns;
+  const partyKey = party ? JSON.stringify(party) : '';
 
   // New addresses, plan, self-return or packs: start over. Dropping the hold releases it (see below).
   useEffect(() => {
@@ -393,6 +495,7 @@ export function useDateSelection({
     setDays(null);
     setDrop(null);
     setPick(null);
+    setPartyDate(null);
     setHold(null);
     setNotice('');
   }, [resetKey]);
@@ -410,6 +513,8 @@ export function useDateSelection({
       { bigTotes, smallTotes, dollies },
       ctrl.signal,
       selfPickup,
+      undefined,
+      party,
     ).then(
       (d) => {
         if (ctrl.signal.aborted) return;
@@ -421,7 +526,7 @@ export function useDateSelection({
       },
     );
     return () => ctrl.abort();
-  }, [active, selfPickup, bigTotes, smallTotes, dollies, reload]);
+  }, [active, selfPickup, bigTotes, smallTotes, dollies, partyKey, reload]);
 
   // Give the stock back when the hold is dropped (Change dates, expiry, leaving for the quote), or the plan or packs
   // change. Not once the booking is on its way to checkout: that hold now belongs to the booking. Fire and forget: a
@@ -433,7 +538,7 @@ export function useDateSelection({
       if (keepHold.current) return;
       releaseHold(holdId).catch(() => {});
     };
-  }, [holdId, plan, bigTotes, smallTotes, dollies]);
+  }, [holdId, plan, bigTotes, smallTotes, dollies, partyKey]);
 
   // Back from checkout through the browser's back-forward cache the page comes back as it was. The hold now belongs
   // to the form again, so leaving must release it as usual.
@@ -457,6 +562,7 @@ export function useDateSelection({
         setHold(null);
         setDrop(null);
         setPick(null);
+        setPartyDate(null);
         setNotice(EXPIRED);
         setReload((r) => r + 1);
       }
@@ -483,6 +589,29 @@ export function useDateSelection({
   );
   const anyPickup = pickOptions.some((o) => o.enabled);
 
+  const partyDayOptions = useMemo<DayOption[]>(
+    () => (party && days ? partyOptions(days) : []),
+    [party, days],
+  );
+  const partyDeliveries = useMemo(
+    () =>
+      party && days && partyDate ? partyDeliveryDays(days, partyDate) : [],
+    [party, days, partyDate],
+  );
+  const partyCollections = useMemo(
+    () =>
+      party && days && partyDate && drop
+        ? partyCollectionsFor(days, partyDate, drop.date)
+        : [],
+    [party, days, partyDate, drop],
+  );
+  const choosePartyDate = (date: string) => {
+    setPartyDate(date);
+    setDrop(null);
+    setPick(null);
+    setNotice('');
+  };
+
   const chooseDrop = (c: Choice) => {
     setDrop(c);
     setPick(null);
@@ -506,6 +635,7 @@ export function useDateSelection({
     setHold(null);
     setDrop(null);
     setPick(null);
+    setPartyDate(null);
     setNotice(message);
     setReload((r) => r + 1);
   };
@@ -521,6 +651,15 @@ export function useDateSelection({
     const started = generation.current;
     try {
       const h = await createHold({
+        ...(party && partyDate
+          ? {
+              product: 'party' as const,
+              items: Object.fromEntries(
+                Object.entries(party).filter(([, n]) => n > 0),
+              ),
+              partyDate,
+            }
+          : {}),
         dropoffDate: drop.date,
         dropoffWindow: drop.windowId,
         pickupDate: pick.date,
@@ -528,7 +667,9 @@ export function useDateSelection({
         plan,
         selfReturn,
         ...(selfPickup ? { selfPickup: true } : {}),
-        addOns: { bigTotes, smallTotes, dollies },
+        addOns: party
+          ? { bigTotes: 0, smallTotes: 0, dollies: 0 }
+          : { bigTotes, smallTotes, dollies },
       });
       if (isStale() || generation.current !== started) {
         releaseHold(h.holdId).catch(() => {});
@@ -537,13 +678,14 @@ export function useDateSelection({
       const expiresAt = Date.parse(h.expiresAt);
       setNow(Date.now());
       setHold({ id: h.holdId, expiresAt });
-      track('hold_created');
+      track('hold_created', party ? 'party' : undefined);
       return true;
     } catch (err) {
       if (err instanceof RequestError && err.status === 409) {
         setNotice(err.code === 'window_full' ? WINDOW_FULL : TAKEN);
         setDrop(null);
         setPick(null);
+        setPartyDate(null);
         setReload((r) => r + 1);
       } else {
         setNotice(HOLD_FAILED);
@@ -556,10 +698,12 @@ export function useDateSelection({
 
   // The doorstep stops are Delivery and Collection; with self-pickup the first stop is a Pick-up at our spot.
   const summary = drop
-    ? `${selfPickup ? 'Pick-up' : 'Delivery'} ${formatDay(drop.date)}${selfPickup ? ' · ' : ', '}${drop.label}` +
+    ? `${party && partyDate ? `Party ${formatDay(partyDate)} · ` : ''}${selfPickup ? 'Pick-up' : 'Delivery'} ${formatDay(drop.date)}${selfPickup ? ' · ' : ', '}${drop.label}` +
       (pick
         ? selfReturn
-          ? ` · Return by ${formatDay(pick.date)}`
+          ? party
+            ? ` · Return ${formatDay(pick.date)}, ${pick.label}`
+            : ` · Return by ${formatDay(pick.date)}`
           : ` · Collection ${formatDay(pick.date)}, ${pick.label}`
         : '')
     : '';
@@ -568,6 +712,12 @@ export function useDateSelection({
     selfReturn,
     selfPickup,
     handoffLabel,
+    isParty: Boolean(party),
+    partyDate,
+    partyDayOptions,
+    partyDeliveries,
+    partyCollections,
+    choosePartyDate,
     days,
     loadFailed,
     retryLoad: () => setReload((r) => r + 1),
@@ -774,6 +924,109 @@ export function DayChoices({ sel }: { sel: DayChoicesSel }) {
   );
 }
 
+export type PartyDayChoicesSel = Pick<
+  DateSelection,
+  | 'partyDate'
+  | 'partyDayOptions'
+  | 'partyDeliveries'
+  | 'partyCollections'
+  | 'choosePartyDate'
+  | 'drop'
+  | 'pick'
+  | 'summary'
+  | 'selfPickup'
+  | 'selfReturn'
+  | 'chooseDrop'
+  | 'choosePick'
+  | 'changeDrop'
+>;
+
+// Party step 2: the party day, then a delivery window and a collection window around it.
+export function PartyDayChoices({ sel }: { sel: PartyDayChoicesSel }) {
+  const { partyDate, drop, pick, selfPickup, selfReturn } = sel;
+  const stop = selfPickup ? 'Pick-up' : 'Delivery';
+  return (
+    <>
+      <h2 class="dp-step" tabIndex={-1}>
+        1. Party day
+      </h2>
+      {sel.partyDayOptions.length === 0 ? (
+        <p class="dp-note">No party days are open right now.</p>
+      ) : (
+        <DayStrip
+          id="dp-party"
+          label="Party day"
+          options={sel.partyDayOptions}
+          selected={partyDate}
+          onSelect={sel.choosePartyDate}
+        />
+      )}
+      {partyDate && (
+        <div class="dp-next">
+          <h2 class="dp-step" tabIndex={-1}>
+            2. {stop} time
+          </h2>
+          {drop ? (
+            <p class="dp-collapsed">
+              <span>
+                {stop} {formatDay(drop.date)} · {drop.label}
+              </span>
+              <button
+                type="button"
+                class="dp-change"
+                aria-label={`Change ${stop.toLowerCase()}`}
+                onClick={sel.changeDrop}
+              >
+                Change
+              </button>
+            </p>
+          ) : (
+            sel.partyDeliveries.map((day) => (
+              <div key={day.date}>
+                <p class="dp-day-h">{formatLongDay(day.date)}</p>
+                <Windows
+                  day={day}
+                  chosen={drop}
+                  verb={stop}
+                  onChoose={sel.chooseDrop}
+                />
+              </div>
+            ))
+          )}
+        </div>
+      )}
+      {drop && (
+        <div class="dp-next">
+          <h2 class="dp-step" tabIndex={-1}>
+            3. {selfReturn ? 'Return time' : 'Collection time'}
+          </h2>
+          {!sel.partyCollections.some((o) => o.enabled) ? (
+            <p class="dp-note">
+              No {selfReturn ? 'return' : 'collection'} times fit that{' '}
+              {stop.toLowerCase()}. Pick another time.
+            </p>
+          ) : (
+            sel.partyCollections
+              .filter((o) => o.enabled)
+              .map(({ day }) => (
+                <div key={day.date}>
+                  <p class="dp-day-h">{formatLongDay(day.date)}</p>
+                  <Windows
+                    day={day}
+                    chosen={pick}
+                    verb={selfReturn ? 'Return' : 'Collection'}
+                    onChoose={sel.choosePick}
+                  />
+                </div>
+              ))
+          )}
+          {pick && <p class="dp-summary">{sel.summary}</p>}
+        </div>
+      )}
+    </>
+  );
+}
+
 // Step 2: the strips of days, or the held trip. The hold itself is made by the step's action in the sticky bar.
 export function DatePicker({ sel }: { sel: DateSelection }) {
   const { days, hold, status, loadFailed } = sel;
@@ -796,7 +1049,13 @@ export function DatePicker({ sel }: { sel: DateSelection }) {
           </button>
         </>
       )}
-      {days !== null && !hold && <DayChoices sel={sel} />}
+      {days !== null &&
+        !hold &&
+        (sel.isParty ? (
+          <PartyDayChoices sel={sel} />
+        ) : (
+          <DayChoices sel={sel} />
+        ))}
       {hold && (
         <>
           <HeldSummary sel={sel} />

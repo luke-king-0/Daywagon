@@ -188,11 +188,11 @@ func (m *Memory) Apply(_ context.Context, id string, t Transition) error {
 	next.Status = t.To
 	next.History = append(append([]HistoryEntry(nil), b.History...), t.Entry)
 	if t.CountsOut != nil {
-		c := *t.CountsOut
+		c := t.CountsOut.Clone()
 		next.CountsOut = &c
 	}
 	if t.CountsReturned != nil {
-		c := *t.CountsReturned
+		c := t.CountsReturned.Clone()
 		next.CountsReturned = &c
 		next.MissingItems = t.MissingItems
 	}
@@ -357,6 +357,7 @@ func (m *Memory) Reschedule(ctx context.Context, id string, r Reschedule) error 
 			return ErrTripChanged
 		}
 		next := b
+		next.Trip.PartyDate = r.To.PartyDate
 		next.Trip.DropoffDate, next.Trip.DropoffWindow = r.To.DropoffDate, r.To.DropoffWindow
 		next.Trip.PickupDate, next.Trip.PickupWindow = r.To.PickupDate, r.To.PickupWindow
 		next.History = append(append([]HistoryEntry(nil), b.History...), r.Entry)

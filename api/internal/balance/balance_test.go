@@ -514,3 +514,180 @@ func TestAmbiguousLogsErrorLine(t *testing.T) {
 		t.Fatal("log leaks the error message")
 	}
 }
+
+func TestDailyJobSkipsConfirmedPartyAndPinnedShortDelivery(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv()
+
+	// Confirmed party booking past dropoff date waits for delivery counts before automatic or manual collection.
+	partyID := e.confirmed(t, yesterday, func(b *bookings.Booking) {
+		b.Product = pricing.Party
+		b.Items = map[string]int{"chairs": 24, "tables6": 4, "coolers": 1}
+		b.Trip.Plan = pricing.PartyPlan
+	})
+	sum, err := e.job.Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Paid != 0 || len(e.pay.Confirmations()) != 0 || e.pay.CreatedCharges() != 0 {
+		t.Fatalf("confirmed party booking was auto-charged: sum=%+v confirmations=%+v", sum, e.pay.Confirmations())
+	}
+	bPre, err := e.store.Get(ctx, partyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := Charge(ctx, e.store, e.pay, e.note, bPre, 0); err != nil || res != ResultSkipped || len(e.pay.Confirmations()) != 0 {
+		t.Fatalf("confirmed party manual Charge = (%s, %v) confirmations=%+v, want skipped", res, err, e.pay.Confirmations())
+	}
+
+	// Even if a balance intent was already pinned before a short delivery was recorded, neither Charge, the daily job,
+	// nor PayableIntent may confirm or expose the unadjusted full-quote intent.
+	b, err := e.store.Get(ctx, partyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pi, err := e.pay.CreateIntent(ctx, payments.IntentInput{
+		BookingID:       partyID,
+		Purpose:         payments.PurposeBalance,
+		AmountCents:     bookings.BalanceCents(b.Quote),
+		CustomerID:      b.StripeCustomerID,
+		PaymentMethodID: b.PaymentMethodID,
+		IdempotencyKey:  "balance-pi:" + partyID + ":0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := b.Money()
+	m.IntentID = pi.ID
+	m.Status = bookings.BalanceFailed
+	m.ErrorKind = "card_declined"
+	if err := e.store.SaveMoney(ctx, b, m); err != nil {
+		t.Fatal(err)
+	}
+	b, err = e.store.Get(ctx, partyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	short := bookings.Counts{"chairs": 20, "tables6": 4, "coolers": 1}
+	rev := b.Revision
+	if err := e.store.Apply(ctx, partyID, bookings.Transition{
+		From:             bookings.StatusConfirmed,
+		To:               bookings.StatusDelivered,
+		CountsOut:        &short,
+		ExpectedRevision: &rev,
+		Entry:            bookings.HistoryEntry{Action: "delivered", At: "2026-12-05T12:00:00Z"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	b, _ = e.store.Get(ctx, partyID)
+	res, err := Charge(ctx, e.store, e.pay, e.note, b, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res == ResultPaid || len(e.pay.Confirmations()) != 0 {
+		t.Fatalf("short delivery confirmed pinned intent: res=%s confirmations=%+v", res, e.pay.Confirmations())
+	}
+	if _, err := (Engine{Store: e.store, Pay: e.pay}).PayableIntent(ctx, partyID); !errors.Is(err, bookings.ErrBalanceNotDue) {
+		t.Fatalf("PayableIntent on short delivery = %v, want ErrBalanceNotDue", err)
+	}
+	sum, err = e.job.Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Paid != 0 || len(e.pay.Confirmations()) != 0 {
+		t.Fatalf("daily job confirmed pinned short-delivery intent: sum=%+v confirmations=%+v", sum, e.pay.Confirmations())
+	}
+
+	// Owner can settle the short-delivery balance, retiring the pinned intent and clearing BalanceStatus to none.
+	eng := Engine{Store: e.store, Pay: e.pay}
+	adj := bookings.ExtraCharge{
+		ID: "22222222-2222-4222-8222-222222222222", Kind: bookings.ExtraAdjustment, AmountCents: 6000, Status: bookings.ExtraCharging,
+	}
+	// Adjustment is rejected while the original balance is not yet settled.
+	if _, err := eng.AddExtra(ctx, partyID, adj); !errors.Is(err, bookings.ErrWrongStatus) {
+		t.Fatalf("AddExtra(adjustment) before settle = %v, want ErrWrongStatus", err)
+	}
+	settled, err := eng.SettleShortDelivery(ctx, partyID)
+	if err != nil || settled != bookings.BalanceNone {
+		t.Fatalf("SettleShortDelivery = (%s, %v), want (none, nil)", settled, err)
+	}
+	bAfter, _ := e.store.Get(ctx, partyID)
+	if bAfter.BalanceStatus != bookings.BalanceNone || bAfter.BalancePaymentIntentID != "" {
+		t.Fatalf("after settle: status=%s intent=%s", bAfter.BalanceStatus, bAfter.BalancePaymentIntentID)
+	}
+	// Settled ("none") state is terminal: direct Charge cannot create or confirm a fresh full-quote intent.
+	if res, err := Charge(ctx, e.store, e.pay, e.note, bAfter, 0); err != nil || res != ResultSkipped || len(e.pay.Confirmations()) != 0 {
+		t.Fatalf("Charge after settle = (%s, %v) confirmations=%+v, want skipped", res, err, e.pay.Confirmations())
+	}
+	// Adjustment is now allowed once the original balance is cleared.
+	if got, err := eng.AddExtra(ctx, partyID, adj); err != nil || got.Status != bookings.ExtraPaid {
+		t.Fatalf("AddExtra(adjustment) after settle = (%+v, %v), want paid", got, err)
+	}
+}
+
+func TestSettleShortDeliveryReconcilesProcessingAndSucceededIntents(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv()
+	eng := Engine{Store: e.store, Pay: e.pay}
+
+	partyID := e.confirmed(t, yesterday, func(b *bookings.Booking) {
+		b.Product = pricing.Party
+		b.Items = map[string]int{"chairs": 24, "tables6": 4}
+		b.Trip.Plan = pricing.PartyPlan
+	})
+	b, err := e.store.Get(ctx, partyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pin a processing intent, then mark short delivery.
+	pi, err := e.pay.CreateIntent(ctx, payments.IntentInput{
+		BookingID: partyID, Purpose: payments.PurposeBalance, AmountCents: bookings.BalanceCents(b.Quote),
+		CustomerID: b.StripeCustomerID, PaymentMethodID: b.PaymentMethodID, IdempotencyKey: "balance-pi:" + partyID + ":0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.pay.QueueIntentOutcomes(payments.IntentProcessing)
+	if _, err := e.pay.ConfirmIntent(ctx, payments.ConfirmIntentInput{IntentID: pi.ID, PaymentMethodID: b.PaymentMethodID, IdempotencyKey: "proc-1"}); err != nil {
+		t.Fatal(err)
+	}
+	m := b.Money()
+	m.IntentID, m.Status = pi.ID, bookings.BalanceCharging
+	if err := e.store.SaveMoney(ctx, b, m); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = e.store.Get(ctx, partyID)
+	short := bookings.Counts{"chairs": 20, "tables6": 4}
+	rev := b.Revision
+	if err := e.store.Apply(ctx, partyID, bookings.Transition{
+		From: bookings.StatusConfirmed, To: bookings.StatusDelivered, CountsOut: &short, ExpectedRevision: &rev,
+		Entry: bookings.HistoryEntry{Action: "delivered", At: "2026-12-05T12:00:00Z"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// While processing, settlement refuses and adjustment is blocked.
+	if _, err := eng.SettleShortDelivery(ctx, partyID); !errors.Is(err, bookings.ErrWrongStatus) {
+		t.Fatalf("SettleShortDelivery while processing = %v, want ErrWrongStatus", err)
+	}
+	adj := bookings.ExtraCharge{ID: "33333333-3333-4333-8333-333333333333", Kind: bookings.ExtraAdjustment, AmountCents: 6000, Status: bookings.ExtraCharging}
+	if _, err := eng.AddExtra(ctx, partyID, adj); !errors.Is(err, bookings.ErrWrongStatus) {
+		t.Fatalf("AddExtra(adjustment) while processing = %v, want ErrWrongStatus", err)
+	}
+
+	// Once the pinned intent finishes succeeded in Stripe, settlement reconciles it as paid instead of canceling it,
+	// and adjustment stays blocked so both balances cannot be collected.
+	e.pay.FinishFakeProcessing(pi.ID, true)
+	status, err := eng.SettleShortDelivery(ctx, partyID)
+	if err != nil || status != bookings.BalancePaid {
+		t.Fatalf("SettleShortDelivery after succeeded = (%s, %v), want (paid, nil)", status, err)
+	}
+	bPaid, _ := e.store.Get(ctx, partyID)
+	if bPaid.BalanceStatus != bookings.BalancePaid {
+		t.Fatalf("booking BalanceStatus = %s, want paid", bPaid.BalanceStatus)
+	}
+	if _, err := eng.AddExtra(ctx, partyID, adj); !errors.Is(err, bookings.ErrWrongStatus) {
+		t.Fatalf("AddExtra(adjustment) after original paid = %v, want ErrWrongStatus", err)
+	}
+}
