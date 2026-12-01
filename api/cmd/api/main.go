@@ -86,7 +86,7 @@ func newAPIHandler(cfg config.Config) http.Handler {
 		table := cfg.Table("legacy")
 		ddb := dynamodb.NewFromConfig(awsCfg)
 		rec = demand.NewAWS(ddb, cfg.Table("analytics"))
-		holdStore = stock.NewAWS(ddb, table, stock.DefaultConfig().Limits)
+		holdStore = stock.NewAWS(ddb, cfg.Table("inventory"), cfg.Table("reservations"), cfg.Table("holds"))
 		bookingStore = bookings.NewAWS(ddb, table, cfg.Table("schedule"))
 		counter = funnel.NewAWS(ddb, cfg.Table("analytics"))
 		waitlistStore = waitlist.NewAWS(ddb, cfg.Table("analytics"))

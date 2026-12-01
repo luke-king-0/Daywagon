@@ -18,18 +18,22 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
-// flakyStock fails the first FreeDays or ReleaseConfirmed call, then works.
+// flakyStock fails the first ShortenTo or ReleaseConfirmed call, then works.
 type flakyStock struct {
 	stock.Store
 	failFree, failRelease bool
+	freeErr               error
 }
 
-func (f *flakyStock) FreeDays(ctx context.Context, id string, days []calendar.Date) error {
+func (f *flakyStock) ShortenTo(ctx context.Context, id string, lastHeld calendar.Date) error {
+	if f.freeErr != nil {
+		return f.freeErr
+	}
 	if f.failFree {
 		f.failFree = false
 		return errors.New("boom")
 	}
-	return f.Store.FreeDays(ctx, id, days)
+	return f.Store.ShortenTo(ctx, id, lastHeld)
 }
 
 func (f *flakyStock) ReleaseConfirmed(ctx context.Context, id string) error {
@@ -230,7 +234,7 @@ func TestCollectedEarlyFreesLaterDaysButKeepsTheBufferDay(t *testing.T) {
 		}
 	}
 	info, _ := e.stock.Get(context.Background(), hold)
-	if info.Status != stock.StatusConfirmed || len(info.Freed) != 5 {
+	if info.Status != stock.StatusConfirmed || info.EndsAt != today().AddDays(2).String()+"T00:00" {
 		t.Errorf("hold = %+v", info)
 	}
 
@@ -242,7 +246,7 @@ func TestCollectedEarlyFreesLaterDaysButKeepsTheBufferDay(t *testing.T) {
 	if again := e.used(t, drop, pick.AddDays(1)); !sameUsed(again, used) {
 		t.Errorf("a repeat changed stock: %v", again)
 	}
-	if err := e.stock.FreeDays(context.Background(), hold, calendar.HeldDays(drop, pick, 1)[3:]); err != nil {
+	if err := e.stock.ShortenTo(context.Background(), hold, today().AddDays(1)); err != nil {
 		t.Fatal(err)
 	}
 	// Freeing every day again, which includes already freed ones, only takes the days not freed yet.

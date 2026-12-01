@@ -110,24 +110,11 @@ type collectedRequest struct {
 
 func validCount(p *int) bool { return p != nil && *p >= 0 && *p <= maxReturnedCount }
 
-// freeableDays is the hold's days that a collection on today gives back: those after the cleaning buffer that
-// follows the collection day. A collection on or after the planned pickup frees nothing.
-func freeableDays(days []calendar.Date, today calendar.Date, buffer int) []calendar.Date {
-	cutoff := today.AddDays(buffer)
-	var out []calendar.Date
-	for _, d := range days {
-		if d > cutoff {
-			out = append(out, d)
-		}
-	}
-	return out
-}
-
 // adminCollected records the returned counts, frees the stock for the days the kit no longer occupies and moves a
 // delivered booking to collected.
 //
 // The stock write comes first and the booking write second. They are separate stores, so they cannot share a
-// transaction, but each is idempotent (FreeDays records the days it freed on the hold), so a failure between them is
+// transaction, but each is idempotent (ShortenTo records the new end on the hold), so a failure between them is
 // repaired by repeating the request, which the booking still accepts because it is still delivered.
 func adminCollected(cfg config.Config, store bookings.Store, holdStore stock.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -181,20 +168,12 @@ func adminCollected(cfg config.Config, store bookings.Store, holdStore stock.Sto
 // freeStockOnCollection gives back the hold's days after the cleaning buffer. A hold that is gone or not confirmed
 // has nothing to give back and is logged, not failed.
 func freeStockOnCollection(ctx context.Context, holdStore stock.Store, b bookings.Booking, today calendar.Date, buffer int) error {
-	info, err := holdStore.Get(ctx, b.HoldID)
+	err := holdStore.ShortenTo(ctx, b.HoldID, today.AddDays(buffer))
 	if errors.Is(err, stock.ErrNotFound) {
 		RequestLogger(ctx).WarnContext(ctx, "collected booking without hold", "event", "stock.hold", "operation", "collection", "outcome", "hold_missing")
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	days := freeableDays(info.Days, today, buffer)
-	if len(days) == 0 {
-		return nil
-	}
-	err = holdStore.FreeDays(ctx, b.HoldID, days)
-	if errors.Is(err, stock.ErrNotConfirmed) || errors.Is(err, stock.ErrNotFound) {
+	if errors.Is(err, stock.ErrNotConfirmed) {
 		RequestLogger(ctx).WarnContext(ctx, "collected booking hold not confirmed", "event", "stock.hold", "operation", "collection", "outcome", "hold_not_confirmed")
 		return nil
 	}

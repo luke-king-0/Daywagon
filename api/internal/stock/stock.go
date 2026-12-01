@@ -1,11 +1,13 @@
-// Package stock reserves tote and dolly counts per calendar day. A hold adds a booking's need to every day it is
-// out, all or nothing, and can never push a day past its stock.
+// Package stock reserves inventory over half-open local date-time ranges.
 package stock
 
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
@@ -38,10 +40,6 @@ const (
 	StatusConfirmed = "confirmed"
 	StatusReleased  = "released"
 )
-
-// MaxFreeDaysPerTx is how many days one FreeDays transaction covers: 3 types per day plus the hold update stays
-// under DynamoDB's 100 item limit.
-const MaxFreeDaysPerTx = 30
 
 // Need is units per stock type.
 type Need map[string]int
@@ -116,48 +114,36 @@ type Trip struct {
 
 // Info is a stored hold as Get reads it.
 type Info struct {
-	Status    string
-	ExpiresAt time.Time
-	Days      []calendar.Date
-	Need      Need
-	Trip      Trip
-	// Freed lists the days whose units were already given back by FreeDays or ReleaseConfirmed.
-	Freed []calendar.Date
+	Status                 string
+	ExpiresAt              time.Time
+	Days                   []calendar.Date
+	Need                   Need
+	Trip                   Trip
+	Revision               int
+	BookingID, OperationID string
+	StartsAt, EndsAt       string
+	ReservationKeys        map[string]string
 }
 
-// Store reserves stock. Hold is all or nothing. Release and Confirm are idempotent.
+// Store reserves all lines of a hold atomically.
 type Store interface {
-	// Hold returns ErrSoldOut if any day and type would pass its limit.
-	Hold(ctx context.Context, req HoldReq) (id string, err error)
-	// Release gives a pending hold's units back. Releasing a hold that is not pending, or unknown, is a no-op.
-	Release(ctx context.Context, id string) error
-	// Confirm keeps a pending hold for good. Confirming an expired, released or unknown hold returns ErrNotPending.
-	Confirm(ctx context.Context, id string) error
-	// Get reads a hold. An unknown id returns ErrNotFound.
-	Get(ctx context.Context, id string) (Info, error)
-	// Extend moves the expiry of an unexpired pending hold. An expired, non-pending or unknown hold
-	// returns ErrNotPending.
-	Extend(ctx context.Context, id string, until time.Time) error
-	// Used reads the day counters from..to inclusive. Days never held are absent.
-	Used(ctx context.Context, from, to calendar.Date) (map[calendar.Date]map[string]int, error)
-	// FreeDays gives a confirmed hold's per-day units back on the given days, so a kit returned early frees the
-	// days it no longer occupies. Days that are not the hold's, or were already freed, are skipped, so a repeat is a
-	// no-op. A hold that is not confirmed returns ErrNotConfirmed, and an unknown one ErrNotFound. Large sets are
-	// written in several transactions of at most MaxFreeDaysPerTx days, each recording its days on the hold.
-	FreeDays(ctx context.Context, id string, days []calendar.Date) error
-	// ReleaseConfirmed gives a confirmed hold's remaining units back (every day not yet freed) and marks the hold
-	// released. A released hold is a no-op; a pending one returns ErrNotConfirmed and an unknown one ErrNotFound.
-	ReleaseConfirmed(ctx context.Context, id string) error
-	// Reschedule moves a confirmed hold to a new trip. newDays is every day the new trip occupies. The days of newDays
-	// that the hold does not hold now (not held, or already freed) are taken in ONE transaction, all or nothing, and
-	// the hold's trip and day list are updated in the same transaction: ErrSoldOut if any of them lacks capacity, and
-	// then nothing changed. Days held both before and after are not counted twice. Days the hold holds that are not in
-	// newDays stay held until FreeDays gives them back (see Leftover), so a failure between the two steps can only
-	// over-hold, never under-hold. More than MaxFreeDaysPerTx new days returns ErrInvalid; a hold that is not
-	// confirmed returns ErrNotConfirmed and an unknown one ErrNotFound. A repeat with the same arguments is a no-op.
-	Reschedule(ctx context.Context, id string, newDays []calendar.Date, trip Trip) error
-	// Sweep releases up to limit pending holds whose expiresAt is at or before now.
-	Sweep(ctx context.Context, now time.Time, limit int) (released int, err error)
+	Hold(context.Context, HoldReq) (string, error)
+	Get(context.Context, string) (Info, error)
+	Extend(context.Context, string, time.Time) error
+	Confirm(context.Context, string) error
+	Release(context.Context, string) error
+	ReleaseConfirmed(context.Context, string) error
+	ConfirmForBooking(ctx context.Context, id, bookingID string) error
+	ReleaseForBooking(ctx context.Context, id, bookingID string) error
+	ReleaseConfirmedForBooking(ctx context.Context, id, bookingID string) error
+	ShortenTo(ctx context.Context, id string, lastHeld calendar.Date) error
+	BuildReschedule(ctx context.Context, holdID, bookingID, operationID string, from, to Trip, days []calendar.Date) ([]types.TransactWriteItem, error)
+	Sweep(context.Context, time.Time, int) (int, error)
+	Used(context.Context, calendar.Date, calendar.Date) (map[calendar.Date]map[string]int, error)
+	Capacity(ctx context.Context, need Need, from, to calendar.Date) (map[calendar.Date]map[string]int, Need, error)
+	// Temporary adapters for the split reschedule caller until C3 composes the booking transaction.
+	Reschedule(context.Context, string, []calendar.Date, Trip) error
+	FreeDays(context.Context, string, []calendar.Date) error
 }
 
 // Availability reports, per day, whether need fits on top of used.
@@ -165,8 +151,8 @@ func Availability(used map[calendar.Date]map[string]int, limits map[string]int, 
 	out := make(map[calendar.Date]bool, len(days))
 	for _, d := range days {
 		ok := true
-		for _, t := range Types {
-			if q := need[t]; q > 0 && used[d][t]+q > limits[t] {
+		for t := range need {
+			if q := need[t]; q > 0 && q > limits[t]-used[d][t] {
 				ok = false
 				break
 			}
@@ -176,92 +162,52 @@ func Availability(used map[calendar.Date]map[string]int, limits map[string]int, 
 	return out
 }
 
-// validate rejects requests that cannot be held, so the stores agree on edge cases.
-func validate(limits map[string]int, req HoldReq) error {
-	if len(req.Days) == 0 {
-		return ErrInvalid
+// Leftover supports the split reschedule caller during the bookings migration.
+func Leftover(info Info, keep []calendar.Date) []calendar.Date {
+	var left []calendar.Date
+	for _, d := range info.Days {
+		if !slices.Contains(keep, d) {
+			left = append(left, d)
+		}
 	}
-	seen := make(map[calendar.Date]bool, len(req.Days))
-	for _, d := range req.Days {
-		if !d.Valid() || seen[d] {
+	return left
+}
+
+const maxLines = 30
+
+// dateRange converts contiguous whole days into a half-open range. Input order is immaterial.
+func dateRange(days []calendar.Date) (string, string, error) {
+	if len(days) == 0 {
+		return "", "", ErrInvalid
+	}
+	sorted := slices.Clone(days)
+	slices.Sort(sorted)
+	for i, d := range sorted {
+		if !d.Valid() || (i > 0 && sorted[i-1].AddDays(1) != d) {
+			return "", "", ErrInvalid
+		}
+	}
+	end := sorted[len(sorted)-1].AddDays(1)
+	if !end.Valid() {
+		return "", "", ErrInvalid
+	}
+	return midnight(sorted[0]), midnight(end), nil
+}
+
+func midnight(d calendar.Date) string { return string(d) + "T00:00" }
+
+func validate(req HoldReq) error {
+	lines := 0
+	for sku, n := range req.Need {
+		if sku == "" || len(sku) > 2048 || n < 0 {
 			return ErrInvalid
 		}
-		seen[d] = true
-	}
-	total := 0
-	for t, q := range req.Need {
-		if _, ok := limits[t]; !ok || q < 0 {
-			return ErrInvalid
+		if n > 0 {
+			lines++
 		}
-		total += q
 	}
-	if total == 0 {
+	if lines == 0 || lines > maxLines || req.ExpiresAt.IsZero() {
 		return ErrInvalid
 	}
 	return nil
-}
-
-// overLimit reports a need that can never fit, however empty the days are.
-func overLimit(limits map[string]int, need Need) bool {
-	for t, q := range need {
-		if q > limits[t] {
-			return true
-		}
-	}
-	return false
-}
-
-// Leftover lists the days a hold still holds (not freed) that are not in keep: after Reschedule, the days to give
-// back with FreeDays. It is empty once the move is settled, so calling FreeDays with it is idempotent.
-func Leftover(info Info, keep []calendar.Date) []calendar.Date {
-	want := make(map[calendar.Date]bool, len(keep))
-	for _, d := range keep {
-		want[d] = true
-	}
-	freed := make(map[calendar.Date]bool, len(info.Freed))
-	for _, d := range info.Freed {
-		freed[d] = true
-	}
-	var out []calendar.Date
-	seen := map[calendar.Date]bool{}
-	for _, d := range info.Days {
-		if !want[d] && !freed[d] && !seen[d] {
-			seen[d] = true
-			out = append(out, d)
-		}
-	}
-	return out
-}
-
-// moveDays is the new day list of a rescheduled hold: the old list plus the new days not in it, and the freed list
-// without the days that are held again. extra is the new days that need capacity now.
-func moveDays(days, freed, newDays []calendar.Date) (all, stillFreed, extra []calendar.Date) {
-	have := make(map[calendar.Date]bool, len(days))
-	for _, d := range days {
-		have[d] = true
-	}
-	isFreed := make(map[calendar.Date]bool, len(freed))
-	for _, d := range freed {
-		isFreed[d] = true
-	}
-	all = append(all, days...)
-	seen := map[calendar.Date]bool{}
-	for _, d := range newDays {
-		if seen[d] {
-			continue
-		}
-		seen[d] = true
-		if !have[d] {
-			all = append(all, d)
-			extra = append(extra, d)
-		} else if isFreed[d] {
-			extra = append(extra, d)
-		}
-	}
-	for _, d := range freed {
-		if !seen[d] {
-			stillFreed = append(stillFreed, d)
-		}
-	}
-	return all, stillFreed, extra
 }

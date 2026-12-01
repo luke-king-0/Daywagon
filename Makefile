@@ -1,4 +1,4 @@
-.PHONY: test lint build dev test-api lint-api build-api dev-api test-web lint-web build-web dev-web test-infra lint-infra synth origin-secret admin-invite deploy-dev destroy-dev deploy-account
+.PHONY: test lint build dev test-api lint-api build-api dev-api test-web lint-web build-web dev-web test-infra lint-infra synth origin-secret admin-invite seed-inventory deploy-dev destroy-dev deploy-account
 
 test: test-api test-web test-infra
 lint: lint-api lint-web lint-infra
@@ -15,7 +15,7 @@ infra/node_modules: infra/package-lock.json
 	cd infra && npm ci
 	touch infra/node_modules
 
-# Selects the stage for synth, origin-secret, and admin-invite; deploy-dev/destroy-dev are fixed to dev by name.
+# Selects the stage for synth, origin-secret, admin-invite, and seed-inventory; deploy-dev/destroy-dev are fixed to dev by name.
 STAGE ?= dev
 
 test-api:
@@ -66,6 +66,10 @@ origin-secret:
 			| aws ssm put-parameter --name /readyborrow/$(STAGE)/origin-verify --type String --value file:///dev/stdin >/dev/null \
 			&& echo "origin-secret: created /readyborrow/$(STAGE)/origin-verify"; \
 	fi
+
+# Creates only missing inventory rows, preserving live stock counts and allocations.
+seed-inventory:
+	cd api && TABLE_PREFIX=readyborrow-$(STAGE) go run ./cmd/seed-inventory
 
 # Founder-run only. Writes a one-time admin enrol token (hash only, 1 hour) and prints the enrol link once, then as a QR
 # code for the phone. Works for any STAGE (stack ReadyBorrow-<stage>). See README.

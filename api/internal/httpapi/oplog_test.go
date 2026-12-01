@@ -174,6 +174,32 @@ func TestAdminCollectedLogsStockHoldReleased(t *testing.T) {
 	}
 }
 
+func TestAdminCollectedLogsMissingAndUnconfirmedHold(t *testing.T) {
+	for _, tc := range []struct {
+		name, outcome, msg string
+		err                error
+	}{
+		{"missing", "hold_missing", "collected booking without hold", stock.ErrNotFound},
+		{"unconfirmed", "hold_not_confirmed", "collected booking hold not confirmed", stock.ErrNotConfirmed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newOpsEnv(t)
+			id, _ := e.seedOps(t, today().AddDays(-2), today().AddDays(5), bookings.StatusDelivered)
+			buf := requestLogBuffer(t)
+			e.flaky.freeErr = tc.err
+			need := opsNeed()
+			body := map[string]int{"bigTotes": need[stock.BigTotes], "smallTotes": need[stock.SmallTotes], "dollies": need[stock.Dollies]}
+
+			w := e.act(id, "collected", body)
+			wantStatus(t, w, http.StatusOK, "")
+			records := readRequestLogs(t, buf)
+			if !hasOpLogMsg(records, w.Header().Get("X-Request-Id"), "stock.hold", "collection", tc.outcome, "WARN", tc.msg) {
+				t.Fatalf("missing %s in %v", tc.outcome, records)
+			}
+		})
+	}
+}
+
 type rescheduleStockErr struct {
 	stock.Store
 	err error
@@ -195,12 +221,11 @@ func (b *rescheduleBookingErr) Reschedule(context.Context, string, bookings.Resc
 func TestManageRescheduleOperationLogs(t *testing.T) {
 	s := nextSaturday(10)
 
-	t.Run("success and release failure on initial and repeat", func(t *testing.T) {
+	t.Run("successful move and repeat", func(t *testing.T) {
 		e := newActEnv(t, true)
 		buf := requestLogBuffer(t)
 		id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
 
-		e.flaky.failFree = true
 		w := e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm")
 		wantStatus(t, w, http.StatusOK, "")
 		reqID := w.Header().Get("X-Request-Id")
@@ -208,7 +233,6 @@ func TestManageRescheduleOperationLogs(t *testing.T) {
 		for _, want := range []struct{ event, op, out, lvl string }{
 			{"stock.hold", "reschedule", "moved", "INFO"},
 			{"booking.transition", "reschedule_by_customer", "rescheduled_by_customer", "INFO"},
-			{"stock.hold", "reschedule_release", "failed", "ERROR"},
 		} {
 			if !hasOpLog(records, reqID, want.event, want.op, want.out, want.lvl) {
 				t.Errorf("missing %+v in %v", want, records)
@@ -216,23 +240,13 @@ func TestManageRescheduleOperationLogs(t *testing.T) {
 		}
 
 		buf.Reset()
-		e.flaky.failFree = true
+
 		w2 := e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm")
 		wantStatus(t, w2, http.StatusOK, "")
 		reqID2 := w2.Header().Get("X-Request-Id")
 		records2 := readRequestLogs(t, buf)
-		if !hasOpLog(records2, reqID2, "stock.hold", "reschedule_release", "failed", "ERROR") {
-			t.Errorf("missing repeat reschedule_release/failed in %v", records2)
-		}
-
-		buf.Reset()
-		e.flaky.failFree = false
-		w3 := e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm")
-		wantStatus(t, w3, http.StatusOK, "")
-		reqID3 := w3.Header().Get("X-Request-Id")
-		records3 := readRequestLogs(t, buf)
-		if !hasOpLog(records3, reqID3, "stock.hold", "reschedule_release", "released", "INFO") {
-			t.Errorf("missing repeat reschedule_release/released in %v", records3)
+		if hasOpLog(records2, reqID2, "stock.hold", "reschedule", "moved", "INFO") {
+			t.Error("repeat moved stock twice")
 		}
 	})
 
@@ -397,23 +411,6 @@ func TestRealignHoldOperationLogs(t *testing.T) {
 		}
 	})
 
-	t.Run("realign release failure", func(t *testing.T) {
-		e := newActEnv(t, true)
-		id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
-		e.flaky.failFree = true
-		e.h = NewRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil,
-			e.flaky, e.pay, &rescheduleBookingErr{Store: e.store, err: bookings.ErrTripChanged}, nil, nil, nil,
-			WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
-		buf := requestLogBuffer(t)
-
-		w := e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm")
-		wantStatus(t, w, http.StatusConflict, "trip_changed")
-		reqID := w.Header().Get("X-Request-Id")
-		records := readRequestLogs(t, buf)
-		if !hasOpLogMsg(records, reqID, "stock.hold", "reschedule_release", "failed", "ERROR", "reschedule realign release failed") {
-			t.Fatalf("missing stock.hold reschedule_release/failed realign log in %v", records)
-		}
-	})
 }
 
 func TestCreateBookingExtendOperationLogs(t *testing.T) {

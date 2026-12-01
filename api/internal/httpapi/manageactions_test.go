@@ -480,20 +480,13 @@ func TestRescheduleSelfPickupUsesHandoffWindows(t *testing.T) {
 	e.expectHeld(s.AddDays(-1), s.AddDays(40), calendar.HeldDays(s.AddDays(14), s.AddDays(21), 1)...)
 }
 
-func TestRescheduleReleaseRetryFinishesOnRepeat(t *testing.T) {
+func TestRescheduleReplacesRangeAndRepeatKeepsSingleHistoryEntry(t *testing.T) {
 	e := newActEnv(t, true)
 	s := nextSaturday(10)
 	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
 	tok := e.token(id)
-	e.flaky.failFree = true
-	// The move stands (200) although the old days could not be given back yet; they stay over-held, never under-held.
 	wantStatus(t, e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusOK, "")
-	want := append(calendar.HeldDays(s, s.AddDays(7), 1), calendar.HeldDays(s.AddDays(14), s.AddDays(21), 1)...)
-	e.expectHeld(s.AddDays(-1), s.AddDays(30), want...)
-	if !strings.Contains(e.log.String(), "reschedule release failed") {
-		t.Errorf("no release failure was logged: %s", e.log)
-	}
-	// The same request again finishes the release, with no second history entry or second take.
+	e.expectHeld(s.AddDays(-1), s.AddDays(30), calendar.HeldDays(s.AddDays(14), s.AddDays(21), 1)...)
 	wantStatus(t, e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusOK, "")
 	e.expectHeld(s.AddDays(-1), s.AddDays(30), calendar.HeldDays(s.AddDays(14), s.AddDays(21), 1)...)
 	if len(e.actionsOf(id)) != 1 {
@@ -504,11 +497,10 @@ func TestRescheduleReleaseRetryFinishesOnRepeat(t *testing.T) {
 	}
 }
 
-func TestCancelAfterAFailedRescheduleReleaseFreesEverything(t *testing.T) {
+func TestCancelAfterRescheduleFreesNewRange(t *testing.T) {
 	e := newActEnv(t, true)
 	s := nextSaturday(10)
 	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
-	e.flaky.failFree = true
 	wantStatus(t, e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm"), http.StatusOK, "")
 	wantStatus(t, e.post(e.token(id), "cancel", map[string]bool{"confirm": true}), http.StatusOK, "")
 	e.expectHeld(s.AddDays(-1), s.AddDays(30))
@@ -529,7 +521,6 @@ func TestRescheduleResponseHasNoPII(t *testing.T) {
 	e := newActEnv(t, true)
 	s := nextSaturday(10)
 	id, hold := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
-	e.flaky.failFree = true
 	w := e.reschedule(id, s.AddDays(14), "sat-am", s.AddDays(21), "sat-pm")
 	wantStatus(t, w, http.StatusOK, "")
 	b := e.booking(id)
