@@ -21,6 +21,8 @@ const ttlDays = 400
 
 // Entry is one quote's demand signal. Miles are ROAD miles from the hub; the recorder rounds them to 1 decimal.
 type Entry struct {
+	Product string
+	Items   map[string]int
 	// DropoffMiles is not stored when SelfPickup is set.
 	DropoffMiles float64
 	// PickupMiles is nil when there is no pickup trip.
@@ -84,6 +86,12 @@ func (a *AWS) Record(ctx context.Context, e Entry) error {
 		"createdAt":   str(t.Format(time.RFC3339Nano)),
 	}
 	// A self-pickup quote has no drop-off trip: leave dropoffMiles out rather than record a misleading 0.
+	if e.Product == "party" {
+		item["product"] = str(e.Product)
+		for k, n := range e.Items {
+			item[k] = num(strconv.Itoa(n))
+		}
+	}
 	if !e.SelfPickup {
 		item["dropoffMiles"] = miles(e.DropoffMiles)
 	}

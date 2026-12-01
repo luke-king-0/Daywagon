@@ -119,6 +119,33 @@ func TestRecordItemShape(t *testing.T) {
 	}
 }
 
+func TestRecordPartyItemShape(t *testing.T) {
+	fc := &fakeClient{}
+	at := time.Date(2026, 12, 5, 15, 0, 0, 0, time.UTC)
+	pickup := 5.2
+	err := newTestAWS(fc).Record(context.Background(), Entry{
+		Product:      "party",
+		Items:        map[string]int{"chairs": 24, "tables6": 4, "coolers": 1},
+		DropoffMiles: 5.2,
+		PickupMiles:  &pickup,
+		TripMiles:    10.4,
+		Plan:         "party-weekend",
+		Time:         at,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := fc.in.Item
+	for k, want := range map[string]string{
+		"product": "party", "plan": "party-weekend",
+		"chairs": "24", "tables6": "4", "coolers": "1",
+	} {
+		if got := s(t, it, k); got != want {
+			t.Errorf("%s = %q, want %q", k, got, want)
+		}
+	}
+}
+
 func TestRecordTTL(t *testing.T) {
 	fc := &fakeClient{}
 	at := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)

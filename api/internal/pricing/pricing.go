@@ -27,6 +27,7 @@ type AddOnPack struct {
 
 // Config holds every price. All money is integer cents.
 type Config struct {
+	Party     PartyConfig
 	BaseCents int64
 	// SelfReturnDiscountCents and SelfPickupDiscountCents are the credits for a skipped pickup trip and a skipped
 	// drop-off trip. BaseCents is the full-service price, so each credit comes off it.
@@ -64,6 +65,7 @@ const (
 // and the 2w plan with its +$40.
 func DefaultConfig() Config {
 	return Config{
+		Party:                   defaultParty(),
 		BaseCents:               13900,
 		SelfReturnDiscountCents: 2000,
 		SelfPickupDiscountCents: 1000,
@@ -81,8 +83,8 @@ func DefaultConfig() Config {
 			"1w": {ExtraCents: 0, Name: "1-week rental"},
 			"2w": {ExtraCents: 4000, Name: "2-week rental", Why: "One extra week"},
 		},
-		Version:      "2026-12-01.1",
-		TermsVersion: "2026-11-29.draft",
+		Version:      "2026-12-01.2",
+		TermsVersion: "2026-12-01.draft",
 	}
 }
 
@@ -102,6 +104,8 @@ type AddOns struct {
 // the kit at the handoff spot, so there is no drop-off trip and DropoffMiles is ignored. SelfReturn means the
 // customer brings it back, so there is no pickup trip and PickupMiles is nil.
 type Input struct {
+	Product      string
+	Items        map[string]int
 	DropoffMiles float64
 	PickupMiles  *float64
 	SelfPickup   bool
@@ -145,35 +149,40 @@ type Result struct {
 
 // Quote prices in. It returns the same Result for the same cfg and in.
 func Quote(cfg Config, in Input) (Result, error) {
-	if err := Validate(cfg, in.Plan, in.AddOns); err != nil {
+	if err := ValidateSelection(cfg, in); err != nil {
 		return Result{}, err
 	}
 	if !in.SelfReturn && in.PickupMiles == nil {
 		return Result{}, ErrPickupRequired
 	}
-	plan := cfg.Plans[in.Plan]
+	res := Result{Trips: []Trip{}, DepositCents: cfg.DepositCents, PricingVersion: cfg.Version}
+	if in.Product == Party {
+		res.Lines = partyLines(cfg.Party, in)
+	} else {
+		plan := cfg.Plans[in.Plan]
 
-	baseWhy := "Includes delivery within the free miles"
-	if in.SelfPickup {
-		baseWhy = "The full kit, ready for you to pick up" // nobody delivers it
-	}
-	res := Result{
-		Lines:          []Line{{Code: "base", Label: "Starter kit (20 big + 5 small totes, dolly)", AmountCents: cfg.BaseCents, Why: baseWhy}},
-		Trips:          []Trip{},
-		DepositCents:   cfg.DepositCents,
-		PricingVersion: cfg.Version,
-	}
-	if plan.ExtraCents != 0 {
-		why := plan.Why
-		if why == "" {
-			why = plan.Name
+		baseWhy := "Includes delivery within the free miles"
+		if in.SelfPickup {
+			baseWhy = "The full kit, ready for you to pick up" // nobody delivers it
 		}
-		res.Lines = append(res.Lines, Line{Code: "plan_" + in.Plan, Label: plan.Name, AmountCents: plan.ExtraCents, Why: why})
-	}
-	res.Lines = appendPack(res.Lines, "big_totes", "big tote", "big totes", in.AddOns.BigTotePacks, cfg.BigTotes)
-	res.Lines = appendPack(res.Lines, "small_totes", "small tote", "small totes", in.AddOns.SmallTotePacks, cfg.SmallTotes)
-	res.Lines = appendPack(res.Lines, "dollies", "dolly", "dollies", in.AddOns.DollyPacks, cfg.Dollies)
+		res = Result{
+			Lines:          []Line{{Code: "base", Label: "Starter kit (20 big + 5 small totes, dolly)", AmountCents: cfg.BaseCents, Why: baseWhy}},
+			Trips:          []Trip{},
+			DepositCents:   cfg.DepositCents,
+			PricingVersion: cfg.Version,
+		}
+		if plan.ExtraCents != 0 {
+			why := plan.Why
+			if why == "" {
+				why = plan.Name
+			}
+			res.Lines = append(res.Lines, Line{Code: "plan_" + in.Plan, Label: plan.Name, AmountCents: plan.ExtraCents, Why: why})
+		}
+		res.Lines = appendPack(res.Lines, "big_totes", "big tote", "big totes", in.AddOns.BigTotePacks, cfg.BigTotes)
+		res.Lines = appendPack(res.Lines, "small_totes", "small tote", "small totes", in.AddOns.SmallTotePacks, cfg.SmallTotes)
+		res.Lines = appendPack(res.Lines, "dollies", "dolly", "dollies", in.AddOns.DollyPacks, cfg.Dollies)
 
+	}
 	legs := []struct {
 		kind, label string
 		miles       float64
@@ -203,10 +212,10 @@ func Quote(cfg Config, in Input) (Result, error) {
 			})
 		}
 	}
-	if in.SelfPickup {
+	if in.SelfPickup && in.Product != Party {
 		res.Lines = append(res.Lines, Line{Code: "self_pickup", Label: "You pick it up at our spot", AmountCents: -cfg.SelfPickupDiscountCents, Why: "You pick the kit up at our spot, so there is no delivery trip"})
 	}
-	if in.SelfReturn {
+	if in.SelfReturn && in.Product != Party {
 		res.Lines = append(res.Lines, Line{Code: "self_return", Label: "You return it to our spot", AmountCents: -cfg.SelfReturnDiscountCents, Why: "You return the kit to our spot, so there is no collection trip"})
 	}
 
@@ -215,10 +224,13 @@ func Quote(cfg Config, in Input) (Result, error) {
 	}
 	res.TaxCents = taxHalfUp(res.SubtotalCents, cfg.TaxRateBasisPoints)
 	res.TotalCents = res.SubtotalCents + res.TaxCents
-	if res.TotalCents < cfg.DepositCents {
+	if in.Product == Party {
+		res.DepositCents = min(res.DepositCents, res.TotalCents)
+	}
+	if res.TotalCents < res.DepositCents {
 		return Result{}, ErrTotalBelowDeposit
 	}
-	res.DueLaterCents = res.TotalCents - cfg.DepositCents
+	res.DueLaterCents = res.TotalCents - res.DepositCents
 	return res, nil
 }
 

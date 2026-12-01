@@ -17,7 +17,10 @@ func encodeTrip(t Trip) types.AttributeValue {
 		"pickupWindow":  str(t.PickupWindow),
 		"plan":          str(t.Plan),
 	}
-	// Written only when true, so a hold without self-pickup or self-return is stored exactly as before.
+	// Written only when true or non-empty, so a hold without these fields is stored exactly as before.
+	if t.PartyDate != "" {
+		m["partyDate"] = str(string(t.PartyDate))
+	}
 	if t.SelfPickup {
 		m["selfPickup"] = &types.AttributeValueMemberBOOL{Value: true}
 	}
@@ -37,6 +40,7 @@ func decodeTrip(av types.AttributeValue) Trip {
 	selfPickup, _ := m.Value["selfPickup"].(*types.AttributeValueMemberBOOL)
 	selfReturn, _ := m.Value["selfReturn"].(*types.AttributeValueMemberBOOL)
 	return Trip{
+		PartyDate:     calendar.Date(get("partyDate")),
 		SelfPickup:    selfPickup != nil && selfPickup.Value,
 		SelfReturn:    selfReturn != nil && selfReturn.Value,
 		DropoffDate:   calendar.Date(get("dropoffDate")),

@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
 )
 
@@ -274,11 +275,16 @@ type SeedClient interface {
 
 func initialRow(sku string, owned int) item {
 	names := map[string]string{BigTotes: "Big totes", SmallTotes: "Small totes", Dollies: "Dollies"}
+	product := "moving-kit"
 	name := names[sku]
+	if item, ok := pricing.DefaultConfig().Party.Items[sku]; ok {
+		product = pricing.Party
+		name = item.Label
+	}
 	if name == "" {
 		name = sku
 	}
-	return item{"itemId": str(sku), "kind": str("equipment"), "product": str("moving-kit"), "name": str(name), "owned": numInt(owned), "version": numInt(0), "allocations": object(item{})}
+	return item{"itemId": str(sku), "kind": str("equipment"), "product": str(product), "name": str(name), "owned": numInt(owned), "version": numInt(0), "allocations": object(item{})}
 }
 
 // SeedInventory creates missing inventory rows. An existing row, including its owned count, is preserved.
