@@ -3,8 +3,10 @@ package bookings
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -280,7 +282,38 @@ func (f *fakeDDB) seedInventory(sku string, owned int) {
 	f.items[f.keyOf("inventory", row)] = row
 }
 
+var expressionToken = regexp.MustCompile(`[#:][A-Za-z0-9_]+`)
+
+func checkBindings(names map[string]string, vals map[string]types.AttributeValue, expressions ...*string) error {
+	used := map[string]bool{}
+	for _, expr := range expressions {
+		if expr == nil {
+			continue
+		}
+		for _, token := range expressionToken.FindAllString(*expr, -1) {
+			used[token] = true
+			if token[0] == '#' && names[token] == "" || token[0] == ':' && vals[token] == nil {
+				return fmt.Errorf("fakeDDB: expression token %s is missing", token)
+			}
+		}
+	}
+	for token := range names {
+		if !used[token] {
+			return fmt.Errorf("fakeDDB: unused name %s", token)
+		}
+	}
+	for token := range vals {
+		if !used[token] {
+			return fmt.Errorf("fakeDDB: unused value %s", token)
+		}
+	}
+	return nil
+}
+
 func (f *fakeDDB) PutItem(_ context.Context, in *dynamodb.PutItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
+	if err := checkBindings(in.ExpressionAttributeNames, in.ExpressionAttributeValues, in.ConditionExpression); err != nil {
+		return nil, err
+	}
 	f.ops = append(f.ops, "PutItem")
 	f.puts = append(f.puts, in)
 	f.ensure()
@@ -301,6 +334,9 @@ func (f *fakeDDB) GetItem(_ context.Context, in *dynamodb.GetItemInput, _ ...fun
 }
 
 func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
+	if err := checkBindings(in.ExpressionAttributeNames, in.ExpressionAttributeValues, in.ConditionExpression, in.UpdateExpression); err != nil {
+		return nil, err
+	}
 	f.ops = append(f.ops, "UpdateItem")
 	f.ups = append(f.ups, in)
 	f.ensure()
@@ -512,24 +548,36 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 		var k string
 		switch {
 		case it.Put != nil:
+			if err := checkBindings(it.Put.ExpressionAttributeNames, it.Put.ExpressionAttributeValues, it.Put.ConditionExpression); err != nil {
+				return nil, err
+			}
 			f.ops = append(f.ops, "tx:Put")
 			k = f.keyOf(*it.Put.TableName, it.Put.Item)
 			if it.Put.ConditionExpression != nil {
 				ok = evalCondition(f.items[k], *it.Put.ConditionExpression, it.Put.ExpressionAttributeNames, it.Put.ExpressionAttributeValues)
 			}
 		case it.Update != nil:
+			if err := checkBindings(it.Update.ExpressionAttributeNames, it.Update.ExpressionAttributeValues, it.Update.ConditionExpression, it.Update.UpdateExpression); err != nil {
+				return nil, err
+			}
 			f.ops = append(f.ops, "tx:Update")
 			k = f.keyOf(*it.Update.TableName, it.Update.Key)
 			if it.Update.ConditionExpression != nil {
 				ok = evalCondition(f.items[k], *it.Update.ConditionExpression, it.Update.ExpressionAttributeNames, it.Update.ExpressionAttributeValues)
 			}
 		case it.Delete != nil:
+			if err := checkBindings(it.Delete.ExpressionAttributeNames, it.Delete.ExpressionAttributeValues, it.Delete.ConditionExpression); err != nil {
+				return nil, err
+			}
 			f.ops = append(f.ops, "tx:Delete")
 			k = f.keyOf(*it.Delete.TableName, it.Delete.Key)
 			if it.Delete.ConditionExpression != nil {
 				ok = evalCondition(f.items[k], *it.Delete.ConditionExpression, it.Delete.ExpressionAttributeNames, it.Delete.ExpressionAttributeValues)
 			}
 		case it.ConditionCheck != nil:
+			if err := checkBindings(it.ConditionCheck.ExpressionAttributeNames, it.ConditionCheck.ExpressionAttributeValues, it.ConditionCheck.ConditionExpression); err != nil {
+				return nil, err
+			}
 			f.ops = append(f.ops, "tx:ConditionCheck")
 			k = f.keyOf(*it.ConditionCheck.TableName, it.ConditionCheck.Key)
 			ok = evalCondition(f.items[k], *it.ConditionCheck.ConditionExpression, it.ConditionCheck.ExpressionAttributeNames, it.ConditionCheck.ExpressionAttributeValues)

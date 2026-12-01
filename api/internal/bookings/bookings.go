@@ -165,6 +165,9 @@ type Booking struct {
 	// on a booking confirmed before balances existed (see EffectiveBalanceStatus). BalanceAttempts counts the claimed
 	// charge attempts and is the suffix of the off-session idempotency key. BalanceErrorKind is the kind of the last
 	// failure, never a Stripe message. BalanceRefundID is the refund of a paid balance on a cancelled booking.
+	BalanceRefundStatus    string
+	MoneyVersion           int
+	MoneyCheckedAt         string
 	BalanceStatus          string
 	BalanceAttempts        int
 	BalancePaymentIntentID string
@@ -249,6 +252,10 @@ type Transition struct {
 	// OnlyIfNoRefund makes the write fail with ErrRefundRecorded when the booking already has a refundId, so two
 	// requests that refund together record it once.
 	OnlyIfNoRefund bool
+	// ExpectedRevision pins the admin action to the trip that was displayed.
+	ExpectedRevision *int
+	// ExpectedBalanceIntent prevents cancellation from racing the first intent attachment.
+	ExpectedBalanceIntent *string
 }
 
 // PaymentFields are payment attributes to store. An empty string leaves the attribute as it is. RefundFailed is
@@ -267,6 +274,7 @@ type PaymentFields struct {
 	PayLinkAttempt         string
 	PayLinkExpiresAt       string
 	BalanceRefundID        string
+	BalanceRefundStatus    string
 }
 
 // Store persists bookings.
@@ -311,6 +319,8 @@ type Store interface {
 	ManageToken(ctx context.Context, id string) (string, time.Time, error)
 	// Schedule lists the schedule items whose date is from..to inclusive, in any order.
 	Schedule(ctx context.Context, from, to calendar.Date) ([]ScheduleItem, error)
+	// SaveMoney compares the booking status, trip revision and money version before storing a new snapshot.
+	SaveMoney(ctx context.Context, before Booking, next MoneyState) error
 	// ClaimBalance, SetBalanceOutcome, MarkBalancePaid, AddExtra and SetExtraOutcome keep the balance and extra charge
 	// fields (see balance.go). Each is conditional on the fields as it read them.
 	ClaimBalance(ctx context.Context, id string, limit int) (attempt int, err error)

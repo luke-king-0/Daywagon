@@ -227,16 +227,16 @@ func balanceInit(b Booking, u *types.Update) {
 }
 
 // balanceGuard is the condition that the balance fields are as they were read: absent attributes stay absent.
-func balanceGuard(b Booking) (cond string, vals map[string]types.AttributeValue) {
-	vals = map[string]types.AttributeValue{":bs": str(b.BalanceStatus), ":ba": num(int64(b.BalanceAttempts))}
-	cond = "#bs = :bs"
-	if b.BalanceStatus == "" {
-		cond, vals = "attribute_not_exists(balanceStatus)", map[string]types.AttributeValue{":ba": vals[":ba"]}
+func balanceGuard(b Booking) (string, map[string]types.AttributeValue) {
+	vals := map[string]types.AttributeValue{}
+	status, attempts := "attribute_not_exists(balanceStatus)", "attribute_not_exists(balanceAttempts)"
+	if b.BalanceStatus != "" {
+		status, vals[":bs"] = "balanceStatus = :bs", str(b.BalanceStatus)
 	}
-	if b.BalanceAttempts == 0 {
-		return cond + " AND attribute_not_exists(balanceAttempts)", map[string]types.AttributeValue{":bs": vals[":bs"]}
+	if b.BalanceAttempts > 0 {
+		attempts, vals[":ba"] = "balanceAttempts = :ba", num(int64(b.BalanceAttempts))
 	}
-	return cond + " AND #ba = :ba", vals
+	return status + " AND " + attempts, vals
 }
 
 // balanceUpdate runs a conditional update of the balance fields, re-reading on a lost race. edit gets the booking as
@@ -259,7 +259,7 @@ func (a *AWS) balanceUpdate(ctx context.Context, id string, edit func(b Booking)
 		_, err = a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 			TableName: &a.table, Key: key(id), UpdateExpression: ptr("SET " + set),
 			ConditionExpression:       ptr("#s = :cur AND " + cond),
-			ExpressionAttributeNames:  map[string]string{"#s": "status", "#bs": "balanceStatus", "#ba": "balanceAttempts"},
+			ExpressionAttributeNames:  map[string]string{"#s": "status"},
 			ExpressionAttributeValues: vals,
 		})
 		var ccf *types.ConditionalCheckFailedException
@@ -281,7 +281,7 @@ func (a *AWS) ClaimBalance(ctx context.Context, id string, limit int) (int, erro
 		if err != nil || !write {
 			return "", nil, err
 		}
-		return "#bs = :new, #ba = :n", map[string]types.AttributeValue{":new": str(BalanceCharging), ":n": num(int64(n))}, nil
+		return "balanceStatus = :new, balanceAttempts = :n", map[string]types.AttributeValue{":new": str(BalanceCharging), ":n": num(int64(n))}, nil
 	})
 	if err != nil {
 		return 0, err
@@ -295,7 +295,7 @@ func (a *AWS) SetBalanceOutcome(ctx context.Context, id string, attempt int, o B
 		if err := planOutcome(b, attempt, o); err != nil {
 			return "", nil, err
 		}
-		set := "#bs = :new, balanceErrorKind = :ek"
+		set := "balanceStatus = :new, balanceErrorKind = :ek"
 		vals := map[string]types.AttributeValue{":new": str(o.Status), ":ek": str(o.ErrorKind)}
 		if o.Status == BalancePaid {
 			set += ", balancePaymentIntentId = :pi, balancePaidAt = :pa"
@@ -311,7 +311,7 @@ func (a *AWS) MarkBalancePaid(ctx context.Context, id, paymentIntentID, paidAt s
 		if b.BalanceStatus == BalancePaid {
 			return "", nil, nil
 		}
-		return "#bs = :new, balanceErrorKind = :ek, balancePaymentIntentId = :pi, balancePaidAt = :pa",
+		return "balanceStatus = :new, balanceErrorKind = :ek, balancePaymentIntentId = :pi, balancePaidAt = :pa",
 			map[string]types.AttributeValue{":new": str(BalancePaid), ":ek": str(""), ":pi": str(paymentIntentID), ":pa": str(paidAt)}, nil
 	})
 }

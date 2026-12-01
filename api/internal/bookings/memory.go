@@ -166,6 +166,9 @@ func (m *Memory) Apply(_ context.Context, id string, t Transition) error {
 	if !ok || b.Status != t.From {
 		return ErrWrongStatus
 	}
+	if err := checkTransition(b, t); err != nil {
+		return err
+	}
 	if t.OnlyIfNoRefund && b.RefundID != "" {
 		return ErrRefundRecorded
 	}
@@ -212,6 +215,7 @@ func applyPayment(b *Booking, p PaymentFields) {
 	set(&b.PayLinkAttempt, p.PayLinkAttempt)
 	set(&b.PayLinkExpiresAt, p.PayLinkExpiresAt)
 	set(&b.BalanceRefundID, p.BalanceRefundID)
+	set(&b.BalanceRefundStatus, p.BalanceRefundStatus)
 	if p.RefundFailed != nil {
 		b.RefundFailed = *p.RefundFailed
 	}
