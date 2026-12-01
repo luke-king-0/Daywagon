@@ -627,6 +627,8 @@ describe('landing and home-size helper', () => {
     expect(
       screen.getByText('Need longer? Message us before your collection day.'),
     ).toBeTruthy();
+    // FAQ must not refer landing visitors to a hidden "under the map" control before quoting.
+    expect(screen.queryByText(/under the map/i)).toBeNull();
   });
 
   it('header links point to existing section ids', () => {

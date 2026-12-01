@@ -3442,3 +3442,74 @@ label,
     display: none;
   }
 }
+
+/* E3: tap targets >= 44px, scrollable keyboard suggestions, expanded map clearance, tablet alignment & desktop landing polish */
+.maplibregl-ctrl-group button {
+  width: 44px;
+  height: 44px;
+}
+
+.footer-links a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: var(--space-8) var(--space-4);
+}
+
+.suggestions {
+  max-height: min(14rem, 42vh);
+  max-height: min(14rem, 42dvh);
+  overflow-y: auto;
+  margin-top: var(--space-4);
+}
+
+.faq {
+  max-width: 46rem;
+}
+
+@media (max-width: 1023px) {
+  .map-box--expanded {
+    max-height: min(62svh, 420px);
+  }
+}
+
+@media (min-width: 700px) and (max-width: 1023px) {
+  .quote-flow {
+    margin: 0;
+  }
+
+  .step-band:has(.quote-step) > .sticky-bar {
+    margin-left: var(--space-16);
+    margin-right: auto;
+  }
+}
+
+@media (min-width: 900px) {
+  .included {
+    align-items: start;
+  }
+}
+
+@media (min-width: 900px) and (max-width: 1023px) {
+  .step-band:has(.quote-step) > .sticky-bar {
+    margin-left: var(--space-32);
+  }
+}
+
+@media (min-width: 1024px) {
+  /* Show only one kit illustration on desktop when the hero illustration is visible. */
+  .customer-shell:has(.hero-art) .included .kit-art {
+    display: none;
+  }
+
+  .customer-shell:has(.hero-art) .included {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hero-art {
+    align-self: start;
+    max-height: 28rem;
+  }
+}

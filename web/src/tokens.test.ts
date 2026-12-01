@@ -46,3 +46,30 @@ describe('Porch Light contrast', () => {
     ).toBeGreaterThanOrEqual(minimum);
   });
 });
+
+describe('18b-W3 layout and target rules', () => {
+  const w3 = css.slice(css.indexOf('/* 18b-W3 */'));
+
+  it('includes landscape height media query unsticking the bar and capping the map', () => {
+    expect(w3).toContain('@media (max-height: 500px)');
+    expect(w3).toMatch(/\.sticky-bar[\s\S]*?position:\s*static;/);
+    expect(w3).toContain('55svh');
+  });
+
+  it('enforces >= 44px map zoom and footer targets, scrollable suggestions, and readable FAQ width', () => {
+    expect(w3).toMatch(
+      /\.maplibregl-ctrl-group button\s*\{[^}]*width:\s*44px;[^}]*height:\s*44px;/,
+    );
+    expect(w3).toMatch(
+      /\.footer-links a\s*\{[^}]*min-width:\s*44px;[^}]*min-height:\s*44px;/,
+    );
+    expect(w3).toMatch(/\.suggestions\s*\{[^}]*overflow-y:\s*auto;/);
+    expect(w3).toMatch(/\.faq\s*\{[^}]*max-width:\s*46rem;/);
+  });
+
+  it('aligns tablet quote flow, prevents desktop duplicate illustration and stretched checklist', () => {
+    expect(w3).toContain('@media (min-width: 700px) and (max-width: 1023px)');
+    expect(w3).toContain('.customer-shell:has(.hero-art) .included .kit-art');
+    expect(w3).toMatch(/\.included\s*\{[^}]*align-items:\s*start;/);
+  });
+});
