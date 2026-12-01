@@ -84,6 +84,8 @@ const releaseCalls = (f: ReturnType<typeof stub>) =>
   f.mock.calls.filter(([, init]) => init?.method === 'DELETE');
 
 const assign = vi.fn();
+const UUID_V4 =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 // The quote page's steps 2 and 3 in miniature: the date selection with its hold button, then, once the dates are
 // held, the booking form with its pay button outside the form, as in the sticky bar.
@@ -200,8 +202,9 @@ function fill() {
 }
 const agree = () => fireEvent.click(screen.getByLabelText(AGREE));
 const AGREE = 'I agree to the rental terms';
-const pay = () =>
-  fireEvent.click(screen.getByRole('button', { name: /Pay \$25 deposit/ }));
+const payButton = () =>
+  screen.getByRole('button', { name: /Pay \$25 deposit/ });
+const pay = () => fireEvent.click(payButton());
 
 // The stubbed hold expires at 15:42Z, so pin the clock before it.
 function pinClock() {
@@ -398,6 +401,7 @@ describe('booking form', () => {
     );
     expect(bookingBodies(f)).toEqual([
       {
+        submissionId: expect.stringMatching(UUID_V4),
         holdId: 'h1',
         plan: '1w',
         selfReturn: false,
@@ -556,6 +560,49 @@ describe('booking form', () => {
           .getByRole('button', { name: /Pay \$25 deposit/ })
           .hasAttribute('disabled'),
       ).toBe(false),
+    );
+  });
+
+  it('keeps one submission id across retries of the same request, and starts a new one when it changes', async () => {
+    stubLocation();
+    let fail = true;
+    const f = stub(() =>
+      fail
+        ? json({ error: 'payments_unavailable' }, 502)
+        : json({ bookingId: 'b1', checkoutUrl: 'https://pay.example/s' }, 200),
+    );
+    await openForm();
+    fill();
+    pay();
+    await screen.findByRole('alert');
+    // The same request again: the lost-answer retry keeps its id.
+    await waitFor(() => expect(payButton().hasAttribute('disabled')).toBe(false));
+    pay();
+    await waitFor(() => expect(bookingBodies(f)).toHaveLength(2));
+    await waitFor(() => expect(payButton().hasAttribute('disabled')).toBe(false));
+    const [a, b] = bookingBodies(f);
+    expect(a.submissionId).toMatch(UUID_V4);
+    expect(b.submissionId).toBe(a.submissionId);
+    // A changed request is a new attempt.
+    type(/Mobile phone/, '(513) 555-0199');
+    fail = false;
+    pay();
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    const sent = bookingBodies(f);
+    expect(sent).toHaveLength(3);
+    expect(sent[2].submissionId).toMatch(UUID_V4);
+    expect(sent[2].submissionId).not.toBe(a.submissionId);
+  });
+
+  it('starts a new attempt after the hold was lost (409 hold_in_use)', async () => {
+    stubLocation();
+    const f = stub(() => json({ error: 'hold_in_use' }, 409));
+    await openForm();
+    fill();
+    pay();
+    await waitFor(() => expect(bookingBodies(f)).toHaveLength(1));
+    await waitFor(() =>
+      expect(sessionStorage.getItem('readyborrow.submission')).toBeNull(),
     );
   });
 

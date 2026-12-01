@@ -11,6 +11,7 @@ import { Honeypot } from './Honeypot';
 import { formatMoney } from './money';
 import { dollars, TERMS_VERSION } from './pricing';
 import { SITE_CONTENT } from './siteContent';
+import { clearSubmission, submissionIdFor } from './submission';
 import { balanceDay, quoteIsSelfPickup } from './wording';
 
 const MAX_NAME = 80;
@@ -18,6 +19,8 @@ const MAX_NOTES = 500;
 const MAX_EMAIL = 254;
 
 export const HOLD_EXPIRED = 'Your hold ran out. Pick your dates again.';
+export const HOLD_IN_USE =
+  'Those dates are being booked already. Pick your dates again.';
 export const HOLD_MISMATCH = 'Your selection changed. Pick your dates again.';
 export const DATE_BLOCKED =
   'Those dates are no longer available. Pick another day.';
@@ -79,7 +82,13 @@ const FIELD_ORDER: (keyof Contact)[] = ['name', 'phone', 'email', 'notes'];
 interface Props {
   request: Omit<
     BookingRequest,
-    'contact' | 'notes' | 'agreedTerms' | 'termsVersion' | 'source' | 'website'
+    | 'contact'
+    | 'notes'
+    | 'agreedTerms'
+    | 'termsVersion'
+    | 'source'
+    | 'website'
+    | 'submissionId'
   >;
   summary: string;
   quote: Quote;
@@ -230,7 +239,7 @@ export function BookingForm(props: Props) {
     setSending(true);
     try {
       const notes = c.notes.trim();
-      const { checkoutUrl } = await createBooking({
+      const body = {
         ...props.request,
         contact: {
           name: c.name.trim(),
@@ -238,9 +247,14 @@ export function BookingForm(props: Props) {
           email: c.email.trim(),
         },
         ...(notes ? { notes } : {}),
-        ...(website ? { website } : {}),
         agreedTerms: true,
         termsVersion: agreedVersion,
+      };
+      // The same request keeps its id through retries, so a lost answer is recovered instead of booked twice.
+      const { checkoutUrl } = await createBooking({
+        ...body,
+        ...(website ? { website } : {}),
+        submissionId: submissionIdFor(body),
       });
       // The customer left this step while the request was out: don't send them to Stripe from a page they left.
       if (!stillOnForm()) return;
@@ -252,8 +266,16 @@ export function BookingForm(props: Props) {
       if (!stillOnForm()) return;
       setSending(false);
       const code = err instanceof RequestError ? err.code : '';
+      if (
+        code === 'hold_expired' ||
+        code === 'hold_mismatch' ||
+        code === 'hold_in_use' ||
+        code === 'date_blocked'
+      )
+        clearSubmission(); // the attempt is over: the next one starts with a new id
       if (code === 'hold_expired') props.onHoldLost(HOLD_EXPIRED);
       else if (code === 'hold_mismatch') props.onHoldLost(HOLD_MISMATCH);
+      else if (code === 'hold_in_use') props.onHoldLost(HOLD_IN_USE);
       else if (code === 'date_blocked') props.onHoldLost(DATE_BLOCKED);
       else if (code === 'terms_changed') {
         setAgreedVersion(null);

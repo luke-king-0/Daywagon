@@ -295,6 +295,9 @@ export function createHold(
 }
 
 export interface BookingRequest {
+  // A UUID v4 for this booking attempt, kept across retries of the same request. The server replays a booking only
+  // for the same id and the same request.
+  submissionId: string;
   holdId: string;
   plan: QuoteRequest['plan'];
   selfReturn: boolean;
@@ -322,8 +325,9 @@ export interface BookingCreated {
 }
 
 // A failure rejects with a RequestError: 400 invalid_contact, invalid_hold, invalid_location or terms_not_accepted,
-// 409 hold_expired, hold_mismatch, date_blocked or terms_changed, 502 or 503 payments_unavailable, 503 hold_unavailable or
-// booking_unavailable, plus the quote error codes. A repeat request for a booking already waiting on payment returns 200 with the same body.
+// 409 hold_expired, hold_mismatch, hold_in_use, date_blocked or terms_changed, 400 invalid_submission, 502 or 503 payments_unavailable, 503 hold_unavailable or
+// booking_unavailable, plus the quote error codes. A repeat of the same attempt and request returns 200: the Checkout page of a booking waiting on payment, or the
+// confirmation page of one already paid.
 export function createBooking(
   req: BookingRequest,
   signal?: AbortSignal,

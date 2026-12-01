@@ -11,6 +11,7 @@ import { CopyButton } from './CopyButton';
 import { formatDay, formatDeadline, shortLabel } from './dates';
 import { formatMoney } from './money';
 import { SiteHeader } from './SiteHeader';
+import { clearSubmission } from './submission';
 import { balanceDay, firstStopLabel, handedOverWord } from './wording';
 
 const POLL_MS = 2000;
@@ -223,6 +224,7 @@ export function ReturnPage(props: {
             return;
           }
           if (SETTLED.includes(b.status)) {
+            clearSubmission(); // the attempt is complete
             if (b.status === 'confirmed') track('booking_confirmed_view');
             setView({ kind: 'booking', booking: b });
             return;
