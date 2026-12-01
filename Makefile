@@ -94,10 +94,12 @@ deploy-dev: build infra/node_modules
 	$(MAKE) origin-secret STAGE=dev
 	@stripe_enabled="$(STRIPE_ENABLED)"; \
 	if test -z "$$stripe_enabled"; then \
-		if aws ssm get-parameter --name /readyborrow/dev/stripe/secret --query Parameter.Name --output text >/dev/null 2>&1; then \
+		if err="$$(aws ssm get-parameter --name /readyborrow/dev/stripe/secret --query Parameter.Name --output text 2>&1 >/dev/null)"; then \
 			stripe_enabled=true; \
-		else \
+		elif printf '%s' "$$err" | grep -q ParameterNotFound; then \
 			stripe_enabled=false; \
+		else \
+			echo "deploy-dev: could not check /readyborrow/dev/stripe/secret: $$err" >&2; exit 1; \
 		fi; \
 	fi; \
 	cd infra && acl="$$(sh web-acl.sh ReadyBorrow-dev)" && origin="$$(sh site-origin.sh ReadyBorrow-dev)" \

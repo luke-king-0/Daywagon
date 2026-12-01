@@ -146,7 +146,8 @@ func (e Engine) attach(ctx context.Context, b bookings.Booking, t target) error 
 			return readErr
 		}
 		winner, _, _ := t.locate(current)
-		if winner != "" && (t.extraID != "" || current.BalanceIntentGeneration == b.BalanceIntentGeneration) {
+		// The winner is never cancelled; an intent this attach made under an older generation key is.
+		if winner != "" {
 			e.cancelOrphans(ctx, t, winner, append(matches, chosen))
 		} else if current.Status == bookings.StatusCancelled {
 			e.cancelOrphans(ctx, t, "", append(matches, chosen))

@@ -152,7 +152,8 @@ func (j *Job) Run(ctx context.Context) (Summary, error) {
 		}
 	}
 	level := slog.LevelInfo
-	if sum.Errors > 0 {
+	// Truncated work is retried tomorrow, but a backlog that recurs nightly must reach the owner.
+	if sum.Errors > 0 || sum.Truncated > 0 {
 		level = slog.LevelError
 	}
 	log.LogAttrs(ctx, level, "balance run", slog.String("event", "balance.run"), slog.String("outcome", "done"),
@@ -163,13 +164,16 @@ func (j *Job) Run(ctx context.Context) (Summary, error) {
 }
 
 func (j *Job) candidates(ctx context.Context, start time.Time, today calendar.Date) ([]bookings.Booking, int, error) {
-	listCtx, cancel := context.WithDeadline(ctx, start.Add(startWorkBudget/4))
-	defer cancel()
-	ids, firstErr := j.Store.PendingMoney(listCtx, 100)
+	// Separate deadlines, so a long pending queue can't starve the schedule sweep.
+	queueCtx, cancelQueue := context.WithDeadline(ctx, start.Add(startWorkBudget/8))
+	defer cancelQueue()
+	ids, firstErr := j.Store.PendingMoney(queueCtx, 100)
 	queued := len(ids)
 	// Keep a schedule sweep for pre-index bookings and reconciliation of already settled balances.
 	// The durable pending index also covers older trips and cancelled rows removed from the schedule.
 	first, _ := time.Parse("2006-01-02", string(today)[:7]+"-01")
+	listCtx, cancelList := context.WithDeadline(ctx, start.Add(startWorkBudget/4))
+	defer cancelList()
 	items, err := j.Store.Schedule(listCtx, calendar.Date(first.AddDate(0, -1, 0).Format("2006-01-02")), today.AddDays(14))
 	if firstErr == nil {
 		firstErr = err
