@@ -21,6 +21,7 @@ import {
   useAction,
   type Notice,
 } from './AdminActions';
+import { countsText, itemsOf, isParty, rowsFor } from './adminItems';
 import { BalanceCard, balanceLabel } from './AdminBalance';
 import { LoadState, Title, formatWhen, useAdminData } from './AdminParts';
 import { AdminMap } from './AdminMap';
@@ -82,7 +83,7 @@ function plural(n: number, one: string, many = `${one}s`) {
   return `${n} ${n === 1 ? one : many}`;
 }
 
-function countsText(d: DayCounts): string {
+function dayCountsText(d: DayCounts): string {
   const parts: string[] = [];
   if (d.dropoff) parts.push(plural(d.dropoff, 'delivery', 'deliveries'));
   if (d.handoffPickup)
@@ -107,7 +108,7 @@ function DayRow(props: { d: DayCounts; blocked: boolean }) {
       >
         <span class="admin-row-day">{formatDay(d.date)}</span>{' '}
         <span class="admin-row-counts">
-          {countsText(d) || 'Nothing scheduled'}
+          {dayCountsText(d) || 'Nothing scheduled'}
           {d.needsAttention > 0 && (
             <>
               {' '}
@@ -255,14 +256,6 @@ export function groupStops(stops: Stop[]): Group[] {
   return groups;
 }
 
-function packsText(p: Stop['packs']): string {
-  const parts: string[] = [];
-  if (p.bigTotes) parts.push(plural(p.bigTotes, 'big tote'));
-  if (p.smallTotes) parts.push(plural(p.smallTotes, 'small tote'));
-  if (p.dollies) parts.push(plural(p.dollies, 'dolly', 'dollies'));
-  return parts.join(', ') || 'No packs';
-}
-
 function StopCard(props: {
   stop: Stop;
   n: number | null;
@@ -283,6 +276,7 @@ function StopCard(props: {
         )}
         <strong>{KIND_LABEL[stop.kind] ?? stop.kind}</strong>
         <StatusBadge status={stop.status} />
+        {isParty(stop.product) && <span class="badge">Party</span>}
         {(stop.balanceStatus === 'failed' ||
           stop.balanceStatus === 'action_required' ||
           stop.balanceStatus === 'charging') && (
@@ -308,14 +302,15 @@ function StopCard(props: {
       {stop.handoffLabel && (
         <p class="admin-addr">Handoff: {stop.handoffLabel}</p>
       )}
-      <p class="admin-packs">{packsText(stop.packs)}</p>
+      <p class="admin-packs">{countsText(itemsOf(stop), stop.product)}</p>
       <QuickAction
         bookingId={stop.bookingId}
         revision={stop.revision}
         kind={stop.kind}
         status={stop.status}
         name={stop.customerName}
-        packs={stop.packs}
+        packs={itemsOf(stop)}
+        product={stop.product}
         busy={props.busy}
         run={props.run}
       />
@@ -521,7 +516,10 @@ export function historyText(h: HistoryEntry): string {
     );
   if (d.charged !== undefined) parts.push(dollars(d.charged));
   if (d.refunded !== undefined) parts.push(dollars(d.refunded));
-  if (d.counts) parts.push(`${packsText(d.counts)} back`);
+  if (d.counts)
+    parts.push(
+      `${countsText(d.counts, 'chairs' in d.counts ? 'party' : undefined)} ${h.action === 'delivered' ? 'left' : 'back'}`,
+    );
   if (d.refund !== undefined)
     parts.push(d.refund ? 'deposit refunded' : 'deposit kept');
   return parts.join(' · ');
@@ -614,14 +612,22 @@ function Detail(props: {
         <section class="admin-card">
           <h2 class="admin-window">Collection</h2>
           <dl>
-            <Row label="Went out">{packsText(b.countsOut ?? b.packs)}</Row>
-            <Row label="Came back">{packsText(b.countsReturned)}</Row>
+            <Row label="Went out">
+              {countsText(b.countsOut ?? itemsOf(b), b.product)}
+            </Row>
+            <Row label="Came back">
+              {countsText(b.countsReturned, b.product)}
+            </Row>
           </dl>
           {b.missingItems && (
             <p class="admin-warn">
               <strong>Items are missing.</strong>{' '}
               {b.countsOut &&
-                shortfalls(b.countsOut, b.countsReturned).join('; ')}
+                shortfalls(
+                  b.countsOut,
+                  b.countsReturned,
+                  rowsFor(b.product),
+                ).join('; ')}
             </p>
           )}
         </section>
@@ -638,7 +644,11 @@ function Detail(props: {
             {b.selfReturn ? ' (customer returns)' : ''}
           </Row>
           <Row label="Plan">{b.plan}</Row>
-          <Row label="Packs">{packsText(b.packs)}</Row>
+          {isParty(b.product) ? (
+            <Row label="Items">{countsText(itemsOf(b), b.product)}</Row>
+          ) : (
+            <Row label="Packs">{countsText(itemsOf(b))}</Row>
+          )}
         </dl>
       </section>
       <section class="admin-card">

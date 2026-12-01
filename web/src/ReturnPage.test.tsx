@@ -126,6 +126,49 @@ describe('return page', () => {
     expect(screen.queryByText(/Checking your payment/)).toBeNull();
   });
 
+  it('names a party rental and cross-sells totes, without any tote wording about the order', async () => {
+    vi.useFakeTimers();
+    visit('?booking=b1&status=success', [
+      () =>
+        json(
+          booking({
+            product: 'party',
+            items: { chairs: 24, tables6: 4, coolers: 1 },
+            totalCents: 15799,
+            balanceCents: 13299,
+          }),
+        ),
+    ]);
+    await flush();
+    expect(
+      screen.getByRole('heading', { name: 'Your party rental' }),
+    ).toBeTruthy();
+    expect(screen.getByText('24 chairs, 4 6 ft tables, 1 cooler')).toBeTruthy();
+    expect(screen.getByText(/stacked at a ground-level spot/)).toBeTruthy();
+    expect(screen.getByText(/at least 48 hours before delivery/)).toBeTruthy();
+    expect(
+      screen
+        .getByRole('link', { name: 'See moving totes' })
+        .getAttribute('href'),
+    ).toBe('/?rent=moving');
+    expect(screen.queryByText(/Hosting a housewarming/)).toBeNull();
+  });
+
+  it('cross-sells party rentals on a tote confirmation and shows no party card', async () => {
+    vi.useFakeTimers();
+    visit('?booking=b1&status=success', [() => json(booking())]);
+    await flush();
+    expect(
+      screen.queryByRole('heading', { name: 'Your party rental' }),
+    ).toBeNull();
+    expect(screen.getByText(/Tables and chairs from \$2\.50/)).toBeTruthy();
+    expect(
+      screen
+        .getByRole('link', { name: 'See party rentals' })
+        .getAttribute('href'),
+    ).toBe('/?rent=party');
+  });
+
   it('shows a confirmed booking with its dates and windows', async () => {
     vi.useFakeTimers();
     const f = visit('?booking=b1&status=success', [() => json(booking())]);

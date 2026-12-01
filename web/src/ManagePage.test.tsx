@@ -1187,3 +1187,113 @@ describe('analytics', () => {
     expect(s.events).toEqual([]);
   });
 });
+
+describe('party rentals', () => {
+  const partyView = (over: Partial<ManageBooking> = {}): ManageBooking =>
+    view({
+      product: 'party',
+      plan: 'party-weekend',
+      partyDate: '2026-12-12',
+      dropoffDate: '2026-12-11',
+      dropoffWindow: 'wkd-1700',
+      dropoffWindowLabel: '5–7 pm',
+      pickupDate: '2026-12-13',
+      pickupWindow: 'wke-1400',
+      pickupWindowLabel: '2–4 pm',
+      packs: { bigTotes: 0, smallTotes: 0, dollies: 0 },
+      addOns: { bigTotes: 0, smallTotes: 0, dollies: 0 },
+      items: { chairs: 24, tables6: 4, coolers: 1 },
+      dropoffLabel: '125 Main St, Batavia, OH',
+      pickupLabel: '125 Main St, Batavia, OH',
+      cancelFreeHours: 48,
+      cancelPolicyText:
+        'Cancel 48+ hours before delivery for a full $25 refund. Inside 48 hours the deposit is kept.',
+      ...over,
+    });
+
+  const partyDays = (): AvailabilityDay[] => [
+    {
+      date: '2026-12-18',
+      windows: [{ id: 'wkd-1700', label: '5–7 pm', available: true }],
+      available: true,
+      fits: true,
+      pickupFits: true,
+      blocked: false,
+    },
+    {
+      date: '2026-12-19',
+      windows: [{ id: 'wke-0800', label: '8–10 am', available: true }],
+      available: true,
+      fits: true,
+      pickupFits: true,
+      blocked: false,
+    },
+    {
+      date: '2026-12-20',
+      windows: [{ id: 'wke-1400', label: '2–4 pm', available: true }],
+      available: true,
+      fits: true,
+      pickupFits: true,
+      blocked: false,
+    },
+    {
+      date: '2026-12-21',
+      windows: [{ id: 'wkd-1700', label: '5–7 pm', available: true }],
+      available: true,
+      fits: true,
+      pickupFits: true,
+      blocked: false,
+    },
+  ];
+
+  it('shows party items, party date, single party address and 48-hour policy', async () => {
+    stub({ [`GET ${MANAGE}`]: json(partyView()) });
+    open();
+    await screen.findByText('Your party rental');
+    expect(screen.getByText('24 chairs, 4 6 ft tables, 1 cooler')).toBeTruthy();
+    expect(screen.getByText('Party address')).toBeTruthy();
+    expect(screen.getByText('125 Main St, Batavia, OH')).toBeTruthy();
+    expect(screen.queryByText('Collection address')).toBeNull();
+    expect(screen.getByText(/Cancel 48\+ hours before delivery/)).toBeTruthy();
+  });
+
+  it('reschedules a party booking using party availability and sends partyDate', async () => {
+    const s = stub({
+      [`GET ${MANAGE}`]: json(partyView()),
+      [`GET ${MANAGE}/availability`]: () => json({ days: partyDays() }),
+      [`POST ${MANAGE}/reschedule`]: json(
+        partyView({
+          partyDate: '2026-12-19',
+          dropoffDate: '2026-12-18',
+          pickupDate: '2026-12-21',
+        }),
+      ),
+    });
+    open();
+    await screen.findByText('Your party rental');
+    click('Change dates');
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Saturday, December 19$/ }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Delivery Fri Dec 18, 5–7 pm' }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Collection Mon Dec 21, 5–7 pm' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Move my booking' }));
+    await screen.findByText('Done. Your booking has moved to the new dates.');
+
+    const availCall = s.calls.find((c) => c.url.includes('/availability'))!;
+    expect(availCall.url).toContain('product=party');
+    expect(availCall.url).toContain('chairs=24');
+    expect(availCall.url).toContain('tables6=4');
+    expect(s.calls.find((c) => c.method === 'POST')!.body).toEqual({
+      partyDate: '2026-12-19',
+      dropoffDate: '2026-12-18',
+      dropoffWindow: 'wkd-1700',
+      pickupDate: '2026-12-21',
+      pickupWindow: 'wkd-1700',
+    });
+  });
+});

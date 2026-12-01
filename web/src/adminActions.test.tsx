@@ -1757,3 +1757,124 @@ describe('customer manage link', () => {
     ).toBeTruthy();
   });
 });
+
+const PARTY_STOP = {
+  ...STOP,
+  product: 'party',
+  packs: { bigTotes: 0, smallTotes: 0, dollies: 0 },
+  items: { chairs: 24, tables6: 4, coolers: 1 },
+};
+
+describe('party rentals in the admin', () => {
+  it('the day card names the items, not totes', async () => {
+    openDay([{ ...PARTY_STOP, kind: 'dropoff', status: 'confirmed' }]);
+    expect(
+      await screen.findByText('24 chairs, 4 6 ft tables, 1 cooler'),
+    ).toBeTruthy();
+    expect(screen.getByText('Party')).toBeTruthy();
+    expect(screen.queryByText(/tote/)).toBeNull();
+  });
+
+  it('Delivered asks for the count left at the door and sends it', async () => {
+    const calls = openDay(
+      [{ ...PARTY_STOP, kind: 'dropoff', status: 'confirmed' }],
+      {
+        'POST /api/admin/bookings/abc/delivered': json({
+          id: 'abc',
+          shortDelivery: true,
+        }),
+      },
+    );
+    click(await find('Delivered for Ann Lee'));
+    expect(screen.getByText('How many did you leave?')).toBeTruthy();
+    click('Fewer chairs left');
+    expect(
+      screen.getByText('Chairs: 23 left of 24 ordered, 1 short'),
+    ).toBeTruthy();
+    click('Yes, mark delivered');
+    expect(
+      await screen.findByText(
+        'Ann Lee: Marked delivered. Fewer items than ordered were left: see the booking.',
+      ),
+    ).toBeTruthy();
+    expect(post(calls, 'delivered')?.body).toEqual({
+      revision: 12,
+      items: { chairs: 23, tables6: 4, coolers: 1 },
+    });
+  });
+
+  it('Collected counts the party items back and flags a shortfall', async () => {
+    const calls = openDay(
+      [{ ...PARTY_STOP, kind: 'pickup', status: 'delivered' }],
+      {
+        'POST /api/admin/bookings/abc/collected': json({
+          id: 'abc',
+          missingItems: true,
+        }),
+      },
+    );
+    click(await find('Collected for Ann Lee'));
+    click('Fewer 6 ft tables back');
+    expect(screen.getByText('6 ft tables: 3 back of 4, 1 short')).toBeTruthy();
+    click('Yes, mark collected');
+    expect(
+      await screen.findByText(
+        'Ann Lee: Marked collected. Something is short: see the booking.',
+      ),
+    ).toBeTruthy();
+    expect(post(calls, 'collected')?.body).toEqual({
+      chairs: 24,
+      tables6: 3,
+      coolers: 1,
+    });
+  });
+
+  it('the booking detail lists the items and the counts went out and came back', async () => {
+    openBooking({
+      ...BOOKING,
+      status: 'collected',
+      product: 'party',
+      packs: { bigTotes: 0, smallTotes: 0, dollies: 0 },
+      items: { chairs: 24, tables6: 4, coolers: 1 },
+      countsOut: { chairs: 22, tables6: 4, coolers: 1 },
+      countsReturned: { chairs: 20, tables6: 4, coolers: 1 },
+      missingItems: true,
+      history: [
+        {
+          action: 'delivered',
+          at: '2026-12-05T10:00:00Z',
+          details: { counts: { chairs: 22, tables6: 4, coolers: 1 } },
+        },
+      ],
+    });
+    expect(await screen.findByText('Items')).toBeTruthy();
+    expect(
+      screen.getAllByText('24 chairs, 4 6 ft tables, 1 cooler').length,
+    ).toBeGreaterThan(0);
+    expect(screen.getByText('22 chairs, 4 6 ft tables, 1 cooler')).toBeTruthy();
+    expect(screen.getByText('20 chairs, 4 6 ft tables, 1 cooler')).toBeTruthy();
+    expect(screen.getByText(/Chairs: 20 back of 22, 2 short/)).toBeTruthy();
+    expect(
+      screen.getByText(/22 chairs, 4 6 ft tables, 1 cooler left/),
+    ).toBeTruthy();
+    expect(screen.queryByText('Packs')).toBeNull();
+  });
+
+  it('the Mark delivered button on a party booking opens the count form', async () => {
+    const { calls } = openBooking(
+      {
+        ...BOOKING,
+        product: 'party',
+        items: { chairs: 8, tables6: 1, coolers: 0 },
+      },
+      { 'POST /api/admin/bookings/abc/delivered': json({ id: 'abc' }) },
+    );
+    click(await find('Mark delivered'));
+    click('Yes, mark delivered');
+    await waitFor(() => expect(post(calls, 'delivered')).toBeTruthy());
+    expect(post(calls, 'delivered')?.body).toEqual({
+      revision: 12,
+      items: { chairs: 8, tables6: 1, coolers: 0 },
+    });
+  });
+});

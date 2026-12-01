@@ -83,6 +83,9 @@ export interface Stop {
   customerPhone: string;
   address?: { label: string; lat: number; lng: number };
   packs: ItemCounts;
+  // "party" on a party rental, which has items (chairs, tables6, coolers) and no tote packs.
+  product?: string;
+  items?: Record<string, number>;
   handoffLabel?: string;
   // The balance state of a confirmed or delivered booking with a balance: due, charging, paid, failed or action_required.
   balanceStatus?: string;
@@ -122,6 +125,8 @@ export interface BookingDetail {
   selfReturn: boolean;
   handoff?: { label: string; address: string; instructions: string };
   packs: ItemCounts;
+  product?: string;
+  items?: Record<string, number>;
   quote: {
     lines: { code: string; label: string; amountCents: number; why: string }[];
     subtotalCents: number;
@@ -183,7 +188,8 @@ export interface ExtraCharge {
   createdAt: string;
 }
 
-export type Counts = ItemCounts;
+// A count per item, keyed by item: bigTotes, smallTotes and dollies, or chairs, tables6 and coolers.
+export type Counts = Record<string, number>;
 
 export interface TripDates {
   dropoffDate: string;
@@ -232,6 +238,8 @@ export interface ActionResult {
   balanceRefundFailed?: boolean;
   balanceRefundStatus?: string;
   missingItems?: boolean;
+  // True when a party delivery left fewer items than were ordered.
+  shortDelivery?: boolean;
   // How charging the balance ended on a delivered mark or "Charge balance now": paid, failed, action_required,
   // ambiguous (no answer from Stripe) or none.
   balance?: string;
@@ -283,8 +291,9 @@ export const adminApi = {
     }>('GET', `/day?date=${encodeURIComponent(date)}`),
   booking: (id: string) =>
     call<BookingDetail>('GET', `/bookings/${encodeURIComponent(id)}`),
-  delivered: (id: string, revision: number) =>
-    act(id, 'delivered', { revision }),
+  // A party booking sends the count of each item left at the door.
+  delivered: (id: string, revision: number, items?: Counts) =>
+    act(id, 'delivered', items ? { revision, items } : { revision }),
   collected: (id: string, counts: Counts) => act(id, 'collected', counts),
   decline: (id: string, reason?: string) =>
     act(id, 'decline', reason ? { reason } : {}),

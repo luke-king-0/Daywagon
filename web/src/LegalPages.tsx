@@ -1,7 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { TERMS_VERSION } from './pricing';
 
-const UPDATED = '2026-11-29';
+const UPDATED = '2026-12-01';
 const TBC = '[FOUNDER TO CONFIRM]';
 
 function LegalPage(props: { title: string; children: ComponentChildren }) {
@@ -122,6 +122,49 @@ export function TermsPage({ version }: { version: string | null }) {
           Use the private link from your confirmation to change dates or cancel.
         </p>
       </Section>
+      <Section title="Party rentals (tables, chairs and coolers)">
+        <p class="legal-note">
+          Draft party terms. The wording is not final and every amount below
+          needs the founder&apos;s sign-off: {TBC}
+        </p>
+        <ul>
+          <li>
+            A party booking holds only party items. Tote and party items
+            can&apos;t share a booking, so book each separately.
+          </li>
+          <li>
+            One price covers a weekend. We deliver the day before or the morning
+            of your party and collect the next day (Monday for a Saturday
+            party), in the windows you chose.
+          </li>
+          <li>
+            We leave the items stacked at a ground-level spot within about 50
+            feet of our vehicle. Setup and takedown are not included.
+          </li>
+          <li>
+            We count the items with you or at the spot at delivery and again at
+            collection.
+          </li>
+          <li>
+            Weather: cancel at least 48 hours before delivery and your full
+            deposit is refunded, or move to another date free, subject to
+            availability. After delivery there are no weather refunds. Please
+            stand tables on end or bring items under cover overnight.
+          </li>
+          <li>
+            Cleaning: wipe off food, stack the chairs and fold the tables. If
+            items come back with food or grime we may charge a $25 cleaning fee.{' '}
+            {TBC}
+          </li>
+          <li>
+            Damage or loss: there is no damage-waiver fee. A lost or broken item
+            is charged at its replacement cost to the card you saved, after we
+            send you photos: chair $30, table $75, cooler $80. Normal wear is
+            free. {TBC}
+          </li>
+          <li>Coolers are rented empty. Ice is not included.</li>
+        </ul>
+      </Section>
       <Section title="Liability">
         <p>{TBC}</p>
       </Section>
@@ -139,7 +182,7 @@ export function PrivacyPage() {
         <ul>
           <li>
             For a booking: your name, phone, email and the delivery and
-            collection addresses.
+            collection addresses (for a party rental, the party address).
           </li>
           <li>
             Card details are handled by Stripe. We never see or store them.
