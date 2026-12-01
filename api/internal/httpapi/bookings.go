@@ -2,11 +2,16 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"maps"
 	"net/http"
 	"net/mail"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -51,9 +56,12 @@ type contactJSON struct {
 }
 
 type bookingRequest struct {
-	HoldID     string `json:"holdId"`
-	Plan       string `json:"plan"`
-	SelfReturn bool   `json:"selfReturn"`
+	// SubmissionID is the web client's per-attempt UUID v4, kept across retries of one attempt. A retry is a replay
+	// only when it carries the same id and the same request fingerprint.
+	SubmissionID string `json:"submissionId"`
+	HoldID       string `json:"holdId"`
+	Plan         string `json:"plan"`
+	SelfReturn   bool   `json:"selfReturn"`
 	// SelfPickup means the customer collects the kit at the handoff spot. It must equal the hold's, and then
 	// Dropoff is not needed and is ignored.
 	SelfPickup bool        `json:"selfPickup"`
@@ -81,6 +89,37 @@ func (r bookingRequest) datesMatch(t stock.Trip) bool {
 	same := func(sent, held string) bool { return sent == "" || sent == held }
 	return same(r.DropoffDate, t.DropoffDate.String()) && same(r.DropoffWindow, t.DropoffWindow) &&
 		same(r.PickupDate, t.PickupDate.String()) && same(r.PickupWindow, t.PickupWindow)
+}
+
+var submissionIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+// validSubmissionID is a lowercase UUID v4.
+func validSubmissionID(id string) bool { return submissionIDPattern.MatchString(id) }
+
+// fingerprint is the SHA-256 (hex) of the normalized request: everything that makes one customer's booking differ
+// from another's on the same hold. The contact is normalized the way it is stored, with the email lowercased.
+func (r bookingRequest) fingerprint(c bookings.Contact, plan string) string {
+	var drop, pick string
+	if !r.SelfPickup && r.Dropoff != nil {
+		drop = r.Dropoff.PlaceID
+	}
+	if !r.SelfReturn && r.Pickup != nil {
+		pick = r.Pickup.PlaceID
+	}
+	fields := []string{
+		r.HoldID, plan,
+		strconv.Itoa(r.AddOns.BigTotes), strconv.Itoa(r.AddOns.SmallTotes), strconv.Itoa(r.AddOns.Dollies),
+		r.DropoffDate, r.DropoffWindow, r.PickupDate, r.PickupWindow,
+		strconv.FormatBool(r.SelfPickup), strconv.FormatBool(r.SelfReturn),
+		drop, pick,
+		c.Name, c.Phone, strings.ToLower(c.Email), c.Notes, r.TermsVersion,
+	}
+	h := sha256.New()
+	for _, f := range fields {
+		// Length-prefix each field so two different requests never join to the same bytes.
+		h.Write([]byte(strconv.Itoa(len(f)) + ":" + f + "|"))
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // validContact checks and normalizes the contact. The phone is returned as 10 digits.
@@ -188,6 +227,10 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 			return
 		}
+		if !validSubmissionID(req.SubmissionID) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_submission"})
+			return
+		}
 		cal := calendarFor(cfg)
 		if req.SelfPickup && !cal.Handoff.Enabled {
 			writeSelfPickupUnavailable(w)
@@ -259,6 +302,8 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			return
 		}
 
+		replayKey := replayID{submission: req.SubmissionID, fingerprint: req.fingerprint(contact, req.Plan)}
+
 		// The hold must still be live and be for this very trip.
 		now := time.Now()
 		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
@@ -271,8 +316,9 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		}
 		if err != nil || hold.Status != stock.StatusPending || !hold.ExpiresAt.After(now) {
 			// A retry after the server already created the booking (the first answer was lost) gets that booking back,
-			// as the first success did. Nothing is created, extended or charged again.
-			if replayedBooking(r.Context(), w, store, req.HoldID) {
+			// as the first success did, but only for the same attempt and the same request. Nothing is created,
+			// extended or charged again.
+			if replayedBooking(r.Context(), w, store, req.HoldID, replayKey, base, hold, err == nil) {
 				return
 			}
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_expired"})
@@ -287,8 +333,14 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 
 		// A hold backs at most one live booking. A repeated request for a booking that is still waiting returns its
 		// Checkout page. A failed booking gives the hold up.
-		replaces, done := existingBooking(r.Context(), w, store, req.HoldID)
-		if done {
+		replaces, owned, done := existingBooking(r.Context(), w, store, req.HoldID, replayKey, base)
+		if done && owned == nil {
+			return
+		}
+		if owned != nil {
+			// The same attempt again, whose Stripe session was never saved: send the same Checkout inputs under the
+			// same idempotency key, so Stripe returns the session it already made or makes the only one.
+			startCheckout(r.Context(), w, cfg, pay, store, holdStore, notifier, *owned, true)
 			return
 		}
 
@@ -349,10 +401,14 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			TermsVersion: pcfg.TermsVersion,
 			AgreedAt:     now.UTC().Format(time.RFC3339),
 			Source:       attribution.Sanitize(req.Source),
+			// The Checkout inputs are saved with the booking, before any Stripe call, so every retry sends the same ones.
+			SubmissionID:      replayKey.submission,
+			Fingerprint:       replayKey.fingerprint,
+			CheckoutExpiresAt: now.Add(checkoutSessionLifetime).UTC().Format(time.RFC3339),
+			CheckoutBase:      base,
 		}
-		mode := payments.ModePayment
 		if pr.res.NeedsReview {
-			b.Status, b.Mode, mode = bookings.StatusPendingReview, bookings.ModeSetup, payments.ModeSetup
+			b.Status, b.Mode = bookings.StatusPendingReview, bookings.ModeSetup
 		}
 		if req.SelfPickup {
 			b.Handoff = &bookings.Handoff{Label: cal.Handoff.Label, Address: cal.Handoff.Address, Instructions: cal.Handoff.Instructions}
@@ -382,66 +438,98 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			return
 		}
 		logOperation(r.Context(), "booking.transition", "create", "created")
-		// failed marks the booking dead when a later step fails. The hold is left to expire.
-		failed := func() {
-			fctx, fcancel := context.WithTimeout(context.WithoutCancel(r.Context()), lookupTimeout)
-			defer fcancel()
-			if err := store.SetStatus(fctx, id, b.Status, bookings.StatusFailed); err != nil {
-				logOperationError(fctx, "booking.transition", "mark_failed", "booking fail mark failed", err)
-				return
-			}
-			logOperation(fctx, "booking.transition", "mark_failed", "marked_failed")
-		}
-
-		sessionExpires := now.Add(checkoutSessionLifetime).UTC()
-		ctx, cancel = context.WithTimeout(r.Context(), lookupTimeout)
-		err = holdStore.Extend(ctx, req.HoldID, sessionExpires.Add(holdSlack))
-		cancel()
-		if err != nil {
-			failed()
-			if errors.Is(err, stock.ErrNotPending) {
-				logOperation(r.Context(), "stock.hold", "extend", "hold_expired")
-				writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_expired"})
-				return
-			}
-			logOperationError(r.Context(), "stock.hold", "extend", "hold extend failed", err)
-			storeUnavailable(w, "hold_unavailable")
-			return
-		}
-		logOperation(r.Context(), "stock.hold", "extend", "extended")
-
-		sctx, scancel := context.WithTimeout(r.Context(), sessionTimeout)
-		sess, err := pay.CreateSession(sctx, payments.SessionInput{
-			BookingID:   id,
-			Mode:        mode,
-			AmountCents: pr.res.DepositCents,
-			Email:       contact.Email,
-			ExpiresAt:   sessionExpires,
-			SuccessURL:  base + "/?booking=" + id + "&status=success",
-			CancelURL:   base + "/?booking=" + id + "&status=cancel",
-		})
-		scancel()
-		if err != nil {
-			logErrorKind(r.Context(), "checkout session failed", err)
-			failed()
-			unavailable(w, http.StatusBadGateway)
-			return
-		}
-		if isDevFake(cfg, pay) {
-			if !confirmDevFake(r.Context(), w, pay, store, holdStore, notifier, id, sess.ID, req.HoldID, mode, failed) {
-				return
-			}
-		}
-		// The webhook finds the booking by its id, so a failed save here does not stop the customer paying. The
-		// session exists now, so the save is not cut short by the client hanging up.
-		ctx, cancel = context.WithTimeout(context.WithoutCancel(r.Context()), lookupTimeout)
-		err = store.SetSession(ctx, id, sess.ID, sess.URL)
-		cancel()
-		if err != nil {
-			logErrorKind(r.Context(), "booking session save failed", err)
-		}
-		checkoutResponse(w, http.StatusCreated, id, sess.URL)
+		b.ID = id
+		startCheckout(r.Context(), w, cfg, pay, store, holdStore, notifier, b, false)
 	}
+}
+
+// startCheckout extends the hold past the Checkout session, creates the session from the booking's persisted inputs,
+// saves it and answers with the Checkout URL: 201 for a new booking, 200 for a retry of one whose session was never
+// saved. Only a definite Stripe refusal marks the booking failed. Any other error (a timeout, a network failure, a
+// 5xx) leaves it pending with the same inputs and the same idempotency key, so the retry gets the one session
+// Stripe may already have made. A retry never replaces the booking on the hold until the booking is failed.
+func startCheckout(ctx context.Context, w http.ResponseWriter, cfg config.Config, pay payments.Checkout, store bookings.Store, holdStore stock.Store, notifier notify.Notifier, b bookings.Booking, replay bool) {
+	id := b.ID
+	// failed marks the booking dead when a later step fails. The hold is left to expire.
+	failed := func() {
+		fctx, fcancel := context.WithTimeout(context.WithoutCancel(ctx), lookupTimeout)
+		defer fcancel()
+		if err := store.SetStatus(fctx, id, b.Status, bookings.StatusFailed); err != nil {
+			logOperationError(fctx, "booking.transition", "mark_failed", "booking fail mark failed", err)
+			return
+		}
+		logOperation(fctx, "booking.transition", "mark_failed", "marked_failed")
+	}
+	sessionExpires, perr := time.Parse(time.RFC3339, b.CheckoutExpiresAt)
+	if perr != nil || b.CheckoutBase == "" {
+		// A booking saved without its Checkout inputs can never start a session.
+		logOperationError(ctx, "booking.transition", "checkout_inputs", "booking checkout inputs missing", errors.New("missing checkout inputs"))
+		failed()
+		unavailable(w, http.StatusServiceUnavailable)
+		return
+	}
+	mode := payments.Mode(b.Mode)
+
+	ectx, cancel := context.WithTimeout(ctx, lookupTimeout)
+	err := holdStore.Extend(ectx, b.HoldID, sessionExpires.Add(holdSlack))
+	cancel()
+	if err != nil {
+		if !replay {
+			failed()
+		}
+		if errors.Is(err, stock.ErrNotPending) {
+			logOperation(ctx, "stock.hold", "extend", "hold_expired")
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_expired"})
+			return
+		}
+		logOperationError(ctx, "stock.hold", "extend", "hold extend failed", err)
+		storeUnavailable(w, "hold_unavailable")
+		return
+	}
+	logOperation(ctx, "stock.hold", "extend", "extended")
+
+	sctx, scancel := context.WithTimeout(ctx, sessionTimeout)
+	sess, err := pay.CreateSession(sctx, payments.SessionInput{
+		BookingID:   id,
+		Mode:        mode,
+		AmountCents: b.Quote.DepositCents,
+		Email:       b.Contact.Email,
+		ExpiresAt:   sessionExpires,
+		SuccessURL:  confirmationURL(b.CheckoutBase, id, "success"),
+		CancelURL:   confirmationURL(b.CheckoutBase, id, "cancel"),
+	})
+	scancel()
+	if err != nil {
+		logErrorKind(ctx, "checkout session failed", err)
+		if payments.DefiniteFailure(err) {
+			failed()
+		}
+		unavailable(w, http.StatusBadGateway)
+		return
+	}
+	if isDevFake(cfg, pay) {
+		if !confirmDevFake(ctx, w, pay, store, holdStore, notifier, id, sess.ID, b.HoldID, mode, failed) {
+			return
+		}
+	}
+	// The webhook finds the booking by its id, so a failed save here does not stop the customer paying. The
+	// session exists now, so the save is not cut short by the client hanging up.
+	sctx2, cancel2 := context.WithTimeout(context.WithoutCancel(ctx), lookupTimeout)
+	err = store.SetSession(sctx2, id, sess.ID, sess.URL)
+	cancel2()
+	if err != nil {
+		logErrorKind(ctx, "booking session save failed", err)
+	}
+	status := http.StatusCreated
+	if replay {
+		status = http.StatusOK
+	}
+	checkoutResponse(w, status, id, sess.URL)
+}
+
+// confirmationURL is the app's own page for a booking: the return page Checkout sends the customer back to.
+func confirmationURL(base, id, status string) string {
+	return base + "/?booking=" + id + "&status=" + status
 }
 
 func isDevFake(cfg config.Config, pay payments.Checkout) bool {
@@ -486,16 +574,46 @@ func confirmDevFake(ctx context.Context, w http.ResponseWriter, pay payments.Che
 	return true
 }
 
-// existingBooking checks whether the hold already has a booking. It returns done=true after writing the response:
-// 200 with the Checkout page of a booking that is waiting for payment or review, 409 hold_mismatch when the hold's
-// booking is anything else or has no page saved yet, or 503 on a store failure. replaces is the failed booking whose
-// claim a new booking may take over.
-func existingBooking(parent context.Context, w http.ResponseWriter, store bookings.Store, holdID string) (replaces string, done bool) {
+// replayID is what makes a request the retry of an earlier one: the client's submission id and the request
+// fingerprint. Both must match the booking's.
+type replayID struct{ submission, fingerprint string }
+
+func (k replayID) matches(b bookings.Booking) bool {
+	return k.submission != "" && b.SubmissionID != "" &&
+		subtle.ConstantTimeCompare([]byte(k.submission), []byte(b.SubmissionID)) == 1 &&
+		subtle.ConstantTimeCompare([]byte(k.fingerprint), []byte(b.Fingerprint)) == 1
+}
+
+// holdInUse answers a request on a hold whose booking belongs to another attempt or another request. It never says
+// whose, and never carries a booking id or URL.
+func holdInUse(w http.ResponseWriter) {
+	writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_in_use"})
+}
+
+// completedBooking is true once the customer has finished Checkout: the deposit was paid (confirmed and after) or the
+// card was saved for a booking in review. The Stripe page is of no use then.
+func completedBooking(b bookings.Booking) bool {
+	switch b.Status {
+	case bookings.StatusConfirmed, bookings.StatusDelivered, bookings.StatusCollected:
+		return true
+	case bookings.StatusPendingReview:
+		return b.CardSaved
+	}
+	return false
+}
+
+// existingBooking checks whether the hold already has a booking. It returns done=true after writing the response.
+// A booking of another attempt or another request is 409 hold_in_use. For the same attempt and request: a completed
+// booking gets the app's confirmation page (200), a booking waiting for payment or review gets its saved Checkout
+// page (200), or, with no page saved yet, is returned as owned (and done) so the caller recreates the session. Any other state
+// is 409 hold_mismatch, and 503 is a store failure. replaces is the failed booking whose claim a new booking may take
+// over.
+func existingBooking(parent context.Context, w http.ResponseWriter, store bookings.Store, holdID string, key replayID, base string) (replaces string, owned *bookings.Booking, done bool) {
 	ctx, cancel := context.WithTimeout(parent, lookupTimeout)
 	defer cancel()
 	owner, err := store.HoldOwner(ctx, holdID)
 	if errors.Is(err, bookings.ErrNotFound) {
-		return "", false
+		return "", nil, false
 	}
 	var cur bookings.Booking
 	if err == nil {
@@ -503,30 +621,39 @@ func existingBooking(parent context.Context, w http.ResponseWriter, store bookin
 		cur, err = store.Get(ctx, owner)
 	}
 	if errors.Is(err, bookings.ErrNotFound) {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_mismatch"})
-		return "", true
+		holdInUse(w)
+		return "", nil, true
 	}
 	if err != nil {
 		logErrorKind(ctx, "hold booking read failed", err)
 		storeUnavailable(w, "booking_unavailable")
-		return "", true
+		return "", nil, true
 	}
 	switch {
 	case cur.Status == bookings.StatusFailed:
-		return owner, false
-	case (cur.Status == bookings.StatusPendingPayment || cur.Status == bookings.StatusPendingReview) && cur.CheckoutURL != "":
+		return owner, nil, false
+	case !key.matches(cur):
+		holdInUse(w)
+	case completedBooking(cur):
+		checkoutResponse(w, http.StatusOK, owner, confirmationURL(base, owner, "success"))
+	case cur.Status != bookings.StatusPendingPayment && cur.Status != bookings.StatusPendingReview:
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_mismatch"})
+	case cur.CheckoutURL != "":
 		checkoutResponse(w, http.StatusOK, owner, cur.CheckoutURL)
 	default:
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_mismatch"})
+		cur.ID = owner
+		return "", &cur, true
 	}
-	return "", true
+	return "", nil, true
 }
 
 // replayedBooking answers a retried request whose hold is no longer live because its own booking already used it
-// (confirmed on dev, or paid while the first answer was lost). It writes 200 with that booking and its saved page, or
-// 503 on a store failure, and returns true. It returns false when the hold has no live booking: none, failed,
-// cancelled or expired, so the caller reports hold_expired.
-func replayedBooking(parent context.Context, w http.ResponseWriter, store bookings.Store, holdID string) bool {
+// (confirmed on dev, or paid while the first answer was lost). A booking of another attempt or request is 409
+// hold_in_use. For the same attempt and request it writes 200 with the app's confirmation page for a completed
+// booking, or for one still waiting whose hold is already confirmed (the webhook has not caught up), or 503 on a store
+// failure, and returns true. It returns false when the hold has no live booking (none, failed, cancelled or expired),
+// so the caller reports hold_expired. It never returns a Stripe URL.
+func replayedBooking(parent context.Context, w http.ResponseWriter, store bookings.Store, holdID string, key replayID, base string, hold stock.Info, holdFound bool) bool {
 	ctx, cancel := context.WithTimeout(parent, lookupTimeout)
 	defer cancel()
 	owner, err := store.HoldOwner(ctx, holdID)
@@ -542,12 +669,16 @@ func replayedBooking(parent context.Context, w http.ResponseWriter, store bookin
 		storeUnavailable(w, "booking_unavailable")
 		return true
 	}
-	switch cur.Status {
-	case bookings.StatusPendingPayment, bookings.StatusPendingReview, bookings.StatusConfirmed:
-		if cur.CheckoutURL == "" {
-			return false
-		}
-		checkoutResponse(w, http.StatusOK, owner, cur.CheckoutURL)
+	if cur.Status == bookings.StatusFailed {
+		return false
+	}
+	if !key.matches(cur) {
+		holdInUse(w)
+		return true
+	}
+	waiting := cur.Status == bookings.StatusPendingPayment || cur.Status == bookings.StatusPendingReview
+	if completedBooking(cur) || (waiting && holdFound && hold.Status == stock.StatusConfirmed) {
+		checkoutResponse(w, http.StatusOK, owner, confirmationURL(base, owner, "success"))
 		return true
 	}
 	return false

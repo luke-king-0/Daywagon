@@ -13,6 +13,9 @@ import (
 type Fake struct {
 	// CreateErr, when set, is returned by CreateSession.
 	CreateErr error
+	// LoseCreateReply makes CreateSession create the session (recorded by its idempotency key) and still return an
+	// ambiguous error, like a Stripe timeout after the session exists. A retry with the same key returns that session.
+	LoseCreateReply bool
 	// ParseEvent and ParseErr are the result of Parse. A nil ParseErr with a zero ParseEvent is a zero Event.
 	ParseEvent Event
 	ParseErr   error
@@ -36,6 +39,7 @@ type Fake struct {
 	refundBy        map[string]RefundResult // by idempotency key
 	expired         []string
 	inputs          []SessionInput
+	sessionBy       map[string]Session // by idempotency key, like Stripe's replay of a first result
 	payloads        [][]byte
 	sigs            []string
 }
@@ -50,8 +54,30 @@ func (f *Fake) CreateSession(_ context.Context, in SessionInput) (Session, error
 	if f.CreateErr != nil {
 		return Session{}, f.CreateErr
 	}
-	id := "cs_fake_" + in.BookingID
-	return Session{ID: id, URL: "https://checkout.example.test/" + id}, nil
+	key := in.IdempotencyKey
+	if key == "" {
+		key = "checkout-" + in.BookingID
+	}
+	sess, ok := f.sessionBy[key]
+	if !ok {
+		id := "cs_fake_" + in.BookingID
+		sess = Session{ID: id, URL: "https://checkout.example.test/" + id}
+		if f.sessionBy == nil {
+			f.sessionBy = map[string]Session{}
+		}
+		f.sessionBy[key] = sess
+	}
+	if f.LoseCreateReply {
+		return Session{}, errors.New("payments: stripe timeout")
+	}
+	return sess, nil
+}
+
+// SessionsCreated returns how many distinct sessions exist, one per idempotency key.
+func (f *Fake) SessionsCreated() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.sessionBy)
 }
 
 // Parse records the call and returns the configured result.

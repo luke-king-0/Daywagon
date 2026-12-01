@@ -3,6 +3,7 @@ package payments
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 )
 
@@ -21,11 +22,20 @@ func NewDevFake() *DevFake { return &DevFake{} }
 
 // IntentStore keeps a dev booking's fake PaymentIntents outside Lambda memory, so a balance started on one
 // container can be paid, confirmed or cancelled on another. The bytes are opaque to the store. A booking with no
-// saved intents loads as nil.
+// saved intents loads as nil data and version 0. Every save is conditional on the version it loaded, so concurrent
+// transitions (a pay racing a cancel) cannot overwrite each other: a save that lost the race reports saved=false and
+// writes nothing, and the caller reloads and decides again.
 type IntentStore interface {
-	LoadDevIntents(ctx context.Context, bookingID string) ([]byte, error)
-	SaveDevIntents(ctx context.Context, bookingID string, data []byte) error
+	LoadDevIntents(ctx context.Context, bookingID string) (data []byte, version int64, err error)
+	SaveDevIntents(ctx context.Context, bookingID string, data []byte, version int64) (saved bool, err error)
 }
+
+// maxIntentPasses bounds the load, change and save passes of one transition.
+const maxIntentPasses = 5
+
+// ErrIntentsConflict means concurrent writers kept winning the saved intents of a booking, so the change was not
+// saved.
+var ErrIntentsConflict = errors.New("payments: dev intents changed concurrently")
 
 // SetStore makes the fake's intent state survive across instances through store. Call it before serving requests.
 func (d *DevFake) SetStore(store IntentStore) { d.store = store }
@@ -48,18 +58,18 @@ func bookingOfCustomer(id string) string {
 	return rest
 }
 
-// load replaces the booking's in-memory intents with the saved ones.
-func (d *DevFake) load(ctx context.Context, bookingID string) error {
+// load replaces the booking's in-memory intents with the saved ones and returns the saved version.
+func (d *DevFake) load(ctx context.Context, bookingID string) (int64, error) {
 	if d.store == nil || bookingID == "" {
-		return nil
+		return 0, nil
 	}
-	data, err := d.store.LoadDevIntents(ctx, bookingID)
+	data, version, err := d.store.LoadDevIntents(ctx, bookingID)
 	if err != nil || len(data) == 0 {
-		return err
+		return version, err
 	}
 	var saved []Intent
 	if err := json.Unmarshal(data, &saved); err != nil {
-		return err
+		return 0, err
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -69,13 +79,13 @@ func (d *DevFake) load(ctx context.Context, bookingID string) error {
 	for _, pi := range saved {
 		d.intents[pi.ID] = pi
 	}
-	return nil
+	return version, nil
 }
 
-// save writes the booking's in-memory intents.
-func (d *DevFake) save(ctx context.Context, bookingID string) error {
+// save writes the booking's in-memory intents if the saved version is still version, and reports whether it did.
+func (d *DevFake) save(ctx context.Context, bookingID string, version int64) (bool, error) {
 	if d.store == nil || bookingID == "" {
-		return nil
+		return true, nil
 	}
 	d.mu.Lock()
 	var mine []Intent
@@ -87,22 +97,32 @@ func (d *DevFake) save(ctx context.Context, bookingID string) error {
 	d.mu.Unlock()
 	data, err := json.Marshal(mine) //nolint:gosec // dev fake intents with fake client secrets, never a real Stripe value
 	if err != nil {
-		return err
+		return false, err
 	}
-	return d.store.SaveDevIntents(ctx, bookingID, data)
+	return d.store.SaveDevIntents(ctx, bookingID, data, version)
 }
 
-// withIntents runs op between a load and a save of the booking's intents.
+// withIntents runs op between a load and a conditional save of the booking's intents. When another writer saved in
+// between, the saved state is loaded again and op runs again against it, so the later transition sees the earlier
+// one (a payment of an intent that was cancelled meanwhile fails, as on Stripe) instead of overwriting it.
 func withIntents[T any](ctx context.Context, d *DevFake, bookingID string, op func() (T, error)) (T, error) {
 	var zero T
-	if err := d.load(ctx, bookingID); err != nil {
-		return zero, err
+	for range maxIntentPasses {
+		version, err := d.load(ctx, bookingID)
+		if err != nil {
+			return zero, err
+		}
+		out, opErr := op()
+		saved, serr := d.save(ctx, bookingID, version)
+		switch {
+		case serr != nil && opErr == nil:
+			return zero, serr
+		case serr == nil && !saved:
+			continue
+		}
+		return out, opErr
 	}
-	out, err := op()
-	if serr := d.save(ctx, bookingID); serr != nil && err == nil {
-		return zero, serr
-	}
-	return out, err
+	return zero, ErrIntentsConflict
 }
 
 // CreateIntent implements Checkout, keeping the intent for other instances.
@@ -112,7 +132,7 @@ func (d *DevFake) CreateIntent(ctx context.Context, in IntentInput) (Intent, err
 
 // RetrieveIntent implements Checkout, reading what other instances saved.
 func (d *DevFake) RetrieveIntent(ctx context.Context, id string) (Intent, error) {
-	if err := d.load(ctx, bookingOfIntent(id)); err != nil {
+	if _, err := d.load(ctx, bookingOfIntent(id)); err != nil {
 		return Intent{}, err
 	}
 	return d.Fake.RetrieveIntent(ctx, id)
@@ -120,7 +140,7 @@ func (d *DevFake) RetrieveIntent(ctx context.Context, id string) (Intent, error)
 
 // ListIntents implements Checkout, reading what other instances saved.
 func (d *DevFake) ListIntents(ctx context.Context, customer string) ([]Intent, error) {
-	if err := d.load(ctx, bookingOfCustomer(customer)); err != nil {
+	if _, err := d.load(ctx, bookingOfCustomer(customer)); err != nil {
 		return nil, err
 	}
 	return d.Fake.ListIntents(ctx, customer)

@@ -43,21 +43,41 @@ func TestDevFake(t *testing.T) {
 	}
 }
 
-type memIntentStore struct{ data map[string][]byte }
-
-func (m *memIntentStore) LoadDevIntents(_ context.Context, id string) ([]byte, error) {
-	return m.data[id], nil
+// memIntentStore is a versioned store like the DynamoDB one. beforeSave, when set, runs once before the next save, to
+// let a second writer in between another's load and save.
+type memIntentStore struct {
+	data       map[string][]byte
+	versions   map[string]int64
+	beforeSave func()
+	conflicts  int
 }
 
-func (m *memIntentStore) SaveDevIntents(_ context.Context, id string, data []byte) error {
+func newMemIntentStore() *memIntentStore {
+	return &memIntentStore{data: map[string][]byte{}, versions: map[string]int64{}}
+}
+
+func (m *memIntentStore) LoadDevIntents(_ context.Context, id string) ([]byte, int64, error) {
+	return m.data[id], m.versions[id], nil
+}
+
+func (m *memIntentStore) SaveDevIntents(_ context.Context, id string, data []byte, version int64) (bool, error) {
+	if hook := m.beforeSave; hook != nil {
+		m.beforeSave = nil
+		hook()
+	}
+	if m.versions[id] != version {
+		m.conflicts++
+		return false, nil
+	}
 	m.data[id] = data
-	return nil
+	m.versions[id] = version + 1
+	return true, nil
 }
 
 // Two instances stand for two Lambda containers that share only the store.
 func TestDevFakeIntentsSurviveAcrossInstances(t *testing.T) {
 	ctx := context.Background()
-	store := &memIntentStore{data: map[string][]byte{}}
+	store := newMemIntentStore()
 	a, b := NewDevFake(), NewDevFake()
 	a.SetStore(store)
 	b.SetStore(store)
@@ -96,4 +116,71 @@ func TestDevFakeIntentsSurviveAcrossInstances(t *testing.T) {
 	if _, err := NewDevFake().RetrieveIntent(ctx, pi.ID); err == nil {
 		t.Error("an instance with no store found another instance's intent")
 	}
+}
+
+// A pay and a cancel that run together must not overwrite each other's record: whichever saves second reloads, sees the
+// first one's result and fails on it, as Stripe would.
+func TestDevFakeConcurrentPayAndCancelDoNotOverwrite(t *testing.T) {
+	ctx := context.Background()
+	for _, payFirst := range []bool{true, false} {
+		store := newMemIntentStore()
+		a, b := NewDevFake(), NewDevFake()
+		a.SetStore(store)
+		b.SetStore(store)
+		pi, err := a.CreateIntent(ctx, IntentInput{BookingID: "bk1", CustomerID: "cus_dev_bk1", AmountCents: 9136,
+			Purpose: PurposeBalance, IdempotencyKey: "k1", PaymentMethodID: "pm_dev_x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var otherErr error
+		// The racing transition runs and saves between this one's load and save.
+		if payFirst {
+			store.beforeSave = func() { _, otherErr = b.CancelIntent(ctx, pi.ID) }
+			_, err = a.PayFakeIntent(ctx, pi.ID)
+		} else {
+			store.beforeSave = func() { _, otherErr = b.PayFakeIntent(ctx, pi.ID) }
+			_, err = a.CancelIntent(ctx, pi.ID)
+		}
+		if otherErr != nil {
+			t.Fatalf("payFirst=%v: the transition that saved first failed: %v", payFirst, otherErr)
+		}
+		if store.conflicts != 1 {
+			t.Errorf("payFirst=%v: conflicts = %d, want 1", payFirst, store.conflicts)
+		}
+		// The loser re-ran against the winner's result.
+		final, rerr := NewDevFake().withStore(store).RetrieveIntent(ctx, pi.ID)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		want := IntentCanceled
+		if !payFirst {
+			want = IntentSucceeded
+		}
+		if final.Status != want {
+			t.Errorf("payFirst=%v: final status = %q, want %q (err of the second writer: %v)", payFirst, final.Status, want, err)
+		}
+	}
+}
+
+func (d *DevFake) withStore(s IntentStore) *DevFake { d.SetStore(s); return d }
+
+// Writers that keep losing give up with an error instead of overwriting.
+func TestDevFakeIntentsGiveUpAfterRepeatedConflicts(t *testing.T) {
+	ctx := context.Background()
+	store := newMemIntentStore()
+	d := NewDevFake().withStore(store)
+	if _, err := d.CreateIntent(ctx, IntentInput{BookingID: "bk1", CustomerID: "cus_dev_bk1", AmountCents: 100, IdempotencyKey: "k1"}); err != nil {
+		t.Fatal(err)
+	}
+	bumping := &alwaysConflict{memIntentStore: store}
+	d.SetStore(bumping)
+	if _, err := d.CreateIntent(ctx, IntentInput{BookingID: "bk1", CustomerID: "cus_dev_bk1", AmountCents: 100, IdempotencyKey: "k2"}); !errors.Is(err, ErrIntentsConflict) {
+		t.Errorf("err = %v, want ErrIntentsConflict", err)
+	}
+}
+
+type alwaysConflict struct{ *memIntentStore }
+
+func (alwaysConflict) SaveDevIntents(context.Context, string, []byte, int64) (bool, error) {
+	return false, nil
 }

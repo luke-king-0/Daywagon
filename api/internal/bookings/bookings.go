@@ -114,6 +114,14 @@ type Booking struct {
 	AgreedAt     string
 	// Source is the sanitized UTM and referrer host of the visit that led here. It may be empty.
 	Source attribution.Source
+	// SubmissionID and Fingerprint identify the customer attempt that created the booking: the client's per-attempt id
+	// and a SHA-256 of the normalized request. A retry is a replay only when both match. CheckoutExpiresAt (RFC 3339,
+	// UTC) and CheckoutBase are the Checkout inputs persisted before the Stripe call, so a retry after an ambiguous
+	// Stripe error sends identical parameters under the same idempotency key.
+	SubmissionID      string
+	Fingerprint       string
+	CheckoutExpiresAt string
+	CheckoutBase      string
 	// SessionID is the Checkout session, set by SetSession.
 	SessionID string
 	// CheckoutURL is the hosted Checkout page for the session, so a repeated request can return it.

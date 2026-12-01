@@ -676,7 +676,7 @@ func TestWebhookExpiredReleaseFailure(t *testing.T) {
 // hold the second one is paying for.
 func TestWebhookExpiredLeavesAnotherBookingsHold(t *testing.T) {
 	e := newWebhookEnv()
-	e.pay.CreateErr = errors.New("stripe down")
+	e.pay.CreateErr = definiteStripeErr()
 	holdID, _ := e.hold(t)
 	if w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, "")); w.Code != http.StatusBadGateway {
 		t.Fatalf("first booking: %d %s", w.Code, w.Body)
@@ -715,7 +715,7 @@ func TestWebhookExpiredLeavesAnotherBookingsHold(t *testing.T) {
 // A late paid event for the failed predecessor, after a replacement claimed the hold, must change nothing.
 func TestWebhookLateCompletionOfPredecessorChangesNothing(t *testing.T) {
 	e := newWebhookEnv()
-	e.pay.CreateErr = errors.New("stripe down")
+	e.pay.CreateErr = definiteStripeErr()
 	holdID, _ := e.hold(t)
 	if w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, "")); w.Code != http.StatusBadGateway {
 		t.Fatalf("first booking: %d %s", w.Code, w.Body)

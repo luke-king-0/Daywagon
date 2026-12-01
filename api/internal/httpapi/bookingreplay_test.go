@@ -1,0 +1,258 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/stripe/stripe-go/v87"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
+)
+
+const otherSubmissionID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+
+const otherContact = `{"name":"Sam Roe","phone":"(513) 555-0199","email":"sam@example.com"}`
+
+func replayBody(holdID, contact, submissionID string) string {
+	return strings.Replace(bookBody(holdID, "near", "near", contact, ""), testSubmissionID, submissionID, 1)
+}
+
+// payAndConfirm completes the booking through the webhook, as Stripe does after the customer pays.
+func payAndConfirm(t *testing.T, e *webhookEnv, bookingID string) {
+	t.Helper()
+	e.event("evt_paid_"+bookingID, payments.EventCompleted, bookingID)
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("webhook status = %d %s", w.Code, w.Body)
+	}
+	if got := e.booking(t, bookingID).Status; got != bookings.StatusConfirmed {
+		t.Fatalf("booking status = %q, want confirmed", got)
+	}
+}
+
+func decodeBookingResp(t *testing.T, w *httptest.ResponseRecorder) bookingResp {
+	t.Helper()
+	var out bookingResp
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatalf("body %s: %v", w.Body, err)
+	}
+	return out
+}
+
+// Finding 1: a different customer on a confirmed hold never gets the booking id or its manage link.
+func TestBookingReplayDifferentCustomerOnConfirmedHold(t *testing.T) {
+	e := newWebhookEnv()
+	id, holdID := e.book(t, "near")
+	payAndConfirm(t, e, id)
+
+	cases := map[string]string{
+		"other contact":              replayBody(holdID, otherContact, testSubmissionID),
+		"other submission":           replayBody(holdID, goodContact, otherSubmissionID),
+		"other contact + submission": replayBody(holdID, otherContact, otherSubmissionID),
+		"other dropoff":              strings.Replace(replayBody(holdID, goodContact, testSubmissionID), `"dropoff":{"placeId":"near"}`, `"dropoff":{"placeId":"far"}`, 1),
+		"other notes":                bookBody(holdID, "near", "near", goodContact, `,"notes":"leave at the side door"`),
+	}
+	for name, body := range cases {
+		w := e.do(http.MethodPost, "/api/bookings", body)
+		if w.Code != http.StatusConflict || errCode(t, w) != "hold_in_use" {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+		if strings.Contains(w.Body.String(), id) || strings.Contains(w.Body.String(), "manage") || strings.Contains(w.Body.String(), "checkout") {
+			t.Errorf("%s: answer leaks the booking: %s", name, w.Body)
+		}
+	}
+	if len(e.pay.Inputs()) != 1 {
+		t.Errorf("sessions = %d, want 1", len(e.pay.Inputs()))
+	}
+}
+
+// The same customer's contact, written differently (case, spaces, phone format), is the same request.
+func TestBookingReplayNormalizesTheContact(t *testing.T) {
+	e := newWebhookEnv()
+	id, holdID := e.book(t, "near")
+	payAndConfirm(t, e, id)
+	same := `{"name":"  Pat Doe ","phone":"513-555-0100","email":" PAT@Example.com "}`
+	w := e.do(http.MethodPost, "/api/bookings", replayBody(holdID, same, testSubmissionID))
+	if got := decodeBookingResp(t, w); w.Code != http.StatusOK || got.BookingID != id {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+}
+
+// Finding 3: a confirmed booking's replay returns the app's confirmation page, whether or not a Checkout URL was saved.
+func TestBookingReplayOfConfirmedBookingReturnsConfirmationURL(t *testing.T) {
+	for _, saveURL := range []bool{true, false} {
+		e := newWebhookEnv()
+		if !saveURL {
+			e.bookings = &failBookings{Store: e.bookings, setSessionURLErr: errBoom}
+		}
+		id, holdID := e.book(t, "near")
+		payAndConfirm(t, e, id)
+		w := e.do(http.MethodPost, "/api/bookings", replayBody(holdID, goodContact, testSubmissionID))
+		got := decodeBookingResp(t, w)
+		want := "https://rent.example.test/?booking=" + id + "&status=success"
+		if w.Code != http.StatusOK || got.BookingID != id || got.CheckoutURL != want {
+			t.Errorf("saveURL=%v: %d %s, want url %s", saveURL, w.Code, w.Body, want)
+		}
+		if len(e.pay.Inputs()) != 1 {
+			t.Errorf("saveURL=%v: sessions = %d", saveURL, len(e.pay.Inputs()))
+		}
+	}
+}
+
+// A review booking whose card was saved is complete too, on a hold the webhook already confirmed.
+func TestBookingReplayOfCardSavedBookingReturnsConfirmationURL(t *testing.T) {
+	e := newWebhookEnv()
+	id, holdID := e.book(t, "far")
+	ctx := context.Background()
+	if err := e.bookings.MarkCardSaved(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.stock.ConfirmForBooking(ctx, holdID, id); err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Replace(replayBody(holdID, goodContact, testSubmissionID), `"placeId":"near"},"pickup"`, `"placeId":"far"},"pickup"`, 1)
+	w := e.do(http.MethodPost, "/api/bookings", body)
+	got := decodeBookingResp(t, w)
+	if want := "https://rent.example.test/?booking=" + id + "&status=success"; w.Code != http.StatusOK || got.CheckoutURL != want {
+		t.Errorf("%d %s, want url %s", w.Code, w.Body, want)
+	}
+	// Still pending review with the hold live: also the confirmation page.
+	e2 := newWebhookEnv()
+	id2, hold2 := e2.book(t, "far")
+	if err := e2.bookings.MarkCardSaved(ctx, id2); err != nil {
+		t.Fatal(err)
+	}
+	body2 := strings.Replace(replayBody(hold2, goodContact, testSubmissionID), `"placeId":"near"},"pickup"`, `"placeId":"far"},"pickup"`, 1)
+	w = e2.do(http.MethodPost, "/api/bookings", body2)
+	if got := decodeBookingResp(t, w); w.Code != http.StatusOK || !strings.Contains(got.CheckoutURL, "status=success") || strings.Contains(got.CheckoutURL, "checkout.example.test") {
+		t.Errorf("live hold: %d %s", w.Code, w.Body)
+	}
+}
+
+// Finding 3: a paid booking whose hold the webhook confirmed, but whose booking row the webhook has not caught up with,
+// is sent to the confirmation page, not an expired hold.
+func TestBookingReplayPendingBookingOnConfirmedHold(t *testing.T) {
+	e := newWebhookEnv()
+	id, holdID := e.book(t, "near")
+	if err := e.stock.ConfirmForBooking(context.Background(), holdID, id); err != nil {
+		t.Fatal(err)
+	}
+	w := e.do(http.MethodPost, "/api/bookings", replayBody(holdID, goodContact, testSubmissionID))
+	if got := decodeBookingResp(t, w); w.Code != http.StatusOK || got.CheckoutURL != "https://rent.example.test/?booking="+id+"&status=success" {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+}
+
+// Finding 2: Stripe makes the session but the answer is lost. The booking stays pending, and the retry gets the same
+// booking and the same session, not a second one.
+func TestBookingLostStripeReplyIsRecoveredByTheRetry(t *testing.T) {
+	e := newWebhookEnv()
+	e.pay.LoseCreateReply = true
+	holdID, _ := e.hold(t)
+	body := bookBody(holdID, "near", "near", goodContact, "")
+	w := e.do(http.MethodPost, "/api/bookings", body)
+	if w.Code != http.StatusBadGateway || errCode(t, w) != "payments_unavailable" {
+		t.Fatalf("first: %d %s", w.Code, w.Body)
+	}
+	first := e.pay.Inputs()
+	if len(first) != 1 {
+		t.Fatalf("sessions after first = %d", len(first))
+	}
+	id := first[0].BookingID
+	if got := e.booking(t, id).Status; got != bookings.StatusPendingPayment {
+		t.Fatalf("booking after an ambiguous error = %q, want pending_payment", got)
+	}
+	// Another attempt on the hold gets nothing while that booking is pending.
+	if w := e.do(http.MethodPost, "/api/bookings", replayBody(holdID, goodContact, otherSubmissionID)); w.Code != http.StatusConflict || errCode(t, w) != "hold_in_use" {
+		t.Errorf("other attempt: %d %s", w.Code, w.Body)
+	}
+	if got := len(e.pay.Inputs()); got != 1 {
+		t.Fatalf("another attempt reached Stripe: %d calls", got)
+	}
+
+	e.pay.LoseCreateReply = false
+	w = e.do(http.MethodPost, "/api/bookings", body)
+	got := decodeBookingResp(t, w)
+	if w.Code != http.StatusOK || got.BookingID != id || got.CheckoutURL != "https://checkout.example.test/cs_fake_"+id {
+		t.Fatalf("retry: %d %s", w.Code, w.Body)
+	}
+	if owner, _ := e.bookings.HoldOwner(context.Background(), holdID); owner != id {
+		t.Errorf("owner = %q, want %q", owner, id)
+	}
+	if n := e.pay.SessionsCreated(); n != 1 {
+		t.Errorf("sessions created = %d, want 1", n)
+	}
+	ins := e.pay.Inputs()
+	if len(ins) != 2 || ins[1].BookingID != id || ins[1].IdempotencyKey != ins[0].IdempotencyKey || !ins[1].ExpiresAt.Equal(ins[0].ExpiresAt) ||
+		ins[1].SuccessURL != ins[0].SuccessURL || ins[1].CancelURL != ins[0].CancelURL || ins[1].AmountCents != ins[0].AmountCents || ins[1].Email != ins[0].Email {
+		t.Errorf("retry sent different inputs: %+v", ins)
+	}
+	b := e.booking(t, id)
+	if b.CheckoutURL != got.CheckoutURL || b.SessionID != "cs_fake_"+id {
+		t.Errorf("session not saved: %+v", b)
+	}
+	// The retried answer is sent again as before.
+	if w := e.do(http.MethodPost, "/api/bookings", body); w.Code != http.StatusOK || decodeBookingResp(t, w) != got {
+		t.Errorf("third: %d %s", w.Code, w.Body)
+	}
+}
+
+// A 5xx or a network error is as ambiguous as a timeout. Only a 4xx refusal fails the booking.
+func TestBookingStripeErrorClassification(t *testing.T) {
+	cases := []struct {
+		name   string
+		err    error
+		status string
+	}{
+		{"5xx", &stripe.Error{HTTPStatusCode: http.StatusBadGateway}, bookings.StatusPendingPayment},
+		{"rate limit", &stripe.Error{HTTPStatusCode: http.StatusTooManyRequests}, bookings.StatusPendingPayment},
+		{"in-progress conflict", &stripe.Error{HTTPStatusCode: http.StatusConflict}, bookings.StatusPendingPayment},
+		{"refused", &stripe.Error{HTTPStatusCode: http.StatusBadRequest}, bookings.StatusFailed},
+	}
+	for _, tt := range cases {
+		e := newWebhookEnv()
+		e.pay.CreateErr = tt.err
+		holdID, _ := e.hold(t)
+		if w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, "")); w.Code != http.StatusBadGateway {
+			t.Fatalf("%s: %d %s", tt.name, w.Code, w.Body)
+		}
+		if got := e.booking(t, e.pay.Inputs()[0].BookingID).Status; got != tt.status {
+			t.Errorf("%s: status = %q, want %q", tt.name, got, tt.status)
+		}
+	}
+}
+
+// A hold with a failed booking still gives way to a new attempt (a definite refusal), but never to a pending one.
+func TestBookingReplacementOnlyAfterDefiniteFailure(t *testing.T) {
+	e := newWebhookEnv()
+	e.pay.CreateErr = definiteStripeErr()
+	holdID, _ := e.hold(t)
+	if w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, "")); w.Code != http.StatusBadGateway {
+		t.Fatalf("first: %d %s", w.Code, w.Body)
+	}
+	e.pay.CreateErr = nil
+	w := e.do(http.MethodPost, "/api/bookings", replayBody(holdID, otherContact, otherSubmissionID))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("replacement: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestBookingSubmissionIDRequired(t *testing.T) {
+	e := newBookingEnv()
+	holdID, _ := e.hold(t)
+	for _, bad := range []string{"", "not-a-uuid", "5F0C1D7E-3B1A-4C8E-9A41-2D6F0B7C9E11", "5f0c1d7e-3b1a-1c8e-9a41-2d6f0b7c9e11"} {
+		w := e.do(http.MethodPost, "/api/bookings", strings.Replace(bookBody(holdID, "near", "near", goodContact, ""), testSubmissionID, bad, 1))
+		if w.Code != http.StatusBadRequest || errCode(t, w) != "invalid_submission" {
+			t.Errorf("%q: %d %s", bad, w.Code, w.Body)
+		}
+	}
+	if _, err := e.stock.Get(context.Background(), holdID); err != nil {
+		t.Fatal(err)
+	}
+	_ = stock.StatusPending
+}

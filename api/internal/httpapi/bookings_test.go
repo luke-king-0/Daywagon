@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stripe/stripe-go/v87"
+
 	"github.com/luke-king-0/ReadyBorrow/api/internal/attribution"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/blocks"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
@@ -128,8 +130,14 @@ func bookBody(holdID, dropID, pickID, contact, extra string) string {
 	return bookBodyWithFields(holdID, dropID, pickID, contact, terms+extra)
 }
 
+// definiteStripeErr is a 4xx refusal from Stripe: the request did not happen, so the booking is failed.
+func definiteStripeErr() error { return &stripe.Error{HTTPStatusCode: http.StatusBadRequest} }
+
+// testSubmissionID is the submission id every helper body carries: one customer attempt.
+const testSubmissionID = "5f0c1d7e-3b1a-4c8e-9a41-2d6f0b7c9e11"
+
 func bookBodyWithFields(holdID, dropID, pickID, contact, fields string) string {
-	return `{"holdId":"` + holdID + `","plan":"1w","selfReturn":false,"addOns":{"bigTotes":0,"smallTotes":0,"dollies":0},` +
+	return `{"submissionId":"` + testSubmissionID + `","holdId":"` + holdID + `","plan":"1w","selfReturn":false,"addOns":{"bigTotes":0,"smallTotes":0,"dollies":0},` +
 		`"dropoff":{"placeId":"` + dropID + `"},"pickup":{"placeId":"` + pickID + `"},"contact":` + contact + fields + `}`
 }
 
@@ -413,7 +421,7 @@ func TestBookingHoldDatesMustMatch(t *testing.T) {
 func TestBookingSessionFailureMarksFailed(t *testing.T) {
 	for _, dropoff := range []string{"near", "far"} { // payment mode, then setup mode
 		e := newBookingEnv()
-		e.pay.CreateErr = errors.New("stripe down")
+		e.pay.CreateErr = definiteStripeErr()
 		holdID, _ := e.hold(t)
 		w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, dropoff, "near", goodContact, ""))
 		if w.Code != http.StatusBadGateway || errCode(t, w) != "payments_unavailable" {
@@ -514,8 +522,8 @@ func TestBookingRepeatForOtherStates(t *testing.T) {
 		t.Errorf("pending review repeat: %d %s", w.Code, w.Body)
 	}
 
-	// No saved page yet (the save failed or is in flight), or a booking past waiting: hold_mismatch.
-	for _, st := range []string{bookings.StatusConfirmed, bookings.StatusExpired, bookings.StatusNeedsAttention} {
+	// A booking past waiting is not served again.
+	for _, st := range []string{bookings.StatusExpired, bookings.StatusNeedsAttention} {
 		e, holdID, id = setup(t, "near")
 		if err := e.bookings.SetStatus(context.Background(), id, bookings.StatusPendingPayment, st); err != nil {
 			t.Fatal(err)
@@ -524,22 +532,43 @@ func TestBookingRepeatForOtherStates(t *testing.T) {
 			t.Errorf("%s repeat: %d %s", st, w.Code, w.Body)
 		}
 	}
+	// A confirmed booking, on a hold that is still pending, gets the confirmation page, not the Stripe page.
+	e, holdID, id = setup(t, "near")
+	if err := e.bookings.SetStatus(context.Background(), id, bookings.StatusPendingPayment, bookings.StatusConfirmed); err != nil {
+		t.Fatal(err)
+	}
+	var conf bookingResp
+	w := repeat(e, holdID, "near")
+	_ = json.Unmarshal(w.Body.Bytes(), &conf)
+	if w.Code != http.StatusOK || conf.BookingID != id || conf.CheckoutURL != "https://rent.example.test/?booking="+id+"&status=success" {
+		t.Errorf("confirmed repeat: %d %s", w.Code, w.Body)
+	}
+
+	// The session was never saved (the save failed): the same attempt recreates it under the same key, and one session
+	// exists.
 	e = newBookingEnv()
 	holdID, _ = e.hold(t)
-	e.bookings = &failBookings{Store: e.bookings, setSessionErr: errBoom}
-	e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, ""))
-	if w := repeat(e, holdID, "near"); w.Code != http.StatusConflict || errCode(t, w) != "hold_mismatch" {
+	fb := &failBookings{Store: e.bookings, setSessionErr: errBoom}
+	e.bookings = fb
+	first := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, ""))
+	w = repeat(e, holdID, "near")
+	if w.Code != http.StatusOK || w.Body.String() != first.Body.String() {
 		t.Errorf("no saved page repeat: %d %s", w.Code, w.Body)
 	}
-	if len(e.pay.Inputs()) != 1 {
-		t.Errorf("sessions = %d, want 1", len(e.pay.Inputs()))
+	if got := e.pay.SessionsCreated(); got != 1 {
+		t.Errorf("sessions = %d, want 1", got)
+	}
+	ins := e.pay.Inputs()
+	if len(ins) != 2 || ins[0].BookingID != ins[1].BookingID || ins[0].ExpiresAt != ins[1].ExpiresAt ||
+		ins[0].SuccessURL != ins[1].SuccessURL || ins[0].AmountCents != ins[1].AmountCents {
+		t.Errorf("retry inputs differ: %+v", ins)
 	}
 }
 
 func TestBookingFailedBookingGivesUpTheHold(t *testing.T) {
 	e := newBookingEnv()
 	holdID, _ := e.hold(t)
-	e.pay.CreateErr = errors.New("stripe down")
+	e.pay.CreateErr = definiteStripeErr()
 	body := bookBody(holdID, "near", "near", goodContact, "")
 	if w := e.do(http.MethodPost, "/api/bookings", body); w.Code != http.StatusBadGateway {
 		t.Fatalf("first: %d %s", w.Code, w.Body)
@@ -824,9 +853,9 @@ func TestGetBooking(t *testing.T) {
 // play a concurrent update), and created records the ids Create returned.
 type failBookings struct {
 	bookings.Store
-	createErr, getErr, setStatusErr, setSessionErr, holdOwnerErr, hasEventErr, markEventErr error
-	beforeSetStatus                                                                         func()
-	created                                                                                 []string
+	createErr, getErr, setStatusErr, setSessionErr, setSessionURLErr, holdOwnerErr, hasEventErr, markEventErr error
+	beforeSetStatus                                                                                           func()
+	created                                                                                                   []string
 }
 
 func (f *failBookings) Create(ctx context.Context, b bookings.Booking, replaces string) (string, error) {
@@ -869,6 +898,9 @@ func (f *failBookings) SetStatus(ctx context.Context, id, from, to string) error
 func (f *failBookings) SetSession(ctx context.Context, id, sessionID, url string) error {
 	if f.setSessionErr != nil {
 		return f.setSessionErr
+	}
+	if f.setSessionURLErr != nil && url != "" {
+		return f.setSessionURLErr
 	}
 	return f.Store.SetSession(ctx, id, sessionID, url)
 }
