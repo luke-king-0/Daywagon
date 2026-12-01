@@ -267,6 +267,35 @@ describe('booking form', () => {
     expect(screen.getByText('Stripe handles checkout.')).toBeTruthy();
   });
 
+  it('shows the balance and when it is charged on the pay step', async () => {
+    stub();
+    await openForm();
+    expect(
+      screen.getByText('$132.00, charged to this card on delivery day'),
+    ).toBeTruthy();
+  });
+
+  it('says pick-up day, never delivery, for a self-pickup quote', async () => {
+    stub();
+    await openForm({
+      quote: {
+        ...QUOTE,
+        lines: [
+          {
+            code: 'self_pickup',
+            label: 'Self pick-up',
+            amountCents: -1000,
+            why: '',
+          },
+        ],
+      },
+    });
+    expect(
+      screen.getByText('$132.00, charged to this card on pick-up day'),
+    ).toBeTruthy();
+    expect(screen.queryByText(/charged to this card on delivery/)).toBeNull();
+  });
+
   it('shows inline errors and does not post an invalid form', async () => {
     const f = stub();
     await openForm();

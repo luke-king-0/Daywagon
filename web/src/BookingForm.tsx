@@ -11,6 +11,7 @@ import { Honeypot } from './Honeypot';
 import { formatMoney } from './money';
 import { dollars, TERMS_VERSION } from './pricing';
 import { SITE_CONTENT } from './siteContent';
+import { balanceDay, quoteIsSelfPickup } from './wording';
 
 const MAX_NAME = 80;
 const MAX_NOTES = 500;
@@ -331,6 +332,15 @@ export function BookingForm(props: Props) {
           <dt>Deposit due today</dt>
           <dd>{formatMoney(quote.depositCents)}</dd>
         </div>
+        {quote.dueLaterCents > 0 && (
+          <div>
+            <dt>Balance</dt>
+            <dd>
+              {formatMoney(quote.dueLaterCents)}, charged to this card on{' '}
+              {balanceDay(quoteIsSelfPickup(quote.lines))}
+            </dd>
+          </div>
+        )}
       </dl>
       <div class="bf-field">
         <label class="bf-agree" for="bf-terms">
