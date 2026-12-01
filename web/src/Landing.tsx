@@ -1,8 +1,72 @@
 import type { Pricing } from './api';
 import { KitIllustration } from './KitIllustration';
+import { PartyIllustration } from './PartyIllustration';
 import { SeatingWaitlist } from './SeatingWaitlist';
 import { dollars, planDurationText } from './pricing';
 import { SITE_CONTENT } from './siteContent';
+
+function partySteps(): { title: string; text: string }[] {
+  return [
+    {
+      title: 'Pick your items',
+      text: 'Tap your guest count or set chairs, tables and a cooler yourself, then enter the party address.',
+    },
+    {
+      title: 'Pick your party date',
+      text: 'Choose the day, then a delivery time the day before or that morning and a collection time after.',
+    },
+    {
+      title: 'We drop it off',
+      text: 'We carry everything to a ground-level spot at your place and leave it stacked. You set up.',
+    },
+    {
+      title: 'Wipe, stack, done',
+      text: 'Wipe off food, stack the chairs and fold the tables. We collect them, or you return them to save the delivery fee.',
+    },
+  ];
+}
+
+function partyIncluded(p: Pricing): string[] {
+  const party = p.party;
+  const price = (sku: string) => dollars(party?.items[sku]?.priceCents ?? 0);
+  return [
+    `White folding chairs, ${price('chairs')} each`,
+    `6 ft fold-in-half tables, ${price('tables6')} each`,
+    `Large coolers, ${price('coolers')} each (ice not included)`,
+    `One price covers your whole weekend`,
+    `Delivery and collection ${dollars(party?.deliveryCents ?? 0)} flat (first ${p.freeRoadMiles} road miles each way free)`,
+  ];
+}
+
+function partyFaqs(p: Pricing): { q: string; a: string }[] {
+  const min = dollars(p.party?.minOrderCents ?? 0);
+  return [
+    {
+      q: 'How long do I have the items?',
+      a: 'One price covers the weekend. We deliver the day before or the morning of your party and collect the next day, or Monday for a Saturday party.',
+    },
+    {
+      q: 'Is there a minimum order?',
+      a: `Delivery needs at least ${min} of items. There is no minimum if you pick up and return them yourself.`,
+    },
+    {
+      q: 'Do you set up the tables and chairs?',
+      a: 'Not yet. We leave everything stacked at a ground-level spot within about 50 feet of our vehicle, such as a driveway, garage or gate.',
+    },
+    {
+      q: 'What if it rains?',
+      a: 'Cancel 48 hours or more before delivery for a free reschedule or a full deposit refund. Everything is weatherproof, so stand tables on end or cover them overnight.',
+    },
+    {
+      q: 'What if something is damaged?',
+      a: 'Normal wear is free. Replacement is $30 for a chair, $75 for a table and $80 for a cooler. Items returned with food or grime may have a $25 cleaning fee.',
+    },
+    {
+      q: 'Can I add totes to the same booking?',
+      a: 'Not in the same booking. Switch to Moving totes and book again.',
+    },
+  ];
+}
 
 function steps(p: Pricing): { title: string; text: string }[] {
   return [
@@ -71,14 +135,20 @@ function faqs(p: Pricing): { q: string; a: string }[] {
   ];
 }
 
-export function Landing({ pricing }: { pricing: Pricing }) {
+export function Landing({
+  pricing,
+  party = false,
+}: {
+  pricing: Pricing;
+  party?: boolean;
+}) {
   const { owner } = SITE_CONTENT;
   return (
     <div class="landing">
       <section class="land-section" id="how-it-works" aria-labelledby="how-h">
         <h2 id="how-h">How it works</h2>
         <ol class="steps" role="list">
-          {steps(pricing).map((s, i) => (
+          {(party ? partySteps() : steps(pricing)).map((s, i) => (
             <li key={s.title} class="step">
               <span class="step-num" aria-hidden="true">
                 {i + 1}
@@ -96,7 +166,7 @@ export function Landing({ pricing }: { pricing: Pricing }) {
         <h2 id="inc-h">What&apos;s included</h2>
         <div class="included">
           <ul class="checklist">
-            {included(pricing).map((t) => (
+            {(party ? partyIncluded(pricing) : included(pricing)).map((t) => (
               <li key={t}>
                 <svg
                   class="tick"
@@ -112,7 +182,7 @@ export function Landing({ pricing }: { pricing: Pricing }) {
             ))}
           </ul>
           <div class="kit-art">
-            <KitIllustration />
+            {party ? <PartyIllustration /> : <KitIllustration />}
           </div>
         </div>
       </section>
@@ -120,7 +190,7 @@ export function Landing({ pricing }: { pricing: Pricing }) {
       <section class="land-section" id="faq" aria-labelledby="faq-h">
         <h2 id="faq-h">FAQ</h2>
         <div class="faq">
-          {faqs(pricing).map((f) => (
+          {(party ? partyFaqs(pricing) : faqs(pricing)).map((f) => (
             <details key={f.q}>
               <summary>{f.q}</summary>
               <p>{f.a}</p>
@@ -129,7 +199,7 @@ export function Landing({ pricing }: { pricing: Pricing }) {
         </div>
       </section>
 
-      <SeatingWaitlist />
+      {!pricing.party && <SeatingWaitlist />}
 
       {owner && (
         <section class="land-section owner" id="owner" aria-labelledby="own-h">

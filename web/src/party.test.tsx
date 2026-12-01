@@ -1,0 +1,259 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/preact';
+import { App } from './App';
+import { resetTracking } from './api';
+import { partyOptions, endsByNoon } from './DatePicker';
+import { itemsForGuests } from './PartyPicker';
+import { resetSource } from './source';
+
+vi.mock('./map', () => ({
+  createMap: () => ({ setTrips() {}, fitToContent() {}, destroy() {} }),
+}));
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status });
+
+const PARTY_PRICING = {
+  freeRoadMiles: 12,
+  perMileCents: 200,
+  reviewRoadMiles: 30,
+  baseCents: 13900,
+  selfReturnDiscountCents: 2000,
+  selfPickupDiscountCents: 1000,
+  selfPickupAvailable: false,
+  depositCents: 2500,
+  plans: [{ code: '1w', name: '1-week rental', extraCents: 0, days: 7 }],
+  addOns: [],
+  party: {
+    items: {
+      chairs: { label: 'White folding chair', priceCents: 250, max: 48 },
+      tables6: { label: '6 ft folding table', priceCents: 1200, max: 8 },
+      coolers: { label: 'Large cooler', priceCents: 1500, max: 4 },
+    },
+    deliveryCents: 4000,
+    minOrderCents: 5000,
+  },
+  version: 'v',
+  termsVersion: '2026-12-01.draft',
+};
+
+const QUOTE = {
+  lines: [],
+  trips: [],
+  subtotalCents: 14800,
+  taxCents: 0,
+  totalCents: 15799,
+  depositCents: 2500,
+  dueLaterCents: 13299,
+  needsReview: false,
+  pricingVersion: 'v1',
+};
+
+const day = (date: string, windows: [string, string][]) => ({
+  date,
+  windows: windows.map(([id, label]) => ({ id, label })),
+  available: true,
+  fits: true,
+  pickupFits: true,
+});
+// 2026-12-12 is a Saturday.
+const DAYS = [
+  day('2026-12-11', [['fri-pm', 'Fri 5–8 PM']]),
+  day('2026-12-12', [
+    ['sat-am', 'Sat 8–11 AM'],
+    ['sat-pm', 'Sat 1–4 PM'],
+  ]),
+  day('2026-12-13', [['sun-pm', 'Sun 1–4 PM']]),
+  day('2026-12-14', [['mon-pm', 'Mon 5–8 PM']]),
+];
+
+function stub(pricing: unknown = PARTY_PRICING) {
+  const bodies: Record<string, unknown[]> = {};
+  const urls: string[] = [];
+  const f = vi.fn((url: string, init?: RequestInit) => {
+    urls.push(url);
+    if (init?.body) (bodies[url] ??= []).push(JSON.parse(String(init.body)));
+    if (url === '/api/events')
+      return Promise.resolve(new Response(null, { status: 204 }));
+    if (url === '/api/pricing') return Promise.resolve(json(pricing));
+    if (url === '/api/map-config') return Promise.resolve(json({}, 503));
+    if (url.startsWith('/api/places/suggest'))
+      return Promise.resolve(
+        json({
+          suggestions: [{ placeId: 'd1', label: '10 Drop St, Batavia' }],
+        }),
+      );
+    if (url.startsWith('/api/places/'))
+      return Promise.resolve(
+        json({
+          placeId: 'd1',
+          label: '10 Drop St, Batavia',
+          lat: 39.07,
+          lng: -84.17,
+        }),
+      );
+    if (url === '/api/quote') return Promise.resolve(json(QUOTE));
+    if (url.startsWith('/api/availability'))
+      return Promise.resolve(json({ days: DAYS }));
+    if (url === '/api/holds')
+      return Promise.resolve(
+        json({ holdId: 'h1', expiresAt: '2099-01-01T00:00:00Z' }, 201),
+      );
+    if (url.startsWith('/api/holds/'))
+      return Promise.resolve(new Response(null, { status: 204 }));
+    return Promise.reject(new Error(`unexpected ${url}`));
+  });
+  vi.stubGlobal('fetch', f);
+  return { bodies, urls };
+}
+
+beforeEach(() => {
+  resetTracking();
+  resetSource();
+  window.sessionStorage.clear();
+  window.localStorage.clear();
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  window.history.replaceState(null, '', '/');
+});
+
+describe('party date rules', () => {
+  it('reads whether a window ends by noon', () => {
+    expect(endsByNoon('Sat 8–11 AM')).toBe(true);
+    expect(endsByNoon('Sat 1–4 PM')).toBe(false);
+    expect(endsByNoon('Sun 8 AM–12 PM')).toBe(true);
+  });
+
+  it('offers Friday, Saturday and Sunday parties that fit', () => {
+    const opts = partyOptions(DAYS, false, false);
+    expect(opts.map((o) => o.day.date)).toEqual([
+      '2026-12-11',
+      '2026-12-12',
+      '2026-12-13',
+    ]);
+    // Saturday can deliver Friday evening and collect Sunday or Monday.
+    expect(opts[1].enabled).toBe(true);
+    // Friday has no Thursday delivery or Friday-morning window in this data.
+    expect(opts[0].enabled).toBe(false);
+  });
+
+  it('fills the steppers from a guest count', () => {
+    expect(itemsForGuests(24, PARTY_PRICING.party)).toEqual({
+      chairs: 24,
+      tables6: 4,
+      coolers: 0,
+    });
+    expect(itemsForGuests(80, PARTY_PRICING.party).chairs).toBe(48);
+  });
+});
+
+describe('party rentals', () => {
+  it('hides the switch when the price list has no party items', async () => {
+    stub({ ...PARTY_PRICING, party: undefined });
+    window.history.replaceState(null, '', '/?rent=party');
+    render(<App />);
+    await screen.findByLabelText("Delivery address (where you're moving from)");
+    expect(screen.queryByRole('radiogroup', { name: /renting/ })).toBeNull();
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toMatch(
+      /Moving totes/,
+    );
+  });
+
+  it('shows the switch and swaps to party from ?rent=party', async () => {
+    stub();
+    window.history.replaceState(null, '', '/?rent=party');
+    render(<App />);
+    expect(
+      await screen.findByRole('heading', { name: /Tables & chairs/ }),
+    ).toBeTruthy();
+    expect(screen.getByLabelText('Party address')).toBeTruthy();
+    expect(
+      screen.getAllByLabelText(/Collection address/)[0].closest('.slot'),
+    ).toHaveProperty('hidden', true);
+    fireEvent.click(await screen.findByRole('radio', { name: /Moving totes/ }));
+    expect(
+      await screen.findByRole('heading', { name: /Moving totes, delivered/ }),
+    ).toBeTruthy();
+    expect(window.location.search).toContain('rent=moving');
+  });
+
+  it('quotes, holds and sends the party fields end to end', async () => {
+    const { bodies, urls } = stub();
+    window.history.replaceState(null, '', '/?rent=party');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: '24' }));
+    fireEvent.input(screen.getByLabelText('Party address'), {
+      target: { value: '10 Drop' },
+    });
+    fireEvent.click(await screen.findByRole('option'));
+
+    await waitFor(() => expect(bodies['/api/quote']).toBeTruthy());
+    expect(bodies['/api/quote'][0]).toMatchObject({
+      product: 'party',
+      items: { chairs: 24, tables6: 4 },
+      plan: 'party-weekend',
+      selfReturn: false,
+      dropoff: { lat: 39.07, lng: -84.17 },
+    });
+    expect(
+      (bodies['/api/quote'][0] as { items: Record<string, number> }).items,
+    ).not.toHaveProperty('coolers');
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Pick your party date' }),
+    );
+    await screen.findByText('1. Party day');
+    const avail = urls.find((u) => u.startsWith('/api/availability'))!;
+    expect(avail).toContain('product=party');
+    expect(avail).toContain('chairs=24');
+    expect(avail).toContain('tables6=4');
+    expect(avail).not.toContain('bigTotes');
+
+    fireEvent.click(screen.getByRole('button', { name: /Sat.*12/ }));
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'Delivery Fri Dec 11, 5–8 PM',
+      }),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'Collection Sun Dec 13, 1–4 PM',
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
+    await waitFor(() => expect(bodies['/api/holds']).toBeTruthy());
+    expect(bodies['/api/holds'][0]).toMatchObject({
+      product: 'party',
+      items: { chairs: 24, tables6: 4 },
+      partyDate: '2026-12-12',
+      plan: 'party-weekend',
+      dropoffDate: '2026-12-11',
+      dropoffWindow: 'fri-pm',
+      pickupDate: '2026-12-13',
+      pickupWindow: 'sun-pm',
+    });
+
+    // The details step asks the three party questions.
+    expect(
+      await screen.findByLabelText('Where should we leave it?'),
+    ).toBeTruthy();
+    expect(screen.getByLabelText(/Party start time/)).toBeTruthy();
+  });
+
+  it('asks for more items below the delivery minimum', async () => {
+    stub();
+    window.history.replaceState(null, '', '/?rent=party');
+    render(<App />);
+    const add = await screen.findByRole('button', { name: 'Add a chair' });
+    fireEvent.click(add);
+    expect((await screen.findAllByText(/more for delivery/))[0]).toBeTruthy();
+  });
+});

@@ -66,9 +66,33 @@ export interface Contact {
   notes: string;
 }
 
+// The extra details a party delivery needs. They travel in the booking's notes.
+export interface PartyDetails {
+  spot: string;
+  stairs: boolean;
+  start: string;
+}
+
+export const LEAVE_SPOTS = ['Driveway', 'Garage', 'Backyard gate', 'Porch'];
+const MAX_START = 20;
+
 export interface Draft {
   contact: Contact;
   agreedVersion: string | null;
+  party?: PartyDetails;
+}
+
+const EMPTY_PARTY_DETAILS: PartyDetails = {
+  spot: LEAVE_SPOTS[0],
+  stairs: false,
+  start: '',
+};
+
+// The notes the owner sees on a party booking: the party details first, then what the customer wrote.
+export function partyNotes(d: PartyDetails, notes: string): string {
+  const start = d.start.trim();
+  const head = `Leave at: ${d.spot}. Stairs: ${d.stairs ? 'yes' : 'no'}.${start ? ` Starts: ${start}.` : ''}`;
+  return notes ? `${head}\n${notes}` : head;
 }
 
 export const EMPTY_DRAFT: Draft = {
@@ -88,7 +112,7 @@ export function validEmail(raw: string): boolean {
 
 // Mirrors the API's validContact: name 1-80 characters, 10 US digits with an optional leading 1, a plausible email,
 // notes up to 500 characters.
-export function validate(c: Contact): Errors {
+export function validate(c: Contact, maxNotes = MAX_NOTES): Errors {
   const errors: Errors = {};
   const name = c.name.trim();
   if (name.length < 1) errors.name = 'Enter your name.';
@@ -98,14 +122,19 @@ export function validate(c: Contact): Errors {
   if (!/^1?\d{10}$/.test(digits))
     errors.phone = 'Enter a 10-digit US phone number.';
   if (!validEmail(c.email)) errors.email = 'Enter a valid email address.';
-  if ([...c.notes.trim()].length > MAX_NOTES)
-    errors.notes = `Use ${MAX_NOTES} characters or fewer.`;
+  if ([...c.notes.trim()].length > maxNotes)
+    errors.notes = `Use ${maxNotes} characters or fewer.`;
   return errors;
 }
 
 const FIELD_ORDER: (keyof Contact)[] = ['name', 'phone', 'email', 'notes'];
 
+// Room kept in the 500-character notes for the party details.
+const PARTY_NOTES_ROOM = 80;
+
 interface Props {
+  // A party booking asks where to leave the items, about stairs and the start time.
+  party?: boolean;
   request: Omit<
     BookingRequest,
     | 'contact'
@@ -216,7 +245,10 @@ export function BookingForm(props: Props) {
     },
     [],
   );
-  useEffect(() => track('booking_form_opened'), []);
+  useEffect(
+    () => track('booking_form_opened', props.party ? 'party' : undefined),
+    [props.party],
+  );
   // The browser's back-forward cache can bring this page back after checkout, frozen as it was, with the button still
   // disabled. A restored page lets the customer try again.
   // A layout effect, so the listener is added in the commit itself: a deferred effect can run after a test
@@ -228,7 +260,13 @@ export function BookingForm(props: Props) {
     window.addEventListener('pageshow', restored);
     return () => window.removeEventListener('pageshow', restored);
   }, []);
-  const errors = validate(c);
+  const pd = props.draft.party ?? EMPTY_PARTY_DETAILS;
+  const setPd = (f: (cur: PartyDetails) => PartyDetails) =>
+    props.onDraft((d) => ({ ...d, party: f(d.party ?? EMPTY_PARTY_DETAILS) }));
+  const errors = validate(
+    c,
+    props.party ? MAX_NOTES - PARTY_NOTES_ROOM : MAX_NOTES,
+  );
   const visible: Errors = shown ? errors : {};
   const termsUnavailable =
     termsRejected || props.termsVersion !== TERMS_VERSION;
@@ -273,7 +311,11 @@ export function BookingForm(props: Props) {
         phone: c.phone.trim(),
         email: c.email.trim(),
       },
-      ...(notes ? { notes } : {}),
+      ...(props.party
+        ? { notes: partyNotes(pd, notes) }
+        : notes
+          ? { notes }
+          : {}),
       agreedTerms: true as const,
       termsVersion: agreedVersion!,
     };
@@ -295,7 +337,7 @@ export function BookingForm(props: Props) {
       if (!stillOnForm()) return;
       // Stay disabled: the page is on its way to Stripe.
       props.onRedirect();
-      track('checkout_started');
+      track('checkout_started', props.party ? 'party' : undefined);
       window.location.assign(checkoutUrl);
     } catch (err) {
       if (!stillOnForm()) return;
@@ -383,6 +425,53 @@ export function BookingForm(props: Props) {
           {...aria('email')}
         />
       </Field>
+      {props.party && (
+        <>
+          <Field id="bf-spot" label="Where should we leave it?">
+            <select
+              id="bf-spot"
+              value={pd.spot}
+              onChange={(e) => {
+                const spot = e.currentTarget.value;
+                setPd((cur) => ({ ...cur, spot }));
+              }}
+            >
+              {LEAVE_SPOTS.map((x) => (
+                <option key={x} value={x}>
+                  {x}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <div class="bf-field">
+            <label class="bf-agree" for="bf-stairs">
+              <input
+                id="bf-stairs"
+                type="checkbox"
+                checked={pd.stairs}
+                onChange={(e) => {
+                  const stairs = e.currentTarget.checked;
+                  setPd((cur) => ({ ...cur, stairs }));
+                }}
+              />
+              <span>There are stairs between the drop spot and the party</span>
+            </label>
+          </div>
+          <Field id="bf-start" label="Party start time" hint="(optional)">
+            <input
+              id="bf-start"
+              type="text"
+              maxLength={MAX_START}
+              placeholder="e.g. 2 PM"
+              value={pd.start}
+              onInput={(e) => {
+                const start = e.currentTarget.value;
+                setPd((cur) => ({ ...cur, start }));
+              }}
+            />
+          </Field>
+        </>
+      )}
       <Field
         id="bf-notes"
         label="Notes"

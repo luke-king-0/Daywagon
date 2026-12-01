@@ -73,6 +73,21 @@ export function resolvePlace(id: string, signal?: AbortSignal): Promise<Place> {
   return getJSON<Place>(`/api/places/${encodeURIComponent(id)}`, signal);
 }
 
+// A party rental item the API sells, keyed by its SKU (chairs, tables6, coolers).
+export interface PartyItemPricing {
+  label: string;
+  priceCents: number;
+  max: number;
+}
+
+// What a party rental costs. Absent from an older API, which has no party rentals.
+export interface PartyPricing {
+  items: Record<string, PartyItemPricing>;
+  deliveryCents: number;
+  // The least a delivered party order may cost in items. Pick-up and return has no minimum.
+  minOrderCents: number;
+}
+
 export interface PricingPlan {
   code: string;
   name: string;
@@ -103,6 +118,7 @@ export interface Pricing {
   depositCents: number;
   plans: PricingPlan[];
   addOns: PricingAddOn[];
+  party?: PartyPricing;
   version: string;
   // The draft of the rental terms a booking must agree to.
   termsVersion: string;
@@ -125,13 +141,21 @@ export interface ItemCounts {
   dollies: number;
 }
 
+// Party rental counts by SKU (chairs, tables6, coolers).
+export type PartyItems = Record<string, number>;
+
 export interface QuoteRequest {
-  // Omitted with selfPickup: no delivery trip, so no drop-off address.
+  // 'party' for a party rental; omitted for moving totes.
+  product?: 'party';
+  // Party only: how many of each SKU.
+  items?: PartyItems;
+  // Omitted with selfPickup: no delivery trip, so no drop-off address. A party has this one address only.
   dropoff?: LatLng;
   pickup?: LatLng;
+  // A party sends the same value for both self flags.
   selfReturn: boolean;
   selfPickup?: boolean;
-  plan: '4d' | '1w' | '2w';
+  plan: '4d' | '1w' | '2w' | 'party-weekend';
   addOns: ItemCounts;
   source?: Source;
 }
@@ -246,14 +270,18 @@ export async function getAvailability(
   // With selfPickup, each day's windows are the handoff appointment windows and deliveryWindows the normal ones.
   selfPickup = false,
   manageToken?: string,
+  // A party rental asks by SKU counts instead of tote packs.
+  party?: PartyItems,
 ): Promise<AvailabilityDay[]> {
-  const qs = new URLSearchParams({
-    from,
-    to,
-    bigTotes: String(addOns.bigTotes),
-    smallTotes: String(addOns.smallTotes),
-    dollies: String(addOns.dollies),
-  });
+  const qs = new URLSearchParams({ from, to });
+  if (party) {
+    qs.set('product', 'party');
+    for (const [sku, n] of Object.entries(party)) qs.set(sku, String(n));
+  } else {
+    qs.set('bigTotes', String(addOns.bigTotes));
+    qs.set('smallTotes', String(addOns.smallTotes));
+    qs.set('dollies', String(addOns.dollies));
+  }
   if (selfPickup) qs.set('selfPickup', 'true');
   const body = await getJSON<{ days: AvailabilityDay[] }>(
     `${manageToken ? manageUrl(manageToken) + '/availability' : '/api/availability'}?${qs}`,
@@ -265,6 +293,10 @@ export async function getAvailability(
 // dropoff/pickup are the original names for what customers see as Delivery and Collection. With selfPickup, dropoff*
 // is the handoff appointment. See stock.Trip in the Go API.
 export interface HoldRequest {
+  // Party only. A party hold also needs the party's own date.
+  product?: 'party';
+  items?: PartyItems;
+  partyDate?: string;
   dropoffDate: string;
   dropoffWindow: string;
   pickupDate: string;
@@ -301,6 +333,8 @@ export function createHold(
 }
 
 export interface BookingRequest {
+  product?: 'party';
+  items?: PartyItems;
   // A UUID v4 for this booking attempt, kept across retries of the same request. The server replays a booking only
   // for the same id and the same request.
   submissionId: string;
@@ -383,6 +417,10 @@ export interface Booking {
   refunded?: boolean;
   // The customer's manage link (/?manage=<token>), sent only for a short while after the booking is confirmed.
   managePath?: string;
+  // "party" on a party rental, with its items (chairs, tables6, coolers). Absent on a tote rental.
+  product?: string;
+  items?: Record<string, number>;
+  partyDate?: string;
 }
 
 export function getBooking(id: string, signal?: AbortSignal): Promise<Booking> {
@@ -391,6 +429,9 @@ export function getBooking(id: string, signal?: AbortSignal): Promise<Booking> {
 
 // What the customer's manage link shows. The server sends no email, phone, coordinates or Stripe ids.
 export interface ManageBooking {
+  product?: 'party';
+  items?: PartyItems;
+  partyDate?: string;
   firstName: string;
   status: BookingStatus;
   plan: string;
@@ -436,6 +477,7 @@ export interface ManageBooking {
 }
 
 export interface RescheduleRequest {
+  partyDate?: string;
   dropoffDate: string;
   dropoffWindow: string;
   pickupDate: string;
@@ -536,18 +578,21 @@ export type FunnelEvent =
   | 'checkout_started'
   | 'booking_confirmed_view';
 
-const fired = new Set<FunnelEvent>();
+const fired = new Set<string>();
 
-// Counts a funnel step. Fire and forget: never awaited, failures swallowed, and each step at most once per page load.
-export function track(name: FunnelEvent): void {
-  if (fired.has(name)) return;
-  fired.add(name);
+// Counts a funnel step. Fire and forget: never awaited, failures swallowed, and each step at most once per page load
+// (per product, so moving and party funnel steps are tracked separately).
+export function track(name: FunnelEvent, product?: 'moving' | 'party'): void {
+  const key = product === 'party' ? `party:${name}` : name;
+  if (fired.has(key)) return;
+  fired.add(key);
+  const payload = product === 'party' ? { name, product } : { name };
   try {
     Promise.resolve(
       fetch('/api/events', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name }),
+        body: JSON.stringify(payload),
         keepalive: true,
       }),
     ).catch(() => {});
