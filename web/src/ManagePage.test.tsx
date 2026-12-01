@@ -537,7 +537,7 @@ describe('money, refund and wording', () => {
 
   it('says a kept deposit was kept, and a failed refund needs us', async () => {
     const gone = {
-      status: 'cancelled',
+      status: 'cancelled' as const,
       canCancel: false,
       canReschedule: false,
     };
