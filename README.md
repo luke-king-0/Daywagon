@@ -28,10 +28,10 @@ port 8080. When both are up, the page shows **API: ok**. Check the API directly 
 | `make deploy-account ALERT_EMAIL=...` | Deploys the account-wide budget and cost guardrails once.                                      | Founder approval first |
 | `make origin-secret STAGE=dev`        | Creates the origin-verify SSM parameter if it is missing.                                      | Founder approval first |
 | `make admin-invite STAGE=dev`         | Prints a one-time admin enrol link and QR code.                                                | Founder only           |
-| `make backfill-schedule STAGE=dev`    | Dry-run count of bookings to index into the schedule. Add `APPLY=-apply` to write.             | Founder only           |
+| `make seed-inventory STAGE=dev`        | Creates missing inventory rows and preserves existing stock counts and reservations.           | Agent (authorized)     |
 
-"Agent" targets match CLAUDE.md: agents may run the checks and `make deploy-dev`. Everything else needs the founder or
-explicit approval in chat.
+Agents may run checks, deploy to dev, and seed dev inventory after deployment. The remaining AWS operations
+require the founder or explicit approval in chat.
 
 GitHub Actions runs `make lint test synth` on pushes and pull requests using read-only repository access.
 
@@ -56,14 +56,26 @@ with the same mocked requests.
 
 ## Deploy dev
 
-1. Sign in to the ReadyBorrow AWS account as a non-root administrator with `aws login`, or use `aws sso login`
-   for an IAM Identity Center profile. Set the active profile's deployment region to `us-east-2`.
+1. Sign in to ReadyBorrow Sandbox (`707729288322`) as a non-root administrator. For IAM Identity Center, run
+   `aws sso login --profile readyborrow-sandbox` and set `AWS_PROFILE=readyborrow-sandbox` in your shell.
+   Set the active profile's deployment region to `us-east-2`. The Make targets that write to AWS check the
+   active account. `STAGE=prod` requires the Prod account (`171160171853`).
 2. From a fresh checkout, run `make synth STAGE=dev` to build the app and install the local CDK CLI. For a new
    AWS environment, also run `(cd infra && npx cdk bootstrap)` once for the account and region.
 3. Optionally deploy the account budget once with `make deploy-account ALERT_EMAIL=you@example.com`. Supply your
    alert address at deployment time. The dev site deploys independently of this budget stack.
-4. Run `make deploy-dev`. Open the CloudFront address from the `ReadyBorrow-dev.SiteUrl` output to check the page.
-   Use this deployed URL for phone testing. Append `/api/health` to check the API through CloudFront.
+4. Run `make deploy-dev`. After the first deployment to a new account, run it again to configure the passkey
+   origin. Run `make seed-inventory STAGE=dev` before trying checkout. The seed can be repeated and preserves
+   existing counts and allocations.
+5. Open the CloudFront address from the `ReadyBorrow-dev.SiteUrl` output for phone testing. Append `/api/health`
+   to check the API through CloudFront. To check stock contention, run this against the deployed Sandbox:
+
+   ```sh
+   make check-aws-account STAGE=dev
+   (cd api && TABLE_PREFIX=readyborrow-dev go test -count=1 -tags integration ./internal/stock -run Integration -v)
+   ```
+
+   The test uses a run-specific `ztest-*` inventory item and verifies cleanup.
 
 ### Origin secret
 
@@ -94,7 +106,7 @@ The owner signs in at `/#/admin` with a WebAuthn passkey. The passkey is bound t
 answers 503 `admin_unavailable` until the next deploy. A new domain means enrolling the passkeys again.
 
 `make admin-invite STAGE=dev` is founder-run. It creates a random token with `openssl`, writes only its SHA-256 to the
-table (`pk=ADMINENROL#<hash>`, `sk=ENROL`, TTL 1 hour) and prints the enrol link
+table (`kind=enrol-token`, `id=<hash>`, `deleteAfter` 1 hour) and prints the enrol link
 `<SiteUrl>/#/admin/enrol?token=<token>` once, then the same link as a QR code in the Terminal, so you can scan it with
 the phone camera instead of typing it. The QR comes from `api/cmd/qr` (the `rsc.io/qr` encoder, no network), which
 reads the link from stdin so the token is never in the process list. It needs Go, as `make` does anyway; if it fails the
@@ -105,68 +117,36 @@ recovery codes once: print them. "Regenerate recovery codes" (`POST /api/admin/r
 set. A viewer-request CloudFront Function on `/api/*` sets `x-rb-viewer-ip`, which the API uses for the per-visitor
 attempt limit (10 failures per 15 minutes, IPv6 grouped by /64). After signing in, "Add a backup phone" makes a 15-minute link for a second phone.
 
-`make backfill-schedule STAGE=dev` indexes bookings that confirmed before the schedule index existed
-(`pk=SCHEDULE#<yyyy-mm>`, one item per stop). It is founder-run, a dry run that prints counts only by default, and
-writes only with `make backfill-schedule STAGE=dev APPLY=-apply`. It scans the table with your own SSO credentials,
-since the Lambda role has no Scan. It is safe to repeat.
-
 `make destroy-dev` deletes the dev stack and its data. The account budget is managed by its own stack.
+Prod retains the tables on stack deletion. To deploy a fresh stack with the same names, import the retained
+tables or choose new physical names before deploying.
 
 ### Inspect data in DynamoDB
 
-In the AWS console, open **CloudFormation → ReadyBorrow-dev → Resources** in the deployment region. Follow the
-physical ID of the DynamoDB table to **Explore table items**, then select **Query**. Enter the partition key
-(`pk`) and sort key (`sk`) conditions from the table below. Use an authorized account and keep booking and hold IDs
-private, since they can grant access to customer flows.
+In the Sandbox AWS console, select **Ohio (us-east-2)** and open **DynamoDB → Tables**. Choose the named table
+below, open **Explore table items**, and select **Query**. Enter the partition key value and any sort key
+condition. Use the corresponding `readyborrow-prod-*` tables in the Prod account.
 
-| To find | Partition key equals | Sort key condition | What to look at |
+| Table | Partition key equals | Sort key condition | What to look at |
 | --- | --- | --- | --- |
-| Large totes reserved per day, Dec 5–12 | `STOCK#bigTotes` | Between `DAY#2026-12-05` and `DAY#2026-12-12` | `equipmentSku`, `inventoryDate`, and `held` |
-| A booking | `BOOKING#<bookingId>` | Equals `BOOKING` | `bookingId`, `status`, drop-off and pickup dates and windows, `depositCents`, and any payment or history fields |
-| Owner's stops on Dec 5 | `SCHEDULE#2026-12` | Begins with `2026-12-05#` | `serviceDate`, `kind`, `windowId`, `status`, and `bookingId` |
+| `readyborrow-dev-inventory` | `itemId = bigTotes` | | `owned`, `version`, and the current `allocations` map. |
+| `readyborrow-dev-reservations` | `itemId = bigTotes` | Optional `reservationId > 2026-12-05T00:00` | Range rows and their `startsAt`, `endsAt`, `quantity`, `status`, and `holdId`. To narrow to a window, also filter `startsAt` to before the end of the window. |
+| `readyborrow-dev-holds` | `holdId = <holdId>` | | `status`, `expiresAt`, `lines`, `trip`, and the claiming `bookingId`. Query the `pending-by-expiry` index with `pendingQueue = pending` to list pending holds by expiration. |
+| `readyborrow-dev-bookings` | `bookingId = <bookingId>` | | Status, trip dates and windows, deposit, quote, contact, and history. Keep booking IDs and manage tokens private. |
+| `readyborrow-dev-schedule` | `serviceMonth = 2026-12` | `stopId` begins with `2026-12-05#` | Stops and blocks for Dec 5. A whole-day block has `stopId = 2026-12-05#block#day` and `fullDay = true`. Query adjacent months separately. |
+| `readyborrow-dev-admin` | `kind = credential` | Optional `id = <credentialId>` | Passkey credentials. Other kinds include `recovery-code`, `meta`, `enrol-token`, `session`, `ceremony`, and `login-attempts`. |
+| `readyborrow-dev-webhooks` | `eventId = <Stripe event ID>` | | Processing marker and its `deleteAfter`. |
+| `readyborrow-dev-analytics` | `kind = funnel#2026-12`, `demand#2026-12`, or `waitlist#seating` | Optional day for funnel, timestamp prefix for demand or waitlist | One funnel row per day, and individual demand or waitlist entries. |
 
-Dates in these keys are local to America/New_York. For a stock query, `held` is the total quantity reserved by
-checkout holds and bookings, including occupied turnaround dates. A missing day row means zero reserved. Use
-`STOCK#smallTotes` or `STOCK#dollies` for those items. The usable quantities currently come from the API's stock
-configuration. For the calendar, query each month separately and use the stop's `bookingId` to look up its booking.
+Reservation times use local America/New_York time. `endsAt` is exclusive and includes the turnaround buffer.
+Filter on `endsAt` as well if a reservation's key shares the window start. The inventory map drives live capacity,
+and reservation rows provide history. Large totes, small totes, and dollies use `bigTotes`, `smallTotes`, and
+`dollies` as their item IDs.
 
-Older rows can lack `recordType` and newer readable attributes. The same key queries still work. Read the equipment
-SKU and inventory date from the stock keys, the booking ID from the booking partition key, and the service date
-from the existing `date` field on a stop.
-
-### Item types and expiry
-
-Every item in the table, with its keys, its `recordType` and how it expires. `ttl` is the table's TTL attribute: an
-epoch-seconds Number that DynamoDB deletes lazily (an expired item can linger for up to a couple of days). A
-`recordType` of "none" is an older item written before the attribute existed. Where the logical expiry differs from
-`ttl`, the last column says which attribute the code checks.
-
-| Item | `pk` | `sk` | `recordType` | `ttl` and expiry |
-| --- | --- | --- | --- | --- |
-| Stock day | `STOCK#<sku>` | `DAY#<yyyy-mm-dd>` | `inventoryDay` | None. |
-| Checkout hold | `HOLD#<id>` | `HOLD` | `checkoutHold` | Logical expiry is `expiresAt` (RFC3339). `ttl` is set only when the hold is released or expired (30 days, cleanup). A confirmed hold has none. |
-| Hold expiry index | `PENDING` (fixed partition) | `<expiresAt>#<id>` | `holdExpiry` | None. Removed when the hold settles. |
-| Booking | `BOOKING#<id>` | `BOOKING` | `booking` | None. |
-| Hold claim | `HOLDBOOKING#<holdId>` | `HOLDBOOKING` | `bookingHoldClaim` | `ttl` 24 hours (cleanup). |
-| Schedule stop | `SCHEDULE#<yyyy-mm>` | `<date>#<leg>#<bookingId>` | `scheduleStop` | None. Read `date`; `serviceDate` and `serviceWindowId` are the readable copies. |
-| Manage lookup | `MANAGE#<token hash>` | `MANAGE` | `manageLookup` (older: none) | `ttl` is the logical expiry too: end of the collection date plus 30 days, moved on reschedule. |
-| Manage token | `BOOKING#<id>` | `MANAGETOKEN` | `manageToken` (older: none; `bookingId` added) | Same as the lookup. |
-| Owner block | `BLOCK` (fixed partition) | `<yyyy-mm-dd>` | `ownerBlock` (older: none) | None. |
-| Webhook marker | `EVENT#<stripe event id>` | `EVENT` | `webhookEvent` (older: none) | `ttl` 30 days (cleanup). |
-| Funnel counters | `FUNNEL#<yyyy-mm>` | `DAY#<yyyy-mm-dd>` | none | None. |
-| Waitlist entry | `WAITLIST#<product>` | `<createdAt>#<random>` | `waitlistEntry` (older: none; `type` = `waitlist`) | None. Holds an email address; retention is an open decision. |
-| Demand quote | `DEMAND#<yyyy-mm>` | `<time>#<random>` | `demandQuote` (older: none; `type` = `demand`) | `ttl` 400 days (cleanup). |
-| Admin credential | `ADMIN` (fixed partition) | `CRED#<id>` | `adminCredential` (older: `type` = `admin_credential`) | None. |
-| Admin recovery code | `ADMIN` | `RECOVERY#<hash>` | `adminRecoveryCode` (older: `type` = `admin_recovery`) | None. Consumed on use. |
-| Admin meta | `ADMIN` | `META` | `adminMeta` when created by the first enrolment (rows created earlier, or first by a recovery-code update, have none) | None. Holds `credCount` and `recoveryGen`. |
-| Admin enrol token | `ADMINENROL#<hash>` | `ENROL` | `adminEnrolToken` (older: none) | `ttl` is the logical expiry (1 hour); reads check it. |
-| Admin session | `ADMINSESSION#<hash>` | `SESSION` | `adminSession` (older: none) | `ttl` is the logical expiry; reads check it. |
-| Admin ceremony | `ADMINCEREMONY#<hash>` | `CEREMONY` | `adminCeremony` (older: none) | `ttl` is the logical expiry (minutes); reads check it. |
-| Login attempts | `ADMINATTEMPT#<scope>` | `ATTEMPT` | `adminLoginAttempts` (older: none) | `ttl` ends the counting window; reads check it. |
-
-Two more queries: blocked dates are `pk` = `BLOCK` with `sk` between two dates, and the waitlist is `pk` =
-`WAITLIST#seating`. The Go constants named `*Lifetime` in `api/internal/httpapi` are how long a hold, checkout
-session or pay link lives, not DynamoDB TTLs.
+`deleteAfter` is DynamoDB's asynchronous cleanup time in epoch seconds. Released holds and webhook markers
+expire after 30 days, and demand rows after 400 days. Admin enrolment, session, ceremony and login-attempt
+rows have their own expiry windows. The API checks hold and manage-link expiry during requests. Expired
+pending holds still occupy stock until a release or sweep removes their allocations.
 
 ### Trace a request in CloudWatch
 
@@ -230,7 +210,7 @@ Request-path code never logs an `err` key; the operator CLIs in `api/cmd` are te
 | `notification.skipped` | The confirmation email was not sent. |
 | `origin.secret_unavailable` | The origin-verify secret could not be read or is unusable. |
 | `startup.*` | Lambda or server start: `listening`, `server_failed`, `aws_config_failed`, `table_unset`, `admin_disabled`, `payments_disabled`, `fake_payments`, `self_pickup_disabled`, `invalid_hub_coord`, `timezone_unavailable`. |
-| `cli.*` | `cli.qr_failed` and `cli.backfill_failed`, from the operator tools (terminal only). |
+| `cli.*` | `cli.qr_failed` and `cli.seed_failed`, from the operator tools (terminal only). |
 
 ### Account budget and deployment lock
 
