@@ -166,7 +166,6 @@ export function payBalanceMessage(err: unknown): string {
 
 type OpenPayment = BalancePayment & {
   stripe?: StripeClient;
-  returnURL?: string;
 };
 
 function BalanceForm(props: {
@@ -197,6 +196,7 @@ function BalanceForm(props: {
         elements.current = undefined;
       };
     } catch {
+      clearBalanceManage();
       setError('The card form could not load. Close it and try again.');
     }
   }, [payment, action]);
@@ -208,7 +208,8 @@ function BalanceForm(props: {
     try {
       if (payment.fake) {
         await confirmFakeBalance(props.token);
-      } else if (payment.stripe && payment.returnURL) {
+      } else if (payment.stripe) {
+        const returnURL = paymentReturnURL(props.token);
         const result = action
           ? await payment.stripe.handleNextAction({
               clientSecret: payment.clientSecret,
@@ -216,7 +217,7 @@ function BalanceForm(props: {
           : elements.current &&
             (await payment.stripe.confirmPayment({
               elements: elements.current,
-              confirmParams: { return_url: payment.returnURL },
+              confirmParams: { return_url: returnURL },
               redirect: 'if_required',
             }));
         if (
@@ -230,6 +231,7 @@ function BalanceForm(props: {
       }
       props.onPaid();
     } catch {
+      clearBalanceManage();
       setError(
         "The payment hasn't been confirmed. Try again or refresh to check its status.",
       );
@@ -296,14 +298,14 @@ function Money({
       if (reply.fake) {
         setPayment(reply);
       } else {
-        const returnURL = paymentReturnURL(token);
+        paymentReturnURL(token);
         setPayment({
           ...reply,
-          returnURL,
           stripe: await loadBalanceStripe(reply.publishableKey),
         });
       }
     } catch (err) {
+      clearBalanceManage();
       setError(payBalanceMessage(err));
     } finally {
       setBusy(false);
@@ -349,7 +351,10 @@ function Money({
           payment={payment}
           cents={b.balanceCents}
           token={token}
-          onDismiss={() => setPayment(undefined)}
+          onDismiss={() => {
+            clearBalanceManage();
+            setPayment(undefined);
+          }}
           onPaid={() => {
             setPayment(undefined);
             setSubmitted(true);

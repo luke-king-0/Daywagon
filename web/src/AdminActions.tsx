@@ -550,13 +550,15 @@ export function BookingActions(props: {
           run(
             () => adminApi.cancel(b.id, refund, why),
             (r) =>
-              r.refundFailed
-                ? 'Cancelled, but the refund failed. Retry below.'
-                : r.refunded
-                  ? 'Cancelled. Refund sent.'
-                  : b.depositPaid
-                    ? 'Cancelled. Deposit kept.'
-                    : 'Cancelled. Nothing was charged.',
+              r.balanceRefundFailed
+                ? 'Cancelled, but the balance refund failed. Retry it in the Balance card.'
+                : r.refundFailed
+                  ? 'Cancelled, but the refund failed. Retry below.'
+                  : r.refunded
+                    ? 'Cancelled. Refund sent.'
+                    : b.depositPaid
+                      ? 'Cancelled. Deposit kept.'
+                      : 'Cancelled. Nothing was charged.',
           )
         }
       />

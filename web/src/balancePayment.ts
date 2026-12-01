@@ -3,7 +3,11 @@ const returnPath = '/?balanceReturn=1';
 
 export function paymentReturnURL(token: string): string {
   // The payment script and redirects only see a token-free address.
-  sessionStorage.setItem(storageKey, token);
+  try {
+    sessionStorage.setItem(storageKey, token);
+  } catch {
+    // The open manage page still has the token.
+  }
   window.history.replaceState(null, '', returnPath);
   return new URL(returnPath, window.location.origin).href;
 }

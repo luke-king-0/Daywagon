@@ -1,5 +1,6 @@
-import { useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import {
+  AdminError,
   adminApi,
   type ActionResult,
   type BalanceInfo,
@@ -123,7 +124,6 @@ export function BalanceCard(props: {
   );
   const [note, setNote] = useState(pending?.note ?? '');
   const [problem, setProblem] = useState('');
-  if (!bal) return null;
   const recovered =
     pending &&
     b.extras.some(
@@ -131,28 +131,45 @@ export function BalanceCard(props: {
         extra.id === pending.submissionId && extra.status !== 'charging',
     );
   const active = recovered ? undefined : pending;
-  const remember = (submission: ExtraSubmission | undefined) => {
-    pendingRef.current = submission;
-    setPending(submission);
-    try {
-      if (submission)
-        sessionStorage.setItem(storageKey, JSON.stringify(submission));
-      else sessionStorage.removeItem(storageKey);
-    } catch {
-      // The open form still preserves the submission ID.
-    }
-  };
+  const remember = useCallback(
+    (submission: ExtraSubmission | undefined) => {
+      pendingRef.current = submission;
+      setPending(submission);
+      try {
+        if (submission)
+          sessionStorage.setItem(storageKey, JSON.stringify(submission));
+        else sessionStorage.removeItem(storageKey);
+      } catch {
+        // The open form still preserves the submission ID.
+      }
+    },
+    [storageKey],
+  );
+  const resetExtra = useCallback(() => {
+    remember(undefined);
+    setAmount('');
+    setNote('');
+    setProblem('');
+  }, [remember]);
+  useEffect(() => {
+    if (recovered) resetExtra();
+  }, [recovered, resetExtra]);
+  if (!bal) return null;
   const canExtra = ['confirmed', 'delivered', 'collected'].includes(b.status);
   if (bal.status === 'none' && !canExtra && b.extras.length === 0) return null;
 
   const submitExtra = () => {
+    if (recovered) {
+      resetExtra();
+      return;
+    }
     const cents = parseDollars(amount);
     if (cents === null) {
       setProblem('Enter an amount from $0.01 to $1,000.');
       return;
     }
     setProblem('');
-    const submission = (recovered ? undefined : pendingRef.current) ?? {
+    const submission = pendingRef.current ?? {
       submissionId: crypto.randomUUID(),
       kind,
       amountCents: cents,
@@ -161,14 +178,25 @@ export function BalanceCard(props: {
     remember(submission);
     run(
       async () => {
-        const e = await adminApi.addCharge(b.id, submission);
-        if (e.status !== 'charging') {
-          remember(undefined);
-          setMode(null);
-          setAmount('');
-          setNote('');
+        try {
+          const e = await adminApi.addCharge(b.id, submission);
+          if (e.status !== 'charging') {
+            resetExtra();
+            setMode(null);
+          }
+          return { id: b.id, status: e.status };
+        } catch (err) {
+          if (
+            err instanceof AdminError &&
+            err.status >= 400 &&
+            err.status < 500 &&
+            err.status !== 408 &&
+            err.status !== 429
+          ) {
+            remember(undefined);
+          }
+          throw err;
         }
-        return { id: b.id, status: e.status };
       },
       (r) =>
         r.status === 'paid'
@@ -309,6 +337,16 @@ export function BalanceCard(props: {
             <p class="hint error" role="alert">
               {problem}
             </p>
+          )}
+          {active && (
+            <button
+              type="button"
+              class="link-button"
+              disabled={busy}
+              onClick={resetExtra}
+            >
+              Start over
+            </button>
           )}
         </Confirm>
       )}

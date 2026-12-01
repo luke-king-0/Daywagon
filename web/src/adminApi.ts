@@ -325,6 +325,7 @@ const MONEY_VERBS = [
   'refund',
   'delivered',
   'charge-balance',
+  'refund-balance',
 ];
 
 function act(id: string, verb: string, body?: unknown) {
