@@ -182,8 +182,8 @@ describe('address field keyboard', () => {
   it('blurring an unpicked typed or autofilled address prompts to pick from the list without extra paid calls', async () => {
     const f = stubFetch(oneSuggestion);
     field();
-    // Simulate autofill via change event without prior input
-    fireEvent.change(input(), {
+    // Simulate autofill / full-address paste via input event without picking a suggestion
+    fireEvent.input(input(), {
       target: { value: '1 Main St, Batavia, OH' },
     });
     await screen.findByRole('option');

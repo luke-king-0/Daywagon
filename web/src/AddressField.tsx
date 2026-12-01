@@ -216,11 +216,6 @@ export function AddressField({
           maxLength={MAX_CHARS}
           value={text}
           onInput={(e) => applyText(e.currentTarget.value)}
-          onChange={(e) => {
-            // Some browser autofills emit change without input; avoid duplicating suggest calls.
-            if (e.currentTarget.value !== text)
-              applyText(e.currentTarget.value);
-          }}
           onFocus={() => {
             setOpen(true);
             setBlurred(false);

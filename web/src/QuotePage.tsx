@@ -964,6 +964,9 @@ export function QuotePage() {
                 </ul>
               )}
 
+              {(view === 'pricing' || view === 'error') && (
+                <h1 class="sr-only">Get your price</h1>
+              )}
               {view === 'pricing' && <PricingSkeleton />}
               {view === 'error' && (
                 <PriceError

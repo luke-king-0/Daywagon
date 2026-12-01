@@ -58,7 +58,7 @@ describe('18b-W3 layout and target rules', () => {
 
   it('enforces >= 44px map zoom and footer targets, scrollable suggestions, and readable FAQ width', () => {
     expect(w3).toMatch(
-      /\.maplibregl-ctrl-group button\s*\{[^}]*width:\s*44px;[^}]*height:\s*44px;/,
+      /\.map-box \.maplibregl-ctrl-group button\s*\{[^}]*width:\s*44px;[^}]*height:\s*44px;/,
     );
     expect(w3).toMatch(
       /\.footer-links a\s*\{[^}]*min-width:\s*44px;[^}]*min-height:\s*44px;/,
