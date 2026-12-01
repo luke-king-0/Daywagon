@@ -21,6 +21,7 @@ func main() {
 	version, _ := app.Node().TryGetContext(jsii.String("version")).(string)
 	webACLArn, _ := app.Node().TryGetContext(jsii.String("webAclArn")).(string)
 	siteOrigin, _ := app.Node().TryGetContext(jsii.String("siteOrigin")).(string)
+	stripeEnabled, _ := app.Node().TryGetContext(jsii.String("stripeEnabled")).(string)
 	targetAccount, _ := app.Node().TryGetContext(jsii.String("targetAccount")).(string)
 
 	if err := ValidateStage(stage); err != nil {
@@ -34,13 +35,14 @@ func main() {
 		env = &awscdk.Environment{Account: jsii.String(targetAccount), Region: jsii.String("us-east-2")}
 	}
 	NewSiteStack(app, StackProps{
-		Env:          env,
-		Stage:        stage,
-		Version:      version,
-		WebACLArn:    webACLArn,
-		SiteOrigin:   siteOrigin,
-		APIAssetPath: "../api/dist",
-		WebAssetPath: "../web/dist",
+		Env:           env,
+		Stage:         stage,
+		Version:       version,
+		WebACLArn:     webACLArn,
+		SiteOrigin:    siteOrigin,
+		StripeEnabled: stripeEnabled == "true",
+		APIAssetPath:  "../api/dist",
+		WebAssetPath:  "../web/dist",
 	})
 
 	// Account-wide, deployed once. Synth never needs the email; `make deploy-account` requires ALERT_EMAIL.

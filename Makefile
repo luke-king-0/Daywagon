@@ -17,6 +17,7 @@ infra/node_modules: infra/package-lock.json
 
 # deploy-dev and destroy-dev always target Sandbox.
 STAGE ?= dev
+STRIPE_ENABLED ?= false
 CDK_REQUIRE_APPROVAL ?= broadening
 DEV_AWS_ACCOUNT := 707729288322
 PROD_AWS_ACCOUNT := 171160171853
@@ -58,7 +59,7 @@ lint-infra:
 
 # Offline: no AWS credentials or lookups needed.
 synth: build infra/node_modules
-	cd infra && npx cdk synth -c stage=$(STAGE) --quiet
+	cd infra && npx cdk synth -c stage=$(STAGE) -c stripeEnabled=$(STRIPE_ENABLED) --quiet
 
 check-aws-account:
 	@case "$(STAGE)" in \
@@ -92,12 +93,12 @@ admin-invite: check-aws-account
 deploy-dev: build infra/node_modules
 	$(MAKE) origin-secret STAGE=dev
 	cd infra && acl="$$(sh web-acl.sh ReadyBorrow-dev)" && origin="$$(sh site-origin.sh ReadyBorrow-dev)" \
-		&& npx cdk deploy ReadyBorrow-dev -c stage=dev -c targetAccount=$(DEV_AWS_ACCOUNT) -c webAclArn="$$acl" -c siteOrigin="$$origin" --require-approval "$(CDK_REQUIRE_APPROVAL)"
+		&& npx cdk deploy ReadyBorrow-dev -c stage=dev -c stripeEnabled=$(STRIPE_ENABLED) -c targetAccount=$(DEV_AWS_ACCOUNT) -c webAclArn="$$acl" -c siteOrigin="$$origin" --require-approval "$(CDK_REQUIRE_APPROVAL)"
 
 # Dev teardown requires explicit founder approval.
 destroy-dev: build infra/node_modules
 	$(MAKE) check-aws-account STAGE=dev
-	cd infra && npx cdk destroy ReadyBorrow-dev -c stage=dev -c targetAccount=$(DEV_AWS_ACCOUNT)
+	cd infra && npx cdk destroy ReadyBorrow-dev -c stage=dev -c stripeEnabled=$(STRIPE_ENABLED) -c targetAccount=$(DEV_AWS_ACCOUNT)
 
 # Founder-run only. Deploy the budget to the account selected by STAGE.
 deploy-account: check-aws-account build infra/node_modules

@@ -109,7 +109,15 @@ func TestTableIndexes(t *testing.T) {
 	if !reflect.DeepEqual(holds["GlobalSecondaryIndexes"], wantHolds) {
 		t.Errorf("holds GSIs = %v", holds["GlobalSecondaryIndexes"])
 	}
-	for _, name := range []string{"inventory", "reservations", "bookings", "schedule", "admin", "webhooks", "analytics"} {
+	bookings := tableByName(t, tpl, "readyborrow-dev-bookings")
+	wantMoney := []any{map[string]any{
+		"IndexName": "pending-money", "KeySchema": keySchema("moneyQueue", "moneyCheckedAt"),
+		"Projection": map[string]any{"ProjectionType": "ALL"},
+	}}
+	if !reflect.DeepEqual(bookings["GlobalSecondaryIndexes"], wantMoney) {
+		t.Errorf("bookings GSIs = %v", bookings["GlobalSecondaryIndexes"])
+	}
+	for _, name := range []string{"inventory", "reservations", "schedule", "admin", "webhooks", "analytics"} {
 		if _, has := tableByName(t, tpl, "readyborrow-dev-"+name)["GlobalSecondaryIndexes"]; has {
 			t.Errorf("%s has a GSI", name)
 		}
@@ -390,7 +398,9 @@ func TestSecurityHeaders(t *testing.T) {
 				"style-src 'self';",
 				"font-src 'self';",
 				"img-src 'self' data: blob: https://maps.geo.<region>.amazonaws.com;",
-				"connect-src 'self' https://maps.geo.<region>.amazonaws.com;",
+				"connect-src 'self' https://maps.geo.<region>.amazonaws.com https://api.stripe.com;",
+				"script-src 'self' https://js.stripe.com;",
+				"frame-src https://js.stripe.com https://hooks.stripe.com;",
 				"worker-src 'self' blob:",
 				"frame-ancestors 'none'",
 				"base-uri 'self'",
@@ -401,7 +411,7 @@ func TestSecurityHeaders(t *testing.T) {
 					t.Errorf("function code is missing %q:\n%s", want, code)
 				}
 			}
-			for _, bad := range []string{"unsafe-eval", "unsafe-inline", "stripe", "Report-Only"} {
+			for _, bad := range []string{"unsafe-eval", "unsafe-inline", "Report-Only"} {
 				if strings.Contains(code, bad) {
 					t.Errorf("function code must not contain %q", bad)
 				}
@@ -786,6 +796,10 @@ func TestBalanceSchedule(t *testing.T) {
 				"Properties": map[string]any{"Handler": "bootstrap"},
 			}))
 			fnArn := map[string]any{"Fn::GetAtt": []any{*fnID, "Arn"}}
+			groupID := tpl.GetResourceId(jsii.String("AWS::Scheduler::ScheduleGroup"), m(map[string]any{
+				"Properties": map[string]any{"Name": "ReadyBorrow-" + stage + "-balance"},
+			}))
+			groupArn := map[string]any{"Fn::GetAtt": []any{*groupID, "Arn"}}
 			roleID := tpl.GetResourceId(jsii.String("AWS::IAM::Role"), m(map[string]any{
 				"Properties": assertions.Match_Exact(map[string]any{
 					"AssumeRolePolicyDocument": map[string]any{
@@ -796,6 +810,7 @@ func TestBalanceSchedule(t *testing.T) {
 							"Principal": map[string]any{"Service": "scheduler.amazonaws.com"},
 							"Condition": map[string]any{"StringEquals": map[string]any{
 								"aws:SourceAccount": map[string]any{"Ref": "AWS::AccountId"},
+								"aws:SourceArn":     groupArn,
 							}},
 						}},
 					},
@@ -816,6 +831,7 @@ func TestBalanceSchedule(t *testing.T) {
 			tpl.ResourceCountIs(jsii.String("AWS::Scheduler::Schedule"), jsii.Number(1))
 			tpl.HasResourceProperties(jsii.String("AWS::Scheduler::Schedule"), m(map[string]any{
 				"Name":                       "ReadyBorrow-" + stage + "-balance",
+				"GroupName":                  map[string]any{"Ref": *groupID},
 				"ScheduleExpression":         "cron(0 19 * * ? *)",
 				"ScheduleExpressionTimezone": "America/New_York",
 				"FlexibleTimeWindow":         map[string]any{"Mode": "OFF"},
@@ -856,14 +872,14 @@ func TestAlarms(t *testing.T) {
 		"FilterPattern": `{ $.level = "ERROR" && $.operation = "sweep_expired" }`,
 	}))
 	tpl.HasResourceProperties(jsii.String("AWS::Logs::MetricFilter"), m(map[string]any{
-		"FilterPattern": `{ $.level = "ERROR" && $.event = "balance.charge" }`,
+		"FilterPattern": `{ $.level = "ERROR" && ($.event = "balance.charge" || $.event = "extra.charge" || $.event = "balance.reconcile") }`,
 		"MetricTransformations": []any{map[string]any{
 			"MetricName": "ReadyBorrow-dev-balance-charge-failed", "MetricNamespace": "ReadyBorrow", "MetricValue": "1",
 		}},
 	}))
 	tpl.HasResourceProperties(jsii.String("AWS::CloudWatch::Alarm"), m(map[string]any{
 		"AlarmName":        "ReadyBorrow-dev-balance-charge-failed",
-		"AlarmDescription": "Balance or extra charge failed at least once in 5 min",
+		"AlarmDescription": "Balance or extra payment error or reconciliation mismatch in 5 min",
 		"MetricName":       "ReadyBorrow-dev-balance-charge-failed",
 		"Namespace":        "ReadyBorrow",
 		"Period":           300,
