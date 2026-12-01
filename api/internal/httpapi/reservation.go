@@ -128,6 +128,9 @@ func (h reservationAPI) verify(w http.ResponseWriter, r *http.Request) {
 		BrowserSecret: reservationCookie(r, reservationBrowserCookie), ClientIP: clientIP(r),
 	})
 	switch {
+	case errors.Is(err, sms.ErrCodeCheckUnavailable):
+		logWarnKind(ctx, "reservation code check unavailable", err)
+		reservationError(w, http.StatusUnauthorized, "invalid_code")
 	case errors.Is(err, sms.ErrInvalidCode), errors.Is(err, sms.ErrInvalidPhone):
 		reservationError(w, http.StatusUnauthorized, "invalid_code")
 	case errors.Is(err, sms.ErrTooManyAttempts):

@@ -43,7 +43,9 @@ retention policy before launch. The dev code inbox is separate and short-lived.
 1. In the [AWS End User Messaging console](https://console.aws.amazon.com/end-user-messaging/) select **Ohio**.
    Under **Notify → Notify configurations** create a configuration with the approved display name (up to 15
    characters), **Code verification**, and **SMS**. Select **US** as the enabled destination and the approved US/English
-   verification template (for example, `notify-code-verification-english-001` if available). Do not associate a phone
+   verification template `notify-code-verification-english-004`, the shortest active US English SMS option found.
+   AWS fixes the text as `Notify: Your OTP code sent by {{brandName}} is {{code}}.` and fills the ReadyBorrow
+   name and generated code. Do not associate a phone
    pool. Record the `arn:aws:sms-voice:us-east-2:…:notify-configuration/nc-…` once status is **Active**.
    [AWS configuration steps](https://docs.aws.amazon.com/end-user-messaging/latest/userguide/nx-notify-get-set-up-create.html)
 2. Under **Notify → Code configurations** create a numeric policy with six digits, 10 minutes, and five attempts.
@@ -86,6 +88,9 @@ retention policy before launch. The dev code inbox is separate and short-lived.
 - Wait until the phone index is active. New bookings are indexed automatically. Existing bookings missing
   `phoneHash` can still use a saved link, but cannot be discovered by phone until an authorized backfill indexes
   them. Verify there are no affected active bookings or arrange the backfill before the public switch.
-- Existing booking-ID-only receipts fall back to verified lookup. Previously issued raw Stripe URLs are not revoked
+- Receipt URLs contain no credentials. A new Checkout receipt is available only in the browser that started it.
+  A signed-in customer opening an approved deposit link from the portal can return to the same booking without a
+  second code while their session is still valid. Other browser and older proofless returns prompt verified lookup.
+  Previously issued raw Stripe URLs are not revoked
   by this change. Review any outstanding links separately. Confirm the hosted Checkout return and balance return
   in the scheduled payment rehearsal. Keep the PR in draft until the exact head passes independent review.

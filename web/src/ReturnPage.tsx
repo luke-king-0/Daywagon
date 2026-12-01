@@ -247,10 +247,9 @@ function Shell(props: {
 
 export function ReturnPage(props: {
   bookingId: string;
-  receipt?: string;
   outcome: 'success' | 'cancel';
 }) {
-  const { bookingId, outcome, receipt } = props;
+  const { bookingId, outcome } = props;
   const [view, setView] = useState<View>({ kind: 'waiting' });
   // After a cancelled Checkout: the booking, once read. Its state decides what the page says.
   const [seen, setSeen] = useState<Booking | null>(null);
@@ -261,7 +260,7 @@ export function ReturnPage(props: {
   useEffect(() => {
     if (outcome !== 'cancel') return;
     const ctrl = new AbortController();
-    getBooking(bookingId, ctrl.signal, receipt).then(
+    getBooking(bookingId, ctrl.signal).then(
       (b) => {
         if (!ctrl.signal.aborted) setSeen(b);
       },
@@ -273,7 +272,7 @@ export function ReturnPage(props: {
       },
     );
     return () => ctrl.abort();
-  }, [bookingId, outcome, receipt]);
+  }, [bookingId, outcome]);
 
   useEffect(() => {
     if (outcome !== 'success') return;
@@ -281,7 +280,7 @@ export function ReturnPage(props: {
     let elapsed = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = () => {
-      getBooking(bookingId, ctrl.signal, receipt).then(
+      getBooking(bookingId, ctrl.signal).then(
         (b) => {
           if (ctrl.signal.aborted) return;
           if (b.status === 'awaiting_payment') {
@@ -334,7 +333,7 @@ export function ReturnPage(props: {
       ctrl.abort();
       clearTimeout(timer);
     };
-  }, [bookingId, outcome, attempt, receipt]);
+  }, [bookingId, outcome, attempt]);
 
   if (view.kind === 'verification') {
     return (
@@ -360,7 +359,9 @@ export function ReturnPage(props: {
         <p>Payment wasn't completed. Your dates are held for now.</p>
         <p>
           <a class="rp-link" href={unpaid.managePath ?? '/?page=reservation'}>
-            Sign in to pay the deposit
+            {unpaid.managePath
+              ? 'Back to your reservation'
+              : 'Sign in to pay the deposit'}
           </a>
         </p>
         <Home />

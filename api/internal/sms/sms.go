@@ -44,6 +44,8 @@ var (
 	ErrUnauthorized = errors.New("verification required")
 	// ErrUnavailable means the SMS sender or backing store is unavailable.
 	ErrUnavailable = errors.New("sms unavailable")
+	// ErrCodeCheckUnavailable must look like an invalid code to the unauthenticated caller.
+	ErrCodeCheckUnavailable = errors.New("code check unavailable")
 )
 
 // CooldownError indicates a code was requested again before the resend cooldown elapsed.

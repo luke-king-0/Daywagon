@@ -59,7 +59,7 @@ func addFixtureReceipt(r *http.Request, store bookings.Store) {
 	if id, ok := strings.CutPrefix(r.URL.Path, "/api/bookings/"); ok && r.Method == http.MethodGet && bookings.ValidID(id) {
 		b, err := store.Get(r.Context(), id)
 		if err == nil && b.CheckoutReturnKey != "" {
-			r.Header.Set(checkoutReturnHeader, b.CheckoutReturnKey)
+			r.AddCookie(&http.Cookie{Name: checkoutReturnCookie, Value: b.CheckoutReturnKey, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 		}
 	}
 }

@@ -217,8 +217,8 @@ func TestResendInvalidatesOldCodeAndCapsSendsAndGuesses(t *testing.T) {
 	}
 	if _, err := svc.VerifyCode(ctx, VerifyCodeInput{
 		Token: tok, Phone: "5135550103", ChallengeID: r2.ChallengeID, Code: wrong, BrowserSecret: r2.BrowserSecret, ClientIP: "203.0.113.5",
-	}); !errors.Is(err, ErrTooManyAttempts) {
-		t.Fatalf("final guess err = %v, want ErrTooManyAttempts", err)
+	}); !errors.Is(err, ErrInvalidCode) {
+		t.Fatalf("final guess err = %v, want ErrInvalidCode", err)
 	}
 	// Even the real code2 no longer works once the challenge is exhausted.
 	if _, err := svc.VerifyCode(ctx, VerifyCodeInput{

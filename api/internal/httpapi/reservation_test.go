@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
@@ -161,7 +163,7 @@ func TestCheckoutReceiptRequiresItsOwnSecretAndNeverReturnsDepositLink(t *testin
 	w := reservationRequest(h, "GET", path, "")
 	wantStatus(t, w, http.StatusUnauthorized, "verification_required")
 	r := httptest.NewRequest("GET", path, nil)
-	r.Header.Set(checkoutReturnHeader, strings.Repeat("a", 64))
+	r.Header.Set("X-RB-Checkout-Return", strings.Repeat("e", 64))
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	wantStatus(t, w, http.StatusUnauthorized, "verification_required")
@@ -172,4 +174,145 @@ func TestCheckoutReceiptRequiresItsOwnSecretAndNeverReturnsDepositLink(t *testin
 	if got := decode(t, w); got["status"] != bookings.StatusAwaitingPayment || got["payLink"] != nil {
 		t.Fatalf("receipt fields: %v", got)
 	}
+}
+
+type unavailableCheck struct {
+	sms.OTPProvider
+}
+
+func (unavailableCheck) Check(context.Context, string, string, string) (bool, error) {
+	return false, sms.ErrUnavailable
+}
+
+func TestReservationVerificationDoesNotRevealMatchBeforeValidCode(t *testing.T) {
+	e := newManageEnv(t)
+	e.seed(bookings.StatusConfirmed, 14, nil)
+	for _, tc := range []struct {
+		name     string
+		provider func(sms.OTPProvider) sms.OTPProvider
+	}{
+		{"wrong attempts and exhaustion", func(p sms.OTPProvider) sms.OTPProvider { return p }},
+		{"provider validation failure", func(p sms.OTPProvider) sms.OTPProvider { return unavailableCheck{p} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := sms.NewFake()
+			svc := sms.NewService(sms.NewMemory(), e.store, tc.provider(fake), nil)
+			h := NewRouter(config.Config{Stage: "dev"}, nil, nil, nil, nil, nil, nil, e.store, nil, nil, nil, WithReservationSMS(svc, false))
+			path := "/api/reservations"
+			phoneA, phoneB := "5135550100", "5135550199"
+			request := func(phone string) *httptest.ResponseRecorder {
+				w := reservationRequest(h, "POST", path+"/send-code", fmt.Sprintf(`{"phone":%q}`, phone))
+				wantStatus(t, w, http.StatusAccepted, "")
+				return w
+			}
+			matched, unmatched := request(phoneA), request(phoneB)
+			msg, ok := fake.Last()
+			if !ok || len(fake.Sent()) != 1 {
+				t.Fatal("expected only the matched phone to receive a fake code")
+			}
+			wrong := "000000"
+			if textCode.FindString(msg.Body) == wrong {
+				wrong = "111111"
+			}
+			verify := func(phone string, send *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+				id := decode(t, send)["challengeId"]
+				body := fmt.Sprintf(`{"phone":%q,"challengeId":%q,"code":%q}`, phone, id, wrong)
+				return reservationRequest(h, "POST", path+"/verify-code", body, send.Result().Cookies()...)
+			}
+			for range sms.MaxGuessesPerChallenge {
+				a, b := verify(phoneA, matched), verify(phoneB, unmatched)
+				wantStatus(t, a, http.StatusUnauthorized, "invalid_code")
+				wantStatus(t, b, http.StatusUnauthorized, "invalid_code")
+				if a.Body.String() != b.Body.String() || len(a.Result().Cookies()) > 0 || len(b.Result().Cookies()) > 0 {
+					t.Fatal("verification leaked whether the phone matched")
+				}
+			}
+		})
+	}
+}
+
+func TestUnboundReservationChecksDoNotSpendCustomerBudget(t *testing.T) {
+	e := newManageEnv(t)
+	id := e.seed(bookings.StatusConfirmed, 14, nil)
+	fake := sms.NewFake()
+	svc := sms.NewService(sms.NewMemory(), e.store, fake, nil)
+	h := NewRouter(config.Config{Stage: "dev"}, nil, nil, nil, nil, nil, nil, e.store, nil, nil, nil, WithReservationSMS(svc, false))
+	path := "/api/manage/" + e.token(id)
+	sent := reservationRequest(h, "POST", path+"/send-code", `{"phone":"5135550100"}`)
+	wantStatus(t, sent, http.StatusAccepted, "")
+	msg, _ := fake.Last()
+	body := fmt.Sprintf(`{"phone":"5135550100","challengeId":%q,"code":%q}`, decode(t, sent)["challengeId"], textCode.FindString(msg.Body))
+	for i := range sms.MaxVerifyFailuresPerScope + 1 {
+		r := httptest.NewRequest("POST", path+"/verify-code", strings.NewReader(body))
+		r.Header.Set(viewerIPHeader, "203.0.113.3")
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if i < sms.MaxVerifyFailuresPerScope {
+			wantStatus(t, w, http.StatusUnauthorized, "invalid_code")
+		} else {
+			wantStatus(t, w, http.StatusTooManyRequests, "too_many_attempts")
+		}
+	}
+	wantStatus(t, reservationRequest(h, "POST", path+"/verify-code", body, sent.Result().Cookies()...), http.StatusNoContent, "")
+}
+
+func TestApprovedDepositCheckoutReturnsOnlyToVerifiedBrowser(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	id, _ := e.seedReview(t, false)
+	wantStatus(t, e.act(id, "approve", nil), http.StatusOK, "")
+	otherID, _ := e.seedOps(t, moneyDrop().AddDays(30), moneyPick().AddDays(30), bookings.StatusPendingReview)
+	token, _, err := e.store.ManageToken(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := sms.NewFake()
+	clock := time.Now()
+	svc := sms.NewService(sms.NewMemory(), e.store, fake, func() time.Time { return clock })
+	h := NewRouter(config.Config{Stage: "dev"}, nil, nil, nil, nil, nil, nil, e.store, nil, nil, nil, WithReservationSMS(svc, false))
+	manageAPI := "/api/manage/" + token
+	sent := reservationRequest(h, "POST", manageAPI+"/send-code", fmt.Sprintf(`{"phone":%q}`, e.booking(t, id).Contact.Phone))
+	wantStatus(t, sent, http.StatusAccepted, "")
+	msg, _ := fake.Last()
+	verified := reservationRequest(h, "POST", manageAPI+"/verify-code", fmt.Sprintf(`{"phone":%q,"challengeId":%q,"code":%q}`,
+		e.booking(t, id).Contact.Phone, decode(t, sent)["challengeId"], textCode.FindString(msg.Body)), sent.Result().Cookies()...)
+	wantStatus(t, verified, http.StatusNoContent, "")
+	portal := reservationRequest(h, "GET", manageAPI, "", verified.Result().Cookies()...)
+	wantStatus(t, portal, http.StatusOK, "")
+	if decode(t, portal)["depositPayLink"] != e.booking(t, id).CheckoutURL {
+		t.Fatal("verified portal does not show the approved deposit link")
+	}
+	rc := portal.Result().Cookies()
+	if len(rc) != 1 || rc[0].Name != depositReturnCookie || rc[0].Path != checkoutReturnPath(id) ||
+		!rc[0].HttpOnly || !rc[0].Secure || rc[0].SameSite != http.SameSiteStrictMode {
+		t.Fatal("approved Checkout return did not get a booking-scoped cookie")
+	}
+
+	in := e.pay.Inputs()[0]
+	for _, tc := range []struct{ outcome, returnURL, bookingStatus string }{
+		{"cancel", in.CancelURL, bookings.StatusAwaitingPayment},
+		{"success", in.SuccessURL, bookings.StatusConfirmed},
+	} {
+		t.Run(tc.outcome, func(t *testing.T) {
+			if tc.outcome == "success" {
+				if err := e.store.Apply(t.Context(), id, bookings.Transition{From: bookings.StatusAwaitingPayment, To: bookings.StatusConfirmed}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			u, err := url.Parse(tc.returnURL)
+			if err != nil || u.Fragment != "" || u.Query().Get("status") != tc.outcome || u.Query().Get("booking") != id {
+				t.Fatal("Stripe return URL changed or contains a credential")
+			}
+			path := checkoutReturnPath(u.Query().Get("booking"))
+			wantStatus(t, reservationRequest(h, "GET", path, ""), http.StatusUnauthorized, "verification_required")
+			receipt := reservationRequest(h, "GET", path, "", rc...)
+			wantStatus(t, receipt, http.StatusOK, "")
+			if got := decode(t, receipt); got["status"] != tc.bookingStatus || got["managePath"] != managePath(token) || got["payLink"] != nil {
+				t.Fatal("return did not restore this booking or exposed a raw payment link")
+			}
+		})
+	}
+	wantStatus(t, reservationRequest(h, "GET", checkoutReturnPath(otherID), "", rc...), http.StatusUnauthorized, "verification_required")
+	clock = clock.Add(sms.SessionTTL)
+	wantStatus(t, reservationRequest(h, "GET", checkoutReturnPath(id), "", rc...), http.StatusUnauthorized, "verification_required")
 }

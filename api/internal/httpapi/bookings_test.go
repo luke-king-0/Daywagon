@@ -170,10 +170,20 @@ func TestBookingPaymentMode(t *testing.T) {
 	if si.Mode != payments.ModePayment || si.AmountCents != 2500 || si.BookingID != out.BookingID || si.Email != "pat@example.com" {
 		t.Errorf("session input = %+v", si)
 	}
-	if si.SuccessURL != confirmationURL(e.cfg.PublicBaseURL, e.booking(t, out.BookingID), "success") ||
-		si.CancelURL != confirmationURL(e.cfg.PublicBaseURL, e.booking(t, out.BookingID), "cancel") {
-		t.Errorf("urls = %q %q", si.SuccessURL, si.CancelURL)
+	returnPath := "/?booking=" + out.BookingID
+	if si.SuccessURL != e.cfg.PublicBaseURL+returnPath+"&status=success" ||
+		si.CancelURL != e.cfg.PublicBaseURL+returnPath+"&status=cancel" {
+		t.Errorf("Checkout return must not carry a credential, got %q and %q", si.SuccessURL, si.CancelURL)
 	}
+	receiptPath := checkoutReturnPath(out.BookingID)
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != checkoutReturnCookie || cookies[0].Path != receiptPath ||
+		!cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteStrictMode {
+		t.Fatal("Checkout did not bind its receipt proof to the original browser")
+	}
+	hRouter := NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil)
+	wantStatus(t, reservationRequest(hRouter, "GET", receiptPath, ""), http.StatusUnauthorized, "verification_required")
+	wantStatus(t, reservationRequest(hRouter, "GET", receiptPath, "", cookies...), http.StatusOK, "")
 	if d := si.ExpiresAt.Sub(before); d < 30*time.Minute+50*time.Second || d > 31*time.Minute+10*time.Second {
 		t.Errorf("session expires in %v, want about 31m", d)
 	}
@@ -639,7 +649,7 @@ func TestBookingNilDependencies(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/api/bookings/"+strings.Repeat("a", 32), nil)
-	r.Header.Set(checkoutReturnHeader, strings.Repeat("b", 64))
+	r.AddCookie(&http.Cookie{Name: checkoutReturnCookie, Value: strings.Repeat("b", 64), Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, nil, nil, nil, nil, nil).ServeHTTP(w, r)
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "payments_unavailable" {
 		t.Errorf("get with nil store: %d %s", w.Code, w.Body)
@@ -972,7 +982,7 @@ func TestBookingStoreErrors(t *testing.T) {
 		t.Errorf("owner lookup error: %d %s", w.Code, w.Body)
 	}
 	e.bookings = &failBookings{Store: e.bookings, getErr: errBoom}
-	w = e.do(http.MethodGet, "/api/bookings/"+strings.Repeat("a", 32), "", checkoutReturnHeader, strings.Repeat("b", 64))
+	w = e.do(http.MethodGet, "/api/bookings/"+strings.Repeat("a", 32), "", "Cookie", checkoutReturnCookie+"="+strings.Repeat("b", 64))
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "booking_unavailable" {
 		t.Errorf("get error: %d %s", w.Code, w.Body)
 	}

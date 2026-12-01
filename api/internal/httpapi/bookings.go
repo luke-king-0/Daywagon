@@ -32,6 +32,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/routes"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/sms"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
@@ -205,8 +206,16 @@ func storeUnavailable(w http.ResponseWriter, code string) {
 }
 
 // checkoutResponse is the 200 or 201 body: where to send the customer to pay.
-func checkoutResponse(w http.ResponseWriter, status int, id, url string) {
-	writeJSON(w, status, map[string]string{"bookingId": id, "checkoutUrl": url})
+func checkoutResponse(w http.ResponseWriter, cfg config.Config, status int, b bookings.Booking, url string) {
+	if b.CheckoutReturnKey != "" {
+		// Only the browser that created or proved ownership of this Checkout receives the receipt key.
+		expires, _ := time.Parse(time.RFC3339, b.CheckoutExpiresAt)
+		if lifetime := time.Until(expires.Add(bookings.ManagePublicWindow)); lifetime >= time.Second {
+			(reservationAPI{cfg: cfg}).setCookie(w, checkoutReturnPath(b.ID), checkoutReturnCookie, b.CheckoutReturnKey, int(lifetime.Seconds()))
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, status, map[string]string{"bookingId": b.ID, "checkoutUrl": url})
 }
 
 // compactNeed drops zero quantities, so needs compare by content.
@@ -331,7 +340,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			// A retry after the server already created the booking (the first answer was lost) gets that booking back,
 			// as the first success did, but only for the same attempt and the same request. Nothing is created,
 			// extended or charged again.
-			if replayedBooking(r.Context(), w, store, req.HoldID, replayKey, base, hold, err == nil) {
+			if replayedBooking(r.Context(), w, cfg, store, req.HoldID, replayKey, base, hold, err == nil) {
 				return
 			}
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_expired"})
@@ -346,7 +355,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 
 		// A hold backs at most one live booking. A repeated request for a booking that is still waiting returns its
 		// Checkout page. A failed booking gives the hold up.
-		replaces, owned, done := existingBooking(r.Context(), w, pay, store, req.HoldID, replayKey, base)
+		replaces, owned, done := existingBooking(r.Context(), w, cfg, pay, store, req.HoldID, replayKey, base)
 		if done && owned == nil {
 			return
 		}
@@ -528,7 +537,7 @@ func startCheckout(ctx context.Context, w http.ResponseWriter, cfg config.Config
 	found := 0
 	if replay {
 		var done bool
-		if found, done = reconcileCheckout(ctx, w, pay, store, b); done {
+		if found, done = reconcileCheckout(ctx, w, cfg, pay, store, b); done {
 			return
 		}
 	}
@@ -599,7 +608,7 @@ func startCheckout(ctx context.Context, w http.ResponseWriter, cfg config.Config
 	if replay {
 		status = http.StatusOK
 	}
-	checkoutResponse(w, status, id, sess.URL)
+	checkoutResponse(w, cfg, status, b, sess.URL)
 }
 
 // burnCheckoutKey records that the booking's n-th idempotency key answered 5xx. A failure to record is only logged:
@@ -631,7 +640,7 @@ func listCheckoutSessions(ctx context.Context, pay payments.Checkout, b bookings
 //
 // A failed list, save or expiry answers a retryable 503 and leaves the booking pending (done is true): a session may
 // exist that this request cannot see, so no new key may be used.
-func reconcileCheckout(ctx context.Context, w http.ResponseWriter, pay payments.Checkout, store bookings.Store, b bookings.Booking) (found int, done bool) {
+func reconcileCheckout(ctx context.Context, w http.ResponseWriter, cfg config.Config, pay payments.Checkout, store bookings.Store, b bookings.Booking) (found int, done bool) {
 	all, err := listCheckoutSessions(ctx, pay, b)
 	if err != nil {
 		logOperationError(ctx, "payment.checkout", "reconcile", "checkout session list failed", err)
@@ -694,7 +703,7 @@ func reconcileCheckout(ctx context.Context, w http.ResponseWriter, pay payments.
 		RequestLogger(ctx).WarnContext(ctx, "extra checkout session expired", "event", "payment.checkout", "operation", "expire_extra", "outcome", "expired")
 	}
 	if complete != nil {
-		checkoutResponse(w, http.StatusOK, b.ID, confirmationURL(b.CheckoutBase, b, "success"))
+		checkoutResponse(w, cfg, http.StatusOK, b, confirmationURL(b.CheckoutBase, b, "success"))
 		return found, true
 	}
 	url := keep.URL
@@ -709,7 +718,7 @@ func reconcileCheckout(ctx context.Context, w http.ResponseWriter, pay payments.
 		}
 		url = cur.URL
 	}
-	checkoutResponse(w, http.StatusOK, b.ID, url)
+	checkoutResponse(w, cfg, http.StatusOK, b, url)
 	return found, true
 }
 
@@ -728,15 +737,15 @@ func keeperSession(open []payments.Session, saved string) payments.Session {
 	return keep
 }
 
-// The old manage token includes the booking id. A booking id can no longer open a receipt or a payment link.
-const checkoutReturnHeader = "X-RB-Checkout-Return"
+const (
+	checkoutReturnCookie = "rb_checkout_return"
+	depositReturnCookie  = "rb_deposit_return"
+)
+
+func checkoutReturnPath(id string) string { return "/api/bookings/" + id }
 
 func confirmationURL(base string, b bookings.Booking, status string) string {
-	out := base + "/?booking=" + b.ID + "&status=" + status
-	if b.CheckoutReturnKey != "" {
-		out += "#receipt=" + b.CheckoutReturnKey
-	}
-	return out
+	return base + "/?booking=" + b.ID + "&status=" + status
 }
 
 func isDevFake(cfg config.Config, pay payments.Checkout) bool {
@@ -815,7 +824,7 @@ func completedBooking(b bookings.Booking) bool {
 // page (200), or, with no page saved yet, is returned as owned (and done) so the caller recreates the session. Any other state
 // is 409 hold_mismatch, and 503 is a store failure. replaces is the failed booking whose claim a new booking may take
 // over.
-func existingBooking(parent context.Context, w http.ResponseWriter, pay payments.Checkout, store bookings.Store, holdID string, key replayID, base string) (replaces string, owned *bookings.Booking, done bool) {
+func existingBooking(parent context.Context, w http.ResponseWriter, cfg config.Config, pay payments.Checkout, store bookings.Store, holdID string, key replayID, base string) (replaces string, owned *bookings.Booking, done bool) {
 	ctx, cancel := context.WithTimeout(parent, lookupTimeout)
 	defer cancel()
 	owner, err := store.HoldOwner(ctx, holdID)
@@ -863,11 +872,11 @@ func existingBooking(parent context.Context, w http.ResponseWriter, pay payments
 		}
 		holdInUse(w)
 	case completedBooking(cur):
-		checkoutResponse(w, http.StatusOK, owner, confirmationURL(base, cur, "success"))
+		checkoutResponse(w, cfg, http.StatusOK, cur, confirmationURL(base, cur, "success"))
 	case cur.Status != bookings.StatusPendingPayment && cur.Status != bookings.StatusPendingReview:
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_mismatch"})
 	case cur.SessionID == "" && cur.CheckoutURL != "":
-		checkoutResponse(w, http.StatusOK, owner, cur.CheckoutURL)
+		checkoutResponse(w, cfg, http.StatusOK, cur, cur.CheckoutURL)
 	case cur.SessionID != "":
 		// Whatever the booking saved, ask Stripe what the session is now: the customer may have paid before the webhook
 		// landed, or it may have expired.
@@ -879,10 +888,10 @@ func existingBooking(parent context.Context, w http.ResponseWriter, pay payments
 		}
 		switch sess.Status {
 		case payments.SessionComplete:
-			checkoutResponse(w, http.StatusOK, owner, confirmationURL(base, cur, "success"))
+			checkoutResponse(w, cfg, http.StatusOK, cur, confirmationURL(base, cur, "success"))
 		case payments.SessionExpired:
 			// An older retry may have created another session for this booking.
-			if _, settled := reconcileCheckout(parent, w, pay, store, cur); settled {
+			if _, settled := reconcileCheckout(parent, w, cfg, pay, store, cur); settled {
 				return "", nil, true
 			}
 			if serr := store.SetStatus(ctx, owner, cur.Status, bookings.StatusFailed); serr != nil {
@@ -896,7 +905,7 @@ func existingBooking(parent context.Context, w http.ResponseWriter, pay payments
 			// Open: make sure it is the booking's only open session (an older rotation may have left extras), and
 			// adopt a complete one the retrieve did not show.
 			cur.ID = owner
-			if _, settled := reconcileCheckout(parent, w, pay, store, cur); settled {
+			if _, settled := reconcileCheckout(parent, w, cfg, pay, store, cur); settled {
 				return "", nil, true
 			}
 			url := sess.URL
@@ -907,7 +916,7 @@ func existingBooking(parent context.Context, w http.ResponseWriter, pay payments
 				cur.ID = owner
 				return "", &cur, true
 			}
-			checkoutResponse(w, http.StatusOK, owner, url)
+			checkoutResponse(w, cfg, http.StatusOK, cur, url)
 		}
 	default:
 		cur.ID = owner
@@ -922,7 +931,7 @@ func existingBooking(parent context.Context, w http.ResponseWriter, pay payments
 // booking, or for one still waiting whose hold is already confirmed (the webhook has not caught up), or 503 on a store
 // failure, and returns true. It returns false when the hold has no live booking (none, failed, cancelled or expired),
 // so the caller reports hold_expired. It never returns a Stripe URL.
-func replayedBooking(parent context.Context, w http.ResponseWriter, store bookings.Store, holdID string, key replayID, base string, hold stock.Info, holdFound bool) bool {
+func replayedBooking(parent context.Context, w http.ResponseWriter, cfg config.Config, store bookings.Store, holdID string, key replayID, base string, hold stock.Info, holdFound bool) bool {
 	ctx, cancel := context.WithTimeout(parent, lookupTimeout)
 	defer cancel()
 	owner, err := store.HoldOwner(ctx, holdID)
@@ -947,7 +956,7 @@ func replayedBooking(parent context.Context, w http.ResponseWriter, store bookin
 	}
 	waiting := cur.Status == bookings.StatusPendingPayment || cur.Status == bookings.StatusPendingReview
 	if completedBooking(cur) || (waiting && holdFound && hold.Status == stock.StatusConfirmed) {
-		checkoutResponse(w, http.StatusOK, owner, confirmationURL(base, cur, "success"))
+		checkoutResponse(w, cfg, http.StatusOK, cur, confirmationURL(base, cur, "success"))
 		return true
 	}
 	return false
@@ -1014,7 +1023,7 @@ func windowLabel(ws []calendar.Window, id string) string {
 }
 
 // getBooking serves the Checkout receipt only to a customer with the separate Checkout return proof.
-func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
+func getBooking(cfg config.Config, store bookings.Store, sessions *sms.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// The answer can carry the manage link, a credential: keep every answer out of caches.
 		w.Header().Set("Cache-Control", "no-store")
@@ -1023,19 +1032,29 @@ func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_booking"})
 			return
 		}
-		key := r.Header.Get(checkoutReturnHeader)
-		if len(key) != sha256.Size*2 {
-			reservationError(w, http.StatusUnauthorized, "verification_required")
-			return
-		}
-		if store == nil {
-			unavailable(w, http.StatusServiceUnavailable)
-			return
-		}
+		key := reservationCookie(r, checkoutReturnCookie)
+		session := reservationCookie(r, depositReturnCookie)
 		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
 		defer cancel()
-		b, err := store.Get(ctx, id)
-		if errors.Is(err, bookings.ErrNotFound) {
+		var b bookings.Booking
+		var err error
+		verified := false
+		if sessions != nil && session != "" {
+			b, err = sessions.VerifyCheckoutSession(ctx, session, id)
+			verified = err == nil
+		}
+		if !verified && (err == nil || errors.Is(err, sms.ErrUnauthorized) || errors.Is(err, sms.ErrNotFound)) {
+			if len(key) != sha256.Size*2 {
+				reservationError(w, http.StatusUnauthorized, "verification_required")
+				return
+			}
+			if store == nil {
+				unavailable(w, http.StatusServiceUnavailable)
+				return
+			}
+			b, err = store.Get(ctx, id)
+		}
+		if errors.Is(err, bookings.ErrNotFound) || errors.Is(err, sms.ErrUnauthorized) || errors.Is(err, sms.ErrNotFound) {
 			reservationError(w, http.StatusUnauthorized, "verification_required")
 			return
 		}
@@ -1044,12 +1063,14 @@ func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			storeUnavailable(w, "booking_unavailable")
 			return
 		}
-		expected := b.CheckoutReturnKey
-		checkoutExpiry, expiryErr := time.Parse(time.RFC3339, b.CheckoutExpiresAt)
-		if expected == "" || expiryErr != nil || !time.Now().Before(checkoutExpiry.Add(bookings.ManagePublicWindow)) ||
-			subtle.ConstantTimeCompare([]byte(expected), []byte(key)) != 1 {
-			reservationError(w, http.StatusUnauthorized, "verification_required")
-			return
+		if !verified {
+			expected := b.CheckoutReturnKey
+			checkoutExpiry, expiryErr := time.Parse(time.RFC3339, b.CheckoutExpiresAt)
+			if expected == "" || expiryErr != nil || !time.Now().Before(checkoutExpiry.Add(bookings.ManagePublicWindow)) ||
+				subtle.ConstantTimeCompare([]byte(expected), []byte(key)) != 1 {
+				reservationError(w, http.StatusUnauthorized, "verification_required")
+				return
+			}
 		}
 		reqlog.SetBookingID(r.Context(), id)
 		cal := calendarFor(cfg)
@@ -1083,7 +1104,7 @@ func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			out.HandoffLabel, out.HandoffAddress, out.HandoffInstructions = b.Handoff.Label, b.Handoff.Address, b.Handoff.Instructions
 		}
 		if bookings.WantsToken(b.Status, b.CardSaved) {
-			out.ManagePath = bookingManagePath(ctx, store, id, true)
+			out.ManagePath = bookingManagePath(ctx, store, id, !verified)
 		}
 		writeJSON(w, http.StatusOK, out)
 	}

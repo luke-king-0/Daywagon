@@ -11,6 +11,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/sms"
 )
 
 // manageNow is the clock for the customer change rules. Tests replace it.
@@ -160,7 +161,15 @@ func manageBooking(w http.ResponseWriter, r *http.Request) (bookings.Booking, bo
 func manageView(cfg config.Config) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if b, ok := manageBooking(w, r); ok {
-			writeJSON(w, http.StatusOK, buildManageView(cfg, b, manageNow()))
+			out := buildManageView(cfg, b, manageNow())
+			if out.DepositPayLink != "" {
+				// Stripe's token-free return can read this receipt in the same browser (including a new tab).
+				// The grant remains bound to the original verified reservation session and its expiry.
+				if session := reservationCookie(r, reservationSessionCookie); session != "" {
+					(reservationAPI{cfg: cfg}).setCookie(w, checkoutReturnPath(b.ID), depositReturnCookie, session, int(sms.SessionTTL.Seconds()))
+				}
+			}
+			writeJSON(w, http.StatusOK, out)
 		}
 	}
 }

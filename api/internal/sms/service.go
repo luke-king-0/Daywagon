@@ -170,9 +170,11 @@ func (s *Service) VerifyCode(ctx context.Context, in VerifyCodeInput) (VerifyRes
 	now := s.now()
 	phoneHash := bookings.HashPhone(normPhone)
 	tokenHash := reservationTokenHash(in.Token)
-	scopes := verifyScopes(tokenHash, phoneHash, in.ClientIP)
-	if err := s.reserveLimits(ctx, scopes, now); err != nil {
-		return VerifyResult{}, err
+	if in.ClientIP != "" {
+		ipScope := rateScope{key: Hash("sms:verify:ip:" + in.ClientIP), limit: MaxVerifyFailuresPerScope}
+		if err := s.reserveLimits(ctx, []rateScope{ipScope}, now); err != nil {
+			return VerifyResult{}, err
+		}
 	}
 	fail := func() (VerifyResult, error) {
 		return VerifyResult{}, ErrInvalidCode
@@ -190,36 +192,39 @@ func (s *Service) VerifyCode(ctx context.Context, in VerifyCodeInput) (VerifyRes
 		return VerifyResult{}, err
 	}
 	cidHash := Hash(in.ChallengeID)
-	if chal.ProviderReference == "" ||
-		!equal(chal.ChallengeIDHash, cidHash) || !equal(chal.TokenHash, tokenHash) ||
+	if !equal(chal.ChallengeIDHash, cidHash) || !equal(chal.TokenHash, tokenHash) ||
 		!equal(chal.PhoneHash, phoneHash) || !equal(chal.BrowserHash, browserHash) {
+		return fail()
+	}
+	// Only requests bound to this browser, phone and challenge can charge the shared budgets.
+	if err := s.reserveLimits(ctx, verifyScopes(tokenHash, phoneHash), now); err != nil {
+		return VerifyResult{}, err
+	}
+	// Reserve guesses for real and decoy challenges alike. Per-challenge exhaustion is always
+	// an invalid code on the wire. Only the shared request limits can return a throttle.
+	if _, err := s.store.BumpChallengeGuess(ctx, chalKey, cidHash, now); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return fail()
+		}
+		return VerifyResult{}, err
+	}
+	if chal.ProviderReference == "" {
 		return fail()
 	}
 	if in.Token != "" {
 		b, matched, err := s.matchBookingPhone(ctx, in.Token, tokenHash, normPhone, now)
 		if err != nil {
-			return VerifyResult{}, err
+			return VerifyResult{}, ErrCodeCheckUnavailable
 		}
 		if !matched || !equal(chal.BookingID, b.ID) {
 			return fail()
 		}
 	}
-	// Reserve a guess atomically before making a remote check, including retried or concurrent requests.
-	guesses, err := s.store.BumpChallengeGuess(ctx, chalKey, cidHash, now)
-	if errors.Is(err, ErrNotFound) {
-		return fail()
-	}
-	if err != nil {
-		return VerifyResult{}, err
-	}
 	valid, err := s.otp.Check(ctx, E164US(normPhone), chal.ProviderReference, normCode)
 	if err != nil {
-		return VerifyResult{}, ErrUnavailable
+		return VerifyResult{}, ErrCodeCheckUnavailable
 	}
 	if !valid {
-		if guesses == chal.MaxGuesses {
-			return VerifyResult{}, ErrTooManyAttempts
-		}
 		return fail()
 	}
 	// Only one caller can consume this challenge, including if the provider accepts simultaneous checks.
@@ -392,6 +397,20 @@ func reservationTokenHash(token string) string {
 // VerifySession checks that sessionID is a live server-validated session specifically bound to token's booking
 // and that booking's current phone number. Any other booking requires its own authorization.
 func (s *Service) VerifySession(ctx context.Context, sessionID, token string) (bookings.Booking, error) {
+	bookingID, ok := bookings.ParseManageToken(token)
+	if !ok {
+		return bookings.Booking{}, ErrUnauthorized
+	}
+	return s.verifyBookingSession(ctx, sessionID, bookingID, bookings.HashManageToken(token))
+}
+
+// VerifyCheckoutSession validates a booking session presented only to the booking receipt endpoint.
+// A directory grant or a session for another booking cannot authorize the receipt.
+func (s *Service) VerifyCheckoutSession(ctx context.Context, sessionID, bookingID string) (bookings.Booking, error) {
+	return s.verifyBookingSession(ctx, sessionID, bookingID, "")
+}
+
+func (s *Service) verifyBookingSession(ctx context.Context, sessionID, bookingID, tokenHash string) (bookings.Booking, error) {
 	if s.store == nil || s.bookings == nil {
 		return bookings.Booking{}, ErrUnavailable
 	}
@@ -406,13 +425,8 @@ func (s *Service) VerifySession(ctx context.Context, sessionID, token string) (b
 	if err != nil {
 		return bookings.Booking{}, err
 	}
-	bookingID, ok := bookings.ParseManageToken(token)
-	if !ok {
-		return bookings.Booking{}, ErrUnauthorized
-	}
-	tokenHash := bookings.HashManageToken(token)
-	if subtle.ConstantTimeCompare([]byte(sess.BookingID), []byte(bookingID)) != 1 ||
-		subtle.ConstantTimeCompare([]byte(sess.TokenHash), []byte(tokenHash)) != 1 {
+	if !equal(sess.BookingID, bookingID) || sess.TokenHash == "" ||
+		(tokenHash != "" && !equal(sess.TokenHash, tokenHash)) {
 		return bookings.Booking{}, ErrUnauthorized
 	}
 	b, err := s.bookings.Get(ctx, bookingID)
@@ -423,7 +437,7 @@ func (s *Service) VerifySession(ctx context.Context, sessionID, token string) (b
 		return bookings.Booking{}, err
 	}
 	if b.ManageTokenHash == "" ||
-		subtle.ConstantTimeCompare([]byte(b.ManageTokenHash), []byte(tokenHash)) != 1 ||
+		!equal(b.ManageTokenHash, sess.TokenHash) ||
 		!b.ManageExpiresAt.After(now) {
 		return bookings.Booking{}, ErrNotFound
 	}
@@ -490,13 +504,10 @@ func sendScopes(tokenHash, phoneHash, clientIP string) []rateScope {
 	return scopes
 }
 
-func verifyScopes(tokenHash, phoneHash, clientIP string) []rateScope {
+func verifyScopes(tokenHash, phoneHash string) []rateScope {
 	scopes := []rateScope{{key: Hash("sms:verify:phone:" + phoneHash), limit: MaxVerifyFailuresPerScope}}
 	if tokenHash != "" {
 		scopes = append(scopes, rateScope{key: Hash("sms:verify:tok:" + tokenHash), limit: MaxVerifyFailuresPerScope})
-	}
-	if clientIP != "" {
-		scopes = append(scopes, rateScope{key: Hash("sms:verify:ip:" + clientIP), limit: MaxVerifyFailuresPerScope})
 	}
 	return scopes
 }

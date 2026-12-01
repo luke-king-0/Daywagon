@@ -31,11 +31,10 @@ const booking = (over: Partial<Booking> = {}): Booking => ({
 });
 
 // Funnel events go to their own spy, so f sees only the page's other requests.
-const RECEIPT = 'd'.repeat(64);
 const events = vi.fn<(body: string) => void>();
 
 function visit(search: string, responses: (() => Response)[]) {
-  window.history.replaceState(null, '', `/${search}#receipt=${RECEIPT}`);
+  window.history.replaceState(null, '', `/${search}`);
   let i = 0;
   const f = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(() =>
     Promise.resolve(responses[Math.min(i++, responses.length - 1)]()),
@@ -59,11 +58,7 @@ const flush = () => advance(50);
 
 // The page is a lazy chunk. Load it once under real timers so the fake-timer tests below render it at once.
 beforeAll(async () => {
-  window.history.replaceState(
-    null,
-    '',
-    `/?booking=b0&status=cancel#receipt=${RECEIPT}`,
-  );
+  window.history.replaceState(null, '', '/?booking=b0&status=cancel');
   vi.stubGlobal('fetch', () =>
     Promise.resolve(new Response(null, { status: 204 })),
   );
@@ -84,17 +79,19 @@ afterEach(() => {
 });
 
 describe('return page', () => {
-  it('sends older booking-id-only returns to reservation lookup without reading private details', async () => {
-    window.history.replaceState(null, '', '/?booking=legacy&status=success');
-    const fetch = vi.fn<(url: string) => Promise<Response>>(() =>
-      Promise.resolve(json({}, 404)),
+  it('does not reveal private details for a forwarded booking-id-only return', async () => {
+    const fetch = visit('?booking=legacy&status=success', [
+      () => json({ error: 'verification_required' }, 401),
+    ]);
+    await screen.findByRole('heading', {
+      name: 'Verify to view your reservation',
+    });
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/bookings/legacy',
+      expect.objectContaining({
+        credentials: 'same-origin',
+      }),
     );
-    vi.stubGlobal('fetch', fetch);
-    render(<App />);
-    await screen.findByRole('heading', { name: 'Find your reservation' });
-    expect(
-      fetch.mock.calls.some(([url]) => url.startsWith('/api/bookings/')),
-    ).toBe(false);
     expect(screen.queryByText('Booking confirmed')).toBeNull();
   });
 
@@ -210,9 +207,7 @@ describe('return page', () => {
     const f = visit('?booking=b1&status=success', [() => json(booking())]);
     await flush();
     expect(f.mock.calls[0][0]).toBe('/api/bookings/b1');
-    expect(f.mock.calls[0][1]?.headers).toEqual({
-      'X-RB-Checkout-Return': RECEIPT,
-    });
+    expect(f.mock.calls[0][1]?.headers).toBeUndefined();
     const heading = screen.getByRole('heading', { name: 'Booking confirmed' });
     expect(document.activeElement).toBe(heading);
     expect(
@@ -490,7 +485,7 @@ describe('return page', () => {
     ).toBeTruthy();
     expect(
       screen
-        .getByRole('link', { name: 'Sign in to pay the deposit' })
+        .getByRole('link', { name: 'Back to your reservation' })
         .getAttribute('href'),
     ).toBe('/?manage=sample');
   });

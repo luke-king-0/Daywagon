@@ -68,21 +68,9 @@ function View({ manage }: { manage: string | null }) {
   const booking = params.get('booking');
   const status = params.get('status');
   if (booking && (status === 'success' || status === 'cancel')) {
-    const receipt = new URLSearchParams(window.location.hash.slice(1)).get(
-      'receipt',
-    );
-    if (!receipt || !/^[a-f0-9]{64}$/.test(receipt)) {
-      return <ReservationLookup oldCheckout />;
-    }
     return (
       <Lazy load={loadReturn}>
-        {(m) => (
-          <m.ReturnPage
-            bookingId={booking}
-            outcome={status}
-            receipt={receipt}
-          />
-        )}
+        {(m) => <m.ReturnPage bookingId={booking} outcome={status} />}
       </Lazy>
     );
   }

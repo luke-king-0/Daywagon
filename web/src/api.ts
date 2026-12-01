@@ -424,10 +424,9 @@ export interface Booking {
 export async function getBooking(
   id: string,
   signal?: AbortSignal,
-  receipt?: string,
 ): Promise<Booking> {
   const res = await fetch(`/api/bookings/${encodeURIComponent(id)}`, {
-    headers: receipt ? { 'X-RB-Checkout-Return': receipt } : undefined,
+    credentials: 'same-origin',
     signal: withTimeout(signal),
   });
   if (!res.ok) throw await failure(res);
