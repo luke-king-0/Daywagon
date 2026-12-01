@@ -277,6 +277,37 @@ describe('quote page', () => {
     );
   });
 
+  it('moves the checked plan with the arrow keys and keeps one tab stop', async () => {
+    const f = stubFetch();
+    render(<App />);
+    await fillBoth();
+    await findCard();
+    // The reveal moves focus to the price heading; wait for that before moving it to the radio.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(document.getElementById('price-h')),
+    );
+    // One h1, and the bar's total sits in a landmark.
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+    expect(
+      within(
+        screen.getByRole('complementary', { name: 'Booking summary' }),
+      ).getByText('Total'),
+    ).toBeTruthy();
+    const one = screen.getByRole('radio', { name: '1 week (included)' });
+    const two = screen.getByRole('radio', { name: '2 weeks (+$40)' });
+    expect([one.tabIndex, two.tabIndex]).toEqual([0, -1]);
+    one.focus();
+    fireEvent.keyDown(one, { key: 'ArrowRight' });
+    await waitFor(() => expect(quoteBodies(f)).toHaveLength(2));
+    expect(quoteBodies(f)[1].plan).toBe('2w');
+    expect(two.getAttribute('aria-checked')).toBe('true');
+    expect(document.activeElement).toBe(two);
+    expect([one.tabIndex, two.tabIndex]).toEqual([-1, 0]);
+    fireEvent.keyDown(two, { key: 'ArrowLeft' });
+    await waitFor(() => expect(one.getAttribute('aria-checked')).toBe('true'));
+    expect(document.activeElement).toBe(one);
+  });
+
   it('plan and steppers change the request body', async () => {
     const f = stubFetch();
     render(<App />);

@@ -173,13 +173,13 @@ async function openForm(
     />,
   );
   fireEvent.click(
-    await screen.findByRole('button', { name: 'Saturday, December 5' }),
+    await screen.findByRole('button', { name: /Saturday, December 5$/ }),
   );
   fireEvent.click(
     screen.getByRole('button', { name: 'Delivery Sat Dec 5, 8–11 AM' }),
   );
   fireEvent.click(
-    screen.getByRole('button', { name: 'Saturday, December 12' }),
+    screen.getByRole('button', { name: /Saturday, December 12$/ }),
   );
   if (!over.selfReturn)
     fireEvent.click(
@@ -278,6 +278,28 @@ describe('booking form', () => {
       screen.getByLabelText('Full name').getAttribute('aria-invalid'),
     ).toBe('true');
     expect(bookingBodies(f)).toHaveLength(0);
+  });
+
+  it('moves focus to the first invalid field, then to the terms box once the fields are valid', async () => {
+    stub();
+    await openForm();
+    pay();
+    expect(document.activeElement).toBe(screen.getByLabelText('Full name'));
+    fireEvent.input(screen.getByLabelText('Full name'), {
+      target: { value: 'Ada Lovelace' },
+    });
+    pay();
+    expect(document.activeElement).toBe(screen.getByLabelText('Mobile phone'));
+    fireEvent.input(screen.getByLabelText('Mobile phone'), {
+      target: { value: '5135550100' },
+    });
+    fireEvent.input(screen.getByLabelText('Email'), {
+      target: { value: 'ada@example.com' },
+    });
+    pay();
+    expect(document.activeElement).toBe(
+      screen.getByRole('checkbox', { name: /rental terms/ }),
+    );
   });
 
   it('links the terms in a new tab and blocks Pay until the box is ticked', async () => {

@@ -140,15 +140,12 @@ export function DayStrip(props: {
                     class={on ? 'dp-chip on' : 'dp-chip'}
                     disabled={!enabled}
                     aria-pressed={on}
-                    aria-label={
-                      formatLongDay(day.date) +
-                      (enabled ? '' : `, ${unavailableText(day).toLowerCase()}`)
-                    }
                     onClick={() => props.onSelect(day.date)}
                   >
                     <span class="dp-chip-wd">{p.weekday}</span>
                     <span class="dp-chip-day">{p.day}</span>
                     <span class="dp-chip-mo">{p.month}</span>
+                    <span class="sr-only">, {formatLongDay(day.date)}</span>
                     {!enabled && (
                       <span class="dp-unavail">{unavailableText(day)}</span>
                     )}
@@ -530,9 +527,9 @@ export function DayChoices({ sel }: { sel: DayChoicesSel }) {
 
   return (
     <>
-      <h3 class="dp-step" tabIndex={-1} ref={dropHeadRef}>
+      <h2 class="dp-step" tabIndex={-1} ref={dropHeadRef}>
         {selfPickup ? '1. Pick-up' : '1. Delivery day'}
-      </h3>
+      </h2>
       {selfPickup && (
         <p class="dp-note" id="dp-handoff">
           Pick-up at {sel.handoffLabel || 'our spot'}
@@ -583,9 +580,9 @@ export function DayChoices({ sel }: { sel: DayChoicesSel }) {
       )}
       {drop && (
         <div ref={pickRef} class="dp-next">
-          <h3 class="dp-step" tabIndex={-1} ref={pickHeadRef}>
+          <h2 class="dp-step" tabIndex={-1} ref={pickHeadRef}>
             2. {selfReturn ? 'Return by' : 'Collection day'}
-          </h3>
+          </h2>
           {sel.anyPickup ? (
             <>
               <DayStrip

@@ -72,6 +72,8 @@ export function validate(c: Contact): Errors {
   return errors;
 }
 
+const FIELD_ORDER: (keyof Contact)[] = ['name', 'phone', 'email', 'notes'];
+
 interface Props {
   request: Omit<
     BookingRequest,
@@ -216,7 +218,12 @@ export function BookingForm(props: Props) {
     setShown(true);
     setFailure('');
     setTickError(!agreed);
-    if (Object.keys(errors).length > 0 || !agreed) return;
+    if (Object.keys(errors).length > 0 || !agreed) {
+      // The submit button sits in the sticky bar, so a screen-reader user needs focus moved to the problem.
+      const first = FIELD_ORDER.find((k) => errors[k]);
+      document.getElementById(first ? `bf-${first}` : 'bf-terms')?.focus();
+      return;
+    }
     setSending(true);
     try {
       const notes = c.notes.trim();

@@ -137,14 +137,14 @@ async function pickNewDates() {
   click('Change dates');
   await screen.findByRole('heading', { name: 'Change dates' });
   const chip = await screen.findByRole('button', {
-    name: 'Saturday, December 5',
+    name: /Saturday, December 5$/,
   });
   fireEvent.click(chip);
   fireEvent.click(
     screen.getByRole('button', { name: 'Delivery Sat Dec 5, 8–11 AM' }),
   );
   fireEvent.click(
-    await screen.findByRole('button', { name: 'Saturday, December 12' }),
+    await screen.findByRole('button', { name: /Saturday, December 12$/ }),
   );
   fireEvent.click(
     screen.getByRole('button', { name: 'Collection Sat Dec 12, 1–4 PM' }),
@@ -311,7 +311,7 @@ describe('reschedule', () => {
     await screen.findByText('Hi Dana');
     click('Change dates');
     const own = await screen.findByRole('button', {
-      name: 'Saturday, December 12',
+      name: /Saturday, December 12$/,
     });
     expect((own as HTMLButtonElement).disabled).toBe(false);
     const av = s.calls.find((c) => c.url.startsWith('/api/availability'))!;
@@ -408,12 +408,12 @@ describe('reschedule', () => {
     open();
     await screen.findByText('Hi Dana');
     click('Change dates');
-    await screen.findByRole('button', { name: 'Saturday, December 5' });
+    await screen.findByRole('button', { name: /Saturday, December 5$/ });
     const av = s.calls.filter((c) => c.url.startsWith('/api/availability'));
     expect(av).toHaveLength(1);
     expect(av[0].url).toContain('selfPickup=true');
     fireEvent.click(
-      screen.getByRole('button', { name: 'Saturday, December 5' }),
+      screen.getByRole('button', { name: /Saturday, December 5$/ }),
     );
     expect(
       screen.getByRole('button', { name: 'Pick-up Sat Dec 5, 9–10 AM' }),
@@ -444,12 +444,12 @@ describe('held days and add-ons', () => {
     await screen.findByText('Hi Dana');
     click('Change dates');
     const held = await screen.findByRole('button', {
-      name: 'Saturday, December 26',
+      name: /Saturday, December 26$/,
     });
     expect((held as HTMLButtonElement).disabled).toBe(false);
     // booked and not one of the booking's own days: stays disabled
     const booked = screen.getByRole('button', {
-      name: 'Saturday, December 5, sold out',
+      name: /Saturday, December 5\s*sold out/i,
     });
     expect((booked as HTMLButtonElement).disabled).toBe(true);
     const av = s.calls.find((c) => c.url.startsWith('/api/availability'))!;
@@ -613,13 +613,13 @@ describe('failed actions keep the page usable', () => {
     await screen.findByText('Hi Dana');
     click('Change dates');
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Saturday, December 5' }),
+      await screen.findByRole('button', { name: /Saturday, December 5$/ }),
     );
     fireEvent.click(
       screen.getByRole('button', { name: 'Delivery Sat Dec 5, 8–11 AM' }),
     );
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Saturday, December 12' }),
+      await screen.findByRole('button', { name: /Saturday, December 12$/ }),
     );
     fireEvent.click(screen.getByRole('button', { name: 'Move my booking' }));
     await screen.findByText('Done. Your booking has moved to the new dates.');

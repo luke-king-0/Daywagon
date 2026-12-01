@@ -121,13 +121,13 @@ async function reachForm() {
     await screen.findByRole('button', { name: 'Pick delivery dates' }),
   );
   fireEvent.click(
-    await screen.findByRole('button', { name: 'Saturday, December 5' }),
+    await screen.findByRole('button', { name: /Saturday, December 5$/ }),
   );
   fireEvent.click(
     screen.getByRole('button', { name: 'Delivery Sat Dec 5, 8–11 AM' }),
   );
   fireEvent.click(
-    screen.getByRole('button', { name: 'Saturday, December 12' }),
+    screen.getByRole('button', { name: /Saturday, December 12$/ }),
   );
   fireEvent.click(
     screen.getByRole('button', { name: 'Collection Sat Dec 12, 1–4 PM' }),

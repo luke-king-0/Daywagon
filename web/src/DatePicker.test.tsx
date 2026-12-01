@@ -118,16 +118,16 @@ function picker(over: { selfReturn?: boolean; planDays?: number } = {}) {
   );
 }
 
-const btn = (name: string) => screen.findByRole('button', { name });
-const click = (name: string) =>
+const btn = (name: string | RegExp) => screen.findByRole('button', { name });
+const click = (name: string | RegExp) =>
   fireEvent.click(screen.getByRole('button', { name }));
 const pickDropSat5 = async () => {
-  fireEvent.click(await btn('Saturday, December 5'));
+  fireEvent.click(await btn(/Saturday, December 5$/));
   click('Delivery Sat Dec 5, 8–11 AM');
 };
 // The pickup strip is up once a drop-off is chosen.
 const pickSat12 = () => {
-  click('Saturday, December 12');
+  click(/Saturday, December 12$/);
   click('Collection Sat Dec 12, 1–4 PM');
 };
 
@@ -141,7 +141,7 @@ describe('date picker', () => {
   it('asks for availability from today for the current packs and lists weekend days by week', async () => {
     const f = stub({});
     picker();
-    await btn('Saturday, December 5');
+    await btn(/Saturday, December 5$/);
     const url = new URL(String(availCalls(f)[0][0]), 'http://x');
     expect(url.searchParams.get('bigTotes')).toBe('0');
     expect(url.searchParams.get('dollies')).toBe('0');
@@ -155,15 +155,18 @@ describe('date picker', () => {
     expect(within(strip).getByText('Weekend of Dec 5')).toBeTruthy();
     expect(within(strip).getByText('Weekend of Dec 12')).toBeTruthy();
     const sat5 = within(strip).getByRole('button', {
-      name: 'Saturday, December 5',
+      name: /Saturday, December 5$/,
     });
-    expect(sat5.textContent).toBe('Sat5Dec');
+    expect(sat5.textContent).toMatch(/^Sat5Dec/);
+    // Label in Name (WCAG 2.5.3): the name contains the visible chip text, so "click Sat 5 Dec" works by voice.
+    expect(sat5.getAttribute('aria-label')).toBeNull();
+    expect((sat5.textContent ?? '').replace(/, .*$/, '')).toBe('Sat5Dec');
     expect(sat5.getAttribute('aria-pressed')).toBe('false');
     expect(
-      within(strip).getByRole('button', { name: 'Sunday, December 6' }),
+      within(strip).getByRole('button', { name: /Sunday, December 6$/ }),
     ).toBeTruthy();
     expect(
-      within(strip).queryByRole('button', { name: 'Monday, December 7' }),
+      within(strip).queryByRole('button', { name: /Monday, December 7$/ }),
     ).toBeNull();
     // windows only show for the selected day
     expect(screen.queryByRole('button', { name: /^Delivery Sat/ })).toBeNull();
@@ -190,7 +193,7 @@ describe('date picker', () => {
     expect(screen.queryByText('Delivery Sat Dec 5 · 8–11 AM')).toBeNull();
     expect(
       screen
-        .getByRole('button', { name: 'Saturday, December 5' })
+        .getByRole('button', { name: /Saturday, December 5$/ })
         .getAttribute('aria-pressed'),
     ).toBe('true');
     expect(screen.queryByRole('group', { name: 'Collection day' })).toBeNull();
@@ -204,7 +207,7 @@ describe('date picker', () => {
     expect(screen.getByText('Delivery Sat Dec 5 · 1–4 PM')).toBeTruthy();
     expect(
       screen
-        .getByRole('button', { name: 'Saturday, December 12' })
+        .getByRole('button', { name: /Saturday, December 12$/ })
         .getAttribute('aria-pressed'),
     ).toBe('false');
   });
@@ -260,7 +263,7 @@ describe('date picker', () => {
       days: () => makeDays({ '2026-12-12': { available: false, fits: false } }),
     });
     picker();
-    const booked = await btn('Saturday, December 12, sold out');
+    const booked = await btn(/Saturday, December 12\s*sold out/i);
     expect(booked.hasAttribute('disabled')).toBe(true);
     expect(booked.textContent).toContain('Sold out');
     // Dec 12 has no kits; Sun Dec 27 has kits but no later day in the data to be collected on
@@ -268,7 +271,7 @@ describe('date picker', () => {
     expect(screen.getAllByText('Unavailable')).toHaveLength(1);
     expect(
       screen
-        .getByRole('button', { name: 'Saturday, December 5' })
+        .getByRole('button', { name: /Saturday, December 5$/ })
         .hasAttribute('disabled'),
     ).toBe(false);
   });
@@ -282,11 +285,11 @@ describe('date picker', () => {
         }),
     });
     picker();
-    const closed = await btn('Saturday, December 12, closed');
+    const closed = await btn(/Saturday, December 12\s*closed/i);
     expect(closed.hasAttribute('disabled')).toBe(true);
     expect(closed.textContent).toContain('Closed');
     expect(closed.textContent).not.toContain('Sold out');
-    const sold = await btn('Saturday, December 19, sold out');
+    const sold = await btn(/Saturday, December 19\s*sold out/i);
     expect(sold.hasAttribute('disabled')).toBe(true);
     expect(sold.textContent).toContain('Sold out');
     expect(screen.queryByText('Booked')).toBeNull();
@@ -303,11 +306,11 @@ describe('date picker', () => {
         }),
     });
     picker();
-    const sun = await btn('Sunday, December 6, unavailable');
+    const sun = await btn(/Sunday, December 6\s*unavailable/i);
     expect(sun.hasAttribute('disabled')).toBe(true);
     expect(
       screen
-        .getByRole('button', { name: 'Saturday, December 5' })
+        .getByRole('button', { name: /Saturday, December 5$/ })
         .hasAttribute('disabled'),
     ).toBe(false);
   });
@@ -321,16 +324,19 @@ describe('date picker', () => {
     const names = () =>
       within(strip())
         .getAllByRole('button')
-        .map((b) => b.getAttribute('aria-label'));
-    expect(names()).toEqual(['Sunday, December 6', 'Saturday, December 12']);
+        .map((b) => b.querySelector('.sr-only')?.textContent);
+    expect(names()).toEqual([
+      ', Sunday, December 6',
+      ', Saturday, December 12',
+    ]);
     unmount();
     picker({ planDays: 14 });
     await pickDropSat5();
     expect(names()).toEqual([
-      'Sunday, December 6',
-      'Saturday, December 12',
-      'Sunday, December 13',
-      'Saturday, December 19',
+      ', Sunday, December 6',
+      ', Saturday, December 12',
+      ', Sunday, December 13',
+      ', Saturday, December 19',
     ]);
   });
 
@@ -348,14 +354,14 @@ describe('date picker', () => {
     // before the gap
     expect(
       within(pickups)
-        .getByRole('button', { name: 'Sunday, December 6' })
+        .getByRole('button', { name: /Sunday, December 6$/ })
         .hasAttribute('disabled'),
     ).toBe(false);
     // the gap day itself is skipped, and everything after it is unavailable even though those days have kits
     for (const name of [
-      'Saturday, December 12, unavailable',
-      'Sunday, December 13, unavailable',
-      'Saturday, December 19, unavailable',
+      /Saturday, December 12\s*unavailable/i,
+      /Sunday, December 13\s*unavailable/i,
+      /Saturday, December 19\s*unavailable/i,
     ]) {
       expect(
         within(pickups).getByRole('button', { name }).hasAttribute('disabled'),
@@ -372,7 +378,7 @@ describe('date picker', () => {
     picker();
     // Sun Dec 6 does not fit, so no pickup in the 7 days works for Sat Dec 5: it is Unavailable, and even a forced click
     // opens no windows and no collection strip
-    const sat5 = await btn('Saturday, December 5, unavailable');
+    const sat5 = await btn(/Saturday, December 5\s*unavailable/i);
     expect(sat5.hasAttribute('disabled')).toBe(true);
     fireEvent.click(sat5);
     expect(screen.queryByRole('button', { name: /^Delivery Sat/ })).toBeNull();
@@ -496,7 +502,7 @@ describe('date picker', () => {
       screen.queryByRole('heading', { name: '2. Collection day' }),
     ).toBeNull();
     expect(
-      (await btn('Saturday, December 5')).getAttribute('aria-pressed'),
+      (await btn(/Saturday, December 5$/)).getAttribute('aria-pressed'),
     ).toBe('false');
   });
 
@@ -534,7 +540,9 @@ describe('date picker', () => {
     picker({ selfReturn: true });
     await pickDropSat5();
     // the chip is the choice: self-return needs only the day
-    const sat12 = screen.getByRole('button', { name: 'Saturday, December 12' });
+    const sat12 = screen.getByRole('button', {
+      name: /Saturday, December 12$/,
+    });
     fireEvent.click(sat12);
     expect(sat12.getAttribute('aria-pressed')).toBe('true');
     expect(
@@ -561,7 +569,7 @@ describe('date picker', () => {
     );
     ok = true;
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    await btn('Saturday, December 5');
+    await btn(/Saturday, December 5$/);
   });
 });
 
@@ -718,7 +726,7 @@ describe('quote page dates', () => {
     expect(screen.queryByRole('region', { name: 'Delivery dates' })).toBeNull();
     fireEvent.click(cta);
     expect(screen.getByRole('region', { name: 'Delivery dates' })).toBeTruthy();
-    await btn('Saturday, December 5');
+    await btn(/Saturday, December 5$/);
     expect(availCalls(f as never)).toHaveLength(1);
   });
 
@@ -763,7 +771,7 @@ describe('quote page dates', () => {
     const url = new URL(String(availCalls(f as never)[1][0]), 'http://x');
     expect(url.searchParams.get('bigTotes')).toBe('1');
     expect(
-      (await btn('Saturday, December 5')).getAttribute('aria-pressed'),
+      (await btn(/Saturday, December 5$/)).getAttribute('aria-pressed'),
     ).toBe('false');
     expect(screen.queryByRole('heading', { name: '2. Return by' })).toBeNull();
   });

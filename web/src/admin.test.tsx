@@ -496,7 +496,7 @@ describe('day view', () => {
       }),
     );
     open('#/admin/day/2026-12-05');
-    await screen.findByRole('heading', { name: 'Saturday, December 5' });
+    await screen.findByRole('heading', { name: /Saturday, December 5$/ });
     await waitFor(() =>
       expect(
         calls.some((c) => c.key === 'GET /api/admin/day?date=2026-12-05'),
@@ -586,7 +586,7 @@ describe('day view', () => {
     expect(await screen.findByText('No stops this day.')).toBeTruthy();
     window.location.hash = '#/admin/day/2026-12-06';
     expect(
-      await screen.findByRole('heading', { name: 'Sunday, December 6' }),
+      await screen.findByRole('heading', { name: /Sunday, December 6$/ }),
     ).toBeTruthy();
   });
 
@@ -1095,7 +1095,7 @@ describe('more sign-in paths', () => {
     ).toBeTruthy();
     window.location.hash = '#/admin/day/2026-12-05';
     expect(
-      await screen.findByRole('heading', { name: 'Saturday, December 5' }),
+      await screen.findByRole('heading', { name: /Saturday, December 5$/ }),
     ).toBeTruthy();
     expect(screen.getByText('Add a passkey to this phone')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
