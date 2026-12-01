@@ -122,3 +122,24 @@ export function formatCountdown(ms: number): string {
 // "Sat 8–11 AM" from the API becomes "8–11 AM", for places that show the day beside it.
 export const shortLabel = (label: string) =>
   label.replace(/^[A-Za-z]{3}\s+/, '');
+
+const deadlineFormat = new Intl.DateTimeFormat('en-US', {
+  timeZone: ZONE,
+  weekday: 'short',
+  month: 'short',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+  hour12: true,
+});
+
+// "Wed Dec 16, 9 AM" in New York time, from an ISO instant ("" when it isn't one). Minutes show only when not :00.
+export function formatDeadline(iso?: string): string {
+  const d = iso ? new Date(iso) : undefined;
+  if (!d || Number.isNaN(d.getTime())) return '';
+  const p = Object.fromEntries(
+    deadlineFormat.formatToParts(d).map((x) => [x.type, x.value]),
+  );
+  const time = p.minute === '00' ? p.hour : `${p.hour}:${p.minute}`;
+  return `${p.weekday} ${p.month} ${p.day}, ${time} ${p.dayPeriod}`;
+}

@@ -8,8 +8,10 @@ import {
   type Booking,
 } from './api';
 import { CopyButton } from './CopyButton';
-import { formatDay, shortLabel } from './dates';
+import { formatDay, formatDeadline, shortLabel } from './dates';
+import { formatMoney } from './money';
 import { SiteHeader } from './SiteHeader';
+import { balanceDay, firstStopLabel, handedOverWord } from './wording';
 
 const POLL_MS = 2000;
 const POLL_LIMIT_MS = 30_000;
@@ -52,7 +54,7 @@ function Trip({ b }: { b: Booking }) {
           class="route-stop"
           data-route-tone={b.selfPickup ? undefined : 'drop'}
         >
-          {b.selfPickup ? 'Pick-up' : 'Delivery'}: {formatDay(b.dropoffDate)},{' '}
+          {firstStopLabel(b.selfPickup)}: {formatDay(b.dropoffDate)},{' '}
           {shortLabel(b.dropoffWindowLabel)}
         </li>
         <LastStop b={b} />
@@ -67,6 +69,46 @@ function Trip({ b }: { b: Booking }) {
         </div>
       )}
     </>
+  );
+}
+
+// What was paid, what is left and when it is charged, until when cancelling is free, and that an email follows. Only
+// for a confirmed booking whose money the API sent.
+function MoneyCard({ b }: { b: Booking }) {
+  if (b.totalCents === undefined || b.balanceCents === undefined) return null;
+  const deadline = formatDeadline(b.cancelDeadline);
+  return (
+    <section class="rp-money" aria-labelledby="rp-money-h">
+      <h2 id="rp-money-h">Your payment</h2>
+      <dl class="rp-money-list">
+        <div>
+          <dt>Total</dt>
+          <dd>{formatMoney(b.totalCents)}</dd>
+        </div>
+        <div>
+          <dt>Deposit paid</dt>
+          <dd>{formatMoney(b.depositCents)}</dd>
+        </div>
+        <div>
+          <dt>Balance</dt>
+          <dd>{formatMoney(b.balanceCents)}</dd>
+        </div>
+      </dl>
+      <p>
+        The balance is charged to the card you paid with on{' '}
+        {balanceDay(b.selfPickup)}. You don't need to do anything before then.
+      </p>
+      {deadline && (
+        <p>
+          Cancel or change your dates free until <strong>{deadline}</strong>.
+          After that the deposit is kept.
+        </p>
+      )}
+      <p>
+        We'll email you a confirmation. Keep your manage link: it's how you
+        change or cancel.
+      </p>
+    </section>
   );
 }
 
@@ -145,18 +187,22 @@ export function ReturnPage(props: {
 }) {
   const { bookingId, outcome } = props;
   const [view, setView] = useState<View>({ kind: 'waiting' });
-  // After a cancelled Checkout: the booking, when it is still waiting for the deposit.
-  const [unpaid, setUnpaid] = useState<Booking | null>(null);
+  // After a cancelled Checkout: the booking, once read. Its state decides what the page says.
+  const [seen, setSeen] = useState<Booking | null>(null);
+  const [unread, setUnread] = useState(false);
+  // Bumped by "Check again", which starts the polling over.
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (outcome !== 'cancel') return;
     const ctrl = new AbortController();
     getBooking(bookingId, ctrl.signal).then(
       (b) => {
-        if (!ctrl.signal.aborted && b.status === 'awaiting_payment')
-          setUnpaid(b);
+        if (!ctrl.signal.aborted) setSeen(b);
       },
-      () => {}, // keep the timer text
+      () => {
+        if (!ctrl.signal.aborted) setUnread(true); // the booking can't be read: fall back to the timer text
+      },
     );
     return () => ctrl.abort();
   }, [bookingId, outcome]);
@@ -211,9 +257,15 @@ export function ReturnPage(props: {
       ctrl.abort();
       clearTimeout(timer);
     };
-  }, [bookingId, outcome]);
+  }, [bookingId, outcome, attempt]);
 
-  if (outcome === 'cancel' && unpaid) {
+  // Checkout was cancelled, but the booking may already be confirmed, cancelled or finished (a second tab, an old
+  // link): then it is shown as it is, never as a hold.
+  if (outcome === 'cancel' && seen && !HELD.includes(seen.status))
+    return <BookingView b={seen} />;
+  const unpaid =
+    outcome === 'cancel' && seen?.status === 'awaiting_payment' ? seen : null;
+  if (unpaid) {
     const link = unpaid.payLink?.startsWith('https://') ? unpaid.payLink : '';
     return (
       <Shell title="Payment not completed">
@@ -228,6 +280,13 @@ export function ReturnPage(props: {
           <p>We'll send you a new payment link.</p>
         )}
         <Home />
+      </Shell>
+    );
+  }
+  if (outcome === 'cancel' && !seen && !unread) {
+    return (
+      <Shell title="Checking your booking">
+        <p>Checking your booking…</p>
       </Shell>
     );
   }
@@ -249,7 +308,25 @@ export function ReturnPage(props: {
   if (view.kind === 'slow') {
     return (
       <Shell title="Payment received">
-        <p>Payment received, confirming… Check back here shortly.</p>
+        <p>
+          Payment received. We're still confirming your booking, which can take
+          a few minutes.
+        </p>
+        <p>
+          Press Check again to look now, or come back to this page later. Don't
+          pay a second time: your first payment is safe.
+        </p>
+        <button
+          type="button"
+          class="rp-btn rp-btn--primary"
+          onClick={() => {
+            setView({ kind: 'waiting' });
+            setAttempt((n) => n + 1);
+          }}
+        >
+          Check again
+        </button>
+        <Home />
       </Shell>
     );
   }
@@ -261,12 +338,20 @@ export function ReturnPage(props: {
       </Shell>
     );
   }
-  const b = view.booking;
+  return <BookingView b={view.booking} />;
+}
+
+// Booking statuses where the dates are still held for a customer who left Checkout.
+const HELD = ['pending_payment', 'awaiting_payment'];
+
+// A booking in the state the server has it in.
+function BookingView({ b }: { b: Booking }) {
   switch (b.status) {
     case 'confirmed':
       return (
         <Shell title="Booking confirmed" confirmed>
           <Trip b={b} />
+          <MoneyCard b={b} />
           {b.managePath && <ManageCard path={b.managePath} />}
           <Home />
         </Shell>
@@ -277,7 +362,7 @@ export function ReturnPage(props: {
         <Shell title="Booking confirmed">
           <p>
             {b.status === 'delivered'
-              ? 'Delivered'
+              ? handedOverWord(b.selfPickup)
               : 'All done. Thanks for renting with ReadyBorrow.'}
           </p>
           <Trip b={b} />

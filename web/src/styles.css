@@ -3099,3 +3099,54 @@ label,
     column-span: all;
   }
 }
+
+/* 18b-W2 */
+.rp-money {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  margin: 0 0 var(--space-12);
+  padding: var(--space-12);
+  background: var(--green-tint);
+  border-radius: var(--radius-12);
+}
+
+.rp-card .rp-money h2 {
+  margin: 0;
+  font-family: var(--display);
+  font-weight: 800;
+  font-size: var(--fs-18);
+}
+
+.rp-card .rp-money p {
+  margin: 0;
+}
+
+.rp-money-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin: 0;
+}
+
+.rp-money-list > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-12);
+}
+
+.rp-money-list dt {
+  color: var(--muted);
+}
+
+.rp-money-list dd {
+  margin: 0;
+  font-weight: 700;
+}
+
+.mp-refund {
+  margin: 0;
+  padding: var(--space-10) var(--space-12);
+  background: var(--green-tint);
+  border-radius: var(--radius-10);
+}
