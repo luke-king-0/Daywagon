@@ -51,6 +51,26 @@ type StackProps struct {
 	StripeEnabled bool
 }
 
+// notFoundCodeHead and notFoundCodeTail wrap the security headers in the viewer-request function that answers an
+// unknown site path (no extension, not "/") with a generated 404 page. Anything else goes on to S3 untouched.
+const (
+	notFoundCodeHead = `function handler(event) {
+  var uri = event.request.uri;
+  if (uri === '/' || uri.lastIndexOf('.') > uri.lastIndexOf('/')) {
+    return event.request;
+  }
+`
+	notFoundCodeTail = `  h['content-type'] = { value: 'text/html; charset=utf-8' };
+  h['cache-control'] = { value: 'no-cache' };
+  return {
+    statusCode: 404,
+    statusDescription: 'Not Found',
+    headers: h,
+    body: '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Page not found | ReadyBorrow Rentals</title><link rel="icon" href="/favicon.svg"></head><body><main><h1>We couldn\'t find that page</h1><p>The link may be old or mistyped.</p><p><a href="/">Go to ReadyBorrow Rentals</a></p></main></body></html>'
+  };
+}`
+)
+
 // viewerIPFunctionCode is the viewer-request function on /api/*. event.viewer.ip is a bare IPv4 or IPv6 address.
 // Assigning the header replaces any value the client sent.
 const viewerIPFunctionCode = `function handler(event) {
@@ -236,10 +256,10 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	// The headers are set by a viewer-response CloudFront Function, not a response headers policy: the CloudFront
 	// Free flat-rate plan (founder, 2026-11-29) does not allow custom response headers policies. The CSP is enforced
 	// on every stage, and violations go to /api/csp-report, which logs only the directive and blocked host.
-	headersCode := awscdk.Fn_Join(jsii.String(""), &[]*string{
-		jsii.String(`function handler(event) {
-  var h = event.response.headers;
-  h['strict-transport-security'] = { value: 'max-age=31536000; includeSubDomains' };
+	// headerLines assigns the security headers onto h; the viewer-response function and the generated not-found
+	// response share it, because a response a viewer-request function generates skips the viewer-response one.
+	headerLines := []*string{
+		jsii.String(`  h['strict-transport-security'] = { value: 'max-age=31536000; includeSubDomains' };
   h['x-content-type-options'] = { value: 'nosniff' };
   h['referrer-policy'] = { value: 'strict-origin-when-cross-origin' };
   h['x-frame-options'] = { value: 'DENY' };
@@ -247,18 +267,43 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
   h['content-security-policy'] = { value: "`),
 		csp,
 		jsii.String(`; report-uri /api/csp-report" };
-  return event.response;
-}`),
-	})
+`),
+	}
+	join := func(parts ...[]*string) *string {
+		var all []*string
+		for _, p := range parts {
+			all = append(all, p...)
+		}
+		return awscdk.Fn_Join(jsii.String(""), &all)
+	}
+	headersCode := join(
+		[]*string{jsii.String("function handler(event) {\n  var h = event.response.headers;\n")},
+		headerLines,
+		[]*string{jsii.String("  return event.response;\n}")},
+	)
 	headers := awscloudfront.NewFunction(stack, jsii.String("SecurityHeadersFn"), &awscloudfront.FunctionProps{
 		Code:    awscloudfront.FunctionCode_FromInline(headersCode),
 		Runtime: awscloudfront.FunctionRuntime_JS_2_0(),
 		Comment: jsii.String("Security response headers"),
 	})
-	headerFns := &[]*awscloudfront.FunctionAssociation{{
-		EventType: awscloudfront.FunctionEventType_VIEWER_RESPONSE,
-		Function:  headers,
-	}}
+	// Unknown site paths: the site is one page with hash routes, so every real URL is "/" or a file (it has an
+	// extension). Any other path, such as /terms, gets a friendly 404 page generated here instead of the S3
+	// AccessDenied XML. A CloudFront error-response mapping would also rewrite the API's own 403 and 404, so this
+	// function sits on the default behavior only. The body has no inline style or script: the CSP forbids both.
+	notFoundCode := join(
+		[]*string{jsii.String(notFoundCodeHead + "  var h = {};\n")},
+		headerLines,
+		[]*string{jsii.String(notFoundCodeTail)},
+	)
+	notFound := awscloudfront.NewFunction(stack, jsii.String("SiteNotFoundFn"), &awscloudfront.FunctionProps{
+		Code:    awscloudfront.FunctionCode_FromInline(notFoundCode),
+		Runtime: awscloudfront.FunctionRuntime_JS_2_0(),
+		Comment: jsii.String("Friendly 404 for unknown site paths"),
+	})
+	headerFns := &[]*awscloudfront.FunctionAssociation{
+		{EventType: awscloudfront.FunctionEventType_VIEWER_REQUEST, Function: notFound},
+		{EventType: awscloudfront.FunctionEventType_VIEWER_RESPONSE, Function: headers},
+	}
 
 	// The API's per-visitor limits need the client IP. CloudFront doesn't forward CloudFront-Viewer-Address through
 	// ALL_VIEWER_EXCEPT_HOST_HEADER, but that policy forwards every other viewer header, so a viewer-request function
@@ -273,7 +318,8 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 		{EventType: awscloudfront.FunctionEventType_VIEWER_RESPONSE, Function: headers},
 	}
 
-	// No error-response mapping (no SPA fallback): API 403/404 must reach the client unchanged.
+	// No error-response mapping (no SPA fallback): it would apply to the API behavior too, and API 403/404 must reach
+	// the client unchanged. Unknown site paths are answered by the notFound viewer-request function instead.
 	dist := awscloudfront.NewDistribution(stack, jsii.String("Distribution"), &awscloudfront.DistributionProps{
 		DefaultRootObject: jsii.String("index.html"),
 		WebAclId:          optionalString(p.WebACLArn),
