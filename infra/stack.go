@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/aws/aws-cdk-go/awscdk/v2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsapigatewayv2"
@@ -80,17 +81,12 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 
 	stack := awscdk.NewStack(scope, jsii.String("ReadyBorrow-"+p.Stage), &awscdk.StackProps{})
 
-	table := awsdynamodb.NewTable(stack, jsii.String("Table"), &awsdynamodb.TableProps{
-		PartitionKey:        &awsdynamodb.Attribute{Name: jsii.String("pk"), Type: awsdynamodb.AttributeType_STRING},
-		SortKey:             &awsdynamodb.Attribute{Name: jsii.String("sk"), Type: awsdynamodb.AttributeType_STRING},
-		BillingMode:         awsdynamodb.BillingMode_PAY_PER_REQUEST,
-		TimeToLiveAttribute: jsii.String("ttl"),
-		PointInTimeRecoverySpecification: &awsdynamodb.PointInTimeRecoverySpecification{
-			PointInTimeRecoveryEnabled: jsii.Bool(isProd),
-		},
-		DeletionProtection: jsii.Bool(isProd),
-		RemovalPolicy:      removal,
-	})
+	tablePrefix := "readyborrow-" + p.Stage
+	var tableArns []*string
+	for _, spec := range tableSpecs {
+		t := newTable(stack, tablePrefix, spec, removal, isProd)
+		tableArns = append(tableArns, t.TableArn(), jsii.String(*t.TableArn()+"/index/*"))
+	}
 
 	logGroup := awslogs.NewLogGroup(stack, jsii.String("ApiLogGroup"), &awslogs.LogGroupProps{
 		Retention:     awslogs.RetentionDays_TWO_WEEKS,
@@ -113,9 +109,10 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 		Timeout:      awscdk.Duration_Seconds(jsii.Number(25)),
 		LogGroup:     logGroup,
 		Environment: &map[string]*string{
-			"STAGE":      jsii.String(p.Stage),
-			"TABLE_NAME": table.TableName(),
-			"VERSION":    jsii.String(version),
+			"STAGE": jsii.String(p.Stage),
+			// the API builds each table name as <TABLE_PREFIX>-<name>.
+			"TABLE_PREFIX": jsii.String(tablePrefix),
+			"VERSION":      jsii.String(version),
 			// the key value is read at runtime with DescribeKey; CloudFormation never returns it.
 			"MAP_KEY_NAME": jsii.String(mapKeyName),
 			"HUB_LAT":      jsii.String(hubLat),
@@ -135,14 +132,15 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 		fn.AddEnvironment(jsii.String("FAKE_PAYMENTS_ENABLED"), jsii.String("true"), nil)
 	}
 	// Not GrantReadWriteData: that also grants Scan, BatchGetItem, BatchWriteItem, DescribeTable and more.
-	// The API uses only these calls; TransactWriteItems is authorised per item action (Put, Update, Delete; no
-	// ConditionCheck items), and the table has no indexes.
+	// The API uses only these calls; TransactWriteItems is authorised per item action (Put, Update, Delete,
+	// ConditionCheck). The index ARNs cover the one GSI (holds.pending-by-expiry).
 	fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 		Actions: &[]*string{
 			jsii.String("dynamodb:GetItem"), jsii.String("dynamodb:PutItem"), jsii.String("dynamodb:UpdateItem"),
 			jsii.String("dynamodb:DeleteItem"), jsii.String("dynamodb:Query"),
+			jsii.String("dynamodb:ConditionCheckItem"),
 		},
-		Resources: &[]*string{table.TableArn()},
+		Resources: &tableArns,
 	}))
 	// A String parameter needs no KMS permission.
 	fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
@@ -303,6 +301,73 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	})
 
 	return stack
+}
+
+// gsiSpec is a global secondary index; every index projects ALL attributes.
+type gsiSpec struct {
+	name, pk, sk string
+}
+
+// tableSpec is one DynamoDB table; the name is suffixed to readyborrow-<stage>-.
+type tableSpec struct {
+	name, pk, sk string
+	// ttl is the TTL attribute, empty for none.
+	ttl string
+	// pitr turns on point-in-time recovery in prod.
+	pitr bool
+	gsis []gsiSpec
+}
+
+// tableSpecs is the 8-table data model (12c DD1). Keys and attributes are plain names, never pk/sk.
+var tableSpecs = []tableSpec{
+	{name: "inventory", pk: "itemId", pitr: true},
+	{name: "reservations", pk: "itemId", sk: "reservationId", pitr: true},
+	{name: "holds", pk: "holdId", ttl: "deleteAfter", pitr: true, gsis: []gsiSpec{
+		{name: "pending-by-expiry", pk: "pendingQueue", sk: "expiresAt"},
+	}},
+	{name: "bookings", pk: "bookingId", pitr: true},
+	{name: "schedule", pk: "serviceMonth", sk: "stopId", pitr: true},
+	{name: "admin", pk: "kind", sk: "id", ttl: "deleteAfter", pitr: true},
+	{name: "webhooks", pk: "eventId", ttl: "deleteAfter"},
+	{name: "analytics", pk: "kind", sk: "id", ttl: "deleteAfter"},
+}
+
+func stringAttr(name string) *awsdynamodb.Attribute {
+	return &awsdynamodb.Attribute{Name: jsii.String(name), Type: awsdynamodb.AttributeType_STRING}
+}
+
+// newTable adds one on-demand table named <prefix>-<name>. Prod keeps it (RETAIN, deletion protection) and turns on
+// PITR where the spec asks; dev tables are destroyed with the stack.
+func newTable(scope constructs.Construct, prefix string, spec tableSpec, removal awscdk.RemovalPolicy, isProd bool) awsdynamodb.Table {
+	props := &awsdynamodb.TableProps{
+		TableName:    jsii.String(prefix + "-" + spec.name),
+		PartitionKey: stringAttr(spec.pk),
+		BillingMode:  awsdynamodb.BillingMode_PAY_PER_REQUEST,
+		PointInTimeRecoverySpecification: &awsdynamodb.PointInTimeRecoverySpecification{
+			PointInTimeRecoveryEnabled: jsii.Bool(isProd && spec.pitr),
+		},
+		DeletionProtection: jsii.Bool(isProd),
+		RemovalPolicy:      removal,
+	}
+	if spec.sk != "" {
+		props.SortKey = stringAttr(spec.sk)
+	}
+	if spec.ttl != "" {
+		props.TimeToLiveAttribute = jsii.String(spec.ttl)
+	}
+	t := awsdynamodb.NewTable(scope, jsii.String(strings.ToUpper(spec.name[:1])+spec.name[1:]+"Table"), props)
+	for _, g := range spec.gsis {
+		gp := &awsdynamodb.GlobalSecondaryIndexProps{
+			IndexName:      jsii.String(g.name),
+			PartitionKey:   stringAttr(g.pk),
+			ProjectionType: awsdynamodb.ProjectionType_ALL,
+		}
+		if g.sk != "" {
+			gp.SortKey = stringAttr(g.sk)
+		}
+		t.AddGlobalSecondaryIndex(gp)
+	}
+	return t
 }
 
 // optionalString returns nil for "", so an unset optional property is left out of the template.

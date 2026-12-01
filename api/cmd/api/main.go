@@ -81,19 +81,21 @@ func newAPIHandler(cfg config.Config) http.Handler {
 	var adminSvc *admin.Service
 	var blockStore blocks.Store
 	var manageLimiter httpapi.AttemptLimiter
-	if cfg.TableName != "" {
+	if cfg.TablePrefix != "" {
+		// todo: 12c C6 rewires stores to the per-table names; until then they share one name built from the prefix.
+		table := cfg.Table("legacy")
 		ddb := dynamodb.NewFromConfig(awsCfg)
-		rec = demand.NewAWS(ddb, cfg.TableName)
-		holdStore = stock.NewAWS(ddb, cfg.TableName, stock.DefaultConfig().Limits)
-		bookingStore = bookings.NewAWS(ddb, cfg.TableName)
-		counter = funnel.NewAWS(ddb, cfg.TableName)
-		waitlistStore = waitlist.NewAWS(ddb, cfg.TableName)
-		blockStore = blocks.NewAWS(ddb, cfg.TableName)
-		adminStore := admin.NewAWS(ddb, cfg.TableName)
+		rec = demand.NewAWS(ddb, table)
+		holdStore = stock.NewAWS(ddb, table, stock.DefaultConfig().Limits)
+		bookingStore = bookings.NewAWS(ddb, table)
+		counter = funnel.NewAWS(ddb, table)
+		waitlistStore = waitlist.NewAWS(ddb, table)
+		blockStore = blocks.NewAWS(ddb, table)
+		adminStore := admin.NewAWS(ddb, table)
 		adminSvc = newAdmin(cfg, adminStore)
 		manageLimiter = adminStore
 	} else if cfg.Stage != "local" {
-		slog.Warn("TABLE_NAME unset, demand logging, holds, bookings, funnel counts, waitlist, blocks and admin disabled", "event", "startup.table_unset")
+		slog.Warn("TABLE_PREFIX unset, demand logging, holds, bookings, funnel counts, waitlist, blocks and admin disabled", "event", "startup.table_unset")
 	}
 	loader := secrets.NewSSM(ssm.NewFromConfig(awsCfg))
 	verifyOrigin := originGuard(ctx, cfg.OriginVerifyParam, loader)
