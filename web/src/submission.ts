@@ -138,13 +138,47 @@ export function requestDigest(r: AttemptRequest): string {
   return sha256Hex(JSON.stringify(canonical));
 }
 
+function store(saved: Saved): void {
+  memory = saved;
+  try {
+    window.sessionStorage.setItem(KEY, JSON.stringify(saved));
+  } catch {
+    // The in-memory copy above keeps the id for retries in this page.
+  }
+}
+
+// An entry written before the digest existed is {key, id}, where key is the whole request as JSON: the customer's
+// name, phone and email. Read once, it becomes {id, digest}: the id is kept, so a retry of the attempt that was in
+// flight still reaches the server as the same attempt, and the raw contact is overwritten. An entry that cannot be
+// turned into a digest is dropped, so the personal data does not stay behind.
+function migrateLegacy(key: string, id: string): Saved | null {
+  try {
+    const saved: Saved = {
+      digest: requestDigest(JSON.parse(key) as AttemptRequest),
+      id,
+    };
+    store(saved);
+    return saved;
+  } catch {
+    try {
+      window.sessionStorage.removeItem(KEY);
+    } catch {
+      // Storage can be unavailable in private browsing.
+    }
+    return null;
+  }
+}
+
 function read(): Saved | null {
   try {
     const raw = window.sessionStorage.getItem(KEY);
     if (raw) {
-      const v = JSON.parse(raw) as Partial<Saved>;
+      const v = JSON.parse(raw) as Partial<Saved> & { key?: unknown };
       if (typeof v.digest === 'string' && typeof v.id === 'string')
         return { digest: v.digest, id: v.id };
+      if (typeof v.key === 'string' && typeof v.id === 'string')
+        return migrateLegacy(v.key, v.id);
+      window.sessionStorage.removeItem(KEY);
     }
   } catch {
     // Storage is unavailable or holds something else: fall back to memory.
@@ -158,12 +192,7 @@ export function submissionIdFor(request: AttemptRequest): string {
   const saved = read();
   if (saved && saved.digest === digest) return saved.id;
   const next: Saved = { digest, id: uuidV4() };
-  memory = next;
-  try {
-    window.sessionStorage.setItem(KEY, JSON.stringify(next));
-  } catch {
-    // The in-memory copy above keeps the id for retries in this page.
-  }
+  store(next);
   return next.id;
 }
 

@@ -83,3 +83,51 @@ describe('submissionIdFor', () => {
     });
   });
 });
+
+describe('legacy sessionStorage entry', () => {
+  const legacyBody = {
+    ...REQ,
+    notes: 'gate code 1234',
+    agreedTerms: true,
+  };
+
+  it('keeps its id, becomes {id, digest} and drops the raw contact', () => {
+    sessionStorage.setItem(
+      'readyborrow.submission',
+      JSON.stringify({ key: JSON.stringify(legacyBody), id: 'legacy-id' }),
+    );
+    expect(
+      submissionIdFor({ ...REQ, notes: 'gate code 1234' } as AttemptRequest),
+    ).toBe('legacy-id');
+    const raw = sessionStorage.getItem('readyborrow.submission') ?? '';
+    expect(JSON.parse(raw)).toEqual({
+      id: 'legacy-id',
+      digest: requestDigest({ ...REQ, notes: 'gate code 1234' }),
+    });
+    expect(raw).not.toContain('pat@example.com');
+    expect(raw).not.toContain('555');
+    expect(raw).not.toContain('gate code');
+  });
+
+  it('gives a changed request a new id after migrating', () => {
+    sessionStorage.setItem(
+      'readyborrow.submission',
+      JSON.stringify({ key: JSON.stringify(legacyBody), id: 'legacy-id' }),
+    );
+    expect(
+      submissionIdFor({ ...REQ, plan: '2w', notes: 'gate code 1234' }),
+    ).not.toBe('legacy-id');
+  });
+
+  it('drops an entry it cannot read, rather than leave its contact behind', () => {
+    sessionStorage.setItem(
+      'readyborrow.submission',
+      JSON.stringify({ key: '{"contact":"pat@example.com"', id: 'legacy-id' }),
+    );
+    const id = submissionIdFor(REQ);
+    expect(id).not.toBe('legacy-id');
+    expect(sessionStorage.getItem('readyborrow.submission')).not.toContain(
+      'pat@example.com',
+    );
+  });
+});
