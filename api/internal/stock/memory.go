@@ -131,7 +131,11 @@ func (d *memoryDB) Query(ctx context.Context, in *dynamodb.QueryInput, _ ...func
 				continue
 			}
 		} else if *in.TableName == tableSchedule {
-			if k.partition != field(v, ":month") || k.sort < field(v, ":lo") || k.sort > field(v, ":hi") {
+			month := field(v, ":month")
+			if month == "" {
+				month = field(v, ":pk")
+			}
+			if k.partition != month || k.sort < field(v, ":lo") || k.sort > field(v, ":hi") {
 				continue
 			}
 		} else if k.partition != field(v, ":sku") || k.sort < field(v, ":start") || field(row, "endsAt") <= field(v, ":start") || field(row, "startsAt") >= field(v, ":end") {

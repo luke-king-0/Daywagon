@@ -127,11 +127,16 @@ func (a *AWS) buildChange(ctx context.Context, hid, op string, ch change) (mutat
 		}
 		if ch.status == "move" {
 			if ch.from != nil {
-				if old.Trip != *ch.from {
+				expected := *ch.from
+				// Pre-window holds did not store the booking's self-return choice.
+				if len(old.Slots) == 0 && !old.Trip.SelfReturn {
+					expected.SelfReturn = false
+				}
+				if old.Trip != expected {
 					return mutation{}, ErrConflict
 				}
 				cond += " AND #trip = :original"
-				vals[":original"] = encodeTrip(*ch.from)
+				vals[":original"] = encodeTrip(old.Trip)
 			}
 			next.StartsAt, next.EndsAt, err = dateRange(ch.days)
 			if err != nil {
@@ -166,7 +171,7 @@ func (a *AWS) buildChange(ctx context.Context, hid, op string, ch change) (mutat
 		if err != nil {
 			return mutation{}, err
 		}
-		sItems, err := a.slotWrites(ctx, old.Slots, next.Slots)
+		sItems, err := a.slotWrites(ctx, old.Slots, next.Slots, old.BookingID)
 		if err != nil {
 			return mutation{}, err
 		}

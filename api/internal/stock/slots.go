@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/schedule"
 )
 
 // Slot identifies one arrival window on a calendar date.
@@ -114,7 +115,7 @@ func (a *AWS) SetStopsPerWindow(n int) {
 // slotWrites builds conditional TransactWriteItems in the schedule table for the net delta between oldSlots and
 // nextSlots. Adding a stop fails with ErrWindowFull when the window is at capacity; concurrent races cancel on the
 // item condition (attribute_not_exists or #count = :seen) and retry from fresh strong reads.
-func (a *AWS) slotWrites(ctx context.Context, oldSlots, nextSlots map[Slot]int) (writes, error) {
+func (a *AWS) slotWrites(ctx context.Context, oldSlots, nextSlots map[Slot]int, bookingID string) (writes, error) {
 	deltas := map[Slot]int{}
 	for s, n := range nextSlots {
 		if n > 0 {
@@ -143,6 +144,10 @@ func (a *AWS) slotWrites(ctx context.Context, oldSlots, nextSlots map[Slot]int) 
 	}
 	slices.SortFunc(changed, func(x, y Slot) int { return strings.Compare(x.Key(), y.Key()) })
 	limit := a.StopsPerWindow()
+	legacy := map[Slot]int{}
+	if err := a.legacyUsage(ctx, changed[0].Date, changed[len(changed)-1].Date, bookingID, legacy); err != nil {
+		return nil, err
+	}
 	var items writes
 	for _, s := range changed {
 		delta := deltas[s]
@@ -159,7 +164,7 @@ func (a *AWS) slotWrites(ctx context.Context, oldSlots, nextSlots map[Slot]int) 
 			}
 		}
 		next := seen + delta
-		if delta > 0 && next > limit {
+		if delta > 0 && next+legacy[s] > limit {
 			return nil, ErrWindowFull
 		}
 		if next < 0 {
@@ -182,6 +187,29 @@ func (a *AWS) slotWrites(ctx context.Context, oldSlots, nextSlots map[Slot]int) 
 		}
 	}
 	return items, nil
+}
+
+// Retired windows have no slot counter. Count existing stops against each overlapping
+// active window until those bookings have finished or moved onto the new schedule.
+func (a *AWS) legacyUsage(ctx context.Context, from, to calendar.Date, omitBooking string, usage map[Slot]int) error {
+	cal := calendar.DefaultConfig()
+	return schedule.Read(ctx, a.c, a.schedule, from, to, false, func(row item) {
+		id := field(row, "bookingId")
+		if id == "" || id == omitBooking || field(row, "kind") == "self_return" {
+			return
+		}
+		date := calendar.Date(field(row, "date"))
+		for _, old := range calendar.LegacyWindows {
+			if old.ID != field(row, "windowId") {
+				continue
+			}
+			for _, w := range cal.WindowsOn(date) {
+				if w.StartMinute < old.EndMinute && old.StartMinute < w.EndMinute {
+					usage[Slot{date, w.ID}]++
+				}
+			}
+		}
+	})
 }
 
 // WindowUsage returns the active stop count per (date, window) in from..to inclusive from the schedule table.
@@ -230,7 +258,7 @@ func (a *AWS) WindowUsage(ctx context.Context, from, to calendar.Date) (map[Slot
 			q.ExclusiveStartKey = res.LastEvaluatedKey
 		}
 	}
-	return out, nil
+	return out, a.legacyUsage(ctx, from, to, "", out)
 }
 
 func filterSlotsThrough(slots map[Slot]int, last calendar.Date) map[Slot]int {

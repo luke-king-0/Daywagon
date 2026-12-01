@@ -140,7 +140,7 @@ export function AdminHome(props: { onExpired: () => void }) {
       let blocksFailed = false;
       if (bl.status === 'fulfilled') {
         for (const b of bl.value.blocks)
-          if (b.date >= up.value.from && b.date <= up.value.to)
+          if (!b.windowId && b.date >= up.value.from && b.date <= up.value.to)
             blocked.add(b.date);
       } else if (bl.reason instanceof AdminError && bl.reason.status === 401) {
         throw bl.reason;
@@ -335,13 +335,13 @@ export function AdminDay(props: { date: string; onExpired: () => void }) {
         adminApi.blocks(props.date, props.date),
       ]);
       if (day.status === 'rejected') throw day.reason;
-      let block: Block | null = null;
+      let blocks: Block[] = [];
       if (bl.status === 'fulfilled') {
-        block = bl.value.blocks.find((b) => b.date === props.date) ?? null;
+        blocks = bl.value.blocks.filter((b) => b.date === props.date);
       } else if (bl.reason instanceof AdminError && bl.reason.status === 401) {
         throw bl.reason;
       }
-      return { ...day.value, block };
+      return { ...day.value, blocks };
     },
     [props.date],
     props.onExpired,
@@ -392,16 +392,27 @@ export function AdminDay(props: { date: string; onExpired: () => void }) {
       <Title>{formatLongDay(props.date)}</Title>
       <NoticeBar notice={notice} />
       <LoadState state={state}>
-        {state.data?.block && (
-          <div class="admin-warn admin-day-block" role="status">
+        {state.data?.blocks.map((block) => (
+          <div
+            key={block.windowId ?? 'day'}
+            class="admin-warn admin-day-block"
+            role="status"
+          >
             <span class="badge">Blocked</span>
             <span>
-              This day is blocked for new bookings
-              {state.data.block.reason ? `: ${state.data.block.reason}` : '.'}
+              {block.windowLabel || block.windowId || 'This day'} is blocked for
+              new bookings
+              {block.reason ? `: ${block.reason}` : '.'}
             </span>
             <a href="#/admin/blocks">Manage blocks</a>
           </div>
-        )}
+        ))}
+        {state.data?.windows?.length ? (
+          <p class="due">
+            Service windows ·{' '}
+            {state.data.windows.map((w) => w.label).join(', ')}
+          </p>
+        ) : null}
         {groups.length === 0 ? (
           <p class="due">No stops this day.</p>
         ) : (

@@ -55,13 +55,6 @@ export function planDurationText(code: string): string {
   return weeksText(code);
 }
 
-export function planDisplayName(code: string): string {
-  if (code === '4d') return '4-day rental';
-  if (code === '1w') return '1-week rental';
-  if (code === '2w') return '2-week rental';
-  return planDurationText(code);
-}
-
 export function planLabel(p: { code: string; extraCents: number }): string {
   const dur = planDurationText(p.code);
   if (!p.extraCents) return `${dur} (included)`;

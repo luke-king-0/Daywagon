@@ -374,3 +374,22 @@ func TestThirtyLineRescheduleBudgetWithCrewSlots(t *testing.T) {
 	}
 	must(t, m.CommitReschedule(ctx, actions, noop))
 }
+
+func TestLegacyStopOccupiesOverlappingWindows(t *testing.T) {
+	m := testStock(Need{Dollies: 10})
+	d := calendar.Date("2026-12-05")
+	row := item{"serviceMonth": str("2026-12"), "stopId": str(string(d) + "#08:00#dropoff#old"), "date": str(string(d)), "windowId": str("sat-am"), "bookingId": str("old"), "kind": str("dropoff")}
+	m.db.rows[rowKey{tableSchedule, "2026-12", field(row, "stopId")}] = row
+	usage, err := m.WindowUsage(ctx, d, d)
+	must(t, err)
+	if usage[Slot{d, "wke-0800"}] != 1 || usage[Slot{d, "wke-1000"}] != 1 || len(usage) != 2 {
+		t.Fatalf("legacy stop usage = %v", usage)
+	}
+	req := HoldReq{Days: calendar.HeldDays(d, d.AddDays(1), 1), Need: Need{Dollies: 1}, ExpiresAt: clockBase.Add(time.Hour), Trip: Trip{DropoffDate: d, DropoffWindow: "wke-1000", PickupDate: d.AddDays(1), PickupWindow: "wke-1200", Plan: "4d"}}
+	if _, err := m.Hold(ctx, req); !errors.Is(err, ErrWindowFull) {
+		t.Fatalf("overlapping hold = %v", err)
+	}
+	req.Trip.DropoffWindow = "wke-1200"
+	_, err = m.Hold(ctx, req)
+	must(t, err)
+}

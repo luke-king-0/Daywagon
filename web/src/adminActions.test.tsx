@@ -1271,6 +1271,62 @@ describe('blocked dates', () => {
     ).toBe(true);
   });
 
+  it('adds and removes only the chosen window when the date has multiple blocks', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-05T15:00:00Z'));
+    const date = '2026-12-09';
+    const win = { id: 'wkd-1700', label: '5–7 pm' };
+    const block = {
+      date,
+      windowId: win.id,
+      windowLabel: win.label,
+      reason: '',
+      createdAt: '',
+    };
+    const calls = stub(
+      base({
+        'GET /api/admin/day': json({ date, windows: [win], stops: [] }),
+        'GET /api/admin/blocks': json({
+          blocks: [{ date, reason: '', createdAt: '' }, block],
+        }),
+        'POST /api/admin/blocks': json({ block, existingStops: [] }, 201),
+        'DELETE /api/admin/blocks/2026-12-09': () =>
+          new Response(null, { status: 204 }),
+      }),
+    );
+    window.history.replaceState(null, '', '/#/admin/blocks');
+    render(<App />);
+    fireEvent.input(await screen.findByLabelText('Date'), {
+      target: { value: date },
+    });
+    await screen.findByRole('option', { name: win.label });
+    fireEvent.change(screen.getByLabelText('Time window'), {
+      target: { value: win.id },
+    });
+    click('Add block');
+    await waitFor(() =>
+      expect(
+        calls.find((c) => c.key === 'POST /api/admin/blocks')?.body,
+      ).toEqual({ date, windowId: win.id }),
+    );
+    await screen.findByText(/Blocked Wednesday.*5–7 pm/);
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.key === 'GET /api/admin/blocks'),
+      ).toHaveLength(2),
+    );
+    click(await find(/Remove block on .*5–7 pm/));
+    click('Yes, remove block');
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (c) =>
+            c.key === 'DELETE /api/admin/blocks/2026-12-09?window=wkd-1700',
+        ),
+      ).toBe(true),
+    );
+  });
+
   it('adds a block and warns about existing stops with links', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-05T15:00:00Z'));

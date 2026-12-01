@@ -1,8 +1,20 @@
 import { useState } from 'preact/hooks';
-import { AdminError, adminApi, type BlockAdded, type Stop } from './adminApi';
+import {
+  AdminError,
+  adminApi,
+  type Block,
+  type BlockAdded,
+  type Stop,
+} from './adminApi';
 import { LoadState, Title, useAdminData } from './AdminParts';
 import { formatLongDay, todayInNewYork } from './dates';
 import { KIND_LABEL } from './AdminViews';
+
+const blockKey = (b: Block) => b.date + '#' + (b.windowId ?? '');
+const blockLabel = (b: Block) =>
+  [formatLongDay(b.date), b.windowLabel || b.windowId]
+    .filter(Boolean)
+    .join(', ');
 
 function blockError(e: unknown): string {
   if (e instanceof AdminError) {
@@ -54,6 +66,12 @@ function StopsWarning(props: { added: BlockAdded }) {
 export function AdminBlocks(props: { onExpired: () => void }) {
   const state = useAdminData(() => adminApi.blocks(), [], props.onExpired);
   const [date, setDate] = useState('');
+  const [windowId, setWindowId] = useState('');
+  const day = useAdminData(
+    () => (date ? adminApi.day(date) : Promise.resolve(null)),
+    [date],
+    props.onExpired,
+  );
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -83,18 +101,19 @@ export function AdminBlocks(props: { onExpired: () => void }) {
     }
     setAdded(null);
     return attempt(async () => {
-      const res = await adminApi.addBlock(date, reason.trim());
+      const res = await adminApi.addBlock(date, reason.trim(), windowId);
       setAdded(res);
       setDate('');
+      setWindowId('');
       setReason('');
       state.reload();
     });
   }
 
-  function remove(d: string) {
+  function remove(b: Block) {
     setAdded(null);
     return attempt(async () => {
-      await adminApi.removeBlock(d);
+      await adminApi.removeBlock(b.date, b.windowId);
       setRemoving('');
       state.reload();
     });
@@ -121,8 +140,32 @@ export function AdminBlocks(props: { onExpired: () => void }) {
             min={today}
             required
             value={date}
-            onInput={(e) => setDate((e.target as HTMLInputElement).value)}
+            onInput={(e) => {
+              setDate((e.target as HTMLInputElement).value);
+              setWindowId('');
+            }}
           />
+        </div>
+        <div class="bf-field">
+          <label for="block-window">Time window</label>
+          <select
+            id="block-window"
+            value={windowId}
+            onChange={(e) => setWindowId(e.currentTarget.value)}
+          >
+            <option value="">Whole day</option>
+            {day.data?.date === date &&
+              day.data.windows?.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.label}
+                </option>
+              ))}
+          </select>
+          {day.failed && (
+            <button type="button" onClick={day.reload}>
+              Retry loading windows
+            </button>
+          )}
         </div>
         <div class="bf-field">
           <label for="block-reason">
@@ -148,7 +191,7 @@ export function AdminBlocks(props: { onExpired: () => void }) {
       {added && (
         <>
           <p class="hint ok admin-notice" role="status">
-            Blocked {formatLongDay(added.block.date)}.
+            Blocked {blockLabel(added.block)}.
           </p>
           <StopsWarning added={added} />
         </>
@@ -160,21 +203,21 @@ export function AdminBlocks(props: { onExpired: () => void }) {
         ) : (
           <ul class="admin-list">
             {state.data?.blocks.map((b) => (
-              <li key={b.date} class="admin-card">
-                <strong>{formatLongDay(b.date)}</strong>
+              <li key={blockKey(b)} class="admin-card">
+                <strong>{blockLabel(b)}</strong>
                 {b.reason && <span class="admin-reason">{b.reason}</span>}
-                {removing === b.date ? (
+                {removing === blockKey(b) ? (
                   <div
                     class="admin-confirm"
                     role="group"
-                    aria-label={`Remove the block on ${formatLongDay(b.date)}`}
+                    aria-label={`Remove the block on ${blockLabel(b)}`}
                   >
                     <div class="admin-actions">
                       <button
                         type="button"
                         class="admin-btn admin-btn--danger"
                         disabled={busy}
-                        onClick={() => remove(b.date)}
+                        onClick={() => remove(b)}
                       >
                         Yes, remove block
                       </button>
@@ -192,8 +235,8 @@ export function AdminBlocks(props: { onExpired: () => void }) {
                   <button
                     type="button"
                     class="admin-btn"
-                    aria-label={`Remove block on ${formatLongDay(b.date)}`}
-                    onClick={() => setRemoving(b.date)}
+                    aria-label={`Remove block on ${blockLabel(b)}`}
+                    onClick={() => setRemoving(blockKey(b))}
                   >
                     Remove
                   </button>

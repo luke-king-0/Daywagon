@@ -311,11 +311,20 @@ describe('quote page', () => {
     const radios = screen
       .getAllByRole('radio')
       .filter((r) => /week|day/i.test(r.textContent ?? ''));
+    const first = radios[0];
     const last = radios[radios.length - 1];
     fireEvent.keyDown(one, { key: 'ArrowLeft' });
+    await waitFor(() =>
+      expect(first.getAttribute('aria-checked')).toBe('true'),
+    );
+    fireEvent.keyDown(first, { key: 'ArrowLeft' });
     await waitFor(() => expect(last.getAttribute('aria-checked')).toBe('true'));
     expect(document.activeElement).toBe(last);
     fireEvent.keyDown(last, { key: 'ArrowDown' });
+    await waitFor(() =>
+      expect(first.getAttribute('aria-checked')).toBe('true'),
+    );
+    fireEvent.keyDown(first, { key: 'ArrowDown' });
     await waitFor(() => expect(one.getAttribute('aria-checked')).toBe('true'));
     expect(document.activeElement).toBe(one);
     fireEvent.keyDown(one, { key: 'ArrowDown' });

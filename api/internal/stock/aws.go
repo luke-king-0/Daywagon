@@ -346,7 +346,7 @@ func (a *AWS) Hold(ctx context.Context, req HoldReq) (string, error) {
 		if err != nil {
 			return mutation{}, err
 		}
-		sItems, err := a.slotWrites(ctx, nil, slots)
+		sItems, err := a.slotWrites(ctx, nil, slots, "")
 		if err != nil {
 			return mutation{}, err
 		}

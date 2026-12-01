@@ -27,7 +27,7 @@ import {
   todayInNewYork,
 } from './dates';
 import { formatMoney } from './money';
-import { dollars, planWeeks } from './pricing';
+import { dollars, planDays as rentalDays } from './pricing';
 import { SiteHeader } from './SiteHeader';
 import {
   balanceChargeText,
@@ -83,6 +83,8 @@ export function rescheduleMessage(
     if (err.status === 429) return TOO_MANY;
     if (err.status === 404) return NOT_VALID;
     switch (err.code) {
+      case 'window_full':
+        return 'That time window just filled up. Pick another time.';
       case 'sold_out':
         return 'Those dates just got taken. Pick others.';
       case 'date_blocked':
@@ -458,12 +460,36 @@ export function whyNoReschedule(b: ManageBooking): string {
 export function withOwnDays(
   days: AvailabilityDay[],
   held: ReadonlySet<string>,
+  trip?: Pick<
+    ManageBooking,
+    | 'dropoffDate'
+    | 'dropoffWindow'
+    | 'pickupDate'
+    | 'pickupWindow'
+    | 'selfReturn'
+  >,
 ): AvailabilityDay[] {
-  return days.map((d) =>
-    held.has(d.date)
-      ? { ...d, available: true, fits: true, pickupFits: true }
-      : d,
-  );
+  return days.map((d) => {
+    if (!held.has(d.date)) return d;
+    const reopen = (windows: AvailabilityDay['windows']) =>
+      windows.map((w) =>
+        w.reason === 'full' &&
+        ((d.date === trip?.dropoffDate && w.id === trip.dropoffWindow) ||
+          (!trip?.selfReturn &&
+            d.date === trip?.pickupDate &&
+            w.id === trip.pickupWindow))
+          ? { ...w, available: true, reason: undefined }
+          : w,
+      );
+    return {
+      ...d,
+      available: !d.blocked,
+      fits: true,
+      pickupFits: d.blocked ? d.pickupFits : true,
+      windows: reopen(d.windows),
+      deliveryWindows: d.deliveryWindows && reopen(d.deliveryWindows),
+    };
+  });
 }
 
 function useReschedulePick(b: ManageBooking, reload: number) {
@@ -472,7 +498,14 @@ function useReschedulePick(b: ManageBooking, reload: number) {
   const [retry, setRetry] = useState(0);
   const [drop, setDrop] = useState<Choice | null>(null);
   const [pick, setPick] = useState<Choice | null>(null);
-  const { selfPickup, selfReturn } = b;
+  const {
+    selfPickup,
+    selfReturn,
+    dropoffDate,
+    dropoffWindow,
+    pickupDate,
+    pickupWindow,
+  } = b;
   const { bigTotes, smallTotes, dollies } = b.addOns;
   // A stable key: the list is a new array on every refresh.
   const heldKey = b.heldDays.join(',');
@@ -493,28 +526,51 @@ function useReschedulePick(b: ManageBooking, reload: number) {
     ).then(
       (d) => {
         if (ctrl.signal.aborted) return;
-        setDays(withOwnDays(d, new Set(heldKey.split(','))));
+        setDays(
+          withOwnDays(d, new Set(heldKey.split(',')), {
+            dropoffDate,
+            dropoffWindow,
+            pickupDate,
+            pickupWindow,
+            selfReturn,
+          }),
+        );
       },
       () => {
         if (!ctrl.signal.aborted) setLoadFailed(true);
       },
     );
     return () => ctrl.abort();
-  }, [selfPickup, bigTotes, smallTotes, dollies, heldKey, reload, retry]);
+  }, [
+    dropoffDate,
+    dropoffWindow,
+    pickupDate,
+    pickupWindow,
+    selfReturn,
+    selfPickup,
+    bigTotes,
+    smallTotes,
+    dollies,
+    heldKey,
+    reload,
+    retry,
+  ]);
 
-  const planDays = planWeeks(b.plan) * 7;
+  const planDays = rentalDays(b.plan);
   const pickDays = useMemo(
     () => (days && selfPickup ? collectionDays(days) : days),
     [days, selfPickup],
   );
   const dropOptions = useMemo(
-    () => dropoffOptions(days ?? [], pickDays ?? [], planDays),
-    [days, pickDays, planDays],
+    () => dropoffOptions(days ?? [], pickDays ?? [], planDays, selfReturn),
+    [days, pickDays, planDays, selfReturn],
   );
   const pickOptions = useMemo(
     () =>
-      drop && pickDays ? pickupOptions(pickDays, drop.date, planDays) : [],
-    [pickDays, drop, planDays],
+      drop && pickDays
+        ? pickupOptions(pickDays, drop.date, planDays, selfReturn)
+        : [],
+    [pickDays, drop, planDays, selfReturn],
   );
   return {
     days,
@@ -598,7 +654,11 @@ function Reschedule(props: {
         return;
       }
       setError(rescheduleMessage(err, freeHours(b), b.selfPickup));
-      if (code === 'sold_out' || code === 'date_blocked')
+      if (
+        code === 'window_full' ||
+        code === 'sold_out' ||
+        code === 'date_blocked'
+      )
         setReload((r) => r + 1);
     } finally {
       setMoving(false);
