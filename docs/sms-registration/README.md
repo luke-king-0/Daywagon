@@ -29,9 +29,10 @@ a number in the temporary account `542860193559`. Keep real sender resources ind
 stack. [AWS sandbox](https://docs.aws.amazon.com/sms-voice/latest/userguide/sandbox.html) ·
 [Verified destinations](https://docs.aws.amazon.com/sms-voice/latest/userguide/verify-destination-phone-number.html)
 
-The account IDs above come from this repo's deployment configuration. AWS inventory and registration status have not
-been checked in either account. Before any authorized purchase, first check the chosen account and region for an
-existing identity and whether its approved use case covers the intended traffic.
+A read-only check on 2026-12-01 showed permanent Sandbox in the SMS sandbox tier, with no phone-number originators
+and no verified destination numbers in Ohio. Prod inventory was not checked because its SSO token had expired.
+Before any authorized purchase, confirm the chosen account's inventory and whether an existing identity covers the
+intended traffic. Ohio supports the SMS and Voice V2 API. [AWS regional endpoints](https://docs.aws.amazon.com/general/latest/gr/end-user-messaging.html)
 
 ## Founder inputs
 
@@ -75,11 +76,12 @@ The #34 lead owns the 9 pm Eastern reminder and its integration. There is no own
    actual registered scope and do not submit until authorized. AWS says processing can take up to 15 business days.
    [Number request](https://docs.aws.amazon.com/sms-voice/latest/userguide/phone-numbers-request.html) ·
    [Registration process](https://docs.aws.amazon.com/sms-voice/latest/userguide/registrations-tfn.html)
-3. For the owner rehearsal only, once there is an active eligible originator, use the SMS console's verified
-   destination workflow if offered. AWS documents the CLI sequence `create-verified-destination-number`,
-   `send-destination-number-verification-code`, `verify-destination-number`. Confirm `VERIFIED` before configuring the
-   recipient. Use the same test account/region. Steps that send a code need explicit test authorization.
-   [AWS verified destination walkthrough](https://docs.aws.amazon.com/sms-voice/latest/userguide/verify-destination-phone-number.html)
+3. For the owner rehearsal only, once there is an active eligible originator, go to **Overview → Quick start →
+   Test SMS sending** in the same test account/region. Select the active originator and **Verified number → Verify new
+   number**. Luke enters his private mobile in E.164 form, requests the AWS code once authorized, and enters the
+   received code himself before **Verify number**. Confirm `VERIFIED` before configuring the recipient. Stop there if
+   the owner test send has not separately been authorized.
+   [AWS console walkthrough](https://docs.aws.amazon.com/sms-voice/latest/userguide/getting-started-tutorial.html)
 4. Before sending to the general public, request **SMS Production Access** for the Prod account in Ohio from AWS
    Support. Use **Account and Billing → Service Quotas → AWS End User Messaging SMS (Pinpoint)**, general limits,
    **SMS Production Access**, requested value **1**. Complete the website, US destinations, use cases, consent
