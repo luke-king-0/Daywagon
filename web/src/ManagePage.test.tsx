@@ -502,6 +502,161 @@ describe('manage page', () => {
   });
 });
 
+describe('money, refund and wording', () => {
+  it('shows the cancel-by date and how the balance is collected', async () => {
+    stub({
+      [`GET ${MANAGE}`]: json(
+        view({ cancelDeadline: '2026-12-09T09:00:00-05:00' }),
+      ),
+    });
+    open();
+    await screen.findByText('Hi Dana');
+    expect(
+      screen.getByText(/\$132\.00 is charged to your card on delivery day/),
+    ).toBeTruthy();
+    expect(screen.getAllByText('Wed Dec 9, 9 AM').length).toBeGreaterThan(0);
+  });
+
+  it('shows the refund outcome on a cancelled booking', async () => {
+    stub({
+      [`GET ${MANAGE}`]: json(
+        view({
+          status: 'cancelled',
+          canCancel: false,
+          canReschedule: false,
+          refund: { cents: 2500, kept: false, failed: false },
+        }),
+      ),
+    });
+    open();
+    expect(
+      await screen.findByText(/\$25 refunded to your original card/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/is charged to your card/)).toBeNull();
+  });
+
+  it('says a kept deposit was kept, and a failed refund needs us', async () => {
+    const gone = {
+      status: 'cancelled',
+      canCancel: false,
+      canReschedule: false,
+    };
+    stub({
+      [`GET ${MANAGE}`]: json(
+        view({ ...gone, refund: { cents: 0, kept: true, failed: false } }),
+      ),
+    });
+    open();
+    expect(await screen.findByText(/deposit was kept/)).toBeTruthy();
+    cleanup();
+    stub({
+      [`GET ${MANAGE}`]: json(
+        view({ ...gone, refund: { cents: 2500, kept: false, failed: true } }),
+      ),
+    });
+    open();
+    expect(
+      await screen.findByText(/couldn't refund your \$25 automatically/),
+    ).toBeTruthy();
+  });
+
+  it('never says delivery for a self-pickup booking', async () => {
+    stub({
+      [`GET ${MANAGE}`]: json(
+        view({
+          selfPickup: true,
+          status: 'delivered',
+          dropoffLabel: undefined,
+          cancelPolicyText:
+            'Cancel 72+ hours before pick-up for a full $25 refund.',
+          canPayBalance: false,
+        }),
+      ),
+    });
+    open();
+    await screen.findByText('Hi Dana');
+    expect(screen.getByText('Picked up')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/deliver/i);
+  });
+
+  it('says Balance paid after paying the balance', async () => {
+    let paid = false;
+    stub({
+      [`GET ${MANAGE}`]: () =>
+        json(
+          view({
+            balanceStatus: paid ? 'paid' : 'action_required',
+            canPayBalance: !paid,
+          }),
+        ),
+      [`POST ${MANAGE}/pay-balance`]: json({
+        clientSecret: 'pi_fake_secret',
+        status: 'requires_action',
+        fake: true,
+      }),
+      [`POST ${MANAGE}/pay-balance/fake`]: () => {
+        paid = true;
+        return json({ status: 'paid' });
+      },
+    });
+    open();
+    await screen.findByText('Hi Dana');
+    click('Pay balance $132.00');
+    const pay = await screen.findByRole('button', { name: 'Pay $132.00' });
+    fireEvent.submit(pay.closest('form')!);
+    expect(
+      await screen.findByText(/Balance paid\. We charged \$132\.00/),
+    ).toBeTruthy();
+  });
+});
+
+describe('stale tabs', () => {
+  it('reads the booking again when the tab becomes visible', async () => {
+    let n = 0;
+    stub({
+      [`GET ${MANAGE}`]: () =>
+        json(
+          n++ === 0
+            ? view()
+            : view({
+                status: 'cancelled',
+                canCancel: false,
+                canReschedule: false,
+              }),
+        ),
+    });
+    open();
+    await screen.findByText('Hi Dana');
+    expect(screen.getByRole('button', { name: 'Cancel booking' })).toBeTruthy();
+    document.dispatchEvent(new Event('visibilitychange'));
+    await screen.findByText('Cancelled');
+    expect(screen.queryByRole('button', { name: 'Cancel booking' })).toBeNull();
+  });
+
+  it('checks the booking before opening Change dates and does not open it when it is gone', async () => {
+    let n = 0;
+    stub({
+      [`GET ${MANAGE}`]: () =>
+        json(
+          n++ === 0
+            ? view()
+            : view({
+                status: 'cancelled',
+                canCancel: false,
+                canReschedule: false,
+              }),
+        ),
+    });
+    open();
+    await screen.findByText('Hi Dana');
+    click('Change dates');
+    expect(
+      await screen.findByText(/has been cancelled, so nothing more/),
+    ).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Change dates' })).toBeNull();
+  });
+});
+
 describe('reschedule', () => {
   const routes = (post: Handler, get = json(view())) => ({
     [`GET ${MANAGE}`]: get,
@@ -772,10 +927,14 @@ describe('cancel', () => {
     open();
     await screen.findByText('Hi Dana');
     click('Cancel booking');
-    click('Keep my booking');
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Keep my booking' }),
+    );
     expect(screen.getByRole('button', { name: 'Cancel booking' })).toBeTruthy();
     click('Cancel booking');
-    click('Yes, cancel my booking');
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Yes, cancel my booking' }),
+    );
     expect(
       await screen.findByText("We can't process that right now. Text us."),
     ).toBeTruthy();
@@ -800,7 +959,9 @@ describe('failed actions keep the page usable', () => {
       open();
       await screen.findByText('Hi Dana');
       click('Cancel booking');
-      click('Yes, cancel my booking');
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Yes, cancel my booking' }),
+      );
       expect((await screen.findByRole('alert')).textContent).toContain(msg);
       expect(
         screen.getByRole('button', { name: 'Yes, cancel my booking' }),
