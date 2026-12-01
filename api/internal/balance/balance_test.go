@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stripe/stripe-go/v87"
-
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
@@ -102,7 +100,7 @@ func (e *env) get(t *testing.T, id string) bookings.Booking {
 func TestRunLeavesDropoffDayConfirmedBookingForDeliveredMark(t *testing.T) {
 	e := newEnv()
 	id := e.confirmed(t, today, nil)
-	if sum, err := e.job.Run(context.Background()); err != nil || sum.Considered != 0 || len(e.pay.Charges()) != 0 {
+	if sum, err := e.job.Run(context.Background()); err != nil || sum.Considered != 0 || len(e.pay.Confirmations()) != 0 {
 		t.Fatalf("summary = %+v, %v", sum, err)
 	}
 	// The next evening the kit is assumed to have gone out.
@@ -127,8 +125,8 @@ func TestRunChargesBalanceAfterDropoffDay(t *testing.T) {
 	if b.BalanceStatus != bookings.BalancePaid || b.BalancePaymentIntentID == "" || b.BalancePaidAt == "" {
 		t.Fatalf("booking = %+v", b)
 	}
-	cs := e.pay.Charges()
-	if len(cs) != 1 || cs[0].AmountCents != 7400 || cs[0].IdempotencyKey != "balance:"+id+":1" || cs[0].CustomerID != "cus_1" || cs[0].PaymentMethodID != "pm_1" {
+	cs := e.pay.Confirmations()
+	if len(cs) != 1 || cs[0].IntentID != b.BalancePaymentIntentID || cs[0].IdempotencyKey != "balance-confirm:"+b.BalancePaymentIntentID+":1" || cs[0].PaymentMethodID != "pm_1" {
 		t.Fatalf("charges = %+v", cs)
 	}
 	if got := e.get(t, future).BalanceStatus; got != bookings.BalanceDue {
@@ -138,8 +136,8 @@ func TestRunChargesBalanceAfterDropoffDay(t *testing.T) {
 	if _, err := e.job.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if e.pay.CreatedCharges() != 1 || len(e.pay.Charges()) != 1 {
-		t.Fatalf("charges after second run = %d", len(e.pay.Charges()))
+	if e.pay.CreatedCharges() != 1 || len(e.pay.Confirmations()) != 1 {
+		t.Fatalf("charges after second run = %d", len(e.pay.Confirmations()))
 	}
 }
 
@@ -180,8 +178,8 @@ func TestRunAmbiguousThenOKCreatesOneCharge(t *testing.T) {
 	if sum, err = e.job.Run(context.Background()); err != nil || sum.Paid != 1 {
 		t.Fatalf("sum = %+v, %v", sum, err)
 	}
-	cs := e.pay.Charges()
-	if len(cs) != 2 || cs[0].IdempotencyKey != cs[1].IdempotencyKey || e.pay.CreatedCharges() != 1 {
+	cs := e.pay.Confirmations()
+	if len(cs) != 2 || cs[0].IntentID != cs[1].IntentID || cs[0].IdempotencyKey == cs[1].IdempotencyKey || e.pay.CreatedCharges() != 1 {
 		t.Fatalf("charges = %+v created %d", cs, e.pay.CreatedCharges())
 	}
 	if e.note.failed != 0 {
@@ -196,7 +194,6 @@ func TestRunDeclinedAndSCARetryUpToFiveThenStop(t *testing.T) {
 		status string
 	}{
 		{"declined", payments.ErrCardDeclined, bookings.BalanceFailed},
-		{"sca", payments.ErrAuthenticationRequired, bookings.BalanceActionRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv()
@@ -211,11 +208,11 @@ func TestRunDeclinedAndSCARetryUpToFiveThenStop(t *testing.T) {
 			if b.BalanceStatus != tc.status || b.BalanceAttempts != MaxAttempts {
 				t.Fatalf("booking = %+v", b)
 			}
-			if got := len(e.pay.Charges()); got != MaxAttempts {
+			if got := len(e.pay.Confirmations()); got != MaxAttempts {
 				t.Fatalf("charge calls = %d, want %d", got, MaxAttempts)
 			}
 			keys := map[string]bool{}
-			for _, c := range e.pay.Charges() {
+			for _, c := range e.pay.Confirmations() {
 				keys[c.IdempotencyKey] = true
 			}
 			if len(keys) != MaxAttempts {
@@ -234,15 +231,18 @@ func TestRunDeclinedAndSCARetryUpToFiveThenStop(t *testing.T) {
 	}
 }
 
-func TestRunDefiniteStripeRejectionIsFailed(t *testing.T) {
+func TestRunLeavesAnIntentAwaitingAuthenticationAlone(t *testing.T) {
 	e := newEnv()
 	id := e.confirmed(t, yesterday, nil)
-	e.pay.ChargeErr = &stripe.Error{HTTPStatusCode: 400, Code: "parameter_invalid_empty"}
-	if _, err := e.job.Run(context.Background()); err != nil {
-		t.Fatal(err)
+	e.pay.QueueIntentOutcomes(payments.FakeAuthenticate)
+	for range 7 {
+		if _, err := e.job.Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if b := e.get(t, id); b.BalanceStatus != bookings.BalanceFailed || b.BalanceErrorKind != "stripe_rejected" {
-		t.Fatalf("booking = %+v", b)
+	b := e.get(t, id)
+	if b.BalanceStatus != bookings.BalanceActionRequired || b.BalanceAttempts != 1 || len(e.pay.Confirmations()) != 1 {
+		t.Fatalf("balance = %s after %d attempts", b.BalanceStatus, b.BalanceAttempts)
 	}
 }
 
@@ -259,8 +259,8 @@ func TestRunSkipsCancelledAndUnconfirmed(t *testing.T) {
 	if _, err := e.job.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(e.pay.Charges()) != 0 {
-		t.Fatalf("charges = %+v", e.pay.Charges())
+	if len(e.pay.Confirmations()) != 0 {
+		t.Fatalf("charges = %+v", e.pay.Confirmations())
 	}
 	if res, _ := Charge(context.Background(), e.store, e.pay, e.note, e.get(t, cancelled), 0); res != ResultSkipped {
 		t.Fatalf("direct charge on cancelled = %v", res)
@@ -281,7 +281,7 @@ func TestRunChargesDeliveredBookings(t *testing.T) {
 func TestRunNothingDueWhenDepositCoversTotal(t *testing.T) {
 	e := newEnv()
 	e.confirmed(t, yesterday, func(b *bookings.Booking) { b.Quote.DepositCents = b.Quote.TotalCents })
-	if sum, _ := e.job.Run(context.Background()); sum.Considered != 0 || len(e.pay.Charges()) != 0 {
+	if sum, _ := e.job.Run(context.Background()); sum.Considered != 0 || len(e.pay.Confirmations()) != 0 {
 		t.Fatalf("summary = %+v", sum)
 	}
 }
@@ -292,7 +292,7 @@ func TestRunMissingSavedCardFails(t *testing.T) {
 	if _, err := e.job.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if b := e.get(t, id); b.BalanceStatus != bookings.BalanceFailed || b.BalanceErrorKind != "no_saved_card" || len(e.pay.Charges()) != 0 {
+	if b := e.get(t, id); b.BalanceStatus != bookings.BalanceFailed || b.BalanceErrorKind != "no_saved_card" || len(e.pay.Confirmations()) != 0 {
 		t.Fatalf("booking = %+v", b)
 	}
 }

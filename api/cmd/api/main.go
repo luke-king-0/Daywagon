@@ -55,7 +55,7 @@ func main() {
 	isLambda := os.Getenv("AWS_LAMBDA_RUNTIME_API") != ""
 	cfg.OriginVerifyParam = originParam(cfg, isLambda)
 	cfg = lambdaStage(cfg, isLambda)
-	handler, job := newAPI(cfg)
+	handler, job := newAPI(cfg, !isLambda)
 	if isLambda {
 		lambda.Start(lambdaHandler(httpadapter.NewV2(handler).ProxyWithContext, job))
 		return
@@ -68,7 +68,7 @@ func main() {
 
 // newAPI builds the HTTP handler and the balance job that share its stores and payments. The job is nil when the AWS
 // configuration failed to load.
-func newAPI(cfg config.Config) (http.Handler, *balance.Job) {
+func newAPI(cfg config.Config, standalone bool) (http.Handler, *balance.Job) {
 	httpapi.WarnSelfPickupPlaceholders(cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -106,10 +106,26 @@ func newAPI(cfg config.Config) (http.Handler, *balance.Job) {
 	routeProvider := routes.NewCached(routes.NewAWS(georoutes.NewFromConfig(awsCfg)), routeCacheTTL, routeCacheMax)
 	keys := mapkey.NewAWS(location.NewFromConfig(awsCfg))
 	pay := newPayments(ctx, cfg, loader)
+	if _, stripeActive := pay.(*payments.Stripe); stripeActive && cfg.StripePublishableKey == "" && cfg.StripePublishableParam != "" {
+		key, err := loader.Get(ctx, cfg.StripePublishableParam)
+		if err != nil {
+			slog.Warn("stripe publishable key unavailable", "event", "startup.balance_form_disabled", "kind", errorKind(err))
+		} else if strings.HasPrefix(strings.TrimSpace(key), "pk_") {
+			cfg.StripePublishableKey = strings.TrimSpace(key)
+		}
+	}
+	if !strings.HasPrefix(cfg.StripePublishableKey, "pk_") {
+		cfg.StripePublishableKey = ""
+	}
 	job := &balance.Job{Store: bookingStore, Pay: pay, Notifier: notify.Noop{}, Cal: calendar.DefaultConfig(), Now: time.Now}
+	var local []httpapi.RouterOption
+	if standalone {
+		local = append(local, httpapi.WithBalanceJob(job.Run))
+	}
+	opts := append([]httpapi.RouterOption{httpapi.WithAdmin(adminSvc), httpapi.WithBlocks(blockStore),
+		httpapi.WithManageLimiter(manageLimiter), httpapi.WithOriginGuard(verifyOrigin)}, local...)
 	return httpapi.NewRouter(cfg, provider, routeProvider, keys, rec, holdStore, pay, bookingStore, notify.Noop{}, counter, waitlistStore,
-		httpapi.WithAdmin(adminSvc), httpapi.WithBlocks(blockStore), httpapi.WithManageLimiter(manageLimiter), httpapi.WithOriginGuard(verifyOrigin),
-		httpapi.WithBalanceJob(job.Run)), job
+		opts...), job
 }
 
 // newAdmin builds the passkey admin service, or returns nil (every /api/admin route then answers 503) when

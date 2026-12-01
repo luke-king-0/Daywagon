@@ -642,6 +642,20 @@ func (f *fakeDDB) page(items []map[string]types.AttributeValue, start map[string
 // FilterExpression (kind <> :block, or kind = :block) removes rows, as DynamoDB does, so a page can come back empty
 // with a LastEvaluatedKey.
 func (f *fakeDDB) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
+	if err := checkBindings(in.ExpressionAttributeNames, in.ExpressionAttributeValues,
+		in.KeyConditionExpression, in.FilterExpression, in.ProjectionExpression); err != nil {
+		return nil, err
+	}
+	if in.IndexName != nil && *in.IndexName == "pending-money" {
+		var rows []map[string]types.AttributeValue
+		for _, row := range f.items {
+			if evalCondition(row, *in.KeyConditionExpression, in.ExpressionAttributeNames, in.ExpressionAttributeValues) {
+				rows = append(rows, row)
+			}
+		}
+		sort.Slice(rows, func(i, j int) bool { return strAttr(rows[i], "moneyCheckedAt") < strAttr(rows[j], "moneyCheckedAt") })
+		return &dynamodb.QueryOutput{Items: rows[:min(len(rows), int(*in.Limit))]}, nil
+	}
 	f.ops = append(f.ops, "Query")
 	f.qrys = append(f.qrys, in)
 	pk := in.ExpressionAttributeValues[":pk"].(*types.AttributeValueMemberS).Value
@@ -1668,29 +1682,29 @@ func TestPaymentFieldsBothStores(t *testing.T) {
 			yes, no := true, false
 			e3 := HistoryEntry{Action: "cancelled", At: "2026-12-02T10:00:00Z", Details: HistoryDetails{Refund: &yes}}
 			if err := s.Apply(ctx, id, Transition{From: StatusConfirmed, To: StatusCancelled, Entry: e3,
-				Payment: &PaymentFields{PaySessionID: "cs_pay_1", RefundAttempt: "2", PayLinkAttempt: "0-r1", PayLinkExpiresAt: "2026-12-02T10:00:00Z"}}); err != nil {
+				Payment: &PaymentFields{PaySessionID: "cs_pay_1", DepositRefundAttempt: "2", PayLinkAttempt: "0-r1", PayLinkExpiresAt: "2026-12-02T10:00:00Z"}}); err != nil {
 				t.Fatal(err)
 			}
 			if got := scheduleOf(t, s); len(got) != 0 {
 				t.Fatalf("schedule after cancel = %+v", got)
 			}
 			e4 := HistoryEntry{Action: "refund_failed", At: "2026-12-02T10:00:01Z"}
-			if err := s.Apply(ctx, id, Transition{From: StatusCancelled, To: StatusCancelled, Entry: e4, Payment: &PaymentFields{RefundFailed: &yes}}); err != nil {
+			if err := s.Apply(ctx, id, Transition{From: StatusCancelled, To: StatusCancelled, Entry: e4, Payment: &PaymentFields{DepositRefundFailed: &yes}}); err != nil {
 				t.Fatal(err)
 			}
-			if b, _ := s.Get(ctx, id); !b.RefundFailed || b.RefundID != "" {
+			if b, _ := s.Get(ctx, id); !b.DepositRefundFailed || b.DepositRefundID != "" {
 				t.Fatalf("booking = %+v", b)
 			}
 			e5 := HistoryEntry{Action: "refunded", At: "2026-12-02T10:05:00Z"}
 			if err := s.Apply(ctx, id, Transition{From: StatusCancelled, To: StatusCancelled, Entry: e5,
-				Payment: &PaymentFields{RefundID: "re_1", RefundedAt: "2026-12-02T10:05:00Z", RefundFailed: &no}}); err != nil {
+				Payment: &PaymentFields{DepositRefundID: "re_1", DepositRefundedAt: "2026-12-02T10:05:00Z", DepositRefundFailed: &no}}); err != nil {
 				t.Fatal(err)
 			}
 			b, _ = s.Get(ctx, id)
 			if b.Status != StatusCancelled || b.StripeCustomerID != "cus_1" || b.PaymentMethodID != "pm_1" || b.CheckoutURL != "https://pay.test/1" ||
-				b.DepositPaymentIntentID != "pi_1" || b.DepositPaidAt != "2026-12-01T11:00:00Z" || b.RefundID != "re_1" ||
-				b.RefundedAt != "2026-12-02T10:05:00Z" || b.RefundFailed ||
-				b.PaySessionID != "cs_pay_1" || b.RefundAttempt != "2" || b.PayLinkAttempt != "0-r1" || b.PayLinkExpiresAt != "2026-12-02T10:00:00Z" ||
+				b.DepositPaymentIntentID != "pi_1" || b.DepositPaidAt != "2026-12-01T11:00:00Z" || b.DepositRefundID != "re_1" ||
+				b.DepositRefundedAt != "2026-12-02T10:05:00Z" || b.DepositRefundFailed ||
+				b.PaySessionID != "cs_pay_1" || b.DepositRefundAttempt != "2" || b.PayLinkAttempt != "0-r1" || b.PayLinkExpiresAt != "2026-12-02T10:00:00Z" ||
 				!reflect.DeepEqual(b.History, []HistoryEntry{e1, e2, e3, e4, e5}) {
 				t.Fatalf("booking = %+v", b)
 			}
@@ -1713,7 +1727,7 @@ func TestApplyOnlyIfNoRefundBothStores(t *testing.T) {
 			}
 			rec := func(refund string) error {
 				return s.Apply(ctx, id, Transition{From: StatusCancelled, To: StatusCancelled, OnlyIfNoRefund: true,
-					Entry: HistoryEntry{Action: "refunded"}, Payment: &PaymentFields{RefundID: refund}})
+					Entry: HistoryEntry{Action: "refunded"}, Payment: &PaymentFields{DepositRefundID: refund}})
 			}
 			if err := rec("re_1"); err != nil {
 				t.Fatal(err)
@@ -1721,7 +1735,7 @@ func TestApplyOnlyIfNoRefundBothStores(t *testing.T) {
 			if err := rec("re_1"); !errors.Is(err, ErrRefundRecorded) {
 				t.Fatalf("second = %v", err)
 			}
-			if b, _ := s.Get(ctx, id); len(b.History) != 1 || b.RefundID != "re_1" {
+			if b, _ := s.Get(ctx, id); len(b.History) != 1 || b.DepositRefundID != "re_1" {
 				t.Errorf("booking = %+v", b)
 			}
 		})
@@ -1755,7 +1769,7 @@ func TestAWSApplyOnlyIfNoRefundRaceCondition(t *testing.T) {
 	}
 	err := a.Apply(ctx, id, Transition{
 		From: StatusCancelled, To: StatusCancelled, OnlyIfNoRefund: true,
-		Entry: HistoryEntry{Action: "refunded"}, Payment: &PaymentFields{RefundID: "re_mine"},
+		Entry: HistoryEntry{Action: "refunded"}, Payment: &PaymentFields{DepositRefundID: "re_mine"},
 	})
 	if !errors.Is(err, ErrRefundRecorded) {
 		t.Fatalf("err = %v, want ErrRefundRecorded", err)

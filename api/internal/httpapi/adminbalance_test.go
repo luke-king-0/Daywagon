@@ -10,6 +10,7 @@ import (
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/balance"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
 )
@@ -38,18 +39,18 @@ func TestDeliveredChargesTheBalanceOnce(t *testing.T) {
 	if b.BalanceStatus != bookings.BalancePaid || b.BalancePaymentIntentID == "" || b.Status != bookings.StatusDelivered {
 		t.Fatalf("booking = %+v", b)
 	}
-	cs := pay.Charges()
-	if len(cs) != 1 || cs[0].AmountCents != 7400 || cs[0].IdempotencyKey != "balance:"+id+":1" {
+	cs := pay.Confirmations()
+	if len(cs) != 1 || cs[0].IntentID != b.BalancePaymentIntentID || cs[0].IdempotencyKey != "balance-confirm:"+b.BalancePaymentIntentID+":1" {
 		t.Fatalf("charges = %+v", cs)
 	}
 	// A second delivered call is refused and charges nothing.
 	wantStatus(t, e.act(id, "delivered", nil), http.StatusConflict, "wrong_status")
-	if len(pay.Charges()) != 1 {
-		t.Fatalf("charges = %d", len(pay.Charges()))
+	if len(pay.Confirmations()) != 1 {
+		t.Fatalf("charges = %d", len(pay.Confirmations()))
 	}
-	// The evening job finds nothing left to charge.
+	// The evening job reconciles the paid intent.
 	job := &balance.Job{Store: e.store, Pay: pay, Cal: defaultCalendar()}
-	if sum, err := job.Run(context.Background()); err != nil || sum.Considered != 0 || pay.CreatedCharges() != 1 {
+	if sum, err := job.Run(context.Background()); err != nil || sum.Paid != 1 || pay.CreatedCharges() != 1 {
 		t.Fatalf("job = %+v, %v, charges %d", sum, err, pay.CreatedCharges())
 	}
 }
@@ -84,14 +85,14 @@ func TestDeliveredSCAAndAmbiguousOutcomes(t *testing.T) {
 	if b := e2.booking(t, id2); b.BalanceStatus != bookings.BalanceCharging || b.Status != bookings.StatusDelivered {
 		t.Fatalf("booking = %+v", b)
 	}
-	// The job retries under the same key and no second charge exists.
+	// The job retries against the same intent after retrieving it.
 	pay2.ChargeErr = nil
 	job := &balance.Job{Store: e2.store, Pay: pay2, Cal: defaultCalendar()}
 	if sum, err := job.Run(context.Background()); err != nil || sum.Paid != 1 {
 		t.Fatalf("job = %+v, %v", sum, err)
 	}
-	cs := pay2.Charges()
-	if len(cs) != 2 || cs[0].IdempotencyKey != cs[1].IdempotencyKey || pay2.CreatedCharges() != 1 {
+	cs := pay2.Confirmations()
+	if len(cs) != 2 || cs[0].IntentID != cs[1].IntentID || cs[0].IdempotencyKey == cs[1].IdempotencyKey || pay2.CreatedCharges() != 1 {
 		t.Fatalf("charges = %+v", cs)
 	}
 }
@@ -180,26 +181,26 @@ func TestAdminChargeBalanceRefusals(t *testing.T) {
 
 func TestAdminExtraChargesPaidDeclinedAndStored(t *testing.T) {
 	e, pay, id := payOpsEnv(t)
-	body := map[string]any{"kind": "late", "amountCents": 2500, "note": "Two days late"}
+	body := map[string]any{"submissionId": "11223344-0000-4000-8000-112233445566", "kind": "late", "amountCents": 2500, "note": "Two days late"}
 	w := e.act(id, "charges", body)
 	wantStatus(t, w, http.StatusCreated, "")
 	got := decode(t, w)
 	if got["status"] != "paid" || got["kind"] != "late" || got["amountCents"] != float64(2500) || got["note"] != "Two days late" {
 		t.Fatalf("body = %v", got)
 	}
-	cs := pay.Charges()
-	if len(cs) != 1 || cs[0].AmountCents != 2500 || cs[0].IdempotencyKey != "extra:"+id+":"+got["id"].(string) {
+	cs := pay.Confirmations()
+	if len(cs) != 1 || cs[0].IdempotencyKey != "extra-confirm:"+cs[0].IntentID+":1" {
 		t.Fatalf("charges = %+v", cs)
 	}
 
 	pay.ChargeErr = payments.ErrCardDeclined
-	w = e.act(id, "charges", map[string]any{"kind": "damage", "amountCents": 9000})
+	w = e.act(id, "charges", map[string]any{"submissionId": "11223344-0000-4000-8000-112233445577", "kind": "damage", "amountCents": 9000})
 	wantStatus(t, w, http.StatusCreated, "")
 	if got := decode(t, w); got["status"] != "failed" || got["errorKind"] != "card_declined" {
 		t.Fatalf("body = %v", got)
 	}
 	pay.ChargeErr = context.DeadlineExceeded
-	w = e.act(id, "charges", map[string]any{"kind": "extension", "amountCents": 1000})
+	w = e.act(id, "charges", map[string]any{"submissionId": "11223344-0000-4000-8000-112233445588", "kind": "extension", "amountCents": 1000})
 	wantStatus(t, w, http.StatusCreated, "")
 	if got := decode(t, w); got["status"] != "charging" {
 		t.Fatalf("body = %v", got)
@@ -237,21 +238,21 @@ func TestAdminExtraChargeValidationAndRefusals(t *testing.T) {
 			wantStatus(t, e.act(id, "charges", body), http.StatusBadRequest, "invalid_charge")
 		})
 	}
-	wantStatus(t, e.act(id, "charges", map[string]any{"kind": "late", "amountCents": 100000, "note": strings.Repeat("x", 200)}), http.StatusCreated, "")
-	if len(pay.Charges()) != 1 {
-		t.Fatalf("charges = %d", len(pay.Charges()))
+	wantStatus(t, e.act(id, "charges", map[string]any{"submissionId": "11223344-0000-4000-8000-112233445566", "kind": "late", "amountCents": 100000, "note": strings.Repeat("x", 200)}), http.StatusCreated, "")
+	if len(pay.Confirmations()) != 1 {
+		t.Fatalf("charges = %d", len(pay.Confirmations()))
 	}
 	review, _ := e.seedOps(t, today().AddDays(20), today().AddDays(27), bookings.StatusPendingReview)
-	wantStatus(t, e.act(review, "charges", map[string]any{"kind": "late", "amountCents": 100}), http.StatusConflict, "wrong_status")
+	wantStatus(t, e.act(review, "charges", map[string]any{"submissionId": "11223344-0000-4000-8000-112233445566", "kind": "late", "amountCents": 100}), http.StatusConflict, "wrong_status")
 	noCard, _ := e.seedOps(t, today().AddDays(30), today().AddDays(37), bookings.StatusConfirmed)
-	wantStatus(t, e.act(noCard, "charges", map[string]any{"kind": "late", "amountCents": 100}), http.StatusConflict, "no_saved_card")
-	wantStatus(t, e.act("a0000000000000000000000000000fff", "charges", map[string]any{"kind": "late", "amountCents": 100}), http.StatusNotFound, "not_found")
+	wantStatus(t, e.act(noCard, "charges", map[string]any{"submissionId": "11223344-0000-4000-8000-112233445566", "kind": "late", "amountCents": 100}), http.StatusConflict, "no_saved_card")
+	wantStatus(t, e.act("a0000000000000000000000000000fff", "charges", map[string]any{"submissionId": "11223344-0000-4000-8000-112233445566", "kind": "late", "amountCents": 100}), http.StatusNotFound, "not_found")
 }
 
 func TestAdminExtraChargeNeverLogsTheNoteOrStripeMessage(t *testing.T) {
 	e, pay, id := payOpsEnv(t)
 	pay.ChargeErr = fmt.Errorf("%w: card for pat@example.com refused", payments.ErrCardDeclined)
-	e.act(id, "charges", map[string]any{"kind": "damage", "amountCents": 500, "note": "Broke the SECRETNOTE tote"})
+	e.act(id, "charges", map[string]any{"submissionId": "11223344-0000-4000-8000-112233445566", "kind": "damage", "amountCents": 500, "note": "Broke the SECRETNOTE tote"})
 	out := e.log.String()
 	for _, leak := range []string{"SECRETNOTE", "pat@example.com", "refused"} {
 		if strings.Contains(out, leak) {
@@ -265,5 +266,79 @@ func TestAdminBalanceRoutesNeedASession(t *testing.T) {
 	for _, p := range []string{"charge-balance", "charges"} {
 		w := e.do(adminReq{method: http.MethodPost, path: "/bookings/" + id + "/" + p, body: map[string]any{}})
 		wantStatus(t, w, http.StatusUnauthorized, "unauthorized")
+	}
+}
+
+func TestBalanceRefundRetryCannotUseTheDepositIntent(t *testing.T) {
+	e, pay, id := payOpsEnv(t)
+	ctx := context.Background()
+	if err := e.store.SetPayment(ctx, id, bookings.PaymentFields{DepositPaymentIntentID: "pi_deposit_paid"}); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, e.act(id, "delivered", nil), http.StatusOK, "")
+	b := e.booking(t, id)
+	pay.RefundErr = context.DeadlineExceeded
+	w := e.act(id, "cancel", map[string]any{"refund": false})
+	wantStatus(t, w, http.StatusOK, "")
+	if got := decode(t, w); got["refundFailed"] != nil || got["balanceRefundFailed"] != true {
+		t.Fatalf("cancel response = %v", got)
+	}
+	wantStatus(t, e.act(id, "refund", nil), http.StatusConflict, "wrong_status")
+	pay.RefundErr = nil
+	w = e.act(id, "refund-balance", nil)
+	wantStatus(t, w, http.StatusOK, "")
+	if got := decode(t, w)["balanceRefundStatus"]; got != "refunded" {
+		t.Fatalf("balance refund = %v", got)
+	}
+	for _, r := range pay.Refunds() {
+		if r.PaymentIntentID != b.BalancePaymentIntentID || r.IdempotencyKey != "refund:"+id+":balance" {
+			t.Fatal("balance retry used a different payment")
+		}
+	}
+	b = e.booking(t, id)
+	if b.DepositRefundID != "" || b.DepositRefundFailed || b.BalanceRefundStatus != bookings.BalanceRefundDone {
+		t.Fatalf("deposit refund: %q, failed %v, balance: %s", b.DepositRefundID, b.DepositRefundFailed, b.BalanceRefundStatus)
+	}
+}
+
+func TestDeliveredRejectsAnOlderTripRevision(t *testing.T) {
+	e := newActEnv(t, true)
+	d := newDayEnv(t)
+	d.h = NewRouter(config.Config{}, nil, nil, nil, nil, e.stock, e.pay, e.store, nil, nil, nil, WithAdmin(d.svc))
+	drop := today().AddDays(14)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, drop, drop.AddDays(7), "sat-am", true)
+	b := e.booking(id)
+	from := bookings.DatesOf(b.Trip)
+	to := from
+	to.DropoffDate, to.PickupDate = from.DropoffDate.AddDays(7), from.PickupDate.AddDays(7)
+	err := e.store.Reschedule(context.Background(), id, bookings.Reschedule{
+		From: from, To: to, Days: calendar.HeldDays(to.DropoffDate, to.PickupDate, 1),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := d.do(adminReq{method: http.MethodPost, path: "/bookings/" + id + "/delivered", cookie: d.cookie,
+		body: map[string]any{"revision": b.Revision}})
+	wantStatus(t, w, http.StatusConflict, "wrong_status")
+	if got := e.booking(id); got.Status != bookings.StatusConfirmed || got.BalancePaymentIntentID != "" || e.pay.CreatedCharges() != 0 {
+		t.Fatal("obsolete delivered action moved the booking or took a payment")
+	}
+}
+
+func TestExtraResubmissionRecoversLostResponse(t *testing.T) {
+	e, pay, id := payOpsEnv(t)
+	body := map[string]any{"submissionId": "11223344-0000-4000-8000-112233445566", "kind": "late", "amountCents": 2500}
+	pay.QueueIntentOutcomes(payments.FakeLostResponse)
+	for range 2 {
+		w := e.act(id, "charges", body)
+		wantStatus(t, w, http.StatusCreated, "")
+		if got := decode(t, w); got["id"] != body["submissionId"] || got["status"] != "paid" {
+			t.Fatalf("extra: %v", got)
+		}
+	}
+	body["amountCents"] = 1000
+	wantStatus(t, e.act(id, "charges", body), http.StatusConflict, "submission_conflict")
+	if pay.CreatedCharges() != 1 || len(e.booking(t, id).Extras) != 1 {
+		t.Fatal("resubmission charged or recorded more than once")
 	}
 }

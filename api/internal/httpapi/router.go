@@ -64,15 +64,24 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		r.Delete("/holds/{id}", releaseHold(holdStore))
 		r.Post("/bookings", createBooking(cfg, provider, routeProvider, holdStore, pay, bookingStore, o.blocks, notifier))
 		r.Get("/bookings/{id}", getBooking(cfg, bookingStore))
-		r.Get("/manage/{token}", manageView(cfg, bookingStore, o.manageLimiter))
-		r.Post("/manage/{token}/reschedule", manageReschedule(cfg, bookingStore, holdStore, o.blocks, o.manageLimiter))
-		r.Post("/manage/{token}/cancel", manageCancel(cfg, bookingStore, holdStore, pay, o.manageLimiter))
-		r.Post("/manage/{token}/pay-balance", managePayBalance(cfg, bookingStore, pay, o.manageLimiter))
+		manageCfg := cfg
+		fake, fakeActive := pay.(*payments.DevFake)
+		manageCfg.FakePaymentsEnabled = fakeActive && (cfg.Stage == "local" || cfg.Stage == "dev")
+		if pay == nil {
+			manageCfg.StripePublishableKey = ""
+		}
+		r.Get("/manage/{token}", manageView(manageCfg, bookingStore, o.manageLimiter))
+		r.Post("/manage/{token}/reschedule", manageReschedule(manageCfg, bookingStore, holdStore, o.blocks, o.manageLimiter))
+		r.Post("/manage/{token}/cancel", manageCancel(manageCfg, bookingStore, holdStore, pay, o.manageLimiter))
+		r.Post("/manage/{token}/pay-balance", managePayBalance(manageCfg, bookingStore, pay, o.manageLimiter))
+		if manageCfg.FakePaymentsEnabled {
+			r.Post("/manage/{token}/pay-balance/fake", manageFakePayBalance(bookingStore, fake, o.manageLimiter))
+		}
 		r.Post("/events", recordEvent(funnelCounter))
 		r.Post("/waitlist", joinWaitlist(waitlistStore))
 		r.Post("/csp-report", cspReport())
 		r.Post("/stripe/webhook", stripeWebhook(pay, bookingStore, holdStore, notifier))
-		if cfg.Stage == "local" {
+		if cfg.Stage == "local" && o.balanceJob != nil {
 			r.Post("/dev/run-balance", devRunBalance(o.balanceJob))
 		}
 		r.Route("/admin", adminRoutes(o.admin, cfg, bookingStore, holdStore, o.blocks, pay, notifier))

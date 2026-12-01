@@ -155,6 +155,9 @@ func (m *Memory) SetStatus(_ context.Context, id, from, to string) error {
 func initBalance(b *Booking) {
 	if b.Status == StatusConfirmed && b.BalanceStatus == "" {
 		b.BalanceStatus = InitialBalanceStatus(*b)
+		if b.BalanceStatus == BalanceDue {
+			b.MoneyCheckedAt = string(b.Trip.DropoffDate)
+		}
 	}
 }
 
@@ -169,7 +172,7 @@ func (m *Memory) Apply(_ context.Context, id string, t Transition) error {
 	if err := checkTransition(b, t); err != nil {
 		return err
 	}
-	if t.OnlyIfNoRefund && b.RefundID != "" {
+	if t.OnlyIfNoRefund && b.DepositRefundID != "" {
 		return ErrRefundRecorded
 	}
 	next := b
@@ -208,16 +211,15 @@ func applyPayment(b *Booking, p PaymentFields) {
 	set(&b.DepositPaymentIntentID, p.DepositPaymentIntentID)
 	set(&b.DepositPaidAt, p.DepositPaidAt)
 	set(&b.CheckoutURL, p.CheckoutURL)
-	set(&b.RefundID, p.RefundID)
-	set(&b.RefundedAt, p.RefundedAt)
+	set(&b.DepositRefundID, p.DepositRefundID)
+	set(&b.DepositRefundedAt, p.DepositRefundedAt)
 	set(&b.PaySessionID, p.PaySessionID)
-	set(&b.RefundAttempt, p.RefundAttempt)
+	set(&b.DepositRefundAttempt, p.DepositRefundAttempt)
 	set(&b.PayLinkAttempt, p.PayLinkAttempt)
 	set(&b.PayLinkExpiresAt, p.PayLinkExpiresAt)
-	set(&b.BalanceRefundID, p.BalanceRefundID)
 	set(&b.BalanceRefundStatus, p.BalanceRefundStatus)
-	if p.RefundFailed != nil {
-		b.RefundFailed = *p.RefundFailed
+	if p.DepositRefundFailed != nil {
+		b.DepositRefundFailed = *p.DepositRefundFailed
 	}
 }
 

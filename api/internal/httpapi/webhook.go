@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/luke-king-0/ReadyBorrow/api/internal/balance"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
@@ -105,8 +106,13 @@ func processEvent(ctx context.Context, ev payments.Event, pay payments.Checkout,
 		RequestLogger(ctx).WarnContext(ctx, "webhook for unknown booking", "event", "payment.webhook", "operation", "process", "outcome", "unknown_booking")
 		return nil
 	}
+	switch ev.Type {
+	case payments.EventIntentSucceeded, payments.EventIntentFailed, payments.EventIntentCanceled:
+		return (balance.Engine{Store: store, Pay: pay, Notifier: notifier}).Webhook(ctx, ev)
+	}
 	if ev.Purpose == payments.PurposeBalance {
-		return balanceEvent(ctx, ev, b, pay, store)
+		// Legacy balance Checkout events must never enter deposit processing.
+		return nil
 	}
 	switch ev.Type {
 	case payments.EventCompleted:
@@ -147,7 +153,7 @@ func hasAction(b bookings.Booking, action string) bool {
 // recorded or failed yet.
 func lateRefundDue(ev payments.Event, b bookings.Booking) bool {
 	return b.Status == bookings.StatusCancelled && ev.Mode == string(payments.ModePayment) && ev.PaymentStatus == "paid" &&
-		ev.PaymentIntentID != "" && b.RefundID == "" && !b.RefundFailed && hasAction(b, "approved_pay_link") && !hasAction(b, "paid")
+		ev.PaymentIntentID != "" && b.DepositRefundID == "" && !b.DepositRefundFailed && hasAction(b, "approved_pay_link") && !hasAction(b, "paid")
 }
 
 // duplicatePayment is true for a paid payment-mode session whose PaymentIntent is not the one that paid this
@@ -176,7 +182,7 @@ func refundDuplicatePayment(ctx context.Context, ev payments.Event, b bookings.B
 		logOperationError(ctx, "payment.webhook", "refund", "duplicate payment refund failed", err)
 		return applyWebhookTransition(ctx, store, b.ID, bookings.Transition{
 			From: b.Status, To: b.Status, Entry: nowEntry("refund_failed", bookings.HistoryDetails{Reason: ev.PaymentIntentID}),
-			Payment: &bookings.PaymentFields{RefundFailed: &yes},
+			Payment: &bookings.PaymentFields{DepositRefundFailed: &yes},
 		})
 	}
 	amount := b.Quote.DepositCents
@@ -204,7 +210,7 @@ func refundLatePayment(ctx context.Context, ev payments.Event, b bookings.Bookin
 		// A refund recorded meanwhile outranks this failure flag.
 		err = applyWebhookTransition(ctx, store, b.ID, bookings.Transition{
 			From: bookings.StatusCancelled, To: bookings.StatusCancelled, OnlyIfNoRefund: true,
-			Entry: nowEntry("refund_failed", bookings.HistoryDetails{}), Payment: &bookings.PaymentFields{RefundFailed: &yes},
+			Entry: nowEntry("refund_failed", bookings.HistoryDetails{}), Payment: &bookings.PaymentFields{DepositRefundFailed: &yes},
 		})
 		if errors.Is(err, bookings.ErrRefundRecorded) {
 			return nil
@@ -216,7 +222,7 @@ func refundLatePayment(ctx context.Context, ev payments.Event, b bookings.Bookin
 		From: bookings.StatusCancelled, To: bookings.StatusCancelled, OnlyIfNoRefund: true,
 		Entry: nowEntry("refunded_late", bookings.HistoryDetails{Refunded: &amount}),
 		Payment: &bookings.PaymentFields{
-			RefundID: res.RefundID, RefundedAt: time.Now().UTC().Format(time.RFC3339), RefundFailed: &no,
+			DepositRefundID: res.RefundID, DepositRefundedAt: time.Now().UTC().Format(time.RFC3339), DepositRefundFailed: &no,
 		},
 	})
 	if errors.Is(err, bookings.ErrRefundRecorded) {
@@ -408,34 +414,4 @@ func markNeedsAttention(ctx context.Context, store bookings.Store, b bookings.Bo
 		logOperation(ctx, "booking.transition", "confirm", "needs_attention")
 	}
 	return err
-}
-
-// balanceEvent handles a Checkout session that pays a booking's balance. A paid session marks the balance paid, once
-// (repeat deliveries and the event marker both make it idempotent). It never changes the booking's status. A balance
-// paid after the booking was cancelled is refunded in full, and a second payment of an already paid balance (the job
-// charged the card while the customer used the link) refunds the newer payment.
-func balanceEvent(ctx context.Context, ev payments.Event, b bookings.Booking, pay payments.Checkout, store bookings.Store) error {
-	if ev.Type != payments.EventCompleted || ev.PaymentStatus != "paid" || ev.PaymentIntentID == "" {
-		return nil // an expired link, or one not paid yet: nothing to record
-	}
-	if b.BalanceStatus == bookings.BalancePaid && b.BalancePaymentIntentID != "" && b.BalancePaymentIntentID != ev.PaymentIntentID {
-		RequestLogger(ctx).WarnContext(ctx, "balance paid twice", "event", "payment.webhook", "operation", "refund", "outcome", "duplicate_balance")
-		_, err := pay.Refund(ctx, payments.RefundInput{PaymentIntentID: ev.PaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":dup:" + ev.PaymentIntentID})
-		return err
-	}
-	if err := store.MarkBalancePaid(ctx, b.ID, ev.PaymentIntentID, time.Now().UTC().Format(time.RFC3339)); err != nil {
-		return err
-	}
-	logOperation(ctx, "payment.balance", "pay_link", "paid")
-	if b.Status != bookings.StatusCancelled {
-		return nil
-	}
-	cur, err := store.Get(ctx, b.ID)
-	if err != nil {
-		return err
-	}
-	if !refundBalance(ctx, store, pay, cur) {
-		return errors.New("balance refund failed")
-	}
-	return nil
 }

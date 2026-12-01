@@ -39,7 +39,7 @@ func (d *DevFake) ChargeOffSession(_ context.Context, in ChargeInput) (Charge, e
 
 // Refund returns a deterministic dev refund id.
 func (d *DevFake) Refund(ctx context.Context, in RefundInput) (RefundResult, error) {
-	if _, err := d.Fake.RetrieveIntent(ctx, in.PaymentIntentID); err == nil {
+	if _, err := d.RetrieveIntent(ctx, in.PaymentIntentID); err == nil {
 		return d.Fake.Refund(ctx, in)
 	}
 	return RefundResult{RefundID: "re_dev_" + in.PaymentIntentID, Status: RefundSucceeded}, nil

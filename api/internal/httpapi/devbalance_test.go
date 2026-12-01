@@ -27,7 +27,7 @@ func TestDevRunBalanceOnlyOnLocal(t *testing.T) {
 	h := NewRouter(config.Config{Stage: "local"}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/dev/run-balance", nil))
-	if rec.Code != http.StatusServiceUnavailable {
+	if rec.Code != http.StatusNotFound {
 		t.Fatalf("no job: status = %d", rec.Code)
 	}
 }

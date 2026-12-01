@@ -31,8 +31,10 @@ type Config struct {
 	Hub pricing.Point
 	// StripeSecretParam and StripeWebhookParam are SSM parameter names (not secrets) for the Stripe API key and
 	// webhook signing secret. Payments are off unless both are set.
-	StripeSecretParam  string
-	StripeWebhookParam string
+	StripeSecretParam      string
+	StripeWebhookParam     string
+	StripePublishableParam string
+	StripePublishableKey   string
 	// OriginVerifyParam is the SSM parameter name for the CloudFront origin header. Empty disables the guard.
 	OriginVerifyParam string
 	// PublicBaseURL is the site origin, without a trailing slash, for Checkout success and cancel URLs.
@@ -74,13 +76,15 @@ func Load() Config {
 			Lng: getenvCoord("HUB_LNG", defaultHubLng, 180),
 		},
 
-		StripeSecretParam:   getenv("STRIPE_SECRET_PARAM", ""),
-		StripeWebhookParam:  getenv("STRIPE_WEBHOOK_PARAM", ""),
-		OriginVerifyParam:   getenv("ORIGIN_VERIFY_PARAM", ""),
-		PublicBaseURL:       strings.TrimRight(getenv("PUBLIC_BASE_URL", ""), "/"),
-		AdminOrigin:         strings.TrimRight(getenv("ADMIN_ORIGIN", ""), "/"),
-		SelfPickupEnabled:   getenv("SELF_PICKUP_ENABLED", "") == "true",
-		FakePaymentsEnabled: getenv("FAKE_PAYMENTS_ENABLED", "") == "true" && (d.Stage == "dev" || d.Stage == "local"),
+		StripeSecretParam:      getenv("STRIPE_SECRET_PARAM", ""),
+		StripeWebhookParam:     getenv("STRIPE_WEBHOOK_PARAM", ""),
+		StripePublishableParam: getenv("STRIPE_PUBLISHABLE_PARAM", ""),
+		StripePublishableKey:   getenv("STRIPE_PUBLISHABLE_KEY", ""),
+		OriginVerifyParam:      getenv("ORIGIN_VERIFY_PARAM", ""),
+		PublicBaseURL:          strings.TrimRight(getenv("PUBLIC_BASE_URL", ""), "/"),
+		AdminOrigin:            strings.TrimRight(getenv("ADMIN_ORIGIN", ""), "/"),
+		SelfPickupEnabled:      getenv("SELF_PICKUP_ENABLED", "") == "true",
+		FakePaymentsEnabled:    getenv("FAKE_PAYMENTS_ENABLED", "") == "true" && (d.Stage == "dev" || d.Stage == "local"),
 	}
 }
 

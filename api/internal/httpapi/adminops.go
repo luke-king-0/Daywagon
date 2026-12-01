@@ -72,7 +72,7 @@ func applyOrFail(ctx context.Context, w http.ResponseWriter, store bookings.Stor
 
 // applyResult answers 409 or 503 for a failed Apply, and reports whether the caller may go on.
 func applyResult(ctx context.Context, w http.ResponseWriter, err error, action string) bool {
-	if errors.Is(err, bookings.ErrWrongStatus) {
+	if errors.Is(err, bookings.ErrWrongStatus) || errors.Is(err, bookings.ErrTripChanged) {
 		wrongStatus(w)
 		return false
 	}
@@ -84,10 +84,8 @@ func applyResult(ctx context.Context, w http.ResponseWriter, err error, action s
 	return true
 }
 
-// adminDelivered moves a confirmed booking to delivered and then charges its balance to the saved card, through the
-// same claim and idempotency key as the scheduled job. A charge that is declined, needs the customer or gets no answer
-// never undoes the delivered mark: the answer is 200 with a "balance" field (paid, failed, action_required,
-// ambiguous or none), and the job retries later. A repeat call on a delivered booking charges nothing new.
+// adminDelivered records delivery against the displayed trip revision and then attempts the pinned balance intent.
+// The delivery stands regardless of the payment outcome, which is returned separately.
 func adminDelivered(store bookings.Store, pay payments.Checkout, notifier notify.Notifier) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), dayTimeout)
@@ -100,7 +98,17 @@ func adminDelivered(store bookings.Store, pay payments.Checkout, notifier notify
 			wrongStatus(w)
 			return
 		}
-		t := bookings.Transition{From: bookings.StatusConfirmed, To: bookings.StatusDelivered, Entry: nowEntry("delivered", bookings.HistoryDetails{})}
+		var req struct {
+			Revision *int `json:"revision"`
+		}
+		if !decodeJSON(w, r, maxBody, &req) {
+			return
+		}
+		if req.Revision == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "revision_required"})
+			return
+		}
+		t := bookings.Transition{From: bookings.StatusConfirmed, To: bookings.StatusDelivered, Entry: nowEntry("delivered", bookings.HistoryDetails{}), ExpectedRevision: req.Revision}
 		if !applyOrFail(ctx, w, store, b.ID, t) {
 			return
 		}

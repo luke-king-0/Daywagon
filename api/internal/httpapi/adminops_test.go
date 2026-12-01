@@ -108,6 +108,10 @@ func (e *opsEnv) seedOps(t *testing.T, drop, pick calendar.Date, status string) 
 }
 
 func (e *opsEnv) act(id, action string, body any) *httptest.ResponseRecorder {
+	if action == "delivered" && body == nil {
+		b, _ := e.store.Get(context.Background(), id)
+		body = map[string]any{"revision": b.Revision}
+	}
 	return e.do(adminReq{method: http.MethodPost, path: "/bookings/" + id + "/" + action, body: body, cookie: e.cookie})
 }
 

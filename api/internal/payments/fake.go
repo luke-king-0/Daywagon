@@ -24,6 +24,7 @@ type Fake struct {
 	mu              sync.Mutex
 	clock           time.Time
 	outcomes        []string
+	confirmations   []ConfirmIntentInput
 	intents         map[string]Intent
 	intentBy        map[string]fakeIntentReply
 	refundAt        map[string]time.Time
@@ -199,5 +200,11 @@ func (f *Fake) ExpiredSessions() []string {
 func (f *Fake) CreatedCharges() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return len(f.chargeBy)
+	n := len(f.chargeBy)
+	for _, pi := range f.intents {
+		if pi.Status == IntentSucceeded {
+			n++
+		}
+	}
+	return n
 }

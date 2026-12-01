@@ -230,8 +230,9 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 	out.BalanceCents = bookings.BalanceCents(b.Quote)
 	if bookings.BalanceChargeable(b.Status) {
 		out.BalanceStatus = bookings.EffectiveBalanceStatus(b)
+		out.CanPayBalance = (cfg.StripePublishableKey != "" || cfg.FakePaymentsEnabled) &&
+			b.BalancePaymentIntentID != "" && (out.BalanceStatus == bookings.BalanceFailed || out.BalanceStatus == bookings.BalanceActionRequired)
 	}
-	out.CanPayBalance = canPayBalance(b, calendar.DefaultConfig().Today(now))
 	out.CanReschedule = canRescheduleStatus(b.Status) && used < bookings.MaxReschedules &&
 		bookings.AtLeastHoursBefore(cal, b, now, policy.FullRefundHours)
 	if !b.SelfPickup {

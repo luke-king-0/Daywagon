@@ -432,7 +432,7 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 		if err := checkTransition(b, t); err != nil {
 			return b, nil, err
 		}
-		if t.OnlyIfNoRefund && b.RefundID != "" {
+		if t.OnlyIfNoRefund && b.DepositRefundID != "" {
 			return b, nil, ErrRefundRecorded
 		}
 		b.Status = t.To
@@ -441,6 +441,9 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 			return b, nil, err
 		}
 		u := a.statusUpdate(id, t.From, t.To)
+		if t.ExpectedMoneyVersion != nil {
+			u.ConditionExpression = ptr(*u.ConditionExpression + moneyVersionGuard(*t.ExpectedMoneyVersion, u.ExpressionAttributeValues))
+		}
 		if t.ExpectedBalanceIntent != nil {
 			cond := *u.ConditionExpression
 			if *t.ExpectedBalanceIntent == "" {
@@ -474,6 +477,10 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 			u.ExpressionAttributeValues[":mi"] = &types.AttributeValueMemberBOOL{Value: t.MissingItems}
 		}
 		if t.Payment != nil {
+			if t.Payment.BalanceRefundStatus == BalanceRefundOwed {
+				expr += ", moneyQueue = :queue, moneyCheckedAt = if_not_exists(moneyCheckedAt, :unchecked)"
+				u.ExpressionAttributeValues[":queue"], u.ExpressionAttributeValues[":unchecked"] = str("pending"), str("0")
+			}
 			pe, pn, pv := paymentSets(*t.Payment)
 			if pe != "" {
 				expr += ", " + pe
@@ -517,18 +524,17 @@ func paymentSets(p PaymentFields) (expr string, names map[string]string, vals ma
 	add("depositPaymentIntentId", p.DepositPaymentIntentID)
 	add("depositPaidAt", p.DepositPaidAt)
 	add("checkoutUrl", p.CheckoutURL)
-	add("refundId", p.RefundID)
-	add("refundedAt", p.RefundedAt)
+	add("refundId", p.DepositRefundID)
+	add("refundedAt", p.DepositRefundedAt)
 	add("paySessionId", p.PaySessionID)
-	add("refundAttempt", p.RefundAttempt)
+	add("refundAttempt", p.DepositRefundAttempt)
 	add("payLinkAttempt", p.PayLinkAttempt)
 	add("payLinkExpiresAt", p.PayLinkExpiresAt)
-	add("balanceRefundId", p.BalanceRefundID)
 	add("balanceRefundStatus", p.BalanceRefundStatus)
-	if p.RefundFailed != nil {
+	if p.DepositRefundFailed != nil {
 		parts = append(parts, "#p_refundFailed = :p_refundFailed")
 		names["#p_refundFailed"] = "refundFailed"
-		vals[":p_refundFailed"] = &types.AttributeValueMemberBOOL{Value: *p.RefundFailed}
+		vals[":p_refundFailed"] = &types.AttributeValueMemberBOOL{Value: *p.DepositRefundFailed}
 	}
 	return strings.Join(parts, ", "), names, vals
 }
@@ -693,7 +699,7 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	b.Trip = stock.Trip{DropoffDate: trip.DropoffDate, DropoffWindow: trip.DropoffWindow, PickupDate: trip.PickupDate, PickupWindow: trip.PickupWindow, Plan: trip.Plan}
 	b.SessionID, b.CheckoutURL, b.CreatedAt = s("sessionId"), s("checkoutUrl"), s("createdAt")
 	b.TermsVersion, b.AgreedAt = s("termsVersion"), s("agreedAt")
-	b.CardSaved, b.MissingItems, b.SelfReturn, b.RefundFailed = flag("cardSaved"), flag("missingItems"), flag("selfReturn"), flag("refundFailed")
+	b.CardSaved, b.MissingItems, b.SelfReturn, b.DepositRefundFailed = flag("cardSaved"), flag("missingItems"), flag("selfReturn"), flag("refundFailed")
 	b.SelfPickup = flag("selfPickup")
 	b.Trip.SelfPickup = b.SelfPickup
 	if av, ok := it["source"]; ok {
@@ -710,10 +716,11 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	}
 	b.StripeCustomerID, b.PaymentMethodID = s("stripeCustomerId"), s("paymentMethodId")
 	b.DepositPaymentIntentID, b.DepositPaidAt = s("depositPaymentIntentId"), s("depositPaidAt")
-	b.RefundID, b.RefundedAt = s("refundId"), s("refundedAt")
+	b.DepositRefundID, b.DepositRefundedAt = s("refundId"), s("refundedAt")
 	b.PaySessionID, b.PayLinkAttempt, b.PayLinkExpiresAt = s("paySessionId"), s("payLinkAttempt"), s("payLinkExpiresAt")
-	b.RefundAttempt = s("refundAttempt")
+	b.DepositRefundAttempt = s("refundAttempt")
 	b.BalanceStatus, b.BalanceAttempts, b.BalanceErrorKind = s("balanceStatus"), int(n("balanceAttempts")), s("balanceErrorKind")
+	b.BalanceRefundAttempt = int(n("balanceRefundAttempt"))
 	b.BalanceRefundStatus, b.MoneyCheckedAt, b.MoneyVersion = s("balanceRefundStatus"), s("moneyCheckedAt"), int(n("moneyVersion"))
 	b.BalancePaymentIntentID, b.BalancePaidAt, b.BalanceRefundID = s("balancePaymentIntentId"), s("balancePaidAt"), s("balanceRefundId")
 	if av, ok := it["extras"]; ok {

@@ -13,6 +13,7 @@ const (
 	metaSubmission    = "submission_id"
 )
 
+// CreateIntent creates a card-only PaymentIntent without charging it.
 func (s *Stripe) CreateIntent(ctx context.Context, in IntentInput) (Intent, error) {
 	if in.AmountCents <= 0 || in.CustomerID == "" || in.IdempotencyKey == "" {
 		return Intent{}, errors.New("payments: payment intent needs an amount, customer and key")
@@ -34,20 +35,24 @@ func (s *Stripe) CreateIntent(ctx context.Context, in IntentInput) (Intent, erro
 	return stripeIntent(s.client.V1PaymentIntents.Create(ctx, params))
 }
 
+// RetrieveIntent reads the current provider state.
 func (s *Stripe) RetrieveIntent(ctx context.Context, id string) (Intent, error) {
 	return stripeIntent(s.client.V1PaymentIntents.Retrieve(ctx, id, nil))
 }
 
+// ConfirmIntent attempts a saved-card payment on an existing intent.
 func (s *Stripe) ConfirmIntent(ctx context.Context, in ConfirmIntentInput) (Intent, error) {
 	params := &stripe.PaymentIntentConfirmParams{OffSession: stripe.Bool(true), PaymentMethod: stripe.String(in.PaymentMethodID)}
 	params.SetIdempotencyKey(in.IdempotencyKey)
 	return stripeIntent(s.client.V1PaymentIntents.Confirm(ctx, in.IntentID, params))
 }
 
+// CancelIntent invalidates an existing intent.
 func (s *Stripe) CancelIntent(ctx context.Context, id string) (Intent, error) {
 	return stripeIntent(s.client.V1PaymentIntents.Cancel(ctx, id, nil))
 }
 
+// ListIntents reads every PaymentIntent for a customer through the paginated list API.
 func (s *Stripe) ListIntents(ctx context.Context, customer string) ([]Intent, error) {
 	params := &stripe.PaymentIntentListParams{Customer: stripe.String(customer)}
 	var intents []Intent

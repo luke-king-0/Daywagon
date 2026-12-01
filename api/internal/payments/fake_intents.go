@@ -9,6 +9,7 @@ import (
 	"time"
 )
 
+// Outcomes the fake provider can simulate during confirmation.
 const (
 	FakeDecline      = "decline"
 	FakeAuthenticate = "authenticate"
@@ -50,6 +51,7 @@ func (f *Fake) Advance(d time.Duration) {
 	}
 }
 
+// CreateIntent implements Checkout.
 func (f *Fake) CreateIntent(ctx context.Context, in IntentInput) (Intent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -76,6 +78,7 @@ func (f *Fake) CreateIntent(ctx context.Context, in IntentInput) (Intent, error)
 	return p, nil
 }
 
+// RetrieveIntent implements Checkout.
 func (f *Fake) RetrieveIntent(ctx context.Context, id string) (Intent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -89,6 +92,7 @@ func (f *Fake) RetrieveIntent(ctx context.Context, id string) (Intent, error) {
 	return p, nil
 }
 
+// ListIntents implements Checkout.
 func (f *Fake) ListIntents(ctx context.Context, customer string) ([]Intent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -107,6 +111,14 @@ func (f *Fake) ListIntents(ctx context.Context, customer string) ([]Intent, erro
 	return found, nil
 }
 
+// Confirmations returns the off-session requests, including idempotent retries.
+func (f *Fake) Confirmations() []ConfirmIntentInput {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.confirmations)
+}
+
+// ConfirmIntent implements Checkout.
 func (f *Fake) ConfirmIntent(ctx context.Context, in ConfirmIntentInput) (Intent, error) {
 	return f.confirmIntent(ctx, in, "", false)
 }
@@ -119,6 +131,9 @@ func (f *Fake) PayFakeIntent(ctx context.Context, id string) (Intent, error) {
 func (f *Fake) confirmIntent(ctx context.Context, in ConfirmIntentInput, fallback string, onSession bool) (Intent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if !onSession {
+		f.confirmations = append(f.confirmations, in)
+	}
 	if err := ctx.Err(); err != nil {
 		return Intent{}, err
 	}
@@ -126,7 +141,7 @@ func (f *Fake) confirmIntent(ctx context.Context, in ConfirmIntentInput, fallbac
 		return r.Intent, r.err
 	}
 	p, ok := f.intents[in.IntentID]
-	if !ok || (p.Status != IntentNeedsMethod && p.Status != IntentNeedsConfirm && !(onSession && p.Status == IntentNeedsAction)) {
+	if !ok || (p.Status != IntentNeedsMethod && p.Status != IntentNeedsConfirm && (!onSession || p.Status != IntentNeedsAction)) {
 		return Intent{}, errFakeTerminal
 	}
 	if !onSession && (in.IdempotencyKey == "" || in.PaymentMethodID == "") {
@@ -188,6 +203,7 @@ func (f *Fake) FinishFakeProcessing(id string, success bool) {
 	f.intents[id] = p
 }
 
+// CancelIntent implements Checkout.
 func (f *Fake) CancelIntent(ctx context.Context, id string) (Intent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -203,6 +219,7 @@ func (f *Fake) CancelIntent(ctx context.Context, id string) (Intent, error) {
 	return p, nil
 }
 
+// ListRefunds implements Checkout.
 func (f *Fake) ListRefunds(ctx context.Context, intentID string) ([]RefundResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

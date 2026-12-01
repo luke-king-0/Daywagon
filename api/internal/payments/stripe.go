@@ -17,7 +17,6 @@ const (
 	productName   = "ReadyBorrow deposit"
 	metaBookingID = "bookingId"
 	metaPurpose   = "purpose"
-	balanceName   = "ReadyBorrow balance"
 	httpTimeout   = 10 * time.Second
 )
 
@@ -69,9 +68,6 @@ func (s *Stripe) CreateSession(ctx context.Context, in SessionInput) (Session, e
 	if in.Email != "" {
 		params.CustomerEmail = stripe.String(in.Email)
 	}
-	if in.Purpose != "" {
-		params.Metadata[metaPurpose] = in.Purpose
-	}
 	switch in.Mode {
 	case ModePayment:
 		if in.AmountCents <= 0 {
@@ -81,24 +77,17 @@ func (s *Stripe) CreateSession(ctx context.Context, in SessionInput) (Session, e
 		params.CustomerCreation = stripe.String("always")
 		// The SDK has no field for payment_method_types, so it goes in as an extra form parameter.
 		params.AddExtra("payment_method_types[0]", "card")
-		name := productName
-		if in.Purpose == PurposeBalance {
-			name = balanceName
-		}
 		params.LineItems = []*stripe.CheckoutSessionCreateLineItemParams{{
 			Quantity: stripe.Int64(1),
 			PriceData: &stripe.CheckoutSessionCreateLineItemPriceDataParams{
 				Currency:    stripe.String(currency),
 				UnitAmount:  stripe.Int64(in.AmountCents),
-				ProductData: &stripe.CheckoutSessionCreateLineItemPriceDataProductDataParams{Name: stripe.String(name)},
+				ProductData: &stripe.CheckoutSessionCreateLineItemPriceDataProductDataParams{Name: stripe.String(productName)},
 			},
 		}}
 		params.PaymentIntentData = &stripe.CheckoutSessionCreatePaymentIntentDataParams{
-			Metadata: map[string]string{metaBookingID: in.BookingID},
-		}
-		if in.Purpose != PurposeBalance {
-			// The deposit keeps the card for the later balance charge. A balance link needs no further use.
-			params.PaymentIntentData.SetupFutureUsage = stripe.String("off_session")
+			Metadata:         map[string]string{metaBookingID: in.BookingID},
+			SetupFutureUsage: stripe.String("off_session"),
 		}
 	case ModeSetup:
 		params.Mode = stripe.String(string(stripe.CheckoutSessionModeSetup))

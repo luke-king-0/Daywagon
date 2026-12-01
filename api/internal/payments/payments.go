@@ -56,10 +56,9 @@ type SessionInput struct {
 	ExpiresAt      time.Time
 	SuccessURL     string
 	CancelURL      string
-	// Purpose is PurposeBalance for a balance pay link, and empty for a deposit. It goes into the session's metadata.
-	Purpose string
 }
 
+// PaymentIntent metadata purposes.
 const (
 	PurposeBalance = "balance"
 	PurposeExtra   = "extra"
@@ -81,7 +80,7 @@ type Event struct {
 	PaymentStatus string
 	// Mode is the session's mode: "payment" or "setup".
 	Mode string
-	// Purpose is the session's metadata purpose: PurposeBalance, or empty for a deposit or card setup.
+	// Purpose distinguishes balance and extra PaymentIntent events from deposit and setup events.
 	Purpose      string
 	SubmissionID string
 	// PaymentIntentID and CustomerID are set on a payment-mode session, SetupIntentID and CustomerID on a setup-mode
@@ -111,6 +110,7 @@ type IntentInput struct {
 	IdempotencyKey                   string
 }
 
+// PaymentIntent statuses returned by the provider.
 const (
 	IntentNeedsMethod  = "requires_payment_method"
 	IntentNeedsConfirm = "requires_confirmation"
@@ -147,6 +147,7 @@ type RefundResult struct {
 	AmountCents int64
 }
 
+// Refund statuses returned by the provider.
 const (
 	RefundSucceeded = "succeeded"
 	RefundPending   = "pending"

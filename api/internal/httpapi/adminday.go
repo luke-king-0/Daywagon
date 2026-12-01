@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -52,6 +53,7 @@ func packsOf(b bookings.Booking) itemCountsJSON {
 }
 
 type stopJSON struct {
+	Revision      int            `json:"revision"`
 	BookingID     string         `json:"bookingId"`
 	Kind          string         `json:"kind"`
 	WindowID      string         `json:"windowId"`
@@ -147,9 +149,14 @@ func dayStops(ctx context.Context, cal calendar.Config, store bookings.Store, da
 			}
 			cache[it.BookingID] = b
 		}
+		if !slices.ContainsFunc(bookings.ScheduleItems(b), func(current bookings.ScheduleItem) bool {
+			return current.PK() == it.PK() && current.SK() == it.SK() && current.WindowID == it.WindowID
+		}) {
+			continue
+		}
 		ws := windowsFor(cal, it.Kind)
 		st := stopJSON{
-			BookingID: it.BookingID, Kind: it.Kind, WindowID: it.WindowID, WindowLabel: windowLabel(ws, it.WindowID),
+			BookingID: it.BookingID, Revision: b.Revision, Kind: it.Kind, WindowID: it.WindowID, WindowLabel: windowLabel(ws, it.WindowID),
 			Status: b.Status, CustomerName: b.Contact.Name, CustomerPhone: b.Contact.Phone, Packs: packsOf(b),
 		}
 		if bookings.BalanceChargeable(b.Status) {
@@ -296,6 +303,7 @@ type handoffJSON struct {
 }
 
 type bookingDetailJSON struct {
+	Revision           int              `json:"revision"`
 	ID                 string           `json:"id"`
 	Status             string           `json:"status"`
 	Mode               string           `json:"mode"`
@@ -347,11 +355,12 @@ type balanceJSON struct {
 	Status string `json:"status"`
 	// Attempts is the claimed charge attempts, MaxAttempts the automatic cap. ErrorKind is the kind of the last
 	// failure (card_declined, authentication_required and so on), never a Stripe message.
-	Attempts    int    `json:"attempts"`
-	MaxAttempts int    `json:"maxAttempts"`
-	ErrorKind   string `json:"errorKind,omitempty"`
-	PaidAt      string `json:"paidAt,omitempty"`
-	Refunded    bool   `json:"refunded"`
+	Attempts     int    `json:"attempts"`
+	MaxAttempts  int    `json:"maxAttempts"`
+	ErrorKind    string `json:"errorKind,omitempty"`
+	PaidAt       string `json:"paidAt,omitempty"`
+	Refunded     bool   `json:"refunded"`
+	RefundStatus string `json:"refundStatus,omitempty"`
 	// CanCharge is true when "Charge balance now" would make an attempt.
 	CanCharge bool `json:"canCharge"`
 }
@@ -370,7 +379,7 @@ type extraJSON struct {
 func balanceView(b bookings.Booking) balanceJSON {
 	out := balanceJSON{
 		Cents: bookings.BalanceCents(b.Quote), Status: bookings.EffectiveBalanceStatus(b), Attempts: b.BalanceAttempts,
-		MaxAttempts: balance.MaxAttempts, ErrorKind: b.BalanceErrorKind, PaidAt: b.BalancePaidAt, Refunded: b.BalanceRefundID != "",
+		MaxAttempts: balance.MaxAttempts, RefundStatus: b.BalanceRefundStatus, ErrorKind: b.BalanceErrorKind, PaidAt: b.BalancePaidAt, Refunded: b.BalanceRefundID != "",
 	}
 	switch out.Status {
 	case bookings.BalanceDue, bookings.BalanceFailed, bookings.BalanceActionRequired, bookings.BalanceCharging:
@@ -399,7 +408,7 @@ func adminBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 		cal := calendarFor(cfg)
 		q := b.Quote
 		out := bookingDetailJSON{
-			ID: b.ID, Status: b.Status, Mode: b.Mode, Plan: b.Trip.Plan,
+			ID: b.ID, Status: b.Status, Revision: b.Revision, Mode: b.Mode, Plan: b.Trip.Plan,
 			DropoffDate: b.Trip.DropoffDate.String(), DropoffWindow: b.Trip.DropoffWindow,
 			DropoffWindowLabel: windowLabel(cal.DropoffWindows(b.SelfPickup), b.Trip.DropoffWindow),
 			PickupDate:         b.Trip.PickupDate.String(), PickupWindow: b.Trip.PickupWindow,
@@ -415,7 +424,7 @@ func adminBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 		}
 		out.CountsOut, out.CountsReturned, out.MissingItems = b.CountsOut, b.CountsReturned, b.MissingItems
 		out.DepositPaid, out.DepositPaidAt = b.DepositPaymentIntentID != "", b.DepositPaidAt
-		out.Refunded, out.RefundedAt, out.RefundFailed = b.RefundID != "", b.RefundedAt, b.RefundFailed
+		out.Refunded, out.RefundedAt, out.RefundFailed = b.DepositRefundID != "", b.DepositRefundedAt, b.DepositRefundFailed
 		if b.Status == bookings.StatusAwaitingPayment {
 			out.PayLink = b.CheckoutURL
 		}

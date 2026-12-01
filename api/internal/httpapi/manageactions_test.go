@@ -553,7 +553,7 @@ func TestCancelFullRefundAtLeast72HoursOut(t *testing.T) {
 		t.Error("refundFailed set")
 	}
 	b := e.booking(id)
-	if b.Status != bookings.StatusCancelled || b.RefundID == "" || b.RefundFailed {
+	if b.Status != bookings.StatusCancelled || b.DepositRefundID == "" || b.DepositRefundFailed {
 		t.Errorf("booking = %+v", b)
 	}
 	if rs := e.pay.Refunds(); len(rs) != 1 || rs[0].PaymentIntentID != "pi_secret" || rs[0].AmountCents != 0 || rs[0].IdempotencyKey != "refund:"+id+":0" {
@@ -699,7 +699,7 @@ func TestCancelWorksWithDevFakePayments(t *testing.T) {
 	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
 	w := e.post(e.token(id), "cancel", map[string]bool{"confirm": true})
 	wantStatus(t, w, http.StatusOK, "")
-	if b := e.booking(id); b.RefundID == "" || b.Status != bookings.StatusCancelled {
+	if b := e.booking(id); b.DepositRefundID == "" || b.Status != bookings.StatusCancelled {
 		t.Errorf("booking = %+v", b)
 	}
 }
@@ -717,7 +717,7 @@ func TestCancelRefundFailureSetsTheFlagAndAdminRetryRefundsThePolicyAmount(t *te
 		!strings.Contains(got["message"].(string), "couldn't send your refund automatically") {
 		t.Errorf("response = %v", got)
 	}
-	if b := e.booking(id); !b.RefundFailed || b.RefundID != "" || b.Status != bookings.StatusCancelled {
+	if b := e.booking(id); !b.DepositRefundFailed || b.DepositRefundID != "" || b.Status != bookings.StatusCancelled {
 		t.Errorf("booking = %+v", b)
 	}
 	for _, leak := range []string{"pi_secret", "cus_secret", tok, "pat@example.com", "Pat Doe"} {
@@ -732,7 +732,7 @@ func TestCancelRefundFailureSetsTheFlagAndAdminRetryRefundsThePolicyAmount(t *te
 	if again["refundFailed"] == true || again["message"] != "Your $25 deposit is being refunded to your card (5–10 business days)." {
 		t.Errorf("repeat = %v", again)
 	}
-	if b := e.booking(id); b.RefundID == "" || b.RefundFailed {
+	if b := e.booking(id); b.DepositRefundID == "" || b.DepositRefundFailed {
 		t.Errorf("booking = %+v", b)
 	}
 	if e.pay.CreatedRefunds() != 1 {
@@ -762,7 +762,7 @@ func TestCancelOfAnAdminCancelledBookingRepeatsItsOutcome(t *testing.T) {
 	s := nextSaturday(10)
 	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
 	if err := e.store.Apply(context.Background(), id, bookings.Transition{
-		From: bookings.StatusConfirmed, To: bookings.StatusCancelled, Payment: &bookings.PaymentFields{RefundID: "re_1"},
+		From: bookings.StatusConfirmed, To: bookings.StatusCancelled, Payment: &bookings.PaymentFields{DepositRefundID: "re_1"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -911,7 +911,7 @@ func TestRepeatCancelMessages(t *testing.T) {
 	}
 	// An owner cancel that refunded.
 	id2, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
-	if err := e.store.Apply(context.Background(), id2, bookings.Transition{From: bookings.StatusConfirmed, To: bookings.StatusCancelled, Payment: &bookings.PaymentFields{RefundID: "re_1"}}); err != nil {
+	if err := e.store.Apply(context.Background(), id2, bookings.Transition{From: bookings.StatusConfirmed, To: bookings.StatusCancelled, Payment: &bookings.PaymentFields{DepositRefundID: "re_1"}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := cancel(e, id2); got["message"] != "Your $25 deposit is being refunded to your card (5–10 business days)." {
@@ -920,7 +920,7 @@ func TestRepeatCancelMessages(t *testing.T) {
 	// An owner cancel whose refund failed: the failed wording.
 	id3, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "sat-am", true)
 	yes := true
-	if err := e.store.Apply(context.Background(), id3, bookings.Transition{From: bookings.StatusConfirmed, To: bookings.StatusCancelled, Payment: &bookings.PaymentFields{RefundFailed: &yes}}); err != nil {
+	if err := e.store.Apply(context.Background(), id3, bookings.Transition{From: bookings.StatusConfirmed, To: bookings.StatusCancelled, Payment: &bookings.PaymentFields{DepositRefundFailed: &yes}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := cancel(e, id3); got["refundFailed"] != true || !strings.Contains(got["message"].(string), "couldn't send your refund") {
