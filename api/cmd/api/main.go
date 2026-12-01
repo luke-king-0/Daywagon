@@ -26,8 +26,10 @@ import (
 	"github.com/awslabs/aws-lambda-go-api-proxy/httpadapter"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/balance"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/blocks"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/demand"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/funnel"
@@ -53,9 +55,9 @@ func main() {
 	isLambda := os.Getenv("AWS_LAMBDA_RUNTIME_API") != ""
 	cfg.OriginVerifyParam = originParam(cfg, isLambda)
 	cfg = lambdaStage(cfg, isLambda)
-	handler := newAPIHandler(cfg)
+	handler, job := newAPI(cfg)
 	if isLambda {
-		lambda.Start(httpadapter.NewV2(handler).ProxyWithContext)
+		lambda.Start(lambdaHandler(httpadapter.NewV2(handler).ProxyWithContext, job))
 		return
 	}
 	if err := serve(handler); err != nil {
@@ -64,7 +66,9 @@ func main() {
 	}
 }
 
-func newAPIHandler(cfg config.Config) http.Handler {
+// newAPI builds the HTTP handler and the balance job that share its stores and payments. The job is nil when the AWS
+// configuration failed to load.
+func newAPI(cfg config.Config) (http.Handler, *balance.Job) {
 	httpapi.WarnSelfPickupPlaceholders(cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -72,7 +76,7 @@ func newAPIHandler(cfg config.Config) http.Handler {
 	if err != nil {
 		slog.Error("aws config failed, places, routes, map, payments, funnel counts and waitlist disabled", "event", "startup.aws_config_failed", "kind", errorKind(err))
 		return httpapi.NewRouter(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
-			httpapi.WithOriginGuard(originGuard(ctx, cfg.OriginVerifyParam, nil)))
+			httpapi.WithOriginGuard(originGuard(ctx, cfg.OriginVerifyParam, nil))), nil
 	}
 	var rec demand.Recorder
 	var holdStore stock.Store
@@ -102,8 +106,10 @@ func newAPIHandler(cfg config.Config) http.Handler {
 	routeProvider := routes.NewCached(routes.NewAWS(georoutes.NewFromConfig(awsCfg)), routeCacheTTL, routeCacheMax)
 	keys := mapkey.NewAWS(location.NewFromConfig(awsCfg))
 	pay := newPayments(ctx, cfg, loader)
+	job := &balance.Job{Store: bookingStore, Pay: pay, Notifier: notify.Noop{}, Cal: calendar.DefaultConfig(), Now: time.Now}
 	return httpapi.NewRouter(cfg, provider, routeProvider, keys, rec, holdStore, pay, bookingStore, notify.Noop{}, counter, waitlistStore,
-		httpapi.WithAdmin(adminSvc), httpapi.WithBlocks(blockStore), httpapi.WithManageLimiter(manageLimiter), httpapi.WithOriginGuard(verifyOrigin))
+		httpapi.WithAdmin(adminSvc), httpapi.WithBlocks(blockStore), httpapi.WithManageLimiter(manageLimiter), httpapi.WithOriginGuard(verifyOrigin),
+		httpapi.WithBalanceJob(job.Run)), job
 }
 
 // newAdmin builds the passkey admin service, or returns nil (every /api/admin route then answers 503) when

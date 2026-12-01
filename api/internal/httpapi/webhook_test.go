@@ -18,6 +18,7 @@ import (
 type recordingNotifier struct{ n int }
 
 func (r *recordingNotifier) BookingConfirmed(context.Context, bookings.Booking) { r.n++ }
+func (r *recordingNotifier) BalanceFailed(context.Context, bookings.Booking)    {}
 
 type webhookEnv struct {
 	*bookingEnv

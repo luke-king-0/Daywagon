@@ -13,6 +13,9 @@ import (
 // justifies undoing a confirmed booking.
 type Notifier interface {
 	BookingConfirmed(ctx context.Context, b bookings.Booking)
+	// BalanceFailed tells the owner that a balance charge was declined or needs the customer, so the customer should
+	// be asked to pay from their manage link.
+	BalanceFailed(ctx context.Context, b bookings.Booking)
 }
 
 // Noop logs the notification kind and nothing else. Contact details, addresses and ids stay out of the log.
@@ -23,4 +26,9 @@ var _ Notifier = Noop{}
 // BookingConfirmed implements Notifier.
 func (Noop) BookingConfirmed(ctx context.Context, _ bookings.Booking) {
 	reqlog.Logger(ctx).InfoContext(ctx, "notification skipped", "event", "notification.skipped", "kind", "booking_confirmed")
+}
+
+// BalanceFailed implements Notifier.
+func (Noop) BalanceFailed(ctx context.Context, _ bookings.Booking) {
+	reqlog.Logger(ctx).InfoContext(ctx, "notification skipped", "event", "notification.skipped", "kind", "balance_failed")
 }

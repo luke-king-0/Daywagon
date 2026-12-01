@@ -12,10 +12,13 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/luke-king-0/ReadyBorrow/api/internal/balance"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/blocks"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
@@ -81,8 +84,11 @@ func applyResult(ctx context.Context, w http.ResponseWriter, err error, action s
 	return true
 }
 
-// adminDelivered moves a confirmed booking to delivered.
-func adminDelivered(store bookings.Store) http.HandlerFunc {
+// adminDelivered moves a confirmed booking to delivered and then charges its balance to the saved card, through the
+// same claim and idempotency key as the scheduled job. A charge that is declined, needs the customer or gets no answer
+// never undoes the delivered mark: the answer is 200 with a "balance" field (paid, failed, action_required,
+// ambiguous or none), and the job retries later. A repeat call on a delivered booking charges nothing new.
+func adminDelivered(store bookings.Store, pay payments.Checkout, notifier notify.Notifier) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), dayTimeout)
 		defer cancel()
@@ -98,8 +104,31 @@ func adminDelivered(store bookings.Store) http.HandlerFunc {
 		if !applyOrFail(ctx, w, store, b.ID, t) {
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"id": b.ID, "status": bookings.StatusDelivered})
+		writeJSON(w, http.StatusOK, map[string]string{"id": b.ID, "status": bookings.StatusDelivered, "balance": chargeOnDelivery(r.Context(), store, pay, notifier, b)})
 	}
+}
+
+// chargeOnDelivery charges the balance of a booking just marked delivered and names the outcome for the admin.
+func chargeOnDelivery(ctx context.Context, store bookings.Store, pay payments.Checkout, notifier notify.Notifier, b bookings.Booking) string {
+	if pay == nil || bookings.EffectiveBalanceStatus(b) == bookings.BalanceNone {
+		return bookings.BalanceNone
+	}
+	ctx, cancel := context.WithTimeout(ctx, moneyTimeout)
+	defer cancel()
+	res, err := balance.Charge(ctx, store, pay, notifier, b, balance.MaxAttempts)
+	switch {
+	case err != nil:
+		return string(balance.ResultAmbiguous) // the job picks it up
+	case res == balance.ResultPaid:
+		return bookings.BalancePaid
+	case res == balance.ResultDeclined:
+		return bookings.BalanceFailed
+	case res == balance.ResultActionRequired:
+		return bookings.BalanceActionRequired
+	case res == balance.ResultAmbiguous:
+		return string(balance.ResultAmbiguous)
+	}
+	return bookings.BalanceNone
 }
 
 type collectedRequest struct {
