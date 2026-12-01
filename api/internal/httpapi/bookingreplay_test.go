@@ -96,7 +96,7 @@ func TestBookingReplayOfConfirmedBookingReturnsConfirmationURL(t *testing.T) {
 		payAndConfirm(t, e, id)
 		w := e.do(http.MethodPost, "/api/bookings", replayBody(holdID, goodContact, testSubmissionID))
 		got := decodeBookingResp(t, w)
-		want := "https://rent.example.test/?booking=" + id + "&status=success"
+		want := confirmationURL(e.cfg.PublicBaseURL, e.booking(t, id), "success")
 		if w.Code != http.StatusOK || got.BookingID != id || got.CheckoutURL != want {
 			t.Errorf("saveURL=%v: %d %s, want url %s", saveURL, w.Code, w.Body, want)
 		}
@@ -120,7 +120,7 @@ func TestBookingReplayOfCardSavedBookingReturnsConfirmationURL(t *testing.T) {
 	body := strings.Replace(replayBody(holdID, goodContact, testSubmissionID), `"placeId":"near"},"pickup"`, `"placeId":"far"},"pickup"`, 1)
 	w := e.do(http.MethodPost, "/api/bookings", body)
 	got := decodeBookingResp(t, w)
-	if want := "https://rent.example.test/?booking=" + id + "&status=success"; w.Code != http.StatusOK || got.CheckoutURL != want {
+	if want := confirmationURL(e.cfg.PublicBaseURL, e.booking(t, id), "success"); w.Code != http.StatusOK || got.CheckoutURL != want {
 		t.Errorf("%d %s, want url %s", w.Code, w.Body, want)
 	}
 	// Still pending review with the hold live: also the confirmation page.
@@ -145,7 +145,7 @@ func TestBookingReplayPendingBookingOnConfirmedHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := e.do(http.MethodPost, "/api/bookings", replayBody(holdID, goodContact, testSubmissionID))
-	if got := decodeBookingResp(t, w); w.Code != http.StatusOK || got.CheckoutURL != "https://rent.example.test/?booking="+id+"&status=success" {
+	if got := decodeBookingResp(t, w); w.Code != http.StatusOK || got.CheckoutURL != confirmationURL(e.cfg.PublicBaseURL, e.booking(t, id), "success") {
 		t.Errorf("%d %s", w.Code, w.Body)
 	}
 }
@@ -419,7 +419,7 @@ func TestBookingStoredCheckoutURLFollowsTheRealSession(t *testing.T) {
 		e.pay.SetSessionStatus("cs_fake_"+id, payments.SessionComplete)
 		w := e.do(http.MethodPost, "/api/bookings", replayBody(holdID, goodContact, testSubmissionID))
 		got := decodeBookingResp(t, w)
-		if want := "https://rent.example.test/?booking=" + id + "&status=success"; w.Code != http.StatusOK || got.CheckoutURL != want {
+		if want := confirmationURL(e.cfg.PublicBaseURL, e.booking(t, id), "success"); w.Code != http.StatusOK || got.CheckoutURL != want {
 			t.Errorf("%d %s, want %s", w.Code, w.Body, want)
 		}
 	})

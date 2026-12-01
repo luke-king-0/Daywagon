@@ -3,6 +3,7 @@ package httpapi
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -31,6 +32,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/routes"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/sms"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
@@ -77,6 +79,7 @@ type bookingRequest struct {
 	Contact    contactJSON `json:"contact"`
 	Notes      string      `json:"notes"`
 	// AgreedTerms and TermsVersion record that the customer agreed to the draft of the terms they saw.
+	SMSUpdates   bool               `json:"smsUpdates"`
 	AgreedTerms  bool               `json:"agreedTerms"`
 	TermsVersion string             `json:"termsVersion"`
 	Source       attribution.Source `json:"source"`
@@ -128,6 +131,10 @@ func (r bookingRequest) fingerprint(c bookings.Contact, plan string) string {
 			fields = append(fields, strconv.Itoa(r.Items[k]))
 		}
 	}
+	// Keep pre-SMS fingerprints stable for an unticked opt-in, including active Checkout retries.
+	if r.SMSUpdates {
+		fields = append(fields, sms.ConsentVersion)
+	}
 	h := sha256.New()
 	for _, f := range fields {
 		// Length-prefix each field so two different requests never join to the same bytes.
@@ -142,17 +149,8 @@ func validContact(c contactJSON, notes string) (bookings.Contact, bool) {
 	if n := utf8.RuneCountInString(name); n < 1 || n > maxNameRunes || strings.ContainsFunc(name, unicode.IsControl) {
 		return bookings.Contact{}, false
 	}
-	var digits strings.Builder
-	for _, r := range c.Phone {
-		if r >= '0' && r <= '9' {
-			digits.WriteRune(r)
-		}
-	}
-	phone := digits.String()
-	if len(phone) == 11 && phone[0] == '1' {
-		phone = phone[1:]
-	}
-	if len(phone) != 10 {
+	phone, ok := bookings.NormalizePhone(c.Phone)
+	if !ok {
 		return bookings.Contact{}, false
 	}
 	email := strings.TrimSpace(c.Email)
@@ -432,6 +430,13 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			}
 		}
 
+		var receiptSecret [32]byte
+		if _, err := rand.Read(receiptSecret[:]); err != nil {
+			logErrorKind(r.Context(), "checkout receipt key generation failed", err)
+			storeUnavailable(w, "booking_unavailable")
+			return
+		}
+
 		b := bookings.Booking{
 			Product: req.Product, Items: items, Status: bookings.StatusPendingPayment,
 			Mode:         bookings.ModePayment,
@@ -450,6 +455,12 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			Fingerprint:       replayKey.fingerprint,
 			CheckoutExpiresAt: now.Add(checkoutSessionLifetime).UTC().Format(time.RFC3339),
 			CheckoutBase:      base,
+			CheckoutReturnKey: hex.EncodeToString(receiptSecret[:]),
+		}
+		if req.SMSUpdates {
+			b.SMSUpdates = true
+			b.SMSConsentAt = b.AgreedAt
+			b.SMSConsentVersion = sms.ConsentVersion
 		}
 		if pr.res.NeedsReview {
 			b.Status, b.Mode = bookings.StatusPendingReview, bookings.ModeSetup
@@ -558,8 +569,8 @@ func startCheckout(ctx context.Context, w http.ResponseWriter, cfg config.Config
 		AmountCents: b.Quote.DepositCents,
 		Email:       b.Contact.Email,
 		ExpiresAt:   sessionExpires,
-		SuccessURL:  confirmationURL(b.CheckoutBase, id, "success"),
-		CancelURL:   confirmationURL(b.CheckoutBase, id, "cancel"),
+		SuccessURL:  confirmationURL(b.CheckoutBase, b, "success"),
+		CancelURL:   confirmationURL(b.CheckoutBase, b, "cancel"),
 	}
 	// The key is the first one no earlier attempt used: not a burned one (it answered 5xx and Stripe replays that) and
 	// not one that made a session we found (it is expired, and the same key would return it).
@@ -694,7 +705,7 @@ func reconcileCheckout(ctx context.Context, w http.ResponseWriter, pay payments.
 		RequestLogger(ctx).WarnContext(ctx, "extra checkout session expired", "event", "payment.checkout", "operation", "expire_extra", "outcome", "expired")
 	}
 	if complete != nil {
-		checkoutResponse(w, http.StatusOK, b.ID, confirmationURL(b.CheckoutBase, b.ID, "success"))
+		checkoutResponse(w, http.StatusOK, b.ID, confirmationURL(b.CheckoutBase, b, "success"))
 		return found, true
 	}
 	url := keep.URL
@@ -728,9 +739,15 @@ func keeperSession(open []payments.Session, saved string) payments.Session {
 	return keep
 }
 
-// confirmationURL is the app's own page for a booking: the return page Checkout sends the customer back to.
-func confirmationURL(base, id, status string) string {
-	return base + "/?booking=" + id + "&status=" + status
+// The old manage token includes the booking id. A booking id can no longer open a receipt or a payment link.
+const checkoutReturnHeader = "X-RB-Checkout-Return"
+
+func confirmationURL(base string, b bookings.Booking, status string) string {
+	out := base + "/?booking=" + b.ID + "&status=" + status
+	if b.CheckoutReturnKey != "" {
+		out += "#receipt=" + b.CheckoutReturnKey
+	}
+	return out
 }
 
 func isDevFake(cfg config.Config, pay payments.Checkout) bool {
@@ -857,7 +874,7 @@ func existingBooking(parent context.Context, w http.ResponseWriter, pay payments
 		}
 		holdInUse(w)
 	case completedBooking(cur):
-		checkoutResponse(w, http.StatusOK, owner, confirmationURL(base, owner, "success"))
+		checkoutResponse(w, http.StatusOK, owner, confirmationURL(base, cur, "success"))
 	case cur.Status != bookings.StatusPendingPayment && cur.Status != bookings.StatusPendingReview:
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_mismatch"})
 	case cur.SessionID == "" && cur.CheckoutURL != "":
@@ -873,7 +890,7 @@ func existingBooking(parent context.Context, w http.ResponseWriter, pay payments
 		}
 		switch sess.Status {
 		case payments.SessionComplete:
-			checkoutResponse(w, http.StatusOK, owner, confirmationURL(base, owner, "success"))
+			checkoutResponse(w, http.StatusOK, owner, confirmationURL(base, cur, "success"))
 		case payments.SessionExpired:
 			// An older retry may have created another session for this booking.
 			if _, settled := reconcileCheckout(parent, w, pay, store, cur); settled {
@@ -941,7 +958,7 @@ func replayedBooking(parent context.Context, w http.ResponseWriter, store bookin
 	}
 	waiting := cur.Status == bookings.StatusPendingPayment || cur.Status == bookings.StatusPendingReview
 	if completedBooking(cur) || (waiting && holdFound && hold.Status == stock.StatusConfirmed) {
-		checkoutResponse(w, http.StatusOK, owner, confirmationURL(base, owner, "success"))
+		checkoutResponse(w, http.StatusOK, owner, confirmationURL(base, cur, "success"))
 		return true
 	}
 	return false
@@ -990,10 +1007,8 @@ type bookingStatusJSON struct {
 	HandoffLabel        string `json:"handoffLabel,omitempty"`
 	HandoffAddress      string `json:"handoffAddress,omitempty"`
 	HandoffInstructions string `json:"handoffInstructions,omitempty"`
-	// PayLink is the Checkout page for a booking that is awaiting payment. Like the booking id, it only lets the
-	// holder pay the deposit. Refunded is set on a cancelled booking whose deposit was refunded or is being refunded.
-	PayLink  string `json:"payLink,omitempty"`
-	Refunded bool   `json:"refunded,omitempty"`
+	// Refunded is set on a cancelled booking whose deposit was refunded or is being refunded.
+	Refunded bool `json:"refunded,omitempty"`
 	// ManagePath is the customer's private manage link (/?manage=<token>), shown only within two hours of the token
 	// being issued, for the return page. The booking id must not stay a cancel or reschedule credential, so later the
 	// owner's admin detail is the only place that returns it.
@@ -1009,8 +1024,7 @@ func windowLabel(ws []calendar.Window, id string) string {
 	return id
 }
 
-// getBooking returns a booking's status and dates. The unguessable id is the only secret, so it returns no contact
-// details or addresses.
+// getBooking serves the Checkout receipt only to a customer with the separate Checkout return proof.
 func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// The answer can carry the manage link, a credential: keep every answer out of caches.
@@ -1020,16 +1034,20 @@ func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_booking"})
 			return
 		}
+		key := r.Header.Get(checkoutReturnHeader)
+		if len(key) != sha256.Size*2 {
+			reservationError(w, http.StatusUnauthorized, "verification_required")
+			return
+		}
 		if store == nil {
 			unavailable(w, http.StatusServiceUnavailable)
 			return
 		}
-		reqlog.SetBookingID(r.Context(), id)
 		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
 		defer cancel()
 		b, err := store.Get(ctx, id)
 		if errors.Is(err, bookings.ErrNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+			reservationError(w, http.StatusUnauthorized, "verification_required")
 			return
 		}
 		if err != nil {
@@ -1037,6 +1055,14 @@ func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			storeUnavailable(w, "booking_unavailable")
 			return
 		}
+		expected := b.CheckoutReturnKey
+		checkoutExpiry, expiryErr := time.Parse(time.RFC3339, b.CheckoutExpiresAt)
+		if expected == "" || expiryErr != nil || !time.Now().Before(checkoutExpiry.Add(bookings.ManagePublicWindow)) ||
+			subtle.ConstantTimeCompare([]byte(expected), []byte(key)) != 1 {
+			reservationError(w, http.StatusUnauthorized, "verification_required")
+			return
+		}
+		reqlog.SetBookingID(r.Context(), id)
 		cal := calendarFor(cfg)
 		dropWindows := cal.DropoffWindows(b.SelfPickup)
 		out := bookingStatusJSON{
@@ -1059,9 +1085,6 @@ func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 		}
 		if isParty(b) {
 			out.Product, out.Items = productParty, partyItemsOf(b)
-		}
-		if b.Status == bookings.StatusAwaitingPayment {
-			out.PayLink = b.CheckoutURL
 		}
 		if at, ok := cancelPolicyFor(b).Deadline(cal, b); ok {
 			out.CancelDeadline = at.Format(time.RFC3339)

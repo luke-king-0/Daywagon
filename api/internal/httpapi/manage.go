@@ -2,47 +2,19 @@ package httpapi
 
 import (
 	"context"
-	"crypto/subtle"
 	"errors"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-
-	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
 )
 
-// manageNow is the clock manage handlers use for expiry and rate-limit windows; tests replace it.
+// manageNow is the clock for the customer change rules. Tests replace it.
 var manageNow = time.Now
-
-const (
-	// manageMissLimit is how many unknown, expired or malformed manage tokens one viewer IP may try per window.
-	manageMissLimit  = 30
-	manageMissWindow = 15 * time.Minute
-)
-
-// AttemptLimiter counts failures per scope inside a window. admin.Store satisfies it, so the manage endpoint reuses
-// the admin attempt counters (kind=login-attempts, id=<scope>, a deleteAfter item in the admin table) and needs no new table actions.
-type AttemptLimiter interface {
-	Attempts(ctx context.Context, scope string, now time.Time) (int, error)
-	RecordFailure(ctx context.Context, scope string, now time.Time, window time.Duration) (int, error)
-}
-
-// WithManageLimiter turns on the per-IP limit for the manage endpoints. Without it nothing is limited.
-func WithManageLimiter(l AttemptLimiter) RouterOption {
-	return func(o *routerOptions) { o.manageLimiter = l }
-}
-
-// manageScope is the hashed limiter scope of a viewer IP (never empty when the limiter runs). The raw IP is never stored.
-func manageScope(r *http.Request) string {
-	return admin.Hash("manage:ip:" + clientIP(r))
-}
 
 // managePath is the customer's link relative to the site, /?manage=<token>. The server builds no absolute URL: a GET
 // carries no Origin header, so the site origin is often unknown here. The page prefixes its own origin.
@@ -92,6 +64,7 @@ type manageViewJSON struct {
 	SelfReturn        bool         `json:"selfReturn"`
 	Handoff           *handoffJSON `json:"handoff,omitempty"`
 	DepositCents      int64        `json:"depositCents"`
+	DepositPayLink    string       `json:"depositPayLink,omitempty"`
 	DepositPaid       bool         `json:"depositPaid"`
 	DueLaterCents     int64        `json:"dueLaterCents"`
 	ReschedulesUsed   int          `json:"reschedulesUsed"`
@@ -175,70 +148,20 @@ func canRescheduleStatus(status string) bool {
 	return status == bookings.StatusConfirmed || status == bookings.StatusAwaitingPayment
 }
 
-// manageBooking finds the booking behind the request's manage token, with the per-IP limit on misses, or writes the
-// answer (404, 429 or 503) and returns ok=false. Every answer is no-store: the token is a credential.
-func manageBooking(w http.ResponseWriter, r *http.Request, store bookings.Store, limiter AttemptLimiter, now time.Time) (bookings.Booking, bool) {
-	w.Header().Set("Cache-Control", "no-store")
-	if store == nil {
-		storeUnavailable(w, "booking_unavailable")
-		return bookings.Booking{}, false
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
-	defer cancel()
-	// With no viewer IP (CloudFront always sets it and the origin guard blocks direct calls) there is nothing fair to
-	// count against, so a shared bucket is not used and the limiter is skipped.
-	if clientIP(r) == "" {
-		limiter = nil
-	}
-	scope := manageScope(r)
-	if limiter != nil {
-		n, err := limiter.Attempts(ctx, scope, now)
-		if err != nil {
-			logWarnKind(ctx, "manage limiter read failed", err) // fail open: 256-bit tokens cannot be guessed anyway
-		} else if n >= manageMissLimit {
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too_many_attempts"})
-			return bookings.Booking{}, false
-		}
-	}
-	miss := func() (bookings.Booking, bool) {
-		if limiter != nil {
-			if _, err := limiter.RecordFailure(ctx, scope, now, manageMissWindow); err != nil {
-				logWarnKind(ctx, "manage limiter write failed", err)
-			}
-		}
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
-		return bookings.Booking{}, false
-	}
-	token := chi.URLParam(r, "token")
-	id, ok := bookings.ParseManageToken(token)
+// manageBooking reads only the booking authenticated by the reservation middleware.
+func manageBooking(w http.ResponseWriter, r *http.Request) (bookings.Booking, bool) {
+	b, ok := r.Context().Value(reservationKey{}).(bookings.Booking)
 	if !ok {
-		return miss()
+		reservationError(w, http.StatusUnauthorized, "verification_required")
 	}
-	reqlog.SetBookingID(ctx, id)
-	b, err := store.Get(ctx, id)
-	if errors.Is(err, bookings.ErrNotFound) {
-		return miss()
-	}
-	if err != nil {
-		logErrorKind(ctx, "manage booking read failed", err)
-		storeUnavailable(w, "booking_unavailable")
-		return bookings.Booking{}, false
-	}
-	hash := bookings.HashManageToken(token)
-	if b.ManageTokenHash == "" || subtle.ConstantTimeCompare([]byte(b.ManageTokenHash), []byte(hash)) != 1 || !b.ManageExpiresAt.After(now) {
-		return miss()
-	}
-	return b, true
+	return b, ok
 }
 
-func manageView(cfg config.Config, store bookings.Store, limiter AttemptLimiter) http.HandlerFunc {
+func manageView(cfg config.Config) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		now := manageNow()
-		b, ok := manageBooking(w, r, store, limiter, now)
-		if !ok {
-			return
+		if b, ok := manageBooking(w, r); ok {
+			writeJSON(w, http.StatusOK, buildManageView(cfg, b, manageNow()))
 		}
-		writeJSON(w, http.StatusOK, buildManageView(cfg, b, now))
 	}
 }
 
@@ -267,6 +190,9 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 	}
 	if at, ok := policy.Deadline(cal, b); ok {
 		out.CancelDeadline = at.Format(time.RFC3339)
+	}
+	if b.Status == bookings.StatusAwaitingPayment && b.PaySessionID != "" {
+		out.DepositPayLink = b.CheckoutURL
 	}
 	out.BalanceCents = bookings.BalanceCents(b.Quote)
 	if bookings.BalanceChargeable(b.Status) {

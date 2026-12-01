@@ -31,12 +31,13 @@ const booking = (over: Partial<Booking> = {}): Booking => ({
 });
 
 // Funnel events go to their own spy, so f sees only the page's other requests.
+const RECEIPT = 'd'.repeat(64);
 const events = vi.fn<(body: string) => void>();
 
 function visit(search: string, responses: (() => Response)[]) {
-  window.history.replaceState(null, '', `/${search}`);
+  window.history.replaceState(null, '', `/${search}#receipt=${RECEIPT}`);
   let i = 0;
-  const f = vi.fn<(url: string) => Promise<Response>>(() =>
+  const f = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(() =>
     Promise.resolve(responses[Math.min(i++, responses.length - 1)]()),
   );
   vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
@@ -44,7 +45,7 @@ function visit(search: string, responses: (() => Response)[]) {
       events(String(init?.body));
       return Promise.resolve(new Response(null, { status: 204 }));
     }
-    return f(url);
+    return f(url, init);
   });
   render(<App />);
   return f;
@@ -58,7 +59,11 @@ const flush = () => advance(50);
 
 // The page is a lazy chunk. Load it once under real timers so the fake-timer tests below render it at once.
 beforeAll(async () => {
-  window.history.replaceState(null, '', '/?booking=b0&status=cancel');
+  window.history.replaceState(
+    null,
+    '',
+    `/?booking=b0&status=cancel#receipt=${RECEIPT}`,
+  );
   vi.stubGlobal('fetch', () =>
     Promise.resolve(new Response(null, { status: 204 })),
   );
@@ -79,6 +84,20 @@ afterEach(() => {
 });
 
 describe('return page', () => {
+  it('sends older booking-id-only returns to reservation lookup without reading private details', async () => {
+    window.history.replaceState(null, '', '/?booking=legacy&status=success');
+    const fetch = vi.fn<(url: string) => Promise<Response>>(() =>
+      Promise.resolve(json({}, 404)),
+    );
+    vi.stubGlobal('fetch', fetch);
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Find your reservation' });
+    expect(
+      fetch.mock.calls.some(([url]) => url.startsWith('/api/bookings/')),
+    ).toBe(false);
+    expect(screen.queryByText('Booking confirmed')).toBeNull();
+  });
+
   it('shows a cancelled booking, and the refund only when there is one', async () => {
     vi.useFakeTimers();
     visit('?booking=b1&status=success', [
@@ -174,9 +193,14 @@ describe('return page', () => {
     const f = visit('?booking=b1&status=success', [() => json(booking())]);
     await flush();
     expect(f.mock.calls[0][0]).toBe('/api/bookings/b1');
+    expect(f.mock.calls[0][1]?.headers).toEqual({
+      'X-RB-Checkout-Return': RECEIPT,
+    });
     const heading = screen.getByRole('heading', { name: 'Booking confirmed' });
     expect(document.activeElement).toBe(heading);
-    expect(screen.getByRole('banner').textContent).toBe('ReadyBorrow');
+    expect(
+      screen.getByRole('link', { name: 'Home' }).getAttribute('href'),
+    ).toBe('/?home=1');
     expect(
       document.querySelector('.rp-success')?.getAttribute('aria-hidden'),
     ).toBe('true');
@@ -438,7 +462,7 @@ describe('return page', () => {
         json(
           booking({
             status: 'awaiting_payment',
-            payLink: 'https://pay.example/x',
+            managePath: '/?manage=sample',
           }),
         ),
     ]);
@@ -449,25 +473,20 @@ describe('return page', () => {
     ).toBeTruthy();
     expect(
       screen
-        .getByRole('link', { name: 'Pay the deposit' })
+        .getByRole('link', { name: 'Sign in to pay the deposit' })
         .getAttribute('href'),
-    ).toBe('https://pay.example/x');
+    ).toBe('/?manage=sample');
   });
 
-  it('after a cancelled pay link with no usable link, promises a new one', async () => {
+  it('directs an unpaid customer without a manage link to lookup', async () => {
     visit('?booking=b1&status=cancel', [
-      () =>
-        json(
-          booking({
-            status: 'awaiting_payment',
-            payLink: 'http://pay.example',
-          }),
-        ),
+      () => json(booking({ status: 'awaiting_payment' })),
     ]);
     expect(
-      await screen.findByText("We'll send you a new payment link."),
-    ).toBeTruthy();
-    expect(screen.queryByRole('link', { name: 'Pay the deposit' })).toBeNull();
+      (
+        await screen.findByRole('link', { name: 'Sign in to pay the deposit' })
+      ).getAttribute('href'),
+    ).toBe('/?page=reservation');
   });
 
   it('after a cancelled checkout keeps the timer text when loading the booking fails', async () => {
@@ -481,7 +500,9 @@ describe('return page', () => {
         'Checkout cancelled. Your dates are held until the timer runs out.',
       ),
     ).toBeTruthy();
-    expect(screen.queryByRole('link', { name: 'Pay the deposit' })).toBeNull();
+    expect(
+      screen.queryByRole('link', { name: 'Sign in to pay the deposit' }),
+    ).toBeNull();
   });
 });
 
@@ -510,7 +531,7 @@ describe('return page manage card', () => {
     expect(
       screen.getByRole('link', { name: 'Open' }).getAttribute('href'),
     ).toBe(`/?manage=${TOKEN}`);
-    expect(screen.getByText(/Bookmark it/)).toBeTruthy();
+    expect(screen.getByText(/Keep your sign-in code private/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
     await flush();
     expect(writeText).toHaveBeenCalledWith(url);

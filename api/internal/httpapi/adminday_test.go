@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
@@ -156,6 +157,7 @@ func (e *dayEnv) get(path string) map[string]any {
 func (e *dayEnv) seed(hold string, status string, mut func(*bookings.Booking)) string {
 	e.t.Helper()
 	b := bookings.Booking{
+		CheckoutReturnKey: strings.Repeat("e", 64), CheckoutExpiresAt: time.Now().Add(time.Hour).Format(time.RFC3339),
 		Status: bookings.StatusPendingPayment, Mode: bookings.ModePayment, HoldID: hold,
 		Trip:    stock.Trip{DropoffDate: "2026-12-05", DropoffWindow: "sat-am", PickupDate: "2026-12-12", PickupWindow: "sat-pm", Plan: "1w"},
 		AddOns:  pricing.AddOns{BigTotePacks: 1, DollyPacks: 1},

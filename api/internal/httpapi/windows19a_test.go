@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/blocks"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
@@ -91,8 +90,8 @@ func TestRescheduleWindowFullAndFreesOldSlot(t *testing.T) {
 	e.stock = bigStockMem()
 	e.flaky.Store = e.stock
 	e.store = bookings.NewMemoryWithStock(e.stock)
-	e.h = NewRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil, e.flaky, e.pay, e.store, nil, nil, nil,
-		WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
+	e.h = fixtureRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil, e.flaky, e.pay, e.store, nil, nil, nil,
+		WithBlocks(e.blocks))
 
 	s := nextSaturday(10)
 	id1, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "wke-0800", true)
@@ -124,7 +123,7 @@ func TestSingleWindowBlocksLifecycleAndEnforcement(t *testing.T) {
 	e.stock = bigStockMem()
 	e.flaky.Store = e.stock
 	e.store = bookings.NewMemoryWithStock(e.stock)
-	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, e.flaky, nil, e.store, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	e.h = fixtureRouter(config.Config{}, nil, nil, nil, nil, e.flaky, nil, e.store, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
 
 	mon := nextMonday(5)
 	tue := mon.AddDays(1)
@@ -407,7 +406,7 @@ func TestBlockedCollectionAllowsReturnOrOtherWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := NewRouter(cfg, nil, nil, nil, nil, store, nil, nil, nil, nil, nil, WithBlocks(blk))
+	router := fixtureRouter(cfg, nil, nil, nil, nil, store, nil, nil, nil, nil, nil, WithBlocks(blk))
 	do := func(method, path, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		if body != "" {

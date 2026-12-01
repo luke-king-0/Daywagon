@@ -103,7 +103,7 @@ func Confirmation(b bookings.Booking, d Details) Message {
 		s.WriteString("Cancel at least 72 hours before delivery for a full deposit refund.\n")
 	}
 	if d.ManageURL != "" {
-		fmt.Fprintf(&s, "\nChange your dates or cancel with your private link: %s\n", d.ManageURL)
+		fmt.Fprintf(&s, "\nTo view or manage your reservation, open your sign-in link and verify the phone number on your booking: %s\n", d.ManageURL)
 	}
 	s.WriteString("\n" + CrossSell(b, d.SiteURL) + "\n\nThanks,\nReadyBorrow\n")
 	subject := "Your ReadyBorrow booking is confirmed"
@@ -130,7 +130,7 @@ func BalanceFailedCustomer(b bookings.Booking, d Details) Message {
 	}
 	body := fmt.Sprintf("Hi %s,\n\nWe couldn't charge the balance for %s to your saved card.", firstName(b), what)
 	if d.ManageURL != "" {
-		body += " Please pay it from your private link: " + d.ManageURL
+		body += " Open your sign-in link and verify the phone number on your booking to pay: " + d.ManageURL
 	} else {
 		body += " Please reply to this email and we'll sort it out."
 	}

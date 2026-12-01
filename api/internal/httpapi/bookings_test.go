@@ -90,7 +90,7 @@ func postBooking(body string) *http.Request {
 }
 
 func (e *bookingEnv) router() http.Handler {
-	return NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil)
+	return fixtureRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil)
 }
 
 func (e *bookingEnv) do(method, target, body string, hdr ...string) *httptest.ResponseRecorder {
@@ -170,8 +170,8 @@ func TestBookingPaymentMode(t *testing.T) {
 	if si.Mode != payments.ModePayment || si.AmountCents != 2500 || si.BookingID != out.BookingID || si.Email != "pat@example.com" {
 		t.Errorf("session input = %+v", si)
 	}
-	if si.SuccessURL != "https://rent.example.test/?booking="+out.BookingID+"&status=success" ||
-		si.CancelURL != "https://rent.example.test/?booking="+out.BookingID+"&status=cancel" {
+	if si.SuccessURL != confirmationURL(e.cfg.PublicBaseURL, e.booking(t, out.BookingID), "success") ||
+		si.CancelURL != confirmationURL(e.cfg.PublicBaseURL, e.booking(t, out.BookingID), "cancel") {
 		t.Errorf("urls = %q %q", si.SuccessURL, si.CancelURL)
 	}
 	if d := si.ExpiresAt.Sub(before); d < 30*time.Minute+50*time.Second || d > 31*time.Minute+10*time.Second {
@@ -555,7 +555,7 @@ func TestBookingRepeatForOtherStates(t *testing.T) {
 	var conf bookingResp
 	w := repeat(e, holdID, "near")
 	_ = json.Unmarshal(w.Body.Bytes(), &conf)
-	if w.Code != http.StatusOK || conf.BookingID != id || conf.CheckoutURL != "https://rent.example.test/?booking="+id+"&status=success" {
+	if w.Code != http.StatusOK || conf.BookingID != id || conf.CheckoutURL != confirmationURL(e.cfg.PublicBaseURL, e.booking(t, id), "success") {
 		t.Errorf("confirmed repeat: %d %s", w.Code, w.Body)
 	}
 
@@ -638,7 +638,9 @@ func TestBookingNilDependencies(t *testing.T) {
 		t.Error("session created")
 	}
 	w := httptest.NewRecorder()
-	NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, nil, nil, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/bookings/"+strings.Repeat("a", 32), nil))
+	r := httptest.NewRequest(http.MethodGet, "/api/bookings/"+strings.Repeat("a", 32), nil)
+	r.Header.Set(checkoutReturnHeader, strings.Repeat("b", 64))
+	NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, nil, nil, nil, nil, nil).ServeHTTP(w, r)
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "payments_unavailable" {
 		t.Errorf("get with nil store: %d %s", w.Code, w.Body)
 	}
@@ -853,7 +855,7 @@ func TestGetBooking(t *testing.T) {
 		}
 	}
 
-	if w := e.do(http.MethodGet, "/api/bookings/"+strings.Repeat("a", 32), ""); w.Code != http.StatusNotFound || errCode(t, w) != "not_found" {
+	if w := e.do(http.MethodGet, "/api/bookings/"+strings.Repeat("a", 32), ""); w.Code != http.StatusUnauthorized || errCode(t, w) != "verification_required" {
 		t.Errorf("unknown: %d %s", w.Code, w.Body)
 	}
 	for _, id := range []string{"short", strings.Repeat("A", 32), strings.Repeat("g", 32)} {
@@ -970,7 +972,7 @@ func TestBookingStoreErrors(t *testing.T) {
 		t.Errorf("owner lookup error: %d %s", w.Code, w.Body)
 	}
 	e.bookings = &failBookings{Store: e.bookings, getErr: errBoom}
-	w = e.do(http.MethodGet, "/api/bookings/"+strings.Repeat("a", 32), "")
+	w = e.do(http.MethodGet, "/api/bookings/"+strings.Repeat("a", 32), "", checkoutReturnHeader, strings.Repeat("b", 64))
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "booking_unavailable" {
 		t.Errorf("get error: %d %s", w.Code, w.Body)
 	}
@@ -1131,7 +1133,7 @@ func TestDevFakeBookingEndToEnd(t *testing.T) {
 		}
 		var out bookingResp
 		_ = json.Unmarshal(w.Body.Bytes(), &out)
-		if want := "https://rent.example.test/?booking=" + out.BookingID + "&status=success"; out.CheckoutURL != want {
+		if want := confirmationURL("https://rent.example.test", (&bookingEnv{bookings: ops.store}).booking(t, out.BookingID), "success"); out.CheckoutURL != want {
 			t.Errorf("checkoutUrl = %q, want %q", out.CheckoutURL, want)
 		}
 		if n.n != 1 {

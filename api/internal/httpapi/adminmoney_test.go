@@ -33,7 +33,7 @@ func newMoneyEnv(t *testing.T, configured bool) *moneyEnv {
 	if configured {
 		pay = e.pay
 	}
-	e.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, pay, e.store, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	e.h = fixtureRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, pay, e.store, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
 	return e
 }
 
@@ -210,7 +210,7 @@ func TestApproveFallsBackToAPayLink(t *testing.T) {
 			// The customer's return page can show it too.
 			pub := httptest.NewRecorder()
 			e.h.ServeHTTP(pub, httptest.NewRequest(http.MethodGet, "/api/bookings/"+id, nil))
-			if got := decode(t, pub); got["status"] != "awaiting_payment" || got["payLink"] != link {
+			if got := decode(t, pub); got["status"] != "awaiting_payment" || got["payLink"] != nil {
 				t.Errorf("public = %v", got)
 			}
 			noStripeIDs(t, pub.Body.String())
@@ -280,7 +280,7 @@ func TestApproveFailures(t *testing.T) {
 	t.Run("no checkout base", func(t *testing.T) {
 		e := newMoneyEnv(t, true)
 		e.pay.ChargeErr = payments.ErrCardDeclined
-		e.h = NewRouter(config.Config{Stage: "prod"}, nil, nil, nil, nil, e.flaky, e.pay, e.store, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+		e.h = fixtureRouter(config.Config{Stage: "prod"}, nil, nil, nil, nil, e.flaky, e.pay, e.store, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
 		id, _ := e.seedReview(t, true)
 		wantStatus(t, e.act(id, "approve", nil), http.StatusServiceUnavailable, "payments_unavailable")
 		if e.booking(t, id).Status != bookings.StatusPendingReview {
@@ -508,7 +508,7 @@ func TestRefundRetryRefusals(t *testing.T) {
 	e2.pay.RefundErr = errors.New("down")
 	id, _ := e2.seedPaid(t)
 	wantStatus(t, e2.act(id, "cancel", map[string]any{"refund": true}), http.StatusOK, "")
-	e2.h = NewRouter(config.Config{}, nil, nil, nil, nil, e2.flaky, nil, e2.store, nil, nil, nil, WithAdmin(e2.svc), WithBlocks(e2.blocks))
+	e2.h = fixtureRouter(config.Config{}, nil, nil, nil, nil, e2.flaky, nil, e2.store, nil, nil, nil, WithAdmin(e2.svc), WithBlocks(e2.blocks))
 	wantStatus(t, e2.act(id, "refund", nil), http.StatusServiceUnavailable, "payments_unavailable")
 	if !e2.booking(t, id).DepositRefundFailed {
 		t.Error("the flag was cleared without a refund")
@@ -597,7 +597,7 @@ func TestCancelRepeatRefundsALatePayment(t *testing.T) {
 func TestCancelHoldStoreMissing(t *testing.T) {
 	e := newMoneyEnv(t, true)
 	id, _ := e.seedPaid(t)
-	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, nil, e.pay, e.store, nil, nil, nil, WithAdmin(e.svc))
+	e.h = fixtureRouter(config.Config{}, nil, nil, nil, nil, nil, e.pay, e.store, nil, nil, nil, WithAdmin(e.svc))
 	wantStatus(t, e.act(id, "cancel", map[string]any{"refund": true}), http.StatusServiceUnavailable, "hold_unavailable")
 	if e.booking(t, id).Status != bookings.StatusConfirmed {
 		t.Error("booking changed")
@@ -664,7 +664,7 @@ func TestApprovePayLinkRetrySendsIdenticalParameters(t *testing.T) {
 	e.pay.ChargeErr = payments.ErrAuthenticationRequired
 	id, _ := e.seedReview(t, true)
 	fb := &failApply{Store: e.store, fail: true}
-	e.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, fb, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	e.h = fixtureRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, fb, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
 	wantStatus(t, e.act(id, "approve", nil), http.StatusServiceUnavailable, "booking_unavailable")
 	time.Sleep(1100 * time.Millisecond) // a clock-derived expiry would differ now
 	fb.fail = false
@@ -707,7 +707,7 @@ func TestApproveRaceRefundsTheCharge(t *testing.T) {
 	e := newMoneyEnv(t, true)
 	id, _ := e.seedReview(t, true)
 	fb := &failApply{Store: e.store, race: true}
-	e.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, fb, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	e.h = fixtureRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, fb, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
 	wantStatus(t, e.act(id, "approve", nil), http.StatusConflict, "wrong_status")
 	rs := e.pay.Refunds()
 	if len(rs) != 1 || rs[0].IdempotencyKey != "refund:"+id+":approve-race" || rs[0].PaymentIntentID != "pi_fake_"+id {
@@ -725,7 +725,7 @@ func TestApproveRaceRefundsTheCharge(t *testing.T) {
 		e2 := newMoneyEnv(t, true)
 		id2, _ := e2.seedReview(t, true)
 		fb2 := &failApplyWithGetErr{failApply: failApply{Store: e2.store, race: true}, getErr: errors.New("ddb down")}
-		e2.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e2.flaky, e2.pay, fb2, nil, nil, nil, WithAdmin(e2.svc), WithBlocks(e2.blocks))
+		e2.h = fixtureRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e2.flaky, e2.pay, fb2, nil, nil, nil, WithAdmin(e2.svc), WithBlocks(e2.blocks))
 		wantStatus(t, e2.act(id2, "approve", nil), http.StatusServiceUnavailable, "booking_unavailable")
 		if len(e2.pay.Refunds()) != 0 {
 			t.Errorf("refunds = %+v", e2.pay.Refunds())
@@ -736,7 +736,7 @@ func TestApproveRaceRefundsTheCharge(t *testing.T) {
 		e2 := newMoneyEnv(t, true)
 		id2, _ := e2.seedReview(t, true)
 		fb2 := &failApplyConfirmOther{Store: e2.store, otherPI: "pi_other"}
-		e2.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e2.flaky, e2.pay, fb2, nil, nil, nil, WithAdmin(e2.svc), WithBlocks(e2.blocks))
+		e2.h = fixtureRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e2.flaky, e2.pay, fb2, nil, nil, nil, WithAdmin(e2.svc), WithBlocks(e2.blocks))
 		wantStatus(t, e2.act(id2, "approve", nil), http.StatusConflict, "wrong_status")
 		rs2 := e2.pay.Refunds()
 		if len(rs2) != 1 || rs2[0].PaymentIntentID != "pi_fake_"+id2 {
@@ -749,7 +749,7 @@ func TestApproveRaceRefundsTheCharge(t *testing.T) {
 		id2, _ := e2.seedReview(t, true)
 		fb2 := &failApply{Store: e2.store, race: true}
 		e2.pay.RefundErr = errors.New("stripe down")
-		e2.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e2.flaky, e2.pay, fb2, nil, nil, nil, WithAdmin(e2.svc), WithBlocks(e2.blocks))
+		e2.h = fixtureRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e2.flaky, e2.pay, fb2, nil, nil, nil, WithAdmin(e2.svc), WithBlocks(e2.blocks))
 		wantStatus(t, e2.act(id2, "approve", nil), http.StatusConflict, "wrong_status")
 		b2 := e2.booking(t, id2)
 		if b2.DepositPaymentIntentID != "pi_fake_"+id2 || !b2.DepositRefundFailed || b2.DepositRefundID != "" {
@@ -766,7 +766,7 @@ func TestApproveRaceRefundsTheCharge(t *testing.T) {
 		e2 := newMoneyEnv(t, true)
 		id2, _ := e2.seedReview(t, true)
 		fb2 := &failApply{Store: e2.store, fail: true}
-		e2.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e2.flaky, e2.pay, fb2, nil, nil, nil, WithAdmin(e2.svc), WithBlocks(e2.blocks))
+		e2.h = fixtureRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e2.flaky, e2.pay, fb2, nil, nil, nil, WithAdmin(e2.svc), WithBlocks(e2.blocks))
 		wantStatus(t, e2.act(id2, "approve", nil), http.StatusServiceUnavailable, "booking_unavailable")
 		if len(e2.pay.Refunds()) != 0 {
 			t.Fatalf("refunded on transient write failure: %+v", e2.pay.Refunds())
@@ -815,7 +815,7 @@ func (f *failApplyConfirmOther) Apply(ctx context.Context, id string, t bookings
 func TestApproveNotifiesLikeTheWebhook(t *testing.T) {
 	e := newMoneyEnv(t, true)
 	n := &recordingNotifier{}
-	e.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, e.store, n, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	e.h = fixtureRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, e.store, n, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
 	id, _ := e.seedReview(t, true)
 	wantStatus(t, e.act(id, "approve", nil), http.StatusOK, "")
 	if n.n != 1 {
@@ -852,7 +852,7 @@ func TestApproveDoubleTapDoesNotRefund(t *testing.T) {
 	e := newMoneyEnv(t, true)
 	id, _ := e.seedReview(t, true)
 	fb := &failApply{Store: e.store, twin: true}
-	e.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, fb, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	e.h = fixtureRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, fb, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
 	w := e.act(id, "approve", nil)
 	wantStatus(t, w, http.StatusOK, "")
 	if got := decode(t, w); got["status"] != "confirmed" || got["charged"] != float64(2500) {
@@ -924,7 +924,7 @@ func TestConcurrentRefundsRecordOnce(t *testing.T) {
 	wantStatus(t, e.act(id, "cancel", map[string]any{"refund": false}), http.StatusOK, "")
 	// The twin records its refund first, between this request's read and its write.
 	fb := &failApply{Store: e.store, twin: true}
-	e.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, fb, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	e.h = fixtureRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, fb, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
 	w := e.act(id, "cancel", map[string]any{"refund": true})
 	wantStatus(t, w, http.StatusOK, "")
 	if decode(t, w)["refunded"] != true {
@@ -982,7 +982,7 @@ func TestRefundFailureAfterConcurrentRefundReportsRefunded(t *testing.T) {
 				wantStatus(t, e.act(id, "cancel", map[string]any{"refund": false}), http.StatusOK, "")
 			}
 			failedBefore := countAction(e.booking(t, id), "refund_failed") // the setup's own refusal on the refund path
-			e.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, recordRefundFirst{e.store}, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+			e.h = fixtureRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, recordRefundFirst{e.store}, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
 			var w *httptest.ResponseRecorder
 			if via == "refund" {
 				w = e.act(id, "refund", nil)
@@ -1015,7 +1015,7 @@ func TestApprovePayLinkStalePlanGetsANewKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	fb := &failApply{Store: e.store, fail: true}
-	e.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, fb, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	e.h = fixtureRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, fb, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
 	wantStatus(t, e.act(id, "approve", nil), http.StatusServiceUnavailable, "booking_unavailable")
 	fb.fail = false
 	wantStatus(t, e.act(id, "approve", nil), http.StatusOK, "")

@@ -8,10 +8,13 @@ export function SiteFooter() {
         <span>
           &copy; {new Date().getFullYear()} {BUSINESS_NAME}
         </span>
-        <nav class="footer-links" aria-label="Legal">
-          <a href="/?page=terms">Terms</a>
-          <a href="/?page=privacy">Privacy</a>
-        </nav>
+        <div class="footer-links">
+          <a href="/?page=reservation">Find my reservation</a>
+          <nav class="footer-links" aria-label="Legal">
+            <a href="/?page=terms">Terms</a>
+            <a href="/?page=privacy">Privacy</a>
+          </nav>
+        </div>
       </div>
     </footer>
   );

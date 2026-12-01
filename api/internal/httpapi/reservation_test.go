@@ -1,0 +1,147 @@
+package httpapi
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/sms"
+)
+
+var textCode = regexp.MustCompile(`\b[0-9]{6}\b`)
+
+func reservationRequest(h http.Handler, method, path, body string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Header.Set(viewerIPHeader, "203.0.113.2")
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	for _, c := range cookies {
+		r.AddCookie(c)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestReservationLinkRequiresSeparateSMSForReadsAndAllActions(t *testing.T) {
+	e := newManageEnv(t)
+	id := e.seed(bookings.StatusConfirmed, 14, nil)
+	other := e.seed(bookings.StatusConfirmed, 15, nil)
+	token, otherToken := e.token(id), e.token(other)
+	path, otherPath := "/api/manage/"+token, "/api/manage/"+otherToken
+	clock := time.Now()
+	fake := sms.NewFake()
+	svc := sms.NewService(sms.NewMemory(), e.store, fake, func() time.Time { return clock })
+	h := NewRouter(config.Config{Stage: "dev", PublicBaseURL: "https://rent.example.test"},
+		nil, nil, nil, nil, newMem(), payments.NewDevFake(), e.store, nil, nil, nil, WithReservationSMS(svc, true))
+
+	// A forwarded or saved link contains a booking id, but neither it nor the original token authorizes anything.
+	for _, route := range []struct{ method, suffix string }{
+		{"GET", ""}, {"GET", "/availability"}, {"POST", "/reschedule"}, {"POST", "/cancel"}, {"POST", "/pay-balance"}, {"POST", "/pay-balance/fake"},
+	} {
+		w := reservationRequest(h, route.method, path+route.suffix, `{}`)
+		wantStatus(t, w, http.StatusUnauthorized, "verification_required")
+		if w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), "Main St") {
+			t.Fatalf("bad unauthenticated reply for %s: %v", route.suffix, w.Result())
+		}
+	}
+	wantStatus(t, reservationRequest(h, "GET", "/api/bookings/"+id, ""), http.StatusUnauthorized, "verification_required")
+	if len(fake.Sent()) != 0 {
+		t.Fatal("opening a link sent a text")
+	}
+
+	phone := `{"phone":"5135550100"}`
+	w := reservationRequest(h, "POST", path+"/send-code", phone)
+	wantStatus(t, w, http.StatusAccepted, "")
+	c := w.Result().Cookies()
+	if len(c) != 1 || c[0].Name != reservationBrowserCookie || !c[0].HttpOnly ||
+		!c[0].Secure || c[0].SameSite != http.SameSiteStrictMode || c[0].Path != path {
+		t.Fatalf("browser cookie attributes: %v", c)
+	}
+	msg, ok := fake.Last()
+	challenge, _ := decode(t, w)["challengeId"].(string)
+	code := textCode.FindString(msg.Body)
+	if !ok || msg.To != "+15135550100" || challenge == "" || code == "" || strings.Contains(w.Body.String(), c[0].Value) {
+		t.Fatal("send did not isolate the SMS code and browser secret")
+	}
+	verify := fmt.Sprintf(`{"phone":"5135550100","challengeId":%q,"code":%q}`, challenge, code)
+	wantStatus(t, reservationRequest(h, "POST", path+"/verify-code", verify), http.StatusUnauthorized, "invalid_code")
+	wantStatus(t, reservationRequest(h, "POST", otherPath+"/verify-code", verify, c[0]), http.StatusUnauthorized, "invalid_code")
+
+	good := reservationRequest(h, "POST", path+"/verify-code", verify, c[0])
+	wantStatus(t, good, http.StatusNoContent, "")
+	session := good.Result().Cookies()
+	if len(session) != 1 || session[0].Name != reservationSessionCookie || !session[0].HttpOnly || !session[0].Secure || session[0].Path != path {
+		t.Fatalf("session cookie attributes: %v", session)
+	}
+	wantStatus(t, reservationRequest(h, "GET", path, "", session...), http.StatusOK, "")
+	wantStatus(t, reservationRequest(h, "POST", path+"/verify-code", verify, c[0]), http.StatusUnauthorized, "invalid_code")
+	wantStatus(t, reservationRequest(h, "GET", otherPath, "", session...), http.StatusUnauthorized, "verification_required")
+	wantStatus(t, reservationRequest(h, "POST", otherPath+"/pay-balance", `{}`, session...), http.StatusUnauthorized, "verification_required")
+	wantStatus(t, reservationRequest(h, "GET", path, ""), http.StatusUnauthorized, "verification_required")
+
+	r := httptest.NewRequest("POST", path+"/cancel", strings.NewReader(`{"confirm":true}`))
+	r.Header.Set("Sec-Fetch-Site", "same-site")
+	r.AddCookie(session[0])
+	foreign := httptest.NewRecorder()
+	h.ServeHTTP(foreign, r)
+	wantStatus(t, foreign, http.StatusForbidden, "cross_origin")
+
+	clock = clock.Add(sms.SessionTTL)
+	wantStatus(t, reservationRequest(h, "GET", path, "", session...), http.StatusUnauthorized, "verification_required")
+}
+
+func TestReservationLookupDoesNotConfirmMatchAndOutboxIsPrivate(t *testing.T) {
+	e := newDayEnv(t)
+	e2 := newManageEnv(t)
+	id := e2.seed(bookings.StatusConfirmed, 14, nil)
+	state := sms.NewMemory()
+	s := sms.NewService(state, e2.store, sms.NewDevSender(state, nil), nil)
+	makeRouter := func(stage string) http.Handler {
+		return NewRouter(config.Config{Stage: stage, PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil,
+			nil, nil, e2.store, nil, nil, nil, WithAdmin(e.svc), WithReservationSMS(s, true))
+	}
+	h := makeRouter("dev")
+	lookup := "/api/reservations/lookup"
+	matched := reservationRequest(h, "POST", lookup, `{"phone":"5135550100"}`)
+	unknown := reservationRequest(h, "POST", lookup, `{"phone":"5135550199"}`)
+	if matched.Code != 202 || unknown.Code != 202 || matched.Body.String() != unknown.Body.String() {
+		t.Fatal("lookup exposed whether a number matched")
+	}
+	rows, err := s.DevOutbox(t.Context(), 30)
+	if err != nil || len(rows) != 1 || !strings.Contains(rows[0].Body, "/?manage="+e2.token(id)) || rows[0].Kind != sms.KindLookup {
+		t.Fatal("expected one private fake lookup text")
+	}
+	outbox := "/api/admin/dev/sms-outbox"
+	wantStatus(t, reservationRequest(h, "GET", outbox, ""), http.StatusUnauthorized, "")
+	wantStatus(t, reservationRequest(makeRouter("prod"), "GET", outbox, ""), http.StatusNotFound, "")
+}
+
+func TestCheckoutReceiptRequiresItsOwnSecretAndNeverReturnsDepositLink(t *testing.T) {
+	e := newManageEnv(t)
+	id := e.seed(bookings.StatusAwaitingPayment, 14, nil)
+	path := "/api/bookings/" + id
+	h := NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, e.store, nil, nil, nil)
+	w := reservationRequest(h, "GET", path, "")
+	wantStatus(t, w, http.StatusUnauthorized, "verification_required")
+	r := httptest.NewRequest("GET", path, nil)
+	r.Header.Set(checkoutReturnHeader, strings.Repeat("a", 64))
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	wantStatus(t, w, http.StatusUnauthorized, "verification_required")
+	addFixtureReceipt(r, e.store)
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	wantStatus(t, w, http.StatusOK, "")
+	if got := decode(t, w); got["status"] != bookings.StatusAwaitingPayment || got["payLink"] != nil {
+		t.Fatalf("receipt fields: %v", got)
+	}
+}

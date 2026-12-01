@@ -111,11 +111,11 @@ func TestTableIndexes(t *testing.T) {
 		t.Errorf("holds GSIs = %v", holds["GlobalSecondaryIndexes"])
 	}
 	bookings := tableByName(t, tpl, "readyborrow-dev-bookings")
-	wantMoney := []any{map[string]any{
-		"IndexName": "pending-money", "KeySchema": keySchema("moneyQueue", "moneyCheckedAt"),
-		"Projection": map[string]any{"ProjectionType": "ALL"},
-	}}
-	if !reflect.DeepEqual(bookings["GlobalSecondaryIndexes"], wantMoney) {
+	wantBookings := []any{
+		map[string]any{"IndexName": "pending-money", "KeySchema": keySchema("moneyQueue", "moneyCheckedAt"), "Projection": map[string]any{"ProjectionType": "ALL"}},
+		map[string]any{"IndexName": "by-phone", "KeySchema": keySchema("phoneHash", "createdAt"), "Projection": map[string]any{"ProjectionType": "KEYS_ONLY"}},
+	}
+	if !reflect.DeepEqual(bookings["GlobalSecondaryIndexes"], wantBookings) {
 		t.Errorf("bookings GSIs = %v", bookings["GlobalSecondaryIndexes"])
 	}
 	for _, name := range []string{"inventory", "reservations", "schedule", "admin", "webhooks", "analytics"} {
@@ -1034,5 +1034,53 @@ func TestAlarms(t *testing.T) {
 		"Namespace":        "ReadyBorrow",
 		"Period":           300,
 		"Threshold":        1,
+	}))
+}
+
+func TestReservationSMSDeployModes(t *testing.T) {
+	const site = "https://rent.example.test"
+	const sender = "arn:aws:sms-voice:us-east-2:111122223333:phone-number/phone-fixture"
+	envVars := func(t *testing.T, p StackProps) map[string]any {
+		t.Helper()
+		tpl := synthProps(t, p)
+		for _, resource := range *tpl.FindResources(jsii.String("AWS::Lambda::Function"), nil) {
+			props := (*resource)["Properties"].(map[string]any)
+			if props["Handler"] != "bootstrap" {
+				continue
+			}
+			return props["Environment"].(map[string]any)["Variables"].(map[string]any)
+		}
+		t.Fatal("no API lambda")
+		return nil
+	}
+	dev := envVars(t, StackProps{Stage: "dev", SiteOrigin: site})
+	if dev["FAKE_SMS_ENABLED"] != "true" || dev["PUBLIC_BASE_URL"] != site || dev["SMS_ORIGINATION_ARN"] != nil {
+		t.Fatalf("default dev SMS config = %v", dev)
+	}
+	prod := envVars(t, StackProps{Stage: "prod", SiteOrigin: site})
+	if prod["FAKE_SMS_ENABLED"] != nil || prod["SMS_ORIGINATION_ARN"] != nil || prod["SMS_CUSTOMER_ENABLED"] != nil {
+		t.Fatalf("default prod SMS config = %v", prod)
+	}
+	owner := envVars(t, StackProps{Stage: "dev", SiteOrigin: site, SMSOriginationARN: sender})
+	if owner["SMS_ORIGINATION_ARN"] != sender || owner["SMS_CUSTOMER_ENABLED"] != nil || owner["FAKE_SMS_ENABLED"] != nil {
+		t.Fatalf("owner-only SMS config = %v", owner)
+	}
+	p := StackProps{Stage: "prod", SiteOrigin: site, SMSOriginationARN: sender, SMSCustomerEnabled: true}
+	live := envVars(t, p)
+	if live["SMS_CUSTOMER_ENABLED"] != "true" || live["FAKE_SMS_ENABLED"] != nil {
+		t.Fatalf("live customer SMS config = %v", live)
+	}
+	tpl := synthProps(t, p)
+	tpl.HasResourceProperties(jsii.String("AWS::IAM::Policy"), m(map[string]any{
+		"PolicyDocument": map[string]any{
+			"Statement": assertions.Match_ArrayWith(&[]any{map[string]any{
+				"Action": "sms-voice:SendTextMessage", "Effect": "Allow", "Resource": sender,
+			}}),
+		},
+	}))
+	tpl.HasResourceProperties(jsii.String("AWS::Scheduler::Schedule"), m(map[string]any{
+		"Name":                       "ReadyBorrow-prod-reservation-reminders",
+		"ScheduleExpression":         "cron(0 16 * * ? *)",
+		"ScheduleExpressionTimezone": "America/New_York",
 	}))
 }

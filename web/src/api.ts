@@ -122,6 +122,7 @@ export interface Pricing {
   version: string;
   // The draft of the rental terms a booking must agree to.
   termsVersion: string;
+  smsUpdatesAvailable?: boolean;
 }
 
 export function getPricing(): Promise<Pricing> {
@@ -353,6 +354,7 @@ export interface BookingRequest {
   pickupDate: string;
   pickupWindow: string;
   agreedTerms: boolean;
+  smsUpdates?: boolean;
   termsVersion: string;
   source?: Source;
   // Honeypot: only a bot fills it.
@@ -411,8 +413,6 @@ export interface Booking {
   handoffLabel?: string;
   handoffAddress?: string;
   handoffInstructions?: string;
-  // Awaiting payment only: the Checkout page for the deposit.
-  payLink?: string;
   // Cancelled only: the deposit was refunded or is being refunded.
   refunded?: boolean;
   // The customer's manage link (/?manage=<token>), sent only for a short while after the booking is confirmed.
@@ -423,8 +423,17 @@ export interface Booking {
   partyDate?: string;
 }
 
-export function getBooking(id: string, signal?: AbortSignal): Promise<Booking> {
-  return getJSON<Booking>(`/api/bookings/${encodeURIComponent(id)}`, signal);
+export async function getBooking(
+  id: string,
+  signal?: AbortSignal,
+  receipt?: string,
+): Promise<Booking> {
+  const res = await fetch(`/api/bookings/${encodeURIComponent(id)}`, {
+    headers: receipt ? { 'X-RB-Checkout-Return': receipt } : undefined,
+    signal: withTimeout(signal),
+  });
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as Booking;
 }
 
 // What the customer's manage link shows. The server sends no email, phone, coordinates or Stripe ids.
@@ -454,6 +463,7 @@ export interface ManageBooking {
   handoff?: { label: string; address: string; instructions: string };
   depositCents: number;
   depositPaid: boolean;
+  depositPayLink?: string;
   dueLaterCents: number;
   reschedulesUsed: number;
   reschedulesLeft: number;
@@ -498,8 +508,53 @@ export const absoluteManageUrl = (path: string) =>
 
 const manageUrl = (token: string) => `/api/manage/${encodeURIComponent(token)}`;
 
-// The manage link's token is a credential: it goes only to /api/manage, never to events. A failure rejects with a
-// RequestError: 404 not_found (unknown or expired), 429 too_many_attempts, 503 booking_unavailable.
+export interface ReservationChallenge {
+  challengeId: string;
+  expiresIn: number;
+  resendAfter: number;
+}
+
+export function lookupReservation(
+  phone: string,
+): Promise<{ accepted: boolean }> {
+  return postJSON('/api/reservations/lookup', { phone });
+}
+
+export function sendReservationCode(
+  token: string,
+  phone: string,
+): Promise<ReservationChallenge> {
+  return postJSON(`${manageUrl(token)}/send-code`, { phone });
+}
+
+async function reservationPost(url: string, body: unknown): Promise<void> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: withTimeout(),
+  });
+  if (!res.ok) throw await failure(res);
+}
+
+export function verifyReservationCode(
+  token: string,
+  phone: string,
+  challengeId: string,
+  code: string,
+): Promise<void> {
+  return reservationPost(`${manageUrl(token)}/verify-code`, {
+    phone,
+    challengeId,
+    code,
+  });
+}
+
+export function signOutReservation(token: string): Promise<void> {
+  return reservationPost(`${manageUrl(token)}/logout`, {});
+}
+
+// The link only names the reservation. The server checks the same-origin session cookie for all manage calls.
 export async function getManage(
   token: string,
   signal?: AbortSignal,

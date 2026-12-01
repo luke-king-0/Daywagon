@@ -194,7 +194,9 @@ const RENT_STORAGE_KEY = 'rb.rent';
 
 // The product asked for: ?rent= wins, then the last choice in this browser, then moving.
 function initialRent(): Rent {
-  const param = new URLSearchParams(window.location.search).get('rent');
+  const params = new URLSearchParams(window.location.search);
+  if (params.has('home')) return 'moving';
+  const param = params.get('rent');
   if (param === 'party' || param === 'moving') return param;
   try {
     return window.localStorage?.getItem(RENT_STORAGE_KEY) === 'party'
@@ -343,10 +345,16 @@ function quoteInputKey(input: {
 
 export function QuotePage() {
   const [boot] = useState(() => {
-    const urlStep = stepFromUrl();
+    const freshHome = new URLSearchParams(window.location.search).has('home');
+    const urlStep = freshHome ? 'quote' : stepFromUrl();
     const saved = urlStep !== 'quote' ? readSavedQuote() : null;
-    return { urlStep, saved };
+    return { urlStep, saved, freshHome };
   });
+  useEffect(() => {
+    if (!boot.freshHome) return;
+    writeSavedQuote(null);
+    window.history.replaceState(window.history.state, '', '/');
+  }, [boot.freshHome]);
   const saved = boot.saved;
 
   const [movingDropoff, setMovingDropoff] = useState<PickedAddress | null>(
@@ -1415,6 +1423,7 @@ export function QuotePage() {
                     quote={result}
                     depositCents={pricing.depositCents}
                     termsVersion={pricing.termsVersion}
+                    smsUpdatesAvailable={pricing.smsUpdatesAvailable}
                     onRedirect={() => {
                       // The street addresses must not outlive checkout in this tab's storage.
                       leaving.current = true;

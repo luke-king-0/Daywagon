@@ -127,7 +127,7 @@ function MoneyCard({ b }: { b: Booking }) {
   );
 }
 
-// The private link back to this booking, shown while the server still hands it out on the booking id.
+// The sign-in link shown for a short window after authenticated Checkout.
 function ManageCard({ path }: { path: string }) {
   const url = absoluteManageUrl(path);
   return (
@@ -147,8 +147,10 @@ function ManageCard({ path }: { path: string }) {
         </a>
       </div>
       <p class="rp-manage-hint">
-        Bookmark it or text it to yourself. Anyone with this link can manage
-        your booking, so keep it private.
+        To view or manage your reservation, open your link and verify the phone
+        number on your booking. Keep your sign-in code private.{' '}
+        <a href="/?page=reservation-help">Contact us</a> if you no longer have
+        that number.
       </p>
     </section>
   );
@@ -244,9 +246,10 @@ function Shell(props: {
 
 export function ReturnPage(props: {
   bookingId: string;
+  receipt?: string;
   outcome: 'success' | 'cancel';
 }) {
-  const { bookingId, outcome } = props;
+  const { bookingId, outcome, receipt } = props;
   const [view, setView] = useState<View>({ kind: 'waiting' });
   // After a cancelled Checkout: the booking, once read. Its state decides what the page says.
   const [seen, setSeen] = useState<Booking | null>(null);
@@ -257,7 +260,7 @@ export function ReturnPage(props: {
   useEffect(() => {
     if (outcome !== 'cancel') return;
     const ctrl = new AbortController();
-    getBooking(bookingId, ctrl.signal).then(
+    getBooking(bookingId, ctrl.signal, receipt).then(
       (b) => {
         if (!ctrl.signal.aborted) setSeen(b);
       },
@@ -266,7 +269,7 @@ export function ReturnPage(props: {
       },
     );
     return () => ctrl.abort();
-  }, [bookingId, outcome]);
+  }, [bookingId, outcome, receipt]);
 
   useEffect(() => {
     if (outcome !== 'success') return;
@@ -274,7 +277,7 @@ export function ReturnPage(props: {
     let elapsed = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = () => {
-      getBooking(bookingId, ctrl.signal).then(
+      getBooking(bookingId, ctrl.signal, receipt).then(
         (b) => {
           if (ctrl.signal.aborted) return;
           if (b.status === 'awaiting_payment') {
@@ -323,7 +326,7 @@ export function ReturnPage(props: {
       ctrl.abort();
       clearTimeout(timer);
     };
-  }, [bookingId, outcome, attempt]);
+  }, [bookingId, outcome, attempt, receipt]);
 
   // Checkout was cancelled, but the booking may already be confirmed, cancelled or finished (a second tab, an old
   // link): then it is shown as it is, never as a hold.
@@ -332,19 +335,14 @@ export function ReturnPage(props: {
   const unpaid =
     outcome === 'cancel' && seen?.status === 'awaiting_payment' ? seen : null;
   if (unpaid) {
-    const link = unpaid.payLink?.startsWith('https://') ? unpaid.payLink : '';
     return (
       <Shell title="Payment not completed">
         <p>Payment wasn't completed. Your dates are held for now.</p>
-        {link ? (
-          <p>
-            <a class="rp-link" href={link}>
-              Pay the deposit
-            </a>
-          </p>
-        ) : (
-          <p>We'll send you a new payment link.</p>
-        )}
+        <p>
+          <a class="rp-link" href={unpaid.managePath ?? '/?page=reservation'}>
+            Sign in to pay the deposit
+          </a>
+        </p>
         <Home />
       </Shell>
     );

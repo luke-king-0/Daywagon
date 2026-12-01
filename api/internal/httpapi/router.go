@@ -26,6 +26,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/routes"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/sms"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/waitlist"
 )
@@ -57,7 +58,7 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		r.Get("/map-config", mapConfig(cfg, keys))
 		r.Get("/places/suggest", suggest(provider))
 		r.Get("/places/{placeId}", resolve(provider))
-		r.Get("/pricing", pricingConfig(cfg))
+		r.Get("/pricing", pricingConfig(cfg, o.sms != nil))
 		r.Post("/quote", quote(cfg, routeProvider, demandLog))
 		r.Get("/availability", availability(cfg, holdStore, o.blocks))
 		r.Post("/holds", holds(cfg, holdStore, o.blocks))
@@ -70,14 +71,19 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		if pay == nil {
 			manageCfg.StripePublishableKey = ""
 		}
-		r.Get("/manage/{token}", manageView(manageCfg, bookingStore, o.manageLimiter))
-		r.Get("/manage/{token}/availability", manageAvailability(manageCfg, holdStore, o.blocks, bookingStore, o.manageLimiter))
-		r.Post("/manage/{token}/reschedule", manageReschedule(manageCfg, bookingStore, holdStore, o.blocks, o.manageLimiter))
-		r.Post("/manage/{token}/cancel", manageCancel(manageCfg, bookingStore, holdStore, pay, o.manageLimiter))
-		r.Post("/manage/{token}/pay-balance", managePayBalance(manageCfg, bookingStore, pay, o.manageLimiter))
-		if manageCfg.FakePaymentsEnabled {
-			r.Post("/manage/{token}/pay-balance/fake", manageFakePayBalance(bookingStore, fake, o.manageLimiter))
-		}
+		reservationRoutes(r, cfg, o.sms)
+		r.Group(func(r chi.Router) {
+			r.Use((reservationAPI{cfg: cfg, sms: o.sms}).requireSession)
+			r.Get("/manage/{token}", manageView(manageCfg))
+			r.Get("/manage/{token}/availability", manageAvailability(manageCfg, holdStore, o.blocks))
+			r.Post("/manage/{token}/reschedule", manageReschedule(manageCfg, bookingStore, holdStore, o.blocks))
+			r.Post("/manage/{token}/cancel", manageCancel(manageCfg, bookingStore, holdStore, pay))
+			r.Post("/manage/{token}/pay-balance", managePayBalance(manageCfg, bookingStore, pay))
+			if manageCfg.FakePaymentsEnabled {
+				r.Post("/manage/{token}/pay-balance/fake", manageFakePayBalance(bookingStore, fake))
+			}
+		})
+
 		r.Post("/events", recordEvent(funnelCounter))
 		r.Post("/waitlist", joinWaitlist(waitlistStore))
 		r.Post("/csp-report", cspReport())
@@ -85,7 +91,7 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		if cfg.Stage == "local" && o.balanceJob != nil {
 			r.Post("/dev/run-balance", devRunBalance(o.balanceJob))
 		}
-		r.Route("/admin", adminRoutes(o.admin, cfg, bookingStore, holdStore, o.blocks, pay, notifier))
+		r.Route("/admin", adminRoutes(o.admin, cfg, bookingStore, holdStore, o.blocks, pay, notifier, o.devSMS))
 	})
 
 	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
@@ -125,16 +131,27 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 type RouterOption func(*routerOptions)
 
 type routerOptions struct {
-	admin         *admin.Service
-	blocks        blocks.Store
-	manageLimiter AttemptLimiter
-	originGuard   func(http.Handler) http.Handler
-	balanceJob    func(context.Context) (balance.Summary, error)
+	admin       *admin.Service
+	blocks      blocks.Store
+	sms         *sms.Service
+	devSMS      *sms.Service
+	originGuard func(http.Handler) http.Handler
+	balanceJob  func(context.Context) (balance.Summary, error)
 }
 
 // WithOriginGuard wraps the routes with origin verification inside the request log.
 func WithOriginGuard(guard func(http.Handler) http.Handler) RouterOption {
 	return func(o *routerOptions) { o.originGuard = guard }
+}
+
+// WithReservationSMS wires phone verification. Missing SMS never re-enables link-only access.
+func WithReservationSMS(svc *sms.Service, privateFake bool) RouterOption {
+	return func(o *routerOptions) {
+		o.sms = svc
+		if privateFake {
+			o.devSMS = svc
+		}
+	}
 }
 
 // WithBlocks turns on blocked dates: availability, holds and bookings respect them and the admin manages them. Without it

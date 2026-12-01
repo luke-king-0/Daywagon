@@ -143,9 +143,9 @@ func availability(cfg config.Config, store stock.Store, blk blocks.Store) http.H
 	return func(w http.ResponseWriter, r *http.Request) { serveAvailability(w, r, cfg, store, blk, nil) }
 }
 
-func manageAvailability(cfg config.Config, store stock.Store, blk blocks.Store, bs bookings.Store, limiter AttemptLimiter) http.HandlerFunc {
+func manageAvailability(cfg config.Config, store stock.Store, blk blocks.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		b, ok := manageBooking(w, r, bs, limiter, manageNow())
+		b, ok := manageBooking(w, r)
 		if ok {
 			serveAvailability(w, r, cfg, store, blk, &b)
 		}

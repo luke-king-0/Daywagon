@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
@@ -30,8 +29,8 @@ type manageEnv struct {
 func newManageEnv(t *testing.T) *manageEnv {
 	t.Helper()
 	store := bookings.NewMemory()
-	return &manageEnv{t: t, store: store, h: NewRouter(config.Config{PublicBaseURL: "https://rent.example.test"},
-		nil, nil, nil, nil, nil, nil, store, nil, nil, nil, WithManageLimiter(admin.NewMemory()))}
+	return &manageEnv{t: t, store: store, h: fixtureRouter(config.Config{PublicBaseURL: "https://rent.example.test"},
+		nil, nil, nil, nil, nil, nil, store, nil, nil, nil)}
 }
 
 // seed makes a booking in the given status, dropping off in daysAhead days (window sat-am) and picking up 7 days later.
@@ -42,6 +41,7 @@ func (e *manageEnv) seed(status string, daysAhead int, mut func(*bookings.Bookin
 	drop := calendar.Date(time.Now().In(calendar.NewYork()).AddDate(0, 0, daysAhead).Format("2006-01-02"))
 	b := bookings.Booking{
 		Status: bookings.StatusPendingPayment, Mode: bookings.ModePayment, HoldID: fmt.Sprintf("%032x", e.holds),
+		CheckoutReturnKey: strings.Repeat("e", 64), CheckoutExpiresAt: time.Now().Add(time.Hour).Format(time.RFC3339),
 		Trip:    stock.Trip{DropoffDate: drop, DropoffWindow: "sat-am", PickupDate: drop.AddDays(7), PickupWindow: "sat-pm", Plan: "1w"},
 		AddOns:  pricing.AddOns{BigTotePacks: 1, DollyPacks: 1},
 		Contact: bookings.Contact{Name: "Pat Doe", Phone: "5135550100", Email: "pat@example.com", Notes: "Gate code 1"},
@@ -96,12 +96,9 @@ func (e *manageEnv) token(id string) string {
 	return tok
 }
 
-func (e *manageEnv) get(token string, hdr ...string) *httptest.ResponseRecorder {
+func (e *manageEnv) get(token string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/api/manage/"+token, nil)
-	for i := 0; i+1 < len(hdr); i += 2 {
-		r.Header.Set(hdr[i], hdr[i+1])
-	}
 	e.h.ServeHTTP(w, r)
 	return w
 }
@@ -263,7 +260,7 @@ func TestManageNotFound(t *testing.T) {
 	if tampered == good {
 		tampered = good[:len(good)-1] + "B"
 	}
-	// A real booking id, unknown booking id, tampered secret, short/long, and bad chars all answer 404.
+	// A real booking id, unknown booking id, tampered secret, short/long, and bad chars all require verification.
 	for name, tok := range map[string]string{
 		"unknown":    strings.Repeat("a", 32) + "." + strings.Repeat("A", 43),
 		"tampered":   tampered,
@@ -274,7 +271,7 @@ func TestManageNotFound(t *testing.T) {
 		"booking id": id,
 	} {
 		w := e.get(tok)
-		wantStatus(t, w, http.StatusNotFound, "not_found")
+		wantStatus(t, w, http.StatusUnauthorized, "verification_required")
 		if w.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("%s: cache-control = %q", name, w.Header().Get("Cache-Control"))
 		}
@@ -287,7 +284,7 @@ func TestManageNotFound(t *testing.T) {
 	pick, _ := time.ParseInLocation("2006-01-02", b.Trip.PickupDate.String(), calendar.NewYork())
 	t.Cleanup(func() { manageNow = time.Now })
 	manageNow = func() time.Time { return pick.AddDate(0, 0, 31) }
-	wantStatus(t, e.get(good), http.StatusNotFound, "not_found")
+	wantStatus(t, e.get(good), http.StatusUnauthorized, "verification_required")
 	manageNow = func() time.Time { return pick.AddDate(0, 0, 30).Add(23*time.Hour + 59*time.Minute) }
 	wantStatus(t, e.get(good), http.StatusOK, "")
 	// Methods other than GET are not allowed on the path.
@@ -296,33 +293,6 @@ func TestManageNotFound(t *testing.T) {
 	if w.Code != http.StatusMethodNotAllowed {
 		t.Errorf("DELETE = %d", w.Code)
 	}
-}
-
-func TestManageRateLimitCountsMisses(t *testing.T) {
-	e := newManageEnv(t)
-	id := e.seed(bookings.StatusConfirmed, 30, nil)
-	good := e.token(id)
-	ip := []string{viewerIPHeader, "203.0.113.7"}
-	for range manageMissLimit {
-		// Hits do not count.
-		if w := e.get(good, ip...); w.Code != http.StatusOK {
-			t.Fatalf("a hit was refused before the misses ran out: %d", w.Code)
-		}
-		wantStatus(t, e.get(strings.Repeat("B", 43), ip...), http.StatusNotFound, "not_found")
-	}
-	w := e.get(good, ip...)
-	wantStatus(t, w, http.StatusTooManyRequests, "too_many_attempts")
-	if w.Header().Get("Cache-Control") != "no-store" {
-		t.Errorf("429 cache-control = %q", w.Header().Get("Cache-Control"))
-	}
-	// Another IP is unaffected, and so is an IPv6 address in a different /64.
-	wantStatus(t, e.get(good, viewerIPHeader, "203.0.113.8"), http.StatusOK, "")
-	wantStatus(t, e.get(good, viewerIPHeader, "2001:db8::1"), http.StatusOK, "")
-	// Malformed tokens count as misses too.
-	for range manageMissLimit {
-		e.get("bad", viewerIPHeader, "198.51.100.1")
-	}
-	wantStatus(t, e.get(good, viewerIPHeader, "198.51.100.1"), http.StatusTooManyRequests, "too_many_attempts")
 }
 
 // managePathRe is the shape of the manage link path (<bookingId>.<secret>).
@@ -424,7 +394,7 @@ func TestDevFakePaymentsCreateManageTokens(t *testing.T) {
 		t.Run(dropoff, func(t *testing.T) {
 			ops := newOpsEnv(t)
 			cfg := config.Config{Stage: "dev", Hub: testHub, PublicBaseURL: "https://rent.example.test", FakePaymentsEnabled: true}
-			h := NewRouter(cfg, newFakePlaces(), newFakeRoutes(), nil, nil, ops.stock, payments.NewDevFake(), ops.store, nil, nil, nil, WithAdmin(ops.svc), WithBlocks(ops.blocks))
+			h := fixtureRouter(cfg, newFakePlaces(), newFakeRoutes(), nil, nil, ops.stock, payments.NewDevFake(), ops.store, nil, nil, nil, WithAdmin(ops.svc), WithBlocks(ops.blocks))
 			sat := nextSaturday(3)
 			w := httptest.NewRecorder()
 			r := httptest.NewRequest(http.MethodPost, "/api/holds", strings.NewReader(holdBody(sat, sat.AddDays(1), "")))
@@ -531,16 +501,4 @@ func TestAdminDetailAlwaysShowsManagePath(t *testing.T) {
 	if got := e.get("/bookings/" + id)["managePath"]; got != "/?manage="+tok {
 		t.Errorf("managePath = %v", got)
 	}
-}
-
-// With no viewer IP there is no fair bucket, so the limiter is skipped rather than shared.
-func TestManageNoViewerIPSkipsLimiter(t *testing.T) {
-	e := newManageEnv(t)
-	id := e.seed(bookings.StatusConfirmed, 30, nil)
-	for range 2 * manageMissLimit {
-		wantStatus(t, e.get(strings.Repeat("C", 43)), http.StatusNotFound, "not_found")
-	}
-	wantStatus(t, e.get(e.token(id)), http.StatusOK, "")
-	// Misses without an IP counted nobody: a real IP is still fresh.
-	wantStatus(t, e.get(e.token(id), viewerIPHeader, "203.0.113.9"), http.StatusOK, "")
 }

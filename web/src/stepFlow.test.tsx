@@ -11,6 +11,7 @@ import {
 import { App } from './App';
 import { resetTracking } from './api';
 import { resetSource } from './source';
+import { FALLBACK_PRICING } from './pricing';
 
 vi.mock('./map', () => ({
   createMap: () => ({ setTrips() {}, fitToContent() {}, destroy() {} }),
@@ -68,6 +69,7 @@ type Gate = ReturnType<typeof gate>;
 function stub(
   opts: {
     bookingError?: string;
+    smsUpdatesAvailable?: boolean;
     holdExpiresAt?: string;
     gates?: Partial<Record<'avail' | 'hold' | 'booking', Gate>>;
   } = {},
@@ -80,7 +82,12 @@ function stub(
     calls.push({ url, method: init?.method });
     if (url === '/api/events')
       return Promise.resolve(new Response(null, { status: 204 }));
-    if (url === '/api/pricing') return Promise.resolve(json({}, 503));
+    if (url === '/api/pricing')
+      return Promise.resolve(
+        opts.smsUpdatesAvailable
+          ? json({ ...FALLBACK_PRICING, smsUpdatesAvailable: true })
+          : json({}, 503),
+      );
     if (url === '/api/map-config') return Promise.resolve(json({}, 503));
     if (url.startsWith('/api/places/suggest')) {
       const q = new URL(url, 'http://x').searchParams.get('q') ?? '';
@@ -716,6 +723,49 @@ describe('step flow', () => {
       [...document.querySelectorAll('.addr-value')].map((e) => e.textContent),
     ).toEqual([PLACES.d1.label, PLACES.p1.label]);
   });
+
+  it('starts a fresh quote from the booking header without reusing saved addresses', async () => {
+    stub();
+    const view = render(<App />);
+    await toDetails();
+    expect(sessionStorage.getItem('rb.quote.v1')).toContain('Drop St');
+    const home = screen
+      .getByRole('link', { name: 'Home' })
+      .getAttribute('href');
+    expect(home).toBe('/?home=1');
+    view.unmount();
+    window.history.replaceState(null, '', home!);
+    const next = stub();
+    render(<App />);
+    await waitFor(() => expect(window.location.search).toBe(''));
+    expect(sessionStorage.getItem('rb.quote.v1')).toBeNull();
+    expect(screen.queryByText(PLACES.d1.label)).toBeNull();
+    expect(screen.queryByRole('form', { name: 'Booking details' })).toBeNull();
+    expect(next.calls.filter((c) => c.url === '/api/quote')).toHaveLength(0);
+  });
+
+  it.each([false, true])(
+    'keeps SMS updates optional and sends consent only if checked (%s)',
+    async (optIn) => {
+      vi.stubGlobal('location', { ...window.location, assign });
+      const { f } = stub({ smsUpdatesAvailable: true });
+      render(<App />);
+      await toDetails();
+      fillContact();
+      const sms = screen.getByRole<HTMLInputElement>('checkbox', {
+        name: /Send me ReadyBorrow/,
+      });
+      expect(sms.checked).toBe(false);
+      if (optIn) fireEvent.click(sms);
+      fireEvent.click(screen.getByRole('button', { name: 'Pay $25 deposit' }));
+      await waitFor(() => expect(assign).toHaveBeenCalled());
+      const body = f.mock.calls.find(([url]) => url === '/api/bookings')?.[1]
+        ?.body;
+      expect(JSON.parse(String(body)).smsUpdates).toBe(
+        optIn ? true : undefined,
+      );
+    },
+  );
 
   it('forgets the saved quote and its street addresses once the page leaves for checkout', async () => {
     vi.stubGlobal('location', { ...window.location, assign });

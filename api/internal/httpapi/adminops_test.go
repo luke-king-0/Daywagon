@@ -66,7 +66,7 @@ func newOpsEnv(t *testing.T) *opsEnv {
 	m := newMem()
 	d.store = bookings.NewMemoryWithStock(m)
 	e := &opsEnv{dayEnv: d, stock: m, flaky: &flakyStock{Store: m}, blocks: blocks.NewMemory()}
-	d.h = NewRouter(config.Config{}, nil, nil, nil, nil, e.flaky, nil, d.store, nil, nil, nil, WithAdmin(d.svc), WithBlocks(e.blocks))
+	d.h = fixtureRouter(config.Config{}, nil, nil, nil, nil, e.flaky, nil, d.store, nil, nil, nil, WithAdmin(d.svc), WithBlocks(e.blocks))
 	return e
 }
 
@@ -509,13 +509,13 @@ func TestBlocksValidation(t *testing.T) {
 	wantStatus(t, e.do(adminReq{method: http.MethodGet, path: "/blocks?from=x", cookie: e.cookie}), http.StatusBadRequest, "invalid_date")
 
 	// Without a blocks store the routes answer 503.
-	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, e.store, nil, nil, nil, WithAdmin(e.svc))
+	e.h = fixtureRouter(config.Config{}, nil, nil, nil, nil, nil, nil, e.store, nil, nil, nil, WithAdmin(e.svc))
 	wantStatus(t, e.do(adminReq{method: http.MethodGet, path: "/blocks", cookie: e.cookie}), http.StatusServiceUnavailable, "blocks_unavailable")
 }
 
 // blocksRouter is the public router with a blocks store.
 func blocksRouter(st stock.Store, blk blocks.Store) http.Handler {
-	return NewRouter(config.Config{}, nil, nil, nil, nil, st, nil, nil, nil, nil, nil, WithBlocks(blk))
+	return fixtureRouter(config.Config{}, nil, nil, nil, nil, st, nil, nil, nil, nil, nil, WithBlocks(blk))
 }
 
 func TestAvailabilityMarksBlockedDays(t *testing.T) {
@@ -695,7 +695,7 @@ func (failSchedule) Schedule(context.Context, calendar.Date, calendar.Date) ([]b
 func TestBlockAddSurvivesAFailedStopsRead(t *testing.T) {
 	e := newOpsEnv(t)
 	day := today().AddDays(6)
-	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, e.flaky, nil, failSchedule{e.store}, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	e.h = fixtureRouter(config.Config{}, nil, nil, nil, nil, e.flaky, nil, failSchedule{e.store}, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
 	w := e.do(adminReq{method: http.MethodPost, path: "/blocks", cookie: e.cookie, body: map[string]string{"date": day.String(), "reason": "A"}})
 	wantStatus(t, w, http.StatusCreated, "")
 	got := decode(t, w)
@@ -733,7 +733,7 @@ func TestCollectedAllowsMissingOrReleasedHold(t *testing.T) {
 		e := newOpsEnv(t)
 		id, _ := e.seedOps(t, today().AddDays(-2), today().AddDays(5), bookings.StatusDelivered)
 		// A router over stock that never held it: the booking's hold is missing there.
-		e.h = NewRouter(config.Config{}, nil, nil, nil, nil, newMem(), nil, e.store, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+		e.h = fixtureRouter(config.Config{}, nil, nil, nil, nil, newMem(), nil, e.store, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
 		wantStatus(t, e.act(id, "collected", body), http.StatusOK, "")
 		if e.booking(t, id).Status != bookings.StatusCollected {
 			t.Errorf("status = %s", e.booking(t, id).Status)
@@ -784,7 +784,7 @@ func TestBlocksReadFailureFailsClosed(t *testing.T) {
 func TestAdminActionWriteConflictIsNotSuccess(t *testing.T) {
 	e := newOpsEnv(t)
 	id, _ := e.seedOps(t, today().AddDays(3), today().AddDays(10), bookings.StatusConfirmed)
-	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, e.flaky, nil, applyConflict{Store: e.store}, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	e.h = fixtureRouter(config.Config{}, nil, nil, nil, nil, e.flaky, nil, applyConflict{Store: e.store}, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
 	w := e.act(id, "delivered", nil)
 	if w.Code != http.StatusServiceUnavailable && w.Code != http.StatusConflict {
 		t.Fatalf("status = %d, body %s", w.Code, w.Body)

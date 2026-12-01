@@ -46,7 +46,9 @@ type StackProps struct {
 	// on the API, which depends on the Lambda). The Makefile looks up the stack's SiteUrl output (site-origin.sh).
 	// The API takes it as ADMIN_ORIGIN, the WebAuthn origin; empty (a first deploy) leaves it unset, so /api/admin
 	// answers 503.
-	SiteOrigin string
+	SiteOrigin         string
+	SMSOriginationARN  string
+	SMSCustomerEnabled bool
 	// StripeEnabled provisions access to the stage Stripe parameters.
 	StripeEnabled bool
 }
@@ -146,6 +148,7 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	})
 	if p.SiteOrigin != "" {
 		fn.AddEnvironment(jsii.String("ADMIN_ORIGIN"), jsii.String(p.SiteOrigin), nil)
+		fn.AddEnvironment(jsii.String("PUBLIC_BASE_URL"), jsii.String(p.SiteOrigin), nil)
 	}
 	// Scheduled kit pickup is exercised on dev only, using the API's fake dev handoff. Prod stays off until the
 	// founder confirms the real handoff values. Fake payments are also dev-only until Stripe SSM params exist.
@@ -153,6 +156,19 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	if p.Stage == "dev" {
 		fn.AddEnvironment(jsii.String("SELF_PICKUP_ENABLED"), jsii.String("true"), nil)
 		fn.AddEnvironment(jsii.String("FAKE_PAYMENTS_ENABLED"), jsii.String("true"), nil)
+		if p.SiteOrigin != "" && p.SMSOriginationARN == "" {
+			fn.AddEnvironment(jsii.String("FAKE_SMS_ENABLED"), jsii.String("true"), nil)
+		}
+	}
+	if p.SMSOriginationARN != "" {
+		fn.AddEnvironment(jsii.String("SMS_ORIGINATION_ARN"), jsii.String(p.SMSOriginationARN), nil)
+		fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions:   &[]*string{jsii.String("sms-voice:SendTextMessage")},
+			Resources: &[]*string{jsii.String(p.SMSOriginationARN)},
+		}))
+		if p.SMSCustomerEnabled && p.SiteOrigin != "" {
+			fn.AddEnvironment(jsii.String("SMS_CUSTOMER_ENABLED"), jsii.String("true"), nil)
+		}
 	}
 	// Not GrantReadWriteData: that also grants Scan, BatchGetItem, BatchWriteItem, DescribeTable and more. One
 	// statement per table, each with only the calls the API makes on it (tableSpec.actions). TransactWriteItems is
@@ -400,7 +416,10 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	shell.Node().AddDependency(fonts)
 
 	addAlarms(stack, p.Stage, fn, api, logGroup)
-	addBalanceSchedule(stack, p.Stage, fn)
+	addDailySchedule(stack, fn, "Balance", "ReadyBorrow-"+p.Stage+"-balance", "cron(0 19 * * ? *)", "balance")
+	if p.SiteOrigin != "" && ((p.Stage == "dev" && p.SMSOriginationARN == "") || (p.SMSOriginationARN != "" && p.SMSCustomerEnabled)) {
+		addDailySchedule(stack, fn, "ReservationReminder", "ReadyBorrow-"+p.Stage+"-reservation-reminders", "cron(0 16 * * ? *)", "reservation-reminders")
+	}
 
 	awscdk.NewCfnOutput(stack, jsii.String("SiteUrl"), &awscdk.CfnOutputProps{
 		Value: jsii.String("https://" + *dist.DistributionDomainName()),
@@ -412,11 +431,11 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	return stack
 }
 
-func addBalanceSchedule(stack awscdk.Stack, stage string, fn awslambda.Function) {
-	group := awsscheduler.NewCfnScheduleGroup(stack, jsii.String("BalanceScheduleGroup"), &awsscheduler.CfnScheduleGroupProps{
-		Name: jsii.String("ReadyBorrow-" + stage + "-balance"),
+func addDailySchedule(stack awscdk.Stack, fn awslambda.Function, id, name, expression, job string) {
+	group := awsscheduler.NewCfnScheduleGroup(stack, jsii.String(id+"ScheduleGroup"), &awsscheduler.CfnScheduleGroupProps{
+		Name: jsii.String(name),
 	})
-	role := awsiam.NewRole(stack, jsii.String("BalanceScheduleRole"), &awsiam.RoleProps{
+	role := awsiam.NewRole(stack, jsii.String(id+"ScheduleRole"), &awsiam.RoleProps{
 		AssumedBy: awsiam.NewServicePrincipal(jsii.String("scheduler.amazonaws.com"), &awsiam.ServicePrincipalOpts{
 			Conditions: &map[string]any{
 				"StringEquals": map[string]any{"aws:SourceAccount": stack.Account(), "aws:SourceArn": group.AttrArn()},
@@ -431,24 +450,29 @@ func addBalanceSchedule(stack awscdk.Stack, stage string, fn awslambda.Function)
 			}),
 		},
 	})
-	awsscheduler.NewCfnSchedule(stack, jsii.String("BalanceSchedule"), &awsscheduler.CfnScheduleProps{
-		Name:                       jsii.String("ReadyBorrow-" + stage + "-balance"),
+	retry := &awsscheduler.CfnSchedule_RetryPolicyProperty{MaximumRetryAttempts: jsii.Number(2)}
+	if job == "reservation-reminders" {
+		retry.MaximumEventAgeInSeconds = jsii.Number(3600)
+	}
+	awsscheduler.NewCfnSchedule(stack, jsii.String(id+"Schedule"), &awsscheduler.CfnScheduleProps{
+		Name:                       jsii.String(name),
 		GroupName:                  group.Ref(),
-		ScheduleExpression:         jsii.String("cron(0 19 * * ? *)"),
+		ScheduleExpression:         jsii.String(expression),
 		ScheduleExpressionTimezone: jsii.String("America/New_York"),
 		FlexibleTimeWindow:         &awsscheduler.CfnSchedule_FlexibleTimeWindowProperty{Mode: jsii.String("OFF")},
 		Target: &awsscheduler.CfnSchedule_TargetProperty{
 			Arn:         fn.FunctionArn(),
 			RoleArn:     role.RoleArn(),
-			Input:       jsii.String(`{"job":"balance"}`),
-			RetryPolicy: &awsscheduler.CfnSchedule_RetryPolicyProperty{MaximumRetryAttempts: jsii.Number(2)},
+			Input:       jsii.String(`{"job":"` + job + `"}`),
+			RetryPolicy: retry,
 		},
 	})
 }
 
-// gsiSpec is a global secondary index; every index projects ALL attributes.
+// gsiSpec is a global secondary index. Lookup indexes may project keys only.
 type gsiSpec struct {
 	name, pk, sk string
+	keysOnly     bool
 }
 
 // tableSpec is one DynamoDB table; the name is suffixed to readyborrow-<stage>-.
@@ -475,9 +499,10 @@ var tableSpecs = []tableSpec{
 	{name: "holds", pk: "holdId", ttl: "deleteAfter", pitr: true, gsis: []gsiSpec{
 		{name: "pending-by-expiry", pk: "pendingQueue", sk: "expiresAt"},
 	}, actions: []string{"GetItem", "PutItem", "UpdateItem", "ConditionCheckItem", "Query"}},
-	// bookings: bookings are never deleted. The money queue is queried on its index.
+	// bookings: the money queue and phone-based reservation lookup each query their own index.
 	{name: "bookings", pk: "bookingId", pitr: true, gsis: []gsiSpec{
 		{name: "pending-money", pk: "moneyQueue", sk: "moneyCheckedAt"},
+		{name: "by-phone", pk: "phoneHash", sk: "createdAt", keysOnly: true},
 	}, actions: []string{"GetItem", "PutItem", "UpdateItem", "ConditionCheckItem", "Query"}},
 	// schedule: stop rows (transaction Put and Delete), availability counters (Get, transaction Update/ConditionCheck, Query), day/window blocks (Get, Update, Delete) and the month Query.
 	{name: "schedule", pk: "serviceMonth", sk: "stopId", pitr: true, actions: []string{"GetItem", "PutItem", "UpdateItem", "DeleteItem", "ConditionCheckItem", "Query"}},
@@ -513,10 +538,14 @@ func newTable(scope constructs.Construct, prefix string, spec tableSpec, removal
 	}
 	t := awsdynamodb.NewTable(scope, jsii.String(strings.ToUpper(spec.name[:1])+spec.name[1:]+"Table"), props)
 	for _, g := range spec.gsis {
+		projection := awsdynamodb.ProjectionType_ALL
+		if g.keysOnly {
+			projection = awsdynamodb.ProjectionType_KEYS_ONLY
+		}
 		gp := &awsdynamodb.GlobalSecondaryIndexProps{
 			IndexName:      jsii.String(g.name),
 			PartitionKey:   stringAttr(g.pk),
-			ProjectionType: awsdynamodb.ProjectionType_ALL,
+			ProjectionType: projection,
 		}
 		if g.sk != "" {
 			gp.SortKey = stringAttr(g.sk)

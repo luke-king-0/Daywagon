@@ -9,14 +9,18 @@ import (
 	"github.com/aws/aws-lambda-go/events"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/balance"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
 )
 
 // balanceJob is the payload of the EventBridge Scheduler target that runs the daily balance charge.
-const balanceJob = "balance"
+const (
+	balanceJob             = "balance"
+	reservationReminderJob = "reservation-reminders"
+)
 
 // lambdaHandler routes a raw Lambda event: the scheduler payload {"job":"balance"} runs the balance job, and anything
 // else is an API Gateway HTTP API request for the HTTP adapter. job may be nil when the stores did not load.
-func lambdaHandler(proxy func(context.Context, events.APIGatewayV2HTTPRequest) (events.APIGatewayV2HTTPResponse, error), job *balance.Job) func(context.Context, json.RawMessage) (any, error) {
+func lambdaHandler(proxy func(context.Context, events.APIGatewayV2HTTPRequest) (events.APIGatewayV2HTTPResponse, error), job *balance.Job, reminders *notify.ReminderJob) func(context.Context, json.RawMessage) (any, error) {
 	return func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var probe struct {
 			Job string `json:"job"`
@@ -29,6 +33,12 @@ func lambdaHandler(proxy func(context.Context, events.APIGatewayV2HTTPRequest) (
 			}
 			sum, err := job.Run(ctx)
 			return sum, err
+		}
+		if probe.Job == reservationReminderJob {
+			if reminders == nil {
+				return nil, errors.New("reservation reminder job unavailable")
+			}
+			return reminders.Run(ctx)
 		}
 		var req events.APIGatewayV2HTTPRequest
 		if err := json.Unmarshal(raw, &req); err != nil {

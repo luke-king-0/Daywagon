@@ -162,7 +162,7 @@ func TestCheckoutCompleteSessionIsAdopted(t *testing.T) {
 	e.pay.LoseCreateReply = false
 	e.pay.SetSessionStatus("cs_fake_"+id, payments.SessionComplete)
 	w := e.do(http.MethodPost, "/api/bookings", body)
-	if want := "https://rent.example.test/?booking=" + id + "&status=success"; w.Code != http.StatusOK || decodeBookingResp(t, w).CheckoutURL != want {
+	if want := confirmationURL(e.cfg.PublicBaseURL, e.booking(t, id), "success"); w.Code != http.StatusOK || decodeBookingResp(t, w).CheckoutURL != want {
 		t.Fatalf("retry: %d %s, want %s", w.Code, w.Body, want)
 	}
 	if len(e.pay.Inputs()) != 1 {

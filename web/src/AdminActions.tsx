@@ -1,3 +1,4 @@
+import { absoluteManageUrl } from './api';
 import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import {
@@ -407,7 +408,7 @@ export function smsLink(phone: string, body: string): string {
 function PayLink(props: { b: BookingDetail; link: string }) {
   const { b, link } = props;
   const first = b.contact.name.split(' ')[0] || 'there';
-  const msg = `Hi ${first}, here is the link to pay your ${dollars(b.depositCents)} ReadyBorrow deposit: ${link}`;
+  const msg = `Hi ${first}, verify your phone to pay your ${dollars(b.depositCents)} ReadyBorrow deposit: ${link}`;
   return (
     <div class="admin-confirm">
       <p>
@@ -511,8 +512,8 @@ export function BookingActions(props: {
       if (b.refundFailed) buttons = btn('refund', 'Retry deposit refund');
       break;
   }
-  if (b.status === 'awaiting_payment' && b.payLink)
-    panel = <PayLink b={b} link={b.payLink} />;
+  if (b.status === 'awaiting_payment' && b.payLink && b.managePath)
+    panel = <PayLink b={b} link={absoluteManageUrl(b.managePath)} />;
   if (!buttons && !panel) return null;
 
   const party = isParty(b.product);

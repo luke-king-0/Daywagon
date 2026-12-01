@@ -67,7 +67,7 @@ func (e *webhookEnv) expiredEvent(t *testing.T, evtID, bookingID string) {
 	e.pay.ParseEvent.PaymentStatus = ""
 }
 
-func (e *webhookEnv) booking(t *testing.T, id string) bookings.Booking {
+func (e *bookingEnv) booking(t *testing.T, id string) bookings.Booking {
 	t.Helper()
 	b, err := e.bookings.Get(context.Background(), id)
 	if err != nil {

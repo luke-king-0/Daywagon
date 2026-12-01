@@ -218,11 +218,29 @@ export function PrivacyPage() {
           us, and tell waitlist members when seating opens.
         </p>
       </Section>
+      <Section title="Text messages">
+        <p>
+          We use your number and SMS consent to send the messages you request.
+          We do not sell your mobile number or share your SMS consent with other
+          businesses for their marketing. Our messaging providers process the
+          information needed to deliver texts and honor opt-outs.
+        </p>
+        <p>
+          For booking updates, message frequency varies. Message and data rates
+          may apply. Reply STOP to opt out or HELP for help.{' '}
+          <a href="/?page=reservation-help">Contact ReadyBorrow</a> if you need
+          help.
+        </p>
+      </Section>
       <Section title="How long we keep it">
         <p>{TBC}</p>
       </Section>
       <Section title="Cookies">
-        <p>We don&apos;t use cookies or third-party trackers.</p>
+        <p>
+          We use essential cookies to verify the phone number on your
+          reservation and keep you signed in. We don&apos;t use third-party
+          trackers.
+        </p>
       </Section>
       <Section title="Asking us to delete your data">
         <p>{TBC}</p>

@@ -499,6 +499,7 @@ func TestQuoteSelfPickupUnavailableWhenOff(t *testing.T) {
 func TestGetSelfPickupBookingWithoutHandoff(t *testing.T) {
 	e := pickupEnv(t)
 	b := bookings.Booking{
+		CheckoutReturnKey: strings.Repeat("e", 64), CheckoutExpiresAt: time.Now().Add(time.Hour).Format(time.RFC3339),
 		Status: bookings.StatusConfirmed, Mode: bookings.ModePayment, HoldID: e.holdWith(t, "wke-0800", true, 0), SelfPickup: true,
 		Trip: stock.Trip{DropoffDate: "2026-12-05", DropoffWindow: "wke-0800", PickupDate: "2026-12-06", PickupWindow: "wke-1400", Plan: "1w", SelfPickup: true},
 	}

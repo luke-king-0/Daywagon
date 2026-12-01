@@ -58,10 +58,10 @@ func lastReschedule(b bookings.Booking) (bookings.TripDates, bool) {
 // schedule stops. Everything else (plan, packs, addresses, self-pickup and self-return) stays. The request is
 // idempotent on its target: when the booking's latest reschedule already went to these dates, the answer is 200 with
 // no new history entry.
-func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.Store, blk blocks.Store, limiter AttemptLimiter) http.HandlerFunc {
+func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.Store, blk blocks.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		now := manageNow()
-		b, ok := manageBooking(w, r, store, limiter, now)
+		b, ok := manageBooking(w, r)
 		if !ok {
 			return
 		}
@@ -228,10 +228,10 @@ func cancelMessage(policy bookings.CancelPolicy, b bookings.Booking, refundCents
 // and refunding the deposit with the idempotent key and the refundFailed flag (finishCancel). A refund that is due
 // while payments are off answers 503 payments_unavailable and changes nothing; the dev fake counts as on. A repeat on
 // a cancelled booking answers 200 with the recorded outcome and never refunds again.
-func manageCancel(cfg config.Config, store bookings.Store, holdStore stock.Store, pay payments.Checkout, limiter AttemptLimiter) http.HandlerFunc {
+func manageCancel(cfg config.Config, store bookings.Store, holdStore stock.Store, pay payments.Checkout) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		now := manageNow()
-		b, ok := manageBooking(w, r, store, limiter, now)
+		b, ok := manageBooking(w, r)
 		if !ok {
 			return
 		}
