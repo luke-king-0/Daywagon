@@ -113,14 +113,14 @@ func (e *env) delivered(t *testing.T, date string, mut func(*bookings.Booking)) 
 func TestRunOpensOnlyDueHandoffRemindersAndNeverCharges(t *testing.T) {
 	e := newEnv()
 	ctx := quietContext()
-	e.job.Now = fixed("2026-12-07", 19)
+	e.job.Now = fixed("2026-12-07", 21)
 	old := e.confirmed(t, yesterday, nil)
 	before := e.confirmed(t, "2026-12-07", func(b *bookings.Booking) {
 		b.Trip.DropoffWindow = "wkd-1700"
 		b.Quote.DepositCents = b.Quote.TotalCents
 	})
 	later := e.confirmed(t, "2026-12-07", func(b *bookings.Booking) {
-		b.Trip.DropoffWindow = "wkd-1900"
+		b.Trip.DropoffWindow = "unknown-legacy-window"
 	})
 	future := e.confirmed(t, "2026-12-09", nil)
 	if sum, err := e.job.Run(ctx); err != nil || sum.Reminders != 2 || sum.Considered != 0 {
@@ -133,7 +133,7 @@ func TestRunOpensOnlyDueHandoffRemindersAndNeverCharges(t *testing.T) {
 	if sum, _ := e.job.Run(ctx); sum.Reminders != 0 {
 		t.Fatalf("repeat sweep = %+v", sum)
 	}
-	e.job.Now = fixed("2026-12-08", 19)
+	e.job.Now = fixed("2026-12-08", 21)
 	if sum, _ := e.job.Run(ctx); sum.Reminders != 1 || !e.get(t, later).HandoffReminder {
 		t.Fatalf("next evening = %+v", sum)
 	}

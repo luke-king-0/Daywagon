@@ -57,6 +57,7 @@ type Job struct {
 	Pay              payments.Checkout
 	StripeConfigured bool
 	Notifier         notify.Notifier
+	Owner            notify.OwnerSummary
 	Cal              calendar.Config
 	Now              func() time.Time
 }
@@ -64,10 +65,21 @@ type Job struct {
 const (
 	startWorkBudget = 15 * time.Second
 	runBudget       = 20 * time.Second
+	ownerBudget     = 4 * time.Second
+	ownerHour       = 21
 )
 
 // Run reconciles and attempts eligible payments within the nightly invocation budget.
 func (j *Job) Run(ctx context.Context) (Summary, error) {
+	return j.run(ctx, time.Time{})
+}
+
+// RunScheduled uses the intended Eastern sweep date so a delayed retry cannot send a second day's digest.
+func (j *Job) RunScheduled(ctx context.Context, at time.Time) (Summary, error) {
+	return j.run(ctx, at)
+}
+
+func (j *Job) run(ctx context.Context, scheduled time.Time) (Summary, error) {
 	log := reqlog.Logger(ctx)
 	var sum Summary
 	if j.Store == nil {
@@ -91,6 +103,14 @@ func (j *Job) Run(ctx context.Context) (Summary, error) {
 	}
 	at := now()
 	today := j.Cal.Today(at)
+	sendOwner := false
+	if !scheduled.IsZero() {
+		if j.Cal.Today(scheduled) != today || scheduled.After(at) {
+			return sum, nil
+		}
+		at = scheduled
+		sendOwner = j.Owner != nil && scheduled.In(calendar.NewYork()).Hour() == ownerHour
+	}
 	candidates, truncated, storeErr := j.candidates(ctx, start, at)
 	sum.Truncated = truncated
 	if storeErr != nil {
@@ -115,12 +135,18 @@ func (j *Job) Run(ctx context.Context) (Summary, error) {
 			sum.Reminders++
 		}
 	}
+	moneyCtx := ctx
+	if sendOwner {
+		var cancelMoney context.CancelFunc
+		moneyCtx, cancelMoney = context.WithDeadline(ctx, start.Add(runBudget-ownerBudget))
+		defer cancelMoney()
+	}
 	engine := Engine{Store: j.Store, Pay: j.Pay, Notifier: j.Notifier}
 	for _, b := range candidates {
 		if j.Pay == nil || !needsMoneyWork(b) {
 			continue
 		}
-		if time.Since(start) >= startWorkBudget || ctx.Err() != nil {
+		if time.Since(start) >= startWorkBudget || moneyCtx.Err() != nil {
 			sum.Truncated++
 			continue
 		}
@@ -130,7 +156,7 @@ func (j *Job) Run(ctx context.Context) (Summary, error) {
 		if next.Status == "" {
 			next.Status = bookings.EffectiveBalanceStatus(b)
 		}
-		if err := j.Store.SaveMoney(ctx, b, next); err != nil {
+		if err := j.Store.SaveMoney(moneyCtx, b, next); err != nil {
 			if !errors.Is(err, bookings.ErrMoneyChanged) {
 				sum.Errors++
 			}
@@ -138,7 +164,7 @@ func (j *Job) Run(ctx context.Context) (Summary, error) {
 		}
 		if balanceWork(b) {
 			sum.Considered++
-			res, _, err := engine.run(ctx, b.ID, target{}, work{confirm: true, limit: MaxAttempts, reconcile: true, revokeUnhanded: true, autoDate: today})
+			res, _, err := engine.run(moneyCtx, b.ID, target{}, work{confirm: true, limit: MaxAttempts, reconcile: true, revokeUnhanded: true, autoDate: today})
 			if err != nil {
 				sum.Errors++
 			}
@@ -161,13 +187,21 @@ func (j *Job) Run(ctx context.Context) (Summary, error) {
 			if extra.Status != bookings.ExtraCharging {
 				continue
 			}
-			if time.Since(start) >= startWorkBudget || ctx.Err() != nil {
+			if time.Since(start) >= startWorkBudget || moneyCtx.Err() != nil {
 				sum.Truncated++
 				break
 			}
-			if _, _, err := engine.run(ctx, b.ID, target{extraID: extra.ID}, work{confirm: true, reconcile: true}); err != nil {
+			if _, _, err := engine.run(moneyCtx, b.ID, target{extraID: extra.ID}, work{confirm: true, reconcile: true}); err != nil {
 				sum.Errors++
 			}
+		}
+	}
+	var ownerErr error
+	if sendOwner {
+		ownerErr = j.sendOwnerSummary(ctx, today, candidates)
+		if ownerErr != nil {
+			sum.Errors++
+			log.ErrorContext(ctx, "owner reminder summary failed", "event", "balance.run", "kind", errorKind(ownerErr))
 		}
 	}
 	level := slog.LevelInfo
@@ -179,6 +213,9 @@ func (j *Job) Run(ctx context.Context) (Summary, error) {
 		slog.Int("considered", sum.Considered), slog.Int("paid", sum.Paid), slog.Int("declined", sum.Declined),
 		slog.Int("action_required", sum.ActionRequired), slog.Int("ambiguous", sum.Ambiguous), slog.Int("skipped", sum.Skipped),
 		slog.Int("reminders", sum.Reminders), slog.Int("exhausted", sum.Exhausted), slog.Int("errors", sum.Errors), slog.Int("truncated", sum.Truncated))
+	if ownerErr != nil {
+		return sum, errors.New("owner reminder summary failed")
+	}
 	return sum, nil
 }
 
@@ -222,7 +259,7 @@ func (j *Job) candidates(ctx context.Context, start, at time.Time) ([]bookings.B
 			}
 			continue
 		}
-		if needsMoneyWork(b) || handoffReminderDue(b, j.Cal, at) {
+		if needsMoneyWork(b) || outstandingBalance(b) || handoffReminderDue(b, j.Cal, at) {
 			candidates = append(candidates, b)
 		} else if i < queued && !b.HasPendingMoney() {
 			if err := j.Store.SaveMoney(ctx, b, b.Money()); err != nil && !errors.Is(err, bookings.ErrMoneyChanged) && firstErr == nil {
@@ -262,7 +299,7 @@ func handoffReminderDue(b bookings.Booking, cal calendar.Config, at time.Time) b
 	}
 	window, ok := cal.FindWindow(b.Trip.DropoffWindow, b.SelfPickup)
 	minute := local.Hour()*60 + local.Minute()
-	return ok && window.EndMinute > window.StartMinute && minute >= max(19*60, window.EndMinute)
+	return ok && window.EndMinute > window.StartMinute && minute >= max(ownerHour*60, window.EndMinute)
 }
 
 // errorKind names an error without its message.
@@ -276,6 +313,12 @@ func errorKind(err error) string {
 		return "timeout"
 	case errors.Is(err, context.Canceled):
 		return "canceled"
+	case errors.Is(err, notify.ErrOwnerPublishRejected):
+		return "sns_rejected"
+	case errors.Is(err, notify.ErrOwnerPublishUnknown):
+		return "sns_outcome_unknown"
+	case errors.Is(err, notify.ErrOwnerClaimRelease):
+		return "owner_claim_release_failed"
 	case errors.Is(err, ErrProviderUnavailable):
 		return "provider_unavailable"
 	case errors.Is(err, errRefundUnconfirmed):

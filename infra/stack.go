@@ -17,6 +17,8 @@ import (
 	"github.com/aws/aws-cdk-go/awscdk/v2/awss3"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awss3deployment"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsscheduler"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awssns"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awssnssubscriptions"
 	"github.com/aws/constructs-go/constructs/v10"
 	"github.com/aws/jsii-runtime-go"
 )
@@ -49,6 +51,8 @@ type StackProps struct {
 	SiteOrigin string
 	// StripeEnabled provisions access to the stage Stripe parameters.
 	StripeEnabled bool
+	// OwnerReminderEmail enables the optional stage-specific owner-only digest subscription.
+	OwnerReminderEmail string
 }
 
 // notFoundCodeHead and notFoundCodeTail wrap the security headers in the viewer-request function that answers an
@@ -146,6 +150,14 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	})
 	if p.SiteOrigin != "" {
 		fn.AddEnvironment(jsii.String("ADMIN_ORIGIN"), jsii.String(p.SiteOrigin), nil)
+	}
+	if p.OwnerReminderEmail != "" {
+		topic := awssns.NewTopic(stack, jsii.String("OwnerReminderTopic"), &awssns.TopicProps{
+			TopicName: jsii.String("ReadyBorrow-" + p.Stage + "-owner-reminders"),
+		})
+		topic.AddSubscription(awssnssubscriptions.NewEmailSubscription(jsii.String(p.OwnerReminderEmail), nil))
+		topic.GrantPublish(fn)
+		fn.AddEnvironment(jsii.String("OWNER_REMINDER_TOPIC_ARN"), topic.TopicArn(), nil)
 	}
 	// Scheduled kit pickup is exercised on dev only, using the API's fake dev handoff. Prod stays off until the
 	// founder confirms the real handoff values. Fake payments are also dev-only until Stripe SSM params exist.
@@ -434,13 +446,13 @@ func addBalanceSchedule(stack awscdk.Stack, stage string, fn awslambda.Function)
 	awsscheduler.NewCfnSchedule(stack, jsii.String("BalanceSchedule"), &awsscheduler.CfnScheduleProps{
 		Name:                       jsii.String("ReadyBorrow-" + stage + "-balance"),
 		GroupName:                  group.Ref(),
-		ScheduleExpression:         jsii.String("cron(0 19 * * ? *)"),
+		ScheduleExpression:         jsii.String("cron(0 21 * * ? *)"),
 		ScheduleExpressionTimezone: jsii.String("America/New_York"),
 		FlexibleTimeWindow:         &awsscheduler.CfnSchedule_FlexibleTimeWindowProperty{Mode: jsii.String("OFF")},
 		Target: &awsscheduler.CfnSchedule_TargetProperty{
 			Arn:         fn.FunctionArn(),
 			RoleArn:     role.RoleArn(),
-			Input:       jsii.String(`{"job":"balance"}`),
+			Input:       jsii.String(`{"job":"balance","scheduledTime":"<aws.scheduler.scheduled-time>"}`),
 			RetryPolicy: &awsscheduler.CfnSchedule_RetryPolicyProperty{MaximumRetryAttempts: jsii.Number(2)},
 		},
 	})
