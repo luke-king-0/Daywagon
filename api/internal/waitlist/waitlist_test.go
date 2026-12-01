@@ -3,6 +3,8 @@ package waitlist
 import (
 	"context"
 	"errors"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,16 +50,21 @@ func TestAWSItemShape(t *testing.T) {
 	}
 	it := fc.in.Item
 	created := at.Format(time.RFC3339Nano)
-	if *fc.in.TableName != "tbl" || sv(t, it, "pk") != "WAITLIST#seating" || sv(t, it, "sk") != created+"#deadbeef" {
-		t.Fatalf("keys = %v %v", it["pk"], it["sk"])
+	if *fc.in.TableName != "tbl" || sv(t, it, "kind") != "waitlist#seating" || sv(t, it, "id") != created+"#deadbeef" {
+		t.Fatalf("keys = %v %v", it["kind"], it["id"])
 	}
-	for k, want := range map[string]string{"email": "pat@example.com", "eventMonth": "2027-06", "guests": "40", "notes": "Backyard", "product": "seating", "createdAt": created, "type": "waitlist", "recordType": "waitlistEntry"} {
+	for k, want := range map[string]string{"email": "pat@example.com", "eventMonth": "2027-06", "guests": "40", "notes": "Backyard", "product": "seating", "createdAt": created} {
 		if got := sv(t, it, k); got != want {
 			t.Errorf("%s = %q, want %q", k, got, want)
 		}
 	}
-	if _, ok := it["ttl"]; ok {
-		t.Error("waitlist item has a ttl")
+	var names []string
+	for k := range it {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	if got, want := strings.Join(names, " "), "createdAt email eventMonth guests id kind notes product"; got != want {
+		t.Errorf("attributes = %s, want %s", got, want)
 	}
 }
 

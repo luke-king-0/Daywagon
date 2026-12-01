@@ -85,13 +85,13 @@ func newAPIHandler(cfg config.Config) http.Handler {
 		// todo: 12c C6 rewires stores to the per-table names; until then they share one name built from the prefix.
 		table := cfg.Table("legacy")
 		ddb := dynamodb.NewFromConfig(awsCfg)
-		rec = demand.NewAWS(ddb, table)
+		rec = demand.NewAWS(ddb, cfg.Table("analytics"))
 		holdStore = stock.NewAWS(ddb, table, stock.DefaultConfig().Limits)
 		bookingStore = bookings.NewAWS(ddb, table)
-		counter = funnel.NewAWS(ddb, table)
-		waitlistStore = waitlist.NewAWS(ddb, table)
+		counter = funnel.NewAWS(ddb, cfg.Table("analytics"))
+		waitlistStore = waitlist.NewAWS(ddb, cfg.Table("analytics"))
 		blockStore = blocks.NewAWS(ddb, table)
-		adminStore := admin.NewAWS(ddb, table)
+		adminStore := admin.NewAWS(ddb, cfg.Table("admin"))
 		adminSvc = newAdmin(cfg, adminStore)
 		manageLimiter = adminStore
 	} else if cfg.Stage != "local" {

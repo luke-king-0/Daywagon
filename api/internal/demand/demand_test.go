@@ -3,7 +3,9 @@ package demand
 import (
 	"context"
 	"errors"
+	"sort"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -79,13 +81,13 @@ func TestRecordItemShape(t *testing.T) {
 		t.Fatalf("table = %q", *fc.in.TableName)
 	}
 	it := fc.in.Item
-	if got := s(t, it, "pk"); got != "DEMAND#2026-11" {
-		t.Fatalf("pk = %q", got)
+	if got := s(t, it, "kind"); got != "demand#2026-11" {
+		t.Fatalf("kind = %q", got)
 	}
-	if got, want := s(t, it, "sk"), at.Format(time.RFC3339Nano)+"#deadbeef"; got != want {
-		t.Fatalf("sk = %q, want %q", got, want)
+	if got, want := s(t, it, "id"), at.Format(time.RFC3339Nano)+"#deadbeef"; got != want {
+		t.Fatalf("id = %q, want %q", got, want)
 	}
-	if s(t, it, "type") != "demand" || s(t, it, "recordType") != "demandQuote" || s(t, it, "plan") != "2w" {
+	if s(t, it, "plan") != "2w" {
 		t.Fatalf("item = %v", it)
 	}
 	if !bl(t, it, "needsReview") || !bl(t, it, "selfReturn") {
@@ -102,6 +104,14 @@ func TestRecordItemShape(t *testing.T) {
 			t.Errorf("%s = %q, want %q", k, got, want)
 		}
 	}
+	var got []string
+	for k := range it {
+		got = append(got, k)
+	}
+	sort.Strings(got)
+	if g, want := strings.Join(got, " "), "bigTotes createdAt deleteAfter dollies dropoffMiles id kind needsReview pickupMiles plan selfPickup selfReturn smallTotes tripMiles"; g != want {
+		t.Errorf("attributes = %s, want %s", g, want)
+	}
 	for _, k := range []string{"dropoffLat", "dropoffLng", "pickupLat", "pickupLng"} {
 		if _, ok := it[k]; ok {
 			t.Errorf("item has coordinate attribute %s", k)
@@ -115,12 +125,12 @@ func TestRecordTTL(t *testing.T) {
 	if err := newTestAWS(fc).Record(context.Background(), Entry{Time: at}); err != nil {
 		t.Fatal(err)
 	}
-	ttl, err := strconv.ParseInt(s(t, fc.in.Item, "ttl"), 10, 64)
+	ttl, err := strconv.ParseInt(s(t, fc.in.Item, "deleteAfter"), 10, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := time.Unix(ttl, 0).Sub(at); got < 399*24*time.Hour || got > 401*24*time.Hour {
-		t.Fatalf("ttl is %v ahead, want about 400 days", got)
+		t.Fatalf("deleteAfter is %v ahead, want about 400 days", got)
 	}
 }
 

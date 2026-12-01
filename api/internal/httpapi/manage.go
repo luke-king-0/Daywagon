@@ -22,7 +22,7 @@ const (
 )
 
 // AttemptLimiter counts failures per scope inside a window. admin.Store satisfies it, so the manage endpoint reuses
-// the admin attempt counters (pk=ADMINATTEMPT#<hash>, a ttl item) and needs no new table actions.
+// the admin attempt counters (kind=login-attempts, id=<scope>, a deleteAfter item in the admin table) and needs no new table actions.
 type AttemptLimiter interface {
 	Attempts(ctx context.Context, scope string, now time.Time) (int, error)
 	RecordFailure(ctx context.Context, scope string, now time.Time, window time.Duration) (int, error)

@@ -3,6 +3,8 @@ package admin
 import (
 	"context"
 	"errors"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,7 +30,7 @@ type fakeDDB struct {
 
 func newFake() *fakeDDB { return &fakeDDB{items: map[string]map[string]types.AttributeValue{}} }
 
-func k(m map[string]types.AttributeValue) string { return sv(m, "pk") + "|" + sv(m, "sk") }
+func k(m map[string]types.AttributeValue) string { return sv(m, "kind") + "|" + sv(m, "id") }
 
 func sv(m map[string]types.AttributeValue, name string) string {
 	if v, ok := m[name].(*types.AttributeValueMemberS); ok {
@@ -44,7 +46,7 @@ func ccf() error { return &types.ConditionalCheckFailedException{} }
 func (f *fakeDDB) PutItem(_ context.Context, in *dynamodb.PutItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
 	f.ops = append(f.ops, "PutItem")
 	f.puts = append(f.puts, in)
-	if in.ConditionExpression != nil && *in.ConditionExpression == "attribute_not_exists(pk)" {
+	if in.ConditionExpression != nil && *in.ConditionExpression == "attribute_not_exists(id)" {
 		if _, ok := f.items[k(in.Item)]; ok {
 			return nil, ccf()
 		}
@@ -71,7 +73,7 @@ func (f *fakeDDB) DeleteItem(_ context.Context, in *dynamodb.DeleteItemInput, _ 
 		}
 		if _, live := in.ExpressionAttributeValues[":now"]; live {
 			now := in.ExpressionAttributeValues[":now"].(*types.AttributeValueMemberN)
-			if nv(old, "ttl") <= nv(map[string]types.AttributeValue{"x": now}, "x") {
+			if nv(old, "deleteAfter") <= nv(map[string]types.AttributeValue{"x": now}, "x") {
 				return nil, ccf()
 			}
 		}
@@ -97,23 +99,23 @@ func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ 
 	}
 	it, ok := f.items[k(in.Key)]
 	switch *in.UpdateExpression {
-	case "SET signCount = :sc, bs = :bs, lastUsedAt = :at":
+	case "SET signCount = :sc, backupState = :bs, lastUsedAt = :at":
 		if !ok {
 			return nil, ccf()
 		}
-		it["signCount"], it["bs"], it["lastUsedAt"] = in.ExpressionAttributeValues[":sc"], in.ExpressionAttributeValues[":bs"], in.ExpressionAttributeValues[":at"]
-	case "ADD #n :one SET #ttl = if_not_exists(#ttl, :end), recordType = :t":
+		it["signCount"], it["backupState"], it["lastUsedAt"] = in.ExpressionAttributeValues[":sc"], in.ExpressionAttributeValues[":bs"], in.ExpressionAttributeValues[":at"]
+	case "ADD #n :one SET #exp = if_not_exists(#exp, :end)":
 		now := nv(map[string]types.AttributeValue{"x": in.ExpressionAttributeValues[":now"]}, "x")
-		if ok && nv(it, "ttl") <= now {
+		if ok && nv(it, "deleteAfter") <= now {
 			return nil, ccf()
 		}
 		if !ok {
-			it = map[string]types.AttributeValue{"pk": in.Key["pk"], "sk": in.Key["sk"], "ttl": in.ExpressionAttributeValues[":end"], "count": num(0), "recordType": in.ExpressionAttributeValues[":t"]}
+			it = map[string]types.AttributeValue{"kind": in.Key["kind"], "id": in.Key["id"], "deleteAfter": in.ExpressionAttributeValues[":end"], "count": num(0)}
 			f.items[k(in.Key)] = it
 		}
 		it["count"] = num(nv(it, "count") + 1)
 		return &dynamodb.UpdateItemOutput{Attributes: it}, nil
-	case "SET credCount = :n, recordType = :t":
+	case "SET credCount = :n":
 		if ok && nv(it, "credCount") != 0 {
 			return nil, ccf()
 		}
@@ -121,11 +123,10 @@ func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ 
 			return nil, ccf()
 		}
 		if !ok {
-			it = map[string]types.AttributeValue{"pk": in.Key["pk"], "sk": in.Key["sk"]}
+			it = map[string]types.AttributeValue{"kind": in.Key["kind"], "id": in.Key["id"]}
 			f.items[k(in.Key)] = it
 		}
 		it["credCount"] = in.ExpressionAttributeValues[":n"]
-		it["recordType"] = in.ExpressionAttributeValues[":t"]
 	case "SET recoveryGen = :g":
 		if in.ConditionExpression == nil {
 			panic("recoveryGen set without a condition")
@@ -137,7 +138,7 @@ func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ 
 			}
 		}
 		if !ok {
-			it = map[string]types.AttributeValue{"pk": in.Key["pk"], "sk": in.Key["sk"]}
+			it = map[string]types.AttributeValue{"kind": in.Key["kind"], "id": in.Key["id"]}
 			f.items[k(in.Key)] = it
 		}
 		it["recoveryGen"] = in.ExpressionAttributeValues[":g"]
@@ -150,10 +151,10 @@ func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ 
 func (f *fakeDDB) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
 	f.ops = append(f.ops, "Query")
 	f.qrys = append(f.qrys, in)
-	pk, prefix := sv(in.ExpressionAttributeValues, ":pk"), sv(in.ExpressionAttributeValues, ":p")
+	kind := sv(in.ExpressionAttributeValues, ":k")
 	out := &dynamodb.QueryOutput{}
 	for _, it := range f.items {
-		if sv(it, "pk") == pk && len(sv(it, "sk")) >= len(prefix) && sv(it, "sk")[:len(prefix)] == prefix {
+		if sv(it, "kind") == kind {
 			if in.FilterExpression != nil {
 				g := sv(in.ExpressionAttributeValues, ":g")
 				switch *in.FilterExpression {
@@ -191,7 +192,7 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 		switch {
 		case ti.Put != nil:
 			f.ops = append(f.ops, "tx:Put")
-			if _, ok := f.items[k(ti.Put.Item)]; ok && *ti.Put.ConditionExpression == "attribute_not_exists(pk)" {
+			if _, ok := f.items[k(ti.Put.Item)]; ok && *ti.Put.ConditionExpression == "attribute_not_exists(id)" {
 				code = "ConditionalCheckFailed"
 			}
 		case ti.Delete != nil:
@@ -199,7 +200,7 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 			it, ok := f.items[k(ti.Delete.Key)]
 			if !ok {
 				code = "ConditionalCheckFailed"
-			} else if now, live := ti.Delete.ExpressionAttributeValues[":now"]; live && nv(it, "ttl") <= nv(map[string]types.AttributeValue{"x": now}, "x") {
+			} else if now, live := ti.Delete.ExpressionAttributeValues[":now"]; live && nv(it, "deleteAfter") <= nv(map[string]types.AttributeValue{"x": now}, "x") {
 				code = "ConditionalCheckFailed"
 			}
 		case ti.Update != nil:
@@ -234,7 +235,7 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 		case ti.Update != nil:
 			it, ok := f.items[k(ti.Update.Key)]
 			if !ok {
-				it = map[string]types.AttributeValue{"pk": ti.Update.Key["pk"], "sk": ti.Update.Key["sk"]}
+				it = map[string]types.AttributeValue{"kind": ti.Update.Key["kind"], "id": ti.Update.Key["id"]}
 				f.items[k(ti.Update.Key)] = it
 			}
 			delta := ti.Update.ExpressionAttributeValues[":one"]
@@ -254,13 +255,23 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 	return &dynamodb.TransactWriteItemsOutput{}, nil
 }
 
+// names lists an item's attribute names, sorted and space-separated. None may be pk, sk or a recordType.
+func names(it map[string]types.AttributeValue) string {
+	var out []string
+	for k := range it {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return strings.Join(out, " ")
+}
+
 func tokenItem(f *fakeDDB, hash string, ttl time.Time) {
-	it := key(enrolPrefix+hash, enrolSK)
-	it["ttl"] = num(ttl.Unix())
+	it := key(kindEnrol, hash)
+	it["deleteAfter"] = num(ttl.Unix())
 	f.items[k(it)] = it
 }
 
-func credCountOf(f *fakeDDB) int64 { return nv(f.items["ADMIN|META"], "credCount") }
+func credCountOf(f *fakeDDB) int64 { return nv(f.items["meta|meta"], "credCount") }
 
 var t0 = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
@@ -273,19 +284,19 @@ func TestAWSCredentialShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := f.puts[0]
-	if *in.TableName != "tbl" || sv(in.Item, "pk") != "ADMIN" || sv(in.Item, "sk") != "CRED#cred_id-1" || sv(in.Item, "createdAt") != "2026-12-01T12:00:00Z" {
+	if *in.TableName != "tbl" || sv(in.Item, "kind") != "credential" || sv(in.Item, "id") != "cred_id-1" || sv(in.Item, "createdAt") != "2026-12-01T12:00:00Z" {
 		t.Fatalf("item = %v", in.Item)
 	}
-	if _, ok := in.Item["ttl"]; ok {
+	if _, ok := in.Item["deleteAfter"]; ok {
 		t.Error("credential has a ttl")
 	}
-	if sv(in.Item, "recordType") != "adminCredential" || sv(in.Item, "type") != "admin_credential" {
-		t.Errorf("credential recordType/type = %q/%q", sv(in.Item, "recordType"), sv(in.Item, "type"))
+	if got, want := names(in.Item), "aaguid backupEligible backupState createdAt id kind publicKey signCount transports userVerified"; got != want {
+		t.Errorf("credential attributes = %s, want %s", got, want)
 	}
 	if _, ok := in.Item["lastUsedAt"]; ok {
 		t.Error("unused credential has lastUsedAt")
 	}
-	if cond := f.txs[0].TransactItems[0].Put.ConditionExpression; cond == nil || *cond != "attribute_not_exists(pk)" {
+	if cond := f.txs[0].TransactItems[0].Put.ConditionExpression; cond == nil || *cond != "attribute_not_exists(id)" {
 		t.Errorf("condition = %v", cond)
 	}
 	if err := a.AddCredential(ctx, c); !errors.Is(err, ErrExists) {
@@ -314,7 +325,7 @@ func TestAWSCredentialShape(t *testing.T) {
 		t.Fatalf("list = %+v %v", list, err)
 	}
 	q := f.qrys[len(f.qrys)-1]
-	if *q.KeyConditionExpression != "pk = :pk AND begins_with(sk, :p)" || sv(q.ExpressionAttributeValues, ":pk") != "ADMIN" || sv(q.ExpressionAttributeValues, ":p") != "CRED#" || !*q.ConsistentRead {
+	if *q.KeyConditionExpression != "kind = :k" || sv(q.ExpressionAttributeValues, ":k") != "credential" || !*q.ConsistentRead {
 		t.Errorf("query = %+v", q)
 	}
 }
@@ -337,7 +348,7 @@ func TestAWSCredentialCounter(t *testing.T) {
 	}
 	// Each add is one transaction: the credential put plus the META update.
 	tx := f.txs[0].TransactItems
-	if len(tx) != 2 || tx[0].Put == nil || tx[1].Update == nil || sv(tx[1].Update.Key, "pk") != "ADMIN" || sv(tx[1].Update.Key, "sk") != "META" {
+	if len(tx) != 2 || tx[0].Put == nil || tx[1].Update == nil || sv(tx[1].Update.Key, "kind") != "meta" || sv(tx[1].Update.Key, "id") != "meta" {
 		t.Fatalf("add transaction = %+v", tx)
 	}
 	if err := a.DeleteCredential(ctx, "zzz"); !errors.Is(err, ErrNotFound) || credCountOf(f) != 3 {
@@ -357,7 +368,7 @@ func TestAWSCredentialCounter(t *testing.T) {
 	if err := a.DeleteCredential(ctx, "c"); !errors.Is(err, ErrLastCredential) {
 		t.Fatalf("last = %v", err)
 	}
-	if _, ok := f.items["ADMIN|CRED#c"]; !ok || credCountOf(f) != 1 {
+	if _, ok := f.items["credential|c"]; !ok || credCountOf(f) != 1 {
 		t.Fatal("last credential removed or counter wrong")
 	}
 }
@@ -376,7 +387,7 @@ func TestAWSDeleteRace(t *testing.T) {
 	if len(f.items) < 2 {
 		t.Fatalf("items = %v", f.items)
 	}
-	if _, ok := f.items["ADMIN|CRED#b"]; !ok {
+	if _, ok := f.items["credential|b"]; !ok {
 		t.Fatal("b removed")
 	}
 }
@@ -386,7 +397,7 @@ func TestAWSMetaInitialisedFromCount(t *testing.T) {
 	ctx := context.Background()
 	f := newFake()
 	for _, id := range []string{"x", "y"} {
-		it := key(adminPK, credPrefix+id)
+		it := key(kindCredential, id)
 		f.items[k(it)] = it
 	}
 	a := newAWS(f, "tbl")
@@ -396,8 +407,8 @@ func TestAWSMetaInitialisedFromCount(t *testing.T) {
 	if got := credCountOf(f); got != 1 {
 		t.Fatalf("count = %d", got)
 	}
-	if rt := sv(f.items["ADMIN|META"], "recordType"); rt != "adminMeta" {
-		t.Errorf("meta recordType = %q", rt)
+	if got, want := names(f.items["meta|meta"]), "credCount id kind"; got != want {
+		t.Errorf("meta attributes = %s, want %s", got, want)
 	}
 	if err := a.DeleteCredential(ctx, "y"); !errors.Is(err, ErrLastCredential) {
 		t.Fatalf("last = %v", err)
@@ -412,7 +423,7 @@ func TestAWSEnrolToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	it := f.puts[0].Item
-	if sv(it, "pk") != "ADMINENROL#h1" || sv(it, "sk") != "ENROL" || nv(it, "ttl") != t0.Add(time.Hour).Unix() || sv(it, "recordType") != "adminEnrolToken" || len(it) != 4 {
+	if sv(it, "kind") != "enrol-token" || sv(it, "id") != "h1" || nv(it, "deleteAfter") != t0.Add(time.Hour).Unix() || names(it) != "deleteAfter id kind" {
 		t.Fatalf("item = %v", it)
 	}
 	if err := a.CheckEnrolToken(ctx, "h1", t0); err != nil {
@@ -434,7 +445,7 @@ func TestAWSEnrolToken(t *testing.T) {
 		t.Errorf("second consume = %v", err)
 	}
 	d := f.dels[0]
-	if *d.ConditionExpression != "attribute_exists(pk) AND #ttl > :now" || d.ExpressionAttributeNames["#ttl"] != "ttl" {
+	if *d.ConditionExpression != "attribute_exists(id) AND #exp > :now" || d.ExpressionAttributeNames["#exp"] != "deleteAfter" {
 		t.Errorf("delete = %+v", d)
 	}
 }
@@ -452,15 +463,12 @@ func TestAWSRecoveryCodes(t *testing.T) {
 	if err := a.ReplaceRecoveryCodes(ctx, []string{"h1", "h2", "h3"}); err != nil {
 		t.Fatal(err)
 	}
-	it := f.items["ADMIN|RECOVERY#h1"]
-	if sv(it, "pk") != "ADMIN" || sv(it, "sk") != "RECOVERY#h1" || sv(it, "gen") == "" {
+	it := f.items["recovery-code|h1"]
+	if sv(it, "kind") != "recovery-code" || sv(it, "id") != "h1" || sv(it, "gen") == "" || names(it) != "gen id kind" {
 		t.Fatalf("item = %v", it)
 	}
 	if n, _ := a.CountRecoveryCodes(ctx); n != 3 {
 		t.Fatalf("count = %d", n)
-	}
-	if rc := f.items["ADMIN|RECOVERY#h1"]; sv(rc, "recordType") != "adminRecoveryCode" || sv(rc, "type") != "admin_recovery" {
-		t.Errorf("recovery item = %v", rc)
 	}
 	if err := a.ConsumeRecoveryCode(ctx, "h2"); err != nil {
 		t.Fatal(err)
@@ -478,7 +486,7 @@ func TestAWSRecoveryCodes(t *testing.T) {
 	if err := a.ConsumeRecoveryCode(ctx, "h1"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("old code = %v", err)
 	}
-	if _, ok := f.items["ADMIN|RECOVERY#h1"]; ok {
+	if _, ok := f.items["recovery-code|h1"]; ok {
 		t.Error("old code item left behind")
 	}
 }
@@ -527,7 +535,7 @@ func TestAWSSessionAndCeremony(t *testing.T) {
 		t.Fatal(err)
 	}
 	it := f.puts[0].Item
-	if sv(it, "pk") != "ADMINSESSION#sh" || sv(it, "sk") != "SESSION" || sv(it, "method") != "passkey" || sv(it, "recordType") != "adminSession" || nv(it, "ttl") != t0.Add(12*time.Hour).Unix() {
+	if sv(it, "kind") != "session" || sv(it, "id") != "sh" || sv(it, "method") != "passkey" || names(it) != "deleteAfter id kind method" || nv(it, "deleteAfter") != t0.Add(12*time.Hour).Unix() {
 		t.Fatalf("item = %v", it)
 	}
 	s, err := a.GetSession(ctx, "sh", t0)
@@ -548,7 +556,7 @@ func TestAWSSessionAndCeremony(t *testing.T) {
 		t.Fatal(err)
 	}
 	it = f.puts[1].Item
-	if sv(it, "pk") != "ADMINCEREMONY#ch" || sv(it, "sk") != "CEREMONY" || sv(it, "kind") != "enrol" || sv(it, "recordType") != "adminCeremony" || sv(it, "tokenHash") != "th" || nv(it, "ttl") != t0.Add(5*time.Minute).Unix() {
+	if sv(it, "kind") != "ceremony" || sv(it, "id") != "ch" || sv(it, "ceremonyKind") != "enrol" || names(it) != "ceremonyKind data deleteAfter id kind tokenHash" || sv(it, "tokenHash") != "th" || nv(it, "deleteAfter") != t0.Add(5*time.Minute).Unix() {
 		t.Fatalf("item = %v", it)
 	}
 	c, err := a.TakeCeremony(ctx, "ch", t0)
@@ -576,12 +584,12 @@ func TestAWSAttempts(t *testing.T) {
 			t.Fatalf("failure %d = %d %v", want, n, err)
 		}
 	}
-	it := f.items["ADMINATTEMPT#sc|ATTEMPT"]
-	if sv(it, "recordType") != "adminLoginAttempts" {
-		t.Errorf("attempt recordType = %q", sv(it, "recordType"))
+	it := f.items["login-attempts|sc"]
+	if sv(it, "kind") != "login-attempts" || sv(it, "id") != "sc" || names(it) != "count deleteAfter id kind" {
+		t.Errorf("attempt item = %v", it)
 	}
-	if nv(it, "ttl") != t0.Add(time.Minute+15*time.Minute).Unix() {
-		t.Errorf("ttl = %d, set by the first failure", nv(it, "ttl"))
+	if nv(it, "deleteAfter") != t0.Add(time.Minute+15*time.Minute).Unix() {
+		t.Errorf("ttl = %d, set by the first failure", nv(it, "deleteAfter"))
 	}
 	if n, _ := a.Attempts(ctx, "sc", t0.Add(14*time.Minute)); n != 3 {
 		t.Errorf("attempts = %d", n)
@@ -593,7 +601,7 @@ func TestAWSAttempts(t *testing.T) {
 	if n, err := a.RecordFailure(ctx, "sc", t0.Add(20*time.Minute), 15*time.Minute); err != nil || n != 1 {
 		t.Fatalf("restart = %d %v", n, err)
 	}
-	if nv(f.items["ADMINATTEMPT#sc|ATTEMPT"], "ttl") != t0.Add(35*time.Minute).Unix() {
+	if nv(f.items["login-attempts|sc"], "deleteAfter") != t0.Add(35*time.Minute).Unix() {
 		t.Error("restart ttl")
 	}
 	if err := a.ClearAttempts(ctx, "sc"); err != nil {
@@ -633,7 +641,7 @@ func TestAWSAddOverLegacyCredentials(t *testing.T) {
 	ctx := context.Background()
 	f := newFake()
 	for _, id := range []string{"x", "y"} {
-		it := key(adminPK, credPrefix+id)
+		it := key(kindCredential, id)
 		f.items[k(it)] = it
 	}
 	if err := newAWS(f, "tbl").AddCredential(ctx, Credential{ID: "z", CreatedAt: t0}); err != nil {
@@ -662,7 +670,7 @@ func TestAWSConcurrentDelete(t *testing.T) {
 	if !errors.Is(concurrent, ErrLastCredential) {
 		t.Fatalf("concurrent delete = %v", concurrent)
 	}
-	if _, ok := f.items["ADMIN|CRED#b"]; !ok || credCountOf(f) != 1 {
+	if _, ok := f.items["credential|b"]; !ok || credCountOf(f) != 1 {
 		t.Fatalf("items = %v", f.items)
 	}
 }
@@ -675,10 +683,10 @@ func TestAWSEnrolCredentialIsAtomic(t *testing.T) {
 	if err := a.EnrolCredential(ctx, "th", t0, Credential{ID: "c1", CreatedAt: t0}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := f.items["ADMINENROL#th|ENROL"]; ok {
+	if _, ok := f.items["enrol-token|th"]; ok {
 		t.Error("token still there")
 	}
-	if _, ok := f.items["ADMIN|CRED#c1"]; !ok || credCountOf(f) != 1 {
+	if _, ok := f.items["credential|c1"]; !ok || credCountOf(f) != 1 {
 		t.Fatalf("credential not stored: count %d", credCountOf(f))
 	}
 	tx := f.txs[len(f.txs)-1].TransactItems
@@ -698,10 +706,10 @@ func TestAWSEnrolCredentialIsAtomic(t *testing.T) {
 	if err := a.EnrolCredential(ctx, "t2", t0, Credential{ID: "c1", CreatedAt: t0}); !errors.Is(err, ErrExists) {
 		t.Fatalf("dup = %v", err)
 	}
-	if _, ok := f.items["ADMINENROL#t2|ENROL"]; !ok || credCountOf(f) != 1 {
+	if _, ok := f.items["enrol-token|t2"]; !ok || credCountOf(f) != 1 {
 		t.Error("a failed enrolment changed state")
 	}
-	if _, ok := f.items["ADMIN|CRED#c2"]; ok {
+	if _, ok := f.items["credential|c2"]; ok {
 		t.Error("credential stored with a spent token")
 	}
 }
@@ -730,7 +738,7 @@ func TestAWSRecoveryReplaceRace(t *testing.T) {
 		t.Errorf("winner's code: %v", err)
 	}
 	for _, h := range []string{"l1", "l2"} {
-		if _, ok := f.items["ADMIN|RECOVERY#"+h]; ok {
+		if _, ok := f.items["recovery-code|"+h]; ok {
 			t.Errorf("loser's %s left behind", h)
 		}
 	}
@@ -742,10 +750,10 @@ func TestAWSSessionKeepsCredential(t *testing.T) {
 	a := newAWS(f, "tbl")
 	_ = a.PutSession(ctx, "s1", Session{Method: "passkey", CredID: "cred-1", Expires: t0.Add(time.Hour)})
 	_ = a.PutSession(ctx, "s2", Session{Method: "recovery", Expires: t0.Add(time.Hour)})
-	if sv(f.items["ADMINSESSION#s1|SESSION"], "credId") != "cred-1" {
-		t.Errorf("item = %v", f.items["ADMINSESSION#s1|SESSION"])
+	if sv(f.items["session|s1"], "credId") != "cred-1" {
+		t.Errorf("item = %v", f.items["session|s1"])
 	}
-	if _, ok := f.items["ADMINSESSION#s2|SESSION"]["credId"]; ok {
+	if _, ok := f.items["session|s2"]["credId"]; ok {
 		t.Error("recovery session has a credId")
 	}
 	got, err := a.GetSession(ctx, "s1", t0)
