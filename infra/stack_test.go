@@ -562,35 +562,72 @@ func statements(tpl assertions.Template) []map[string]any {
 	return out
 }
 
-func TestDynamoPolicyIsScoped(t *testing.T) {
+// wantTableActions is the DynamoDB calls the API Lambda makes on each table, read from the stores in api/internal (a
+// transaction's Put, Update, Delete and ConditionCheck items count as the matching action). Kept apart from
+// tableSpecs on purpose: a change to either has to be made twice. A table's index is covered only where it has one.
+var wantTableActions = map[string][]string{
+	"inventory":    {"GetItem", "UpdateItem"},
+	"reservations": {"PutItem", "UpdateItem", "DeleteItem", "Query"},
+	"holds":        {"GetItem", "PutItem", "UpdateItem", "ConditionCheckItem", "Query"},
+	"bookings":     {"GetItem", "PutItem", "UpdateItem", "ConditionCheckItem", "Query"},
+	"schedule":     {"PutItem", "UpdateItem", "DeleteItem", "Query"},
+	"admin":        {"GetItem", "PutItem", "UpdateItem", "DeleteItem", "Query"},
+	"webhooks":     {"GetItem", "PutItem"},
+	"analytics":    {"PutItem", "UpdateItem"},
+}
+
+func TestDynamoPolicyIsScopedPerTable(t *testing.T) {
 	tpl := synth(t, "dev")
-	var found int
+	got := map[string]map[string]any{} // table name -> statement
 	for _, stmt := range statements(tpl) {
 		if !strings.Contains(fmt.Sprint(stmt["Action"]), "dynamodb:") {
 			continue
 		}
-		found++
-		wantActions := []any{"dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"}
-		if stmt["Effect"] != "Allow" || !reflect.DeepEqual(stmt["Action"], wantActions) {
-			t.Fatalf("dynamodb statement = %v", stmt)
-		}
-		// Each of the 8 tables appears as its ARN and as <arn>/index/*.
 		res, ok := stmt["Resource"].([]any)
-		if !ok || len(res) != 16 {
-			t.Fatalf("Resource = %v, want 16 entries", stmt["Resource"])
+		if !ok || len(res) == 0 {
+			// a lone resource is serialised as a bare value
+			res = []any{stmt["Resource"]}
 		}
 		for _, spec := range tableSpecs {
 			id := tpl.GetResourceId(jsii.String("AWS::DynamoDB::Table"), m(map[string]any{"Properties": map[string]any{"TableName": "readyborrow-dev-" + spec.name}}))
 			arn := map[string]any{"Fn::GetAtt": []any{*id, "Arn"}}
+			if !slices.ContainsFunc(res, func(r any) bool { return reflect.DeepEqual(r, arn) }) {
+				continue
+			}
+			if got[spec.name] != nil {
+				t.Fatalf("%s appears in two dynamodb statements", spec.name)
+			}
+			got[spec.name] = stmt
 			idx := map[string]any{"Fn::Join": []any{"", []any{arn, "/index/*"}}}
-			if !slices.ContainsFunc(res, func(r any) bool { return reflect.DeepEqual(r, arn) }) ||
-				!slices.ContainsFunc(res, func(r any) bool { return reflect.DeepEqual(r, idx) }) {
-				t.Errorf("%s: ARN or index ARN missing from %v", spec.name, res)
+			hasIdx := slices.ContainsFunc(res, func(r any) bool { return reflect.DeepEqual(r, idx) })
+			if want := len(spec.gsis) > 0; hasIdx != want {
+				t.Errorf("%s: index ARN present = %v, want %v (resources %v)", spec.name, hasIdx, want, res)
+			}
+			wantLen := 1
+			if hasIdx {
+				wantLen = 2
+			}
+			if len(res) != wantLen {
+				t.Errorf("%s: %d resources, want %d: %v", spec.name, len(res), wantLen, res)
 			}
 		}
 	}
-	if found != 1 {
-		t.Fatalf("found %d dynamodb statements, want 1", found)
+	for _, spec := range tableSpecs {
+		stmt := got[spec.name]
+		if stmt == nil {
+			t.Errorf("%s: no dynamodb statement", spec.name)
+			continue
+		}
+		var want []any
+		for _, a := range wantTableActions[spec.name] {
+			want = append(want, "dynamodb:"+a)
+		}
+		if stmt["Effect"] != "Allow" || !reflect.DeepEqual(stmt["Action"], want) {
+			t.Errorf("%s: statement = %v, want actions %v", spec.name, stmt, want)
+		}
+	}
+	if len(got) != len(wantTableActions) || len(tableSpecs) != len(wantTableActions) {
+		t.Errorf("tables with a statement = %d, specs = %d, want %d", len(got), len(tableSpecs), len(wantTableActions))
 	}
 	raw, err := json.Marshal(tpl.ToJSON())
 	if err != nil {

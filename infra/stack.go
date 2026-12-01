@@ -86,10 +86,9 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	stack := awscdk.NewStack(scope, jsii.String("ReadyBorrow-"+p.Stage), &awscdk.StackProps{Env: p.Env})
 
 	tablePrefix := "readyborrow-" + p.Stage
-	var tableArns []*string
+	tables := map[string]awsdynamodb.Table{}
 	for _, spec := range tableSpecs {
-		t := newTable(stack, tablePrefix, spec, removal, isProd)
-		tableArns = append(tableArns, t.TableArn(), jsii.String(*t.TableArn()+"/index/*"))
+		tables[spec.name] = newTable(stack, tablePrefix, spec, removal, isProd)
 	}
 
 	logGroup := awslogs.NewLogGroup(stack, jsii.String("ApiLogGroup"), &awslogs.LogGroupProps{
@@ -135,17 +134,22 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 		fn.AddEnvironment(jsii.String("SELF_PICKUP_ENABLED"), jsii.String("true"), nil)
 		fn.AddEnvironment(jsii.String("FAKE_PAYMENTS_ENABLED"), jsii.String("true"), nil)
 	}
-	// Not GrantReadWriteData: that also grants Scan, BatchGetItem, BatchWriteItem, DescribeTable and more.
-	// The API uses only these calls; TransactWriteItems is authorised per item action (Put, Update, Delete,
-	// ConditionCheck). The index ARNs cover the holds and bookings work queues.
-	fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
-		Actions: &[]*string{
-			jsii.String("dynamodb:GetItem"), jsii.String("dynamodb:PutItem"), jsii.String("dynamodb:UpdateItem"),
-			jsii.String("dynamodb:DeleteItem"), jsii.String("dynamodb:Query"),
-			jsii.String("dynamodb:ConditionCheckItem"),
-		},
-		Resources: &tableArns,
-	}))
+	// Not GrantReadWriteData: that also grants Scan, BatchGetItem, BatchWriteItem, DescribeTable and more. One
+	// statement per table, each with only the calls the API makes on it (tableSpec.actions). TransactWriteItems is
+	// authorised per item action (Put, Update, Delete, ConditionCheck), so those are counted into the table they hit.
+	// A table's index ARN is added only where it has an index the API queries.
+	for _, spec := range tableSpecs {
+		t := tables[spec.name]
+		resources := []*string{t.TableArn()}
+		if len(spec.gsis) > 0 {
+			resources = append(resources, jsii.String(*t.TableArn()+"/index/*"))
+		}
+		var actions []*string
+		for _, a := range spec.actions {
+			actions = append(actions, jsii.String("dynamodb:"+a))
+		}
+		fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{Actions: &actions, Resources: &resources}))
+	}
 	// A String parameter needs no KMS permission.
 	fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 		Actions:   &[]*string{jsii.String("ssm:GetParameter")},
@@ -409,22 +413,33 @@ type tableSpec struct {
 	// pitr turns on point-in-time recovery (every stage; founder OK'd dev backups 2026-12-01).
 	pitr bool
 	gsis []gsiSpec
+	// actions are the DynamoDB actions (without the "dynamodb:" prefix) the API Lambda uses on this table, derived from
+	// the stores in api/internal. A transaction's Put, Update, Delete and ConditionCheck items count as PutItem,
+	// UpdateItem, DeleteItem and ConditionCheckItem. The seed-inventory CLI runs under the operator's own identity.
+	actions []string
 }
 
 // tableSpecs is the 8-table data model (12c DD1). Keys and attributes are plain names, never pk/sk.
 var tableSpecs = []tableSpec{
-	{name: "inventory", pk: "itemId", pitr: true},
-	{name: "reservations", pk: "itemId", sk: "reservationId", pitr: true},
+	// inventory: stock reads the row and updates its allocation; rows are seeded by cmd/seed-inventory, never by the API.
+	{name: "inventory", pk: "itemId", pitr: true, actions: []string{"GetItem", "UpdateItem"}},
+	// reservations: the mirror rows written by stock holds, and queried for usage.
+	{name: "reservations", pk: "itemId", sk: "reservationId", pitr: true, actions: []string{"PutItem", "UpdateItem", "DeleteItem", "Query"}},
+	// holds: stock holds (Put, Update, ConditionCheck, Get), the booking claim (Update) and the expiry sweep (Query on the index). TTL removes rows.
 	{name: "holds", pk: "holdId", ttl: "deleteAfter", pitr: true, gsis: []gsiSpec{
 		{name: "pending-by-expiry", pk: "pendingQueue", sk: "expiresAt"},
-	}},
+	}, actions: []string{"GetItem", "PutItem", "UpdateItem", "ConditionCheckItem", "Query"}},
+	// bookings: bookings are never deleted. The money queue is queried on its index.
 	{name: "bookings", pk: "bookingId", pitr: true, gsis: []gsiSpec{
 		{name: "pending-money", pk: "moneyQueue", sk: "moneyCheckedAt"},
-	}},
-	{name: "schedule", pk: "serviceMonth", sk: "stopId", pitr: true},
-	{name: "admin", pk: "kind", sk: "id", ttl: "deleteAfter", pitr: true},
-	{name: "webhooks", pk: "eventId", ttl: "deleteAfter"},
-	{name: "analytics", pk: "kind", sk: "id", ttl: "deleteAfter"},
+	}, actions: []string{"GetItem", "PutItem", "UpdateItem", "ConditionCheckItem", "Query"}},
+	// schedule: stop rows (transaction Put and Delete), day blocks (Update, Delete) and the month Query.
+	{name: "schedule", pk: "serviceMonth", sk: "stopId", pitr: true, actions: []string{"PutItem", "UpdateItem", "DeleteItem", "Query"}},
+	{name: "admin", pk: "kind", sk: "id", ttl: "deleteAfter", pitr: true, actions: []string{"GetItem", "PutItem", "UpdateItem", "DeleteItem", "Query"}},
+	// webhooks: event markers and the dev fake intents; rows expire by TTL.
+	{name: "webhooks", pk: "eventId", ttl: "deleteAfter", actions: []string{"GetItem", "PutItem"}},
+	// analytics: waitlist and demand puts, funnel counter updates; rows expire by TTL.
+	{name: "analytics", pk: "kind", sk: "id", ttl: "deleteAfter", actions: []string{"PutItem", "UpdateItem"}},
 }
 
 func stringAttr(name string) *awsdynamodb.Attribute {

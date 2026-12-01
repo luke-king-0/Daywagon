@@ -177,7 +177,8 @@ type adminReq struct {
 	body          any
 	cookie        string
 	ip            string
-	origin        string
+	origin        string // sent as the Origin header; a state-changing request defaults to adminTestOrigin
+	noOrigin      bool   // send no Origin header at all
 	noContentType bool
 }
 
@@ -203,8 +204,12 @@ func (e *adminEnv) do(q adminReq) *httptest.ResponseRecorder {
 	if q.ip != "" {
 		r.Header.Set(viewerIPHeader, q.ip)
 	}
-	if q.origin != "" {
+	switch {
+	case q.noOrigin:
+	case q.origin != "":
 		r.Header.Set("Origin", q.origin)
+	case q.method != http.MethodGet:
+		r.Header.Set("Origin", adminTestOrigin)
 	}
 	w := httptest.NewRecorder()
 	e.h.ServeHTTP(w, r)
@@ -585,10 +590,21 @@ func TestAdminRejectsForeignOrigin(t *testing.T) {
 	wantStatus(t, e.do(adminReq{method: http.MethodPost, path: "/login/begin", origin: adminTestOrigin}), http.StatusOK, "")
 }
 
+// A state-changing admin request with no Origin header is refused, on a public route and a session-guarded one;
+// reads need none.
+func TestAdminRejectsMissingOrigin(t *testing.T) {
+	e := newAdminEnv(t)
+	wantStatus(t, e.do(adminReq{method: http.MethodPost, path: "/login/begin", noOrigin: true}), http.StatusForbidden, "forbidden")
+	wantStatus(t, e.do(adminReq{method: http.MethodPost, path: "/blocks", body: map[string]string{"date": "2030-01-05"}, noOrigin: true, cookie: "x"}), http.StatusForbidden, "forbidden")
+	wantStatus(t, e.do(adminReq{method: http.MethodDelete, path: "/blocks/2030-01-05", noOrigin: true, cookie: "x"}), http.StatusForbidden, "forbidden")
+	wantStatus(t, e.do(adminReq{method: http.MethodGet, path: "/blocks", noOrigin: true}), http.StatusUnauthorized, "")
+}
+
 func TestAdminRequiresJSON(t *testing.T) {
 	e := newAdminEnv(t)
 	r := httptest.NewRequest(http.MethodPost, "/api/admin/login/recovery", strings.NewReader(`code=x`))
 	r.Header.Set("Content-Type", "text/plain")
+	r.Header.Set("Origin", adminTestOrigin)
 	w := httptest.NewRecorder()
 	e.h.ServeHTTP(w, r)
 	wantStatus(t, w, http.StatusUnsupportedMediaType, "unsupported_media_type")
