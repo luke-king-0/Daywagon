@@ -287,12 +287,48 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 		},
 	})
 
-	awss3deployment.NewBucketDeployment(stack, jsii.String("SiteDeployment"), &awss3deployment.BucketDeploymentProps{
-		Sources:           &[]awss3deployment.ISource{awss3deployment.Source_Asset(jsii.String(p.WebAssetPath), nil)},
+	// One deployment per cache class, all from the same asset. Each excludes everything it
+	// does not own, which also limits its prune to its own keys, so the deployments never
+	// delete each other's files.
+	immutable := []awss3deployment.CacheControl{
+		awss3deployment.CacheControl_SetPublic(),
+		awss3deployment.CacheControl_MaxAge(awscdk.Duration_Days(jsii.Number(365))),
+		awss3deployment.CacheControl_Immutable(),
+	}
+	week := []awss3deployment.CacheControl{
+		awss3deployment.CacheControl_SetPublic(),
+		awss3deployment.CacheControl_MaxAge(awscdk.Duration_Days(jsii.Number(7))),
+	}
+	siteSource := []awss3deployment.ISource{awss3deployment.Source_Asset(jsii.String(p.WebAssetPath), nil)}
+	hashedAssets := awss3deployment.NewBucketDeployment(stack, jsii.String("SiteAssetsDeployment"), &awss3deployment.BucketDeploymentProps{
+		Sources:           &siteSource,
 		DestinationBucket: bucket,
+		Exclude:           &[]*string{jsii.String("*")},
+		Include:           &[]*string{jsii.String("assets/*")},
+		CacheControl:      &immutable,
+		// Old hashed files stay, so a page loaded before a deploy can still fetch its lazy chunks.
+		Prune: jsii.Bool(false),
+	})
+	// Font filenames are not hashed, so a swapped font must not stay cached for long.
+	fonts := awss3deployment.NewBucketDeployment(stack, jsii.String("SiteFontsDeployment"), &awss3deployment.BucketDeploymentProps{
+		Sources:           &siteSource,
+		DestinationBucket: bucket,
+		Exclude:           &[]*string{jsii.String("*")},
+		Include:           &[]*string{jsii.String("fonts/*.woff2")},
+		CacheControl:      &week,
+		ContentType:       jsii.String("font/woff2"),
+	})
+	// Owns the invalidation, so it must finish after the other uploads.
+	shell := awss3deployment.NewBucketDeployment(stack, jsii.String("SiteDeployment"), &awss3deployment.BucketDeploymentProps{
+		Sources:           &siteSource,
+		DestinationBucket: bucket,
+		Exclude:           &[]*string{jsii.String("assets/*"), jsii.String("fonts/*.woff2")},
+		CacheControl:      &[]awss3deployment.CacheControl{awss3deployment.CacheControl_NoCache()},
 		Distribution:      dist,
 		DistributionPaths: &[]*string{jsii.String("/*")},
 	})
+	shell.Node().AddDependency(hashedAssets)
+	shell.Node().AddDependency(fonts)
 
 	awscdk.NewCfnOutput(stack, jsii.String("SiteUrl"), &awscdk.CfnOutputProps{
 		Value: jsii.String("https://" + *dist.DistributionDomainName()),
