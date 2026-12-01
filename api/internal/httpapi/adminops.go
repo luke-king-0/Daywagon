@@ -12,10 +12,13 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/luke-king-0/ReadyBorrow/api/internal/balance"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/blocks"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
@@ -69,7 +72,7 @@ func applyOrFail(ctx context.Context, w http.ResponseWriter, store bookings.Stor
 
 // applyResult answers 409 or 503 for a failed Apply, and reports whether the caller may go on.
 func applyResult(ctx context.Context, w http.ResponseWriter, err error, action string) bool {
-	if errors.Is(err, bookings.ErrWrongStatus) {
+	if errors.Is(err, bookings.ErrWrongStatus) || errors.Is(err, bookings.ErrTripChanged) {
 		wrongStatus(w)
 		return false
 	}
@@ -81,8 +84,9 @@ func applyResult(ctx context.Context, w http.ResponseWriter, err error, action s
 	return true
 }
 
-// adminDelivered moves a confirmed booking to delivered.
-func adminDelivered(store bookings.Store) http.HandlerFunc {
+// adminDelivered records delivery against the displayed trip revision and then attempts the pinned balance intent.
+// The delivery stands regardless of the payment outcome, which is returned separately.
+func adminDelivered(store bookings.Store, pay payments.Checkout, notifier notify.Notifier) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), dayTimeout)
 		defer cancel()
@@ -94,12 +98,37 @@ func adminDelivered(store bookings.Store) http.HandlerFunc {
 			wrongStatus(w)
 			return
 		}
-		t := bookings.Transition{From: bookings.StatusConfirmed, To: bookings.StatusDelivered, Entry: nowEntry("delivered", bookings.HistoryDetails{})}
+		var req struct {
+			Revision *int `json:"revision"`
+		}
+		if !decodeJSON(w, r, maxBody, &req) {
+			return
+		}
+		if req.Revision == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "revision_required"})
+			return
+		}
+		t := bookings.Transition{From: bookings.StatusConfirmed, To: bookings.StatusDelivered, Entry: nowEntry("delivered", bookings.HistoryDetails{}), ExpectedRevision: req.Revision}
 		if !applyOrFail(ctx, w, store, b.ID, t) {
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"id": b.ID, "status": bookings.StatusDelivered})
+		writeJSON(w, http.StatusOK, map[string]string{"id": b.ID, "status": bookings.StatusDelivered, "balance": chargeOnDelivery(r.Context(), store, pay, notifier, b)})
 	}
+}
+
+// chargeOnDelivery charges the balance of a booking just marked delivered and names the outcome for the admin.
+func chargeOnDelivery(ctx context.Context, store bookings.Store, pay payments.Checkout, notifier notify.Notifier, b bookings.Booking) string {
+	if pay == nil || bookings.EffectiveBalanceStatus(b) == bookings.BalanceNone {
+		return bookings.BalanceNone
+	}
+	ctx, cancel := context.WithTimeout(ctx, moneyTimeout)
+	defer cancel()
+	res, err := balance.Charge(ctx, store, pay, notifier, b, balance.MaxAttempts)
+	if err != nil {
+		logOperationError(ctx, "balance.charge", "settle", "balance charge could not be reconciled", err)
+		return string(balance.ResultAmbiguous) // the job picks it up
+	}
+	return chargeResultName(res)
 }
 
 type collectedRequest struct {

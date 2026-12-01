@@ -1,6 +1,7 @@
 package bookings
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -354,7 +355,11 @@ func (a *AWS) withStops(b, next Booking, u *types.Update) ([]types.TransactWrite
 	if err != nil {
 		return nil, err
 	}
-	expr := *u.UpdateExpression + ", stopKeys = :sk, #rev = #rev + :one"
+	expr, removes, _ := strings.Cut(*u.UpdateExpression, " REMOVE ")
+	expr += ", stopKeys = :sk, #rev = #rev + :one"
+	if removes != "" {
+		expr += " REMOVE " + removes
+	}
 	cond := *u.ConditionExpression + " AND #rev = :rev"
 	u.UpdateExpression, u.ConditionExpression = &expr, &cond
 	u.ExpressionAttributeNames["#rev"] = "revision"
@@ -383,6 +388,7 @@ func (a *AWS) SetStatus(ctx context.Context, id, from, to string) error {
 		}
 		b.Status = to
 		u := a.statusUpdate(id, from, to)
+		balanceInit(b, u)
 		if err := a.tokenWrites(b, u); err != nil {
 			return b, nil, err
 		}
@@ -428,7 +434,10 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 		if b.Status != t.From {
 			return b, nil, ErrWrongStatus
 		}
-		if t.OnlyIfNoRefund && b.RefundID != "" {
+		if err := checkTransition(b, t); err != nil {
+			return b, nil, err
+		}
+		if t.OnlyIfNoRefund && b.DepositRefundID != "" {
 			return b, nil, ErrRefundRecorded
 		}
 		b.Status = t.To
@@ -437,6 +446,22 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 			return b, nil, err
 		}
 		u := a.statusUpdate(id, t.From, t.To)
+		closingMoney := !BalanceChargeable(t.To)
+		if t.ExpectedMoneyVersion != nil {
+			u.ConditionExpression = ptr(*u.ConditionExpression + moneyVersionGuard(*t.ExpectedMoneyVersion, u.ExpressionAttributeValues))
+		} else if closingMoney {
+			u.ConditionExpression = ptr(*u.ConditionExpression + moneyVersionGuard(b.MoneyVersion, u.ExpressionAttributeValues))
+		}
+		if t.ExpectedBalanceIntent != nil {
+			cond := *u.ConditionExpression
+			if *t.ExpectedBalanceIntent == "" {
+				cond += " AND attribute_not_exists(balancePaymentIntentId)"
+			} else {
+				cond += " AND balancePaymentIntentId = :cancelIntent"
+				u.ExpressionAttributeValues[":cancelIntent"] = str(*t.ExpectedBalanceIntent)
+			}
+			u.ConditionExpression = &cond
+		}
 		expr := "SET #s = :to, #h = list_append(if_not_exists(#h, :empty), :entry)"
 		u.ExpressionAttributeNames["#h"] = "history"
 		u.ExpressionAttributeValues[":empty"] = &types.AttributeValueMemberL{Value: []types.AttributeValue{}}
@@ -460,12 +485,26 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 			u.ExpressionAttributeValues[":mi"] = &types.AttributeValueMemberBOOL{Value: t.MissingItems}
 		}
 		if t.Payment != nil {
+			b.BalanceRefundStatus = cmp.Or(t.Payment.BalanceRefundStatus, b.BalanceRefundStatus)
+			if t.Payment.BalanceRefundStatus == BalanceRefundOwed {
+				expr += ", moneyQueue = :queue, moneyCheckedAt = if_not_exists(moneyCheckedAt, :unchecked)"
+				u.ExpressionAttributeValues[":queue"], u.ExpressionAttributeValues[":unchecked"] = str("pending"), str("0")
+			}
 			pe, pn, pv := paymentSets(*t.Payment)
 			if pe != "" {
 				expr += ", " + pe
 				maps.Copy(u.ExpressionAttributeNames, pn)
 				maps.Copy(u.ExpressionAttributeValues, pv)
 			}
+		}
+		if t.To == StatusCancelled && cancelUnpinnedExtras(&b) {
+			av, err := toAV(b.Extras)
+			if err != nil {
+				return b, nil, err
+			}
+			expr += ", extras = :cancelExtras, moneyVersion = :cancelVersion"
+			u.ExpressionAttributeValues[":cancelExtras"] = av
+			u.ExpressionAttributeValues[":cancelVersion"] = num(int64(b.MoneyVersion + 1))
 		}
 		// Paying a pay-now link confirms the booking long after the token was issued at approval: the public manage
 		// window (ManagePublicWindow, read from manageIssuedAt) starts again at payment, in the same update.
@@ -478,8 +517,12 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 			cond := *u.ConditionExpression + " AND attribute_not_exists(refundId)"
 			u.ConditionExpression = &cond
 		}
+		balanceInit(b, u)
 		if err := a.tokenWrites(b, u); err != nil {
 			return b, nil, err
+		}
+		if closingMoney && !b.HasPendingMoney() {
+			u.UpdateExpression = ptr(*u.UpdateExpression + " REMOVE moneyQueue")
 		}
 		return b, u, nil
 	})
@@ -502,16 +545,17 @@ func paymentSets(p PaymentFields) (expr string, names map[string]string, vals ma
 	add("depositPaymentIntentId", p.DepositPaymentIntentID)
 	add("depositPaidAt", p.DepositPaidAt)
 	add("checkoutUrl", p.CheckoutURL)
-	add("refundId", p.RefundID)
-	add("refundedAt", p.RefundedAt)
+	add("refundId", p.DepositRefundID)
+	add("refundedAt", p.DepositRefundedAt)
 	add("paySessionId", p.PaySessionID)
-	add("refundAttempt", p.RefundAttempt)
+	add("refundAttempt", p.DepositRefundAttempt)
 	add("payLinkAttempt", p.PayLinkAttempt)
 	add("payLinkExpiresAt", p.PayLinkExpiresAt)
-	if p.RefundFailed != nil {
+	add("balanceRefundStatus", p.BalanceRefundStatus)
+	if p.DepositRefundFailed != nil {
 		parts = append(parts, "#p_refundFailed = :p_refundFailed")
 		names["#p_refundFailed"] = "refundFailed"
-		vals[":p_refundFailed"] = &types.AttributeValueMemberBOOL{Value: *p.RefundFailed}
+		vals[":p_refundFailed"] = &types.AttributeValueMemberBOOL{Value: *p.DepositRefundFailed}
 	}
 	return strings.Join(parts, ", "), names, vals
 }
@@ -676,7 +720,7 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	b.Trip = stock.Trip{DropoffDate: trip.DropoffDate, DropoffWindow: trip.DropoffWindow, PickupDate: trip.PickupDate, PickupWindow: trip.PickupWindow, Plan: trip.Plan}
 	b.SessionID, b.CheckoutURL, b.CreatedAt = s("sessionId"), s("checkoutUrl"), s("createdAt")
 	b.TermsVersion, b.AgreedAt = s("termsVersion"), s("agreedAt")
-	b.CardSaved, b.MissingItems, b.SelfReturn, b.RefundFailed = flag("cardSaved"), flag("missingItems"), flag("selfReturn"), flag("refundFailed")
+	b.CardSaved, b.MissingItems, b.SelfReturn, b.DepositRefundFailed = flag("cardSaved"), flag("missingItems"), flag("selfReturn"), flag("refundFailed")
 	b.SelfPickup = flag("selfPickup")
 	b.Trip.SelfPickup = b.SelfPickup
 	if av, ok := it["source"]; ok {
@@ -693,9 +737,22 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	}
 	b.StripeCustomerID, b.PaymentMethodID = s("stripeCustomerId"), s("paymentMethodId")
 	b.DepositPaymentIntentID, b.DepositPaidAt = s("depositPaymentIntentId"), s("depositPaidAt")
-	b.RefundID, b.RefundedAt = s("refundId"), s("refundedAt")
+	b.DepositRefundID, b.DepositRefundedAt = s("refundId"), s("refundedAt")
 	b.PaySessionID, b.PayLinkAttempt, b.PayLinkExpiresAt = s("paySessionId"), s("payLinkAttempt"), s("payLinkExpiresAt")
-	b.RefundAttempt = s("refundAttempt")
+	b.DepositRefundAttempt = s("refundAttempt")
+	b.BalanceStatus, b.BalanceAttempts, b.BalanceErrorKind = s("balanceStatus"), int(n("balanceAttempts")), s("balanceErrorKind")
+	b.BalanceLastAttemptDate, b.BalanceIntentGeneration = calendar.Date(s("balanceLastAttemptDate")), int(n("balanceIntentGeneration"))
+	b.BalanceRefundAttempt = int(n("balanceRefundAttempt"))
+	b.BalanceRefundStatus, b.MoneyCheckedAt, b.MoneyVersion = s("balanceRefundStatus"), s("moneyCheckedAt"), int(n("moneyVersion"))
+	b.BalancePaymentIntentID, b.BalancePaidAt, b.BalanceRefundID = s("balancePaymentIntentId"), s("balancePaidAt"), s("balanceRefundId")
+	if av, ok := it["extras"]; ok {
+		if err := fromAV(av, &b.Extras); err != nil {
+			return Booking{}, fmt.Errorf("extras: %w", err)
+		}
+		if len(b.Extras) == 0 {
+			b.Extras = nil
+		}
+	}
 	b.ManageTokenHash, b.manageToken = s("manageTokenHash"), s("manageToken")
 	if x := n("manageIssuedAt"); x > 0 {
 		b.ManageIssuedAt = time.Unix(x, 0)

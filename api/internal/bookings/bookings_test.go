@@ -3,8 +3,10 @@ package bookings
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -280,7 +282,38 @@ func (f *fakeDDB) seedInventory(sku string, owned int) {
 	f.items[f.keyOf("inventory", row)] = row
 }
 
+var expressionToken = regexp.MustCompile(`[#:][A-Za-z0-9_]+`)
+
+func checkBindings(names map[string]string, vals map[string]types.AttributeValue, expressions ...*string) error {
+	used := map[string]bool{}
+	for _, expr := range expressions {
+		if expr == nil {
+			continue
+		}
+		for _, token := range expressionToken.FindAllString(*expr, -1) {
+			used[token] = true
+			if token[0] == '#' && names[token] == "" || token[0] == ':' && vals[token] == nil {
+				return fmt.Errorf("fakeDDB: expression token %s is missing", token)
+			}
+		}
+	}
+	for token := range names {
+		if !used[token] {
+			return fmt.Errorf("fakeDDB: unused name %s", token)
+		}
+	}
+	for token := range vals {
+		if !used[token] {
+			return fmt.Errorf("fakeDDB: unused value %s", token)
+		}
+	}
+	return nil
+}
+
 func (f *fakeDDB) PutItem(_ context.Context, in *dynamodb.PutItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
+	if err := checkBindings(in.ExpressionAttributeNames, in.ExpressionAttributeValues, in.ConditionExpression); err != nil {
+		return nil, err
+	}
 	f.ops = append(f.ops, "PutItem")
 	f.puts = append(f.puts, in)
 	f.ensure()
@@ -301,6 +334,9 @@ func (f *fakeDDB) GetItem(_ context.Context, in *dynamodb.GetItemInput, _ ...fun
 }
 
 func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
+	if err := checkBindings(in.ExpressionAttributeNames, in.ExpressionAttributeValues, in.ConditionExpression, in.UpdateExpression); err != nil {
+		return nil, err
+	}
 	f.ops = append(f.ops, "UpdateItem")
 	f.ups = append(f.ups, in)
 	f.ensure()
@@ -366,8 +402,7 @@ func evalAtom(row map[string]types.AttributeValue, atom string, names map[string
 	if len(fields) != 3 || row == nil {
 		return false
 	}
-	attr := resolveAttr(fields[0], names)
-	got := row[attr]
+	got := lookupPath(row, fields[0], names)
 	want := vals[fields[2]]
 	if got == nil || want == nil {
 		return false
@@ -388,6 +423,35 @@ func evalAtom(row map[string]types.AttributeValue, atom string, names map[string
 	}
 }
 
+// pathParts splits "extras[1].#st" into the list attribute, its index and the resolved field. ok is false for a plain
+// attribute name.
+func pathParts(path string, names map[string]string) (attr string, idx int, field string, ok bool) {
+	open := strings.Index(path, "[")
+	if open < 0 {
+		return "", 0, "", false
+	}
+	closeAt := strings.Index(path, "]")
+	idx, _ = strconv.Atoi(path[open+1 : closeAt])
+	return resolveAttr(path[:open], names), idx, resolveAttr(strings.TrimPrefix(path[closeAt+1:], "."), names), true
+}
+
+// lookupPath reads a plain attribute or a "list[i].field" path.
+func lookupPath(row map[string]types.AttributeValue, path string, names map[string]string) types.AttributeValue {
+	attr, idx, field, ok := pathParts(path, names)
+	if !ok {
+		return row[resolveAttr(path, names)]
+	}
+	l, _ := row[attr].(*types.AttributeValueMemberL)
+	if l == nil || idx >= len(l.Value) {
+		return nil
+	}
+	m, _ := l.Value[idx].(*types.AttributeValueMemberM)
+	if m == nil {
+		return nil
+	}
+	return m.Value[field]
+}
+
 func applyUpdateExpr(row map[string]types.AttributeValue, expr string, names map[string]string, vals map[string]types.AttributeValue) {
 	setPart, remPart, _ := strings.Cut(strings.TrimPrefix(expr, "SET "), " REMOVE ")
 	for _, assign := range splitTopLevel(setPart) {
@@ -401,6 +465,12 @@ func applyUpdateExpr(row map[string]types.AttributeValue, expr string, names map
 		}
 		attr := resolveAttr(strings.TrimSpace(lhs), names)
 		rhs = strings.TrimSpace(rhs)
+		if la, idx, field, ok := pathParts(strings.TrimSpace(lhs), names); ok {
+			l := row[la].(*types.AttributeValueMemberL)
+			m := l.Value[idx].(*types.AttributeValueMemberM)
+			m.Value[field] = vals[rhs]
+			continue
+		}
 		switch {
 		case strings.HasPrefix(rhs, "list_append("):
 			inner := strings.TrimSuffix(strings.TrimPrefix(rhs, "list_append("), ")")
@@ -411,6 +481,10 @@ func applyUpdateExpr(row map[string]types.AttributeValue, expr string, names map
 				cur = existing.Value
 			}
 			row[attr] = &types.AttributeValueMemberL{Value: append(append([]types.AttributeValue(nil), cur...), entry...)}
+		case strings.HasPrefix(rhs, "if_not_exists("):
+			if row[attr] == nil {
+				row[attr] = vals[strings.TrimSpace(splitTopLevel(strings.TrimSuffix(strings.TrimPrefix(rhs, "if_not_exists("), ")"))[1])]
+			}
 		case strings.Contains(rhs, " + "):
 			a, b, _ := strings.Cut(rhs, " + ")
 			curN := int64(0)
@@ -474,24 +548,36 @@ func (f *fakeDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWri
 		var k string
 		switch {
 		case it.Put != nil:
+			if err := checkBindings(it.Put.ExpressionAttributeNames, it.Put.ExpressionAttributeValues, it.Put.ConditionExpression); err != nil {
+				return nil, err
+			}
 			f.ops = append(f.ops, "tx:Put")
 			k = f.keyOf(*it.Put.TableName, it.Put.Item)
 			if it.Put.ConditionExpression != nil {
 				ok = evalCondition(f.items[k], *it.Put.ConditionExpression, it.Put.ExpressionAttributeNames, it.Put.ExpressionAttributeValues)
 			}
 		case it.Update != nil:
+			if err := checkBindings(it.Update.ExpressionAttributeNames, it.Update.ExpressionAttributeValues, it.Update.ConditionExpression, it.Update.UpdateExpression); err != nil {
+				return nil, err
+			}
 			f.ops = append(f.ops, "tx:Update")
 			k = f.keyOf(*it.Update.TableName, it.Update.Key)
 			if it.Update.ConditionExpression != nil {
 				ok = evalCondition(f.items[k], *it.Update.ConditionExpression, it.Update.ExpressionAttributeNames, it.Update.ExpressionAttributeValues)
 			}
 		case it.Delete != nil:
+			if err := checkBindings(it.Delete.ExpressionAttributeNames, it.Delete.ExpressionAttributeValues, it.Delete.ConditionExpression); err != nil {
+				return nil, err
+			}
 			f.ops = append(f.ops, "tx:Delete")
 			k = f.keyOf(*it.Delete.TableName, it.Delete.Key)
 			if it.Delete.ConditionExpression != nil {
 				ok = evalCondition(f.items[k], *it.Delete.ConditionExpression, it.Delete.ExpressionAttributeNames, it.Delete.ExpressionAttributeValues)
 			}
 		case it.ConditionCheck != nil:
+			if err := checkBindings(it.ConditionCheck.ExpressionAttributeNames, it.ConditionCheck.ExpressionAttributeValues, it.ConditionCheck.ConditionExpression); err != nil {
+				return nil, err
+			}
 			f.ops = append(f.ops, "tx:ConditionCheck")
 			k = f.keyOf(*it.ConditionCheck.TableName, it.ConditionCheck.Key)
 			ok = evalCondition(f.items[k], *it.ConditionCheck.ConditionExpression, it.ConditionCheck.ExpressionAttributeNames, it.ConditionCheck.ExpressionAttributeValues)
@@ -556,6 +642,31 @@ func (f *fakeDDB) page(items []map[string]types.AttributeValue, start map[string
 // FilterExpression (kind <> :block, or kind = :block) removes rows, as DynamoDB does, so a page can come back empty
 // with a LastEvaluatedKey.
 func (f *fakeDDB) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
+	if err := checkBindings(in.ExpressionAttributeNames, in.ExpressionAttributeValues,
+		in.KeyConditionExpression, in.FilterExpression, in.ProjectionExpression); err != nil {
+		return nil, err
+	}
+	if in.IndexName != nil && *in.IndexName == "pending-money" {
+		order := func(row map[string]types.AttributeValue) string {
+			return strAttr(row, "moneyCheckedAt") + "#" + strAttr(row, "bookingId")
+		}
+		var rows []map[string]types.AttributeValue
+		for _, row := range f.items {
+			if evalCondition(row, *in.KeyConditionExpression, in.ExpressionAttributeNames, in.ExpressionAttributeValues) &&
+				(len(in.ExclusiveStartKey) == 0 || order(row) > order(in.ExclusiveStartKey)) {
+				rows = append(rows, row)
+			}
+		}
+		sort.Slice(rows, func(i, j int) bool { return order(rows[i]) < order(rows[j]) })
+		if len(rows) <= int(*in.Limit) {
+			return &dynamodb.QueryOutput{Items: rows}, nil
+		}
+		page := rows[:*in.Limit]
+		last := page[len(page)-1]
+		return &dynamodb.QueryOutput{Items: page, LastEvaluatedKey: map[string]types.AttributeValue{
+			"bookingId": last["bookingId"], "moneyQueue": last["moneyQueue"], "moneyCheckedAt": last["moneyCheckedAt"],
+		}}, nil
+	}
 	f.ops = append(f.ops, "Query")
 	f.qrys = append(f.qrys, in)
 	pk := in.ExpressionAttributeValues[":pk"].(*types.AttributeValueMemberS).Value
@@ -1582,29 +1693,29 @@ func TestPaymentFieldsBothStores(t *testing.T) {
 			yes, no := true, false
 			e3 := HistoryEntry{Action: "cancelled", At: "2026-12-02T10:00:00Z", Details: HistoryDetails{Refund: &yes}}
 			if err := s.Apply(ctx, id, Transition{From: StatusConfirmed, To: StatusCancelled, Entry: e3,
-				Payment: &PaymentFields{PaySessionID: "cs_pay_1", RefundAttempt: "2", PayLinkAttempt: "0-r1", PayLinkExpiresAt: "2026-12-02T10:00:00Z"}}); err != nil {
+				Payment: &PaymentFields{PaySessionID: "cs_pay_1", DepositRefundAttempt: "2", PayLinkAttempt: "0-r1", PayLinkExpiresAt: "2026-12-02T10:00:00Z"}}); err != nil {
 				t.Fatal(err)
 			}
 			if got := scheduleOf(t, s); len(got) != 0 {
 				t.Fatalf("schedule after cancel = %+v", got)
 			}
 			e4 := HistoryEntry{Action: "refund_failed", At: "2026-12-02T10:00:01Z"}
-			if err := s.Apply(ctx, id, Transition{From: StatusCancelled, To: StatusCancelled, Entry: e4, Payment: &PaymentFields{RefundFailed: &yes}}); err != nil {
+			if err := s.Apply(ctx, id, Transition{From: StatusCancelled, To: StatusCancelled, Entry: e4, Payment: &PaymentFields{DepositRefundFailed: &yes}}); err != nil {
 				t.Fatal(err)
 			}
-			if b, _ := s.Get(ctx, id); !b.RefundFailed || b.RefundID != "" {
+			if b, _ := s.Get(ctx, id); !b.DepositRefundFailed || b.DepositRefundID != "" {
 				t.Fatalf("booking = %+v", b)
 			}
 			e5 := HistoryEntry{Action: "refunded", At: "2026-12-02T10:05:00Z"}
 			if err := s.Apply(ctx, id, Transition{From: StatusCancelled, To: StatusCancelled, Entry: e5,
-				Payment: &PaymentFields{RefundID: "re_1", RefundedAt: "2026-12-02T10:05:00Z", RefundFailed: &no}}); err != nil {
+				Payment: &PaymentFields{DepositRefundID: "re_1", DepositRefundedAt: "2026-12-02T10:05:00Z", DepositRefundFailed: &no}}); err != nil {
 				t.Fatal(err)
 			}
 			b, _ = s.Get(ctx, id)
 			if b.Status != StatusCancelled || b.StripeCustomerID != "cus_1" || b.PaymentMethodID != "pm_1" || b.CheckoutURL != "https://pay.test/1" ||
-				b.DepositPaymentIntentID != "pi_1" || b.DepositPaidAt != "2026-12-01T11:00:00Z" || b.RefundID != "re_1" ||
-				b.RefundedAt != "2026-12-02T10:05:00Z" || b.RefundFailed ||
-				b.PaySessionID != "cs_pay_1" || b.RefundAttempt != "2" || b.PayLinkAttempt != "0-r1" || b.PayLinkExpiresAt != "2026-12-02T10:00:00Z" ||
+				b.DepositPaymentIntentID != "pi_1" || b.DepositPaidAt != "2026-12-01T11:00:00Z" || b.DepositRefundID != "re_1" ||
+				b.DepositRefundedAt != "2026-12-02T10:05:00Z" || b.DepositRefundFailed ||
+				b.PaySessionID != "cs_pay_1" || b.DepositRefundAttempt != "2" || b.PayLinkAttempt != "0-r1" || b.PayLinkExpiresAt != "2026-12-02T10:00:00Z" ||
 				!reflect.DeepEqual(b.History, []HistoryEntry{e1, e2, e3, e4, e5}) {
 				t.Fatalf("booking = %+v", b)
 			}
@@ -1627,7 +1738,7 @@ func TestApplyOnlyIfNoRefundBothStores(t *testing.T) {
 			}
 			rec := func(refund string) error {
 				return s.Apply(ctx, id, Transition{From: StatusCancelled, To: StatusCancelled, OnlyIfNoRefund: true,
-					Entry: HistoryEntry{Action: "refunded"}, Payment: &PaymentFields{RefundID: refund}})
+					Entry: HistoryEntry{Action: "refunded"}, Payment: &PaymentFields{DepositRefundID: refund}})
 			}
 			if err := rec("re_1"); err != nil {
 				t.Fatal(err)
@@ -1635,7 +1746,7 @@ func TestApplyOnlyIfNoRefundBothStores(t *testing.T) {
 			if err := rec("re_1"); !errors.Is(err, ErrRefundRecorded) {
 				t.Fatalf("second = %v", err)
 			}
-			if b, _ := s.Get(ctx, id); len(b.History) != 1 || b.RefundID != "re_1" {
+			if b, _ := s.Get(ctx, id); len(b.History) != 1 || b.DepositRefundID != "re_1" {
 				t.Errorf("booking = %+v", b)
 			}
 		})
@@ -1669,7 +1780,7 @@ func TestAWSApplyOnlyIfNoRefundRaceCondition(t *testing.T) {
 	}
 	err := a.Apply(ctx, id, Transition{
 		From: StatusCancelled, To: StatusCancelled, OnlyIfNoRefund: true,
-		Entry: HistoryEntry{Action: "refunded"}, Payment: &PaymentFields{RefundID: "re_mine"},
+		Entry: HistoryEntry{Action: "refunded"}, Payment: &PaymentFields{DepositRefundID: "re_mine"},
 	})
 	if !errors.Is(err, ErrRefundRecorded) {
 		t.Fatalf("err = %v, want ErrRefundRecorded", err)

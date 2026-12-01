@@ -9,7 +9,7 @@ import {
 } from '@testing-library/preact';
 import { App } from './App';
 import { resetTracking } from './api';
-import { quickKind } from './AdminActions';
+import { balanceNote, quickKind } from './AdminActions';
 import { historyText } from './AdminViews';
 
 vi.mock('./map', () => ({
@@ -77,6 +77,7 @@ const base = (extra: Record<string, Handler> = {}) => ({
 
 const BOOKING = {
   id: 'abc',
+  revision: 12,
   status: 'confirmed',
   mode: 'live',
   plan: 'standard',
@@ -113,6 +114,15 @@ const BOOKING = {
   depositPaidAt: '2026-11-28T16:00:00Z',
   refunded: false,
   refundFailed: false,
+  balance: {
+    cents: 9000,
+    status: 'due',
+    attempts: 0,
+    maxAttempts: 5,
+    refunded: false,
+    canCharge: true,
+  },
+  extras: [],
 };
 
 function openBooking(b: object, routes: Record<string, Handler> = {}) {
@@ -146,6 +156,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  sessionStorage.clear();
   window.history.replaceState(null, '', '/');
 });
 
@@ -162,6 +173,7 @@ describe('confirmed and delivered actions', () => {
     set({ ...BOOKING, status: 'delivered' });
     click(screen.getByRole('button', { name: 'Yes, mark delivered' }));
     expect(await screen.findByText('Marked delivered.')).toBeTruthy();
+    expect(post(calls, 'delivered')?.body).toEqual({ revision: 12 });
     expect(post(calls, 'delivered')?.headers['Content-Type']).toBe(
       'application/json',
     );
@@ -400,6 +412,21 @@ describe('cancel', () => {
     ).toBeTruthy();
   });
 
+  it('reports a balance refund failure even when the deposit was refunded', async () => {
+    openBooking(
+      BOOKING,
+      cancelRoute({ refunded: true, balanceRefundFailed: true }),
+    );
+    click(await find('Cancel booking'));
+    fireEvent.click(screen.getByLabelText('Refund the $25 deposit'));
+    click('Yes, cancel booking');
+    expect(
+      await screen.findByText(
+        'Cancelled, but the balance refund failed. Retry it in the Balance card.',
+      ),
+    ).toBeTruthy();
+  });
+
   it('with nothing paid, hides the refund option and sends refund false', async () => {
     const { calls } = openBooking(
       { ...BOOKING, status: 'awaiting_payment', depositPaid: false },
@@ -425,7 +452,7 @@ describe('cancel', () => {
     expect(
       await screen.findByText('Refund failed', { selector: '.badge' }),
     ).toBeTruthy();
-    click('Retry refund');
+    click('Retry deposit refund');
     set({ ...failed, refundFailed: false, refunded: true });
     click(screen.getByRole('button', { name: 'Yes, retry the refund' }));
     expect(await screen.findByText('Refund sent.')).toBeTruthy();
@@ -442,7 +469,7 @@ describe('cancel', () => {
         refundFailed: true,
       }),
     });
-    click(await find('Retry refund'));
+    click(await find('Retry deposit refund'));
     click(screen.getByRole('button', { name: 'Yes, retry the refund' }));
     expect(
       await screen.findByText('The refund failed again. Try again later.'),
@@ -532,6 +559,18 @@ describe('action errors', () => {
     spy.mockClear();
     click(screen.getByRole('button', { name: 'Yes, mark delivered' }));
     await screen.findByText('Marked delivered.');
+    // Marking delivered charges the balance, so it waits like the other money calls.
+    expect(spy.mock.calls.some((c) => c[0] === 28_000)).toBe(true);
+    cleanup();
+
+    openBooking(
+      { ...BOOKING, status: 'pending_review' },
+      { 'POST /api/admin/bookings/abc/decline': json({ id: 'abc' }) },
+    );
+    click(await find('Decline'));
+    spy.mockClear();
+    click('Yes, decline');
+    await screen.findByText('Declined.');
     expect(spy.mock.calls.every((c) => c[0] === 10_000)).toBe(true);
     cleanup();
 
@@ -572,12 +611,256 @@ describe('action errors', () => {
         }),
       },
     );
-    click(await find('Retry refund'));
+    click(await find('Retry deposit refund'));
     spy.mockClear();
     click(screen.getByRole('button', { name: 'Yes, retry the refund' }));
     await screen.findByText('Refund sent.');
     expect(spy.mock.calls.some((c) => c[0] === 28_000)).toBe(true);
     spy.mockRestore();
+  });
+
+  it('says what happened to the balance when marking delivered', async () => {
+    openBooking(BOOKING, {
+      'POST /api/admin/bookings/abc/delivered': json({
+        id: 'abc',
+        status: 'delivered',
+        balance: 'failed',
+      }),
+    });
+    click(await find('Mark delivered'));
+    click(screen.getByRole('button', { name: 'Yes, mark delivered' }));
+    expect(
+      await screen.findByText(
+        /Marked delivered\. The balance couldn't be charged/,
+      ),
+    ).toBeTruthy();
+  });
+
+  it.each([
+    ['paid', ' Balance charged.'],
+    ['failed', " The balance couldn't be charged: see the booking."],
+    ['action_required', " The balance couldn't be charged: see the booking."],
+    [
+      'ambiguous',
+      " The balance charge didn't get an answer. It will be retried: see the booking.",
+    ],
+    ['none', ''],
+    [undefined, ''],
+  ])('formats the balance notice for %s', (balance, want) => {
+    expect(balanceNote({ id: 'abc', status: 'delivered', balance })).toBe(want);
+  });
+
+  it.each([
+    ['refunded', 'Balance refunded.'],
+    ['failed', 'The balance refund failed. Try again later.'],
+    ['pending', 'The balance refund is pending.'],
+  ])('retries a balance refund and reports %s', async (status, message) => {
+    const { calls } = openBooking(
+      {
+        ...BOOKING,
+        status: 'cancelled',
+        balance: {
+          ...BOOKING.balance,
+          status: 'paid',
+          canCharge: false,
+          refundStatus: 'failed',
+        },
+      },
+      {
+        'POST /api/admin/bookings/abc/refund-balance': json({
+          id: 'abc',
+          balanceRefundStatus: status,
+        }),
+      },
+    );
+    click(await find('Retry balance refund'));
+    expect(post(calls, 'refund-balance')).toBeUndefined();
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      click('Retry balance refund');
+      expect(await screen.findByText(message)).toBeTruthy();
+      expect(post(calls, 'refund-balance')?.body).toEqual({});
+      expect(timeout).toHaveBeenCalledWith(28_000);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it('shows a failed balance and charges it now after a confirm', async () => {
+    const { calls } = openBooking(
+      {
+        ...BOOKING,
+        status: 'delivered',
+        balance: {
+          cents: 9000,
+          status: 'failed',
+          attempts: 5,
+          maxAttempts: 5,
+          errorKind: 'card_declined',
+          refunded: false,
+          canCharge: true,
+        },
+      },
+      {
+        'POST /api/admin/bookings/abc/charge-balance': json({
+          id: 'abc',
+          balance: 'paid',
+        }),
+      },
+    );
+    expect(await screen.findByText('Card declined')).toBeTruthy();
+    expect(screen.getByText('5 of 5 automatic')).toBeTruthy();
+    expect(screen.getByText('card declined')).toBeTruthy();
+    click('Charge balance now');
+    click(screen.getByRole('button', { name: 'Yes, charge $90.00' }));
+    expect(await screen.findByText('Balance charged.')).toBeTruthy();
+    expect(
+      calls.filter(
+        (c) => c.key === 'POST /api/admin/bookings/abc/charge-balance',
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('reuses the same extra submission after an unanswered request', async () => {
+    let sends = 0;
+    const { calls } = openBooking(BOOKING, {
+      'POST /api/admin/bookings/abc/charges': (body) => {
+        sends++;
+        return sends === 1
+          ? json({ error: 'booking_unavailable' }, 503)(body)
+          : json({ id: body.submissionId, status: 'paid' }, 201)(body);
+      },
+    });
+    click(await find('Add an extra charge'));
+    fireEvent.input(screen.getByLabelText('Amount in dollars'), {
+      target: { value: '25' },
+    });
+    click('Charge now');
+    const retry = await find('Check charge');
+    await waitFor(() =>
+      expect((retry as HTMLButtonElement).disabled).toBe(false),
+    );
+    click(retry);
+    await screen.findByText('Late return charged $25.00.');
+    const submitted = calls.filter(
+      (c) => c.key === 'POST /api/admin/bookings/abc/charges',
+    );
+    expect(submitted).toHaveLength(2);
+    expect(submitted[0].body).toEqual(submitted[1].body);
+  });
+
+  it.each(['paid', 'failed'])(
+    'clears a recovered %s extra before allowing a new charge',
+    async (status) => {
+      const key = 'readyborrow.extra.abc';
+      const extra = {
+        id: 'old-extra',
+        kind: 'late',
+        amountCents: 2500,
+        note: 'Previous amount',
+        status,
+        createdAt: '2026-12-12T10:00:00Z',
+      };
+      sessionStorage.setItem(
+        key,
+        JSON.stringify({
+          submissionId: extra.id,
+          kind: extra.kind,
+          amountCents: extra.amountCents,
+          note: extra.note,
+        }),
+      );
+      const { calls } = openBooking({ ...BOOKING, extras: [extra] });
+      click(await find('Add an extra charge'));
+      await waitFor(() => expect(sessionStorage.getItem(key)).toBeNull());
+      expect(
+        (screen.getByLabelText('Amount in dollars') as HTMLInputElement).value,
+      ).toBe('');
+      expect((screen.getByLabelText(/Note/) as HTMLInputElement).value).toBe(
+        '',
+      );
+      click('Charge now');
+      expect(post(calls, 'charges')).toBeUndefined();
+    },
+  );
+
+  it.each([
+    [400, 'invalid_charge', false],
+    [409, 'no_saved_card', false],
+    [409, 'submission_conflict', false],
+    [408, 'timeout', true],
+    [429, 'rate_limited', true],
+  ])('handles an extra response of %i %s', async (status, code, keep) => {
+    const key = 'readyborrow.extra.abc';
+    openBooking(BOOKING, {
+      'POST /api/admin/bookings/abc/charges': json({ error: code }, status),
+    });
+    click(await find('Add an extra charge'));
+    fireEvent.input(screen.getByLabelText('Amount in dollars'), {
+      target: { value: '25' },
+    });
+    click('Charge now');
+    await screen.findByRole('alert');
+    expect(!!sessionStorage.getItem(key)).toBe(keep);
+    if (keep) {
+      click(await find('Start over'));
+      expect(sessionStorage.getItem(key)).toBeNull();
+      expect(
+        (screen.getByLabelText('Amount in dollars') as HTMLInputElement).value,
+      ).toBe('');
+    }
+    expect(((await find('Charge now')) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+  });
+
+  it('adds an extra charge, validates the amount and lists the charges', async () => {
+    const { calls } = openBooking(
+      {
+        ...BOOKING,
+        status: 'delivered',
+        extras: [
+          {
+            id: 'e1',
+            kind: 'damage',
+            amountCents: 4000,
+            status: 'failed',
+            note: 'Cracked lid',
+            createdAt: '2026-12-12T10:00:00Z',
+          },
+        ],
+      },
+      {
+        'POST /api/admin/bookings/abc/charges': (body) =>
+          json({ id: 'e2', status: 'paid', ...body }, 201)(body),
+      },
+    );
+    expect(await screen.findByText('Damage: Cracked lid')).toBeTruthy();
+    expect(screen.getByText('Declined. Handle by phone')).toBeTruthy();
+    click('Add an extra charge');
+    click('Charge now');
+    expect(screen.getByRole('alert').textContent).toMatch(/\$0\.01 to \$1,000/);
+    expect(calls.some((c) => c.key.startsWith('POST'))).toBe(false);
+    fireEvent.change(screen.getByLabelText('What for'), {
+      target: { value: 'extension' },
+    });
+    fireEvent.input(screen.getByLabelText('Amount in dollars'), {
+      target: { value: '$25.5' },
+    });
+    fireEvent.input(screen.getByLabelText(/Note/), {
+      target: { value: 'One more week' },
+    });
+    click('Charge now');
+    expect(await screen.findByText('Extension charged $25.50.')).toBeTruthy();
+    const post = calls.find(
+      (c) => c.key === 'POST /api/admin/bookings/abc/charges',
+    );
+    expect(post?.body).toEqual({
+      submissionId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      kind: 'extension',
+      amountCents: 2550,
+      note: 'One more week',
+    });
   });
 
   it('dismissing a booking confirm with Not yet sends no request, and switching bookings clears notices', async () => {
@@ -696,6 +979,7 @@ describe('history and payment fields', () => {
 
 const STOP = {
   bookingId: 'abc',
+  revision: 12,
   windowId: 'am',
   windowLabel: 'Sat 8–11 AM',
   customerName: 'Ann Lee',

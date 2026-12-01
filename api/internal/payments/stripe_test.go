@@ -183,6 +183,8 @@ func TestParse(t *testing.T) {
 			Event{ID: "evt_6", Type: EventCompleted, BookingID: "b6", SessionID: "cs_6", PaymentStatus: "no_payment_required"}, nil},
 		{"expired", eventJSON(EventExpired, "evt_2", "cs_2", `{"bookingId":"b2"}`),
 			Event{ID: "evt_2", Type: EventExpired, BookingID: "b2", SessionID: "cs_2", PaymentStatus: "paid"}, nil},
+		{"balance purpose", eventJSON(EventCompleted, "evt_7", "cs_7", `{"bookingId":"b7","purpose":"balance"}`),
+			Event{ID: "evt_7", Type: EventCompleted, BookingID: "b7", SessionID: "cs_7", PaymentStatus: "paid", Purpose: PurposeBalance}, nil},
 		{"other type", eventJSON("payment_intent.succeeded", "evt_3", "pi_3", `{"bookingId":"b3"}`), Event{}, ErrIgnored},
 		{"no booking metadata", eventJSON(EventCompleted, "evt_4", "cs_4", `{}`), Event{}, ErrIgnored},
 	}

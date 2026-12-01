@@ -228,7 +228,7 @@ func manageCancel(cfg config.Config, store bookings.Store, holdStore stock.Store
 		if repeat {
 			kept = keptByPolicy(b)
 			refundCents = customerRefundCents(b)
-			if refundCents == 0 && b.RefundID != "" {
+			if refundCents == 0 && b.DepositRefundID != "" {
 				refundCents = b.Quote.DepositCents // an admin cancel that refunded the whole deposit
 			}
 		} else {
@@ -240,11 +240,11 @@ func manageCancel(cfg config.Config, store bookings.Store, holdStore stock.Store
 			}
 			entry := nowEntry(actionCancelledByCustomer, bookings.HistoryDetails{RefundCents: &refundCents, Reason: reason})
 			t := bookings.Transition{From: b.Status, To: bookings.StatusCancelled, Entry: entry}
-			if !applyOrFail(ctx, w, store, b.ID, t) {
+			if !cancelOrFail(ctx, w, store, pay, b.ID, t) {
 				return
 			}
 		}
-		refundNeeded := refundCents > 0 && b.DepositPaymentIntentID != "" && b.RefundID == ""
+		refundNeeded := refundCents > 0 && b.DepositPaymentIntentID != "" && b.DepositRefundID == ""
 		if refundNeeded && pay == nil {
 			unavailable(w, http.StatusServiceUnavailable)
 			return
@@ -259,6 +259,9 @@ func manageCancel(cfg config.Config, store bookings.Store, holdStore stock.Store
 		}
 		if res.refundFailed {
 			out["refundFailed"] = true
+		}
+		if res.balanceRefundFailed {
+			out["balanceRefundFailed"] = true
 		}
 		writeJSON(w, http.StatusOK, out)
 	}

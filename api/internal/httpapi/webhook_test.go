@@ -18,6 +18,7 @@ import (
 type recordingNotifier struct{ n int }
 
 func (r *recordingNotifier) BookingConfirmed(context.Context, bookings.Booking) { r.n++ }
+func (r *recordingNotifier) BalanceFailed(context.Context, bookings.Booking)    {}
 
 type webhookEnv struct {
 	*bookingEnv
@@ -74,6 +75,24 @@ func (e *webhookEnv) holdStatus(t *testing.T, id string) string {
 		t.Fatal(err)
 	}
 	return h.Status
+}
+
+func TestLegacyBalanceCheckoutEventsLeaveDepositAndBookingAlone(t *testing.T) {
+	e := newWebhookEnv()
+	id, holdID := e.book(t, "near")
+	holdStatus := e.holdStatus(t, holdID)
+	for _, typ := range []string{payments.EventCompleted, payments.EventExpired} {
+		e.event(typ, typ, id)
+		e.pay.ParseEvent.Purpose = payments.PurposeBalance
+		e.pay.ParseEvent.Mode = string(payments.ModePayment)
+		e.pay.ParseEvent.PaymentIntentID = "pi_legacy_balance"
+		wantStatus(t, e.hook("{}"), http.StatusOK, "")
+		b := e.booking(t, id)
+		if b.Status != bookings.StatusPendingPayment || b.DepositPaymentIntentID != "" || b.BalancePaymentIntentID != "" ||
+			e.holdStatus(t, holdID) != holdStatus || len(e.pay.Refunds()) != 0 || e.notify.n != 0 {
+			t.Fatalf("legacy event %q changed the booking, hold or refunds", typ)
+		}
+	}
 }
 
 func TestWebhookCompletedPayment(t *testing.T) {
@@ -854,7 +873,7 @@ func TestWebhookPaymentAfterCancelIsRefunded(t *testing.T) {
 		t.Fatalf("status = %d", w.Code)
 	}
 	b := e.booking(t, id)
-	if b.Status != bookings.StatusCancelled || b.DepositPaymentIntentID != "pi_late" || !b.RefundFailed || e.notify.n != 0 ||
+	if b.Status != bookings.StatusCancelled || b.DepositPaymentIntentID != "pi_late" || !b.DepositRefundFailed || e.notify.n != 0 ||
 		b.History[len(b.History)-1].Action != "refund_failed" {
 		t.Fatalf("booking = %+v", b)
 	}
@@ -884,7 +903,7 @@ func TestWebhookPaymentAfterCancelIsRefunded(t *testing.T) {
 	if len(rs) != 1 || rs[0].IdempotencyKey != "refund:"+id2+":late" || rs[0].PaymentIntentID != "pi_late" {
 		t.Fatalf("refunds = %+v", rs)
 	}
-	if b.RefundID == "" || b.RefundedAt == "" || b.RefundFailed || b.DepositPaymentIntentID != "pi_late" || b.History[len(b.History)-1].Action != "refunded_late" || e2.notify.n != 0 {
+	if b.DepositRefundID == "" || b.DepositRefundedAt == "" || b.DepositRefundFailed || b.DepositPaymentIntentID != "pi_late" || b.History[len(b.History)-1].Action != "refunded_late" || e2.notify.n != 0 {
 		t.Errorf("booking = %+v", b)
 	}
 	e2.pay.ParseEvent.ID = "evt_paid2"
@@ -974,7 +993,7 @@ func TestWebhookPaidWhileTheOwnerCancelsIsRefunded(t *testing.T) {
 	}
 	b := e.booking(t, id)
 	rs := e.pay.Refunds()
-	if b.Status != bookings.StatusCancelled || b.RefundID == "" || b.DepositPaymentIntentID != "pi_race" || len(rs) != 1 || rs[0].IdempotencyKey != "refund:"+id+":late" || e.notify.n != 0 {
+	if b.Status != bookings.StatusCancelled || b.DepositRefundID == "" || b.DepositPaymentIntentID != "pi_race" || len(rs) != 1 || rs[0].IdempotencyKey != "refund:"+id+":late" || e.notify.n != 0 {
 		t.Errorf("booking = %+v, refunds %v", b, rs)
 	}
 }
@@ -998,7 +1017,7 @@ func TestWebhookSecondPaymentIsRefunded(t *testing.T) {
 		t.Fatalf("refunds = %+v", rs)
 	}
 	last := b.History[len(b.History)-1]
-	if b.Status != bookings.StatusConfirmed || b.DepositPaymentIntentID != "pi_first" || b.RefundID != "" || last.Action != "refunded_duplicate" || b.RefundFailed {
+	if b.Status != bookings.StatusConfirmed || b.DepositPaymentIntentID != "pi_first" || b.DepositRefundID != "" || last.Action != "refunded_duplicate" || b.DepositRefundFailed {
 		t.Errorf("booking = %+v", b)
 	}
 	// Redelivery of the second event under a new id refunds nothing more; the first payment's own events are not duplicates.
@@ -1016,7 +1035,7 @@ func TestWebhookSecondPaymentIsRefunded(t *testing.T) {
 	e.event("evt_5", payments.EventCompleted, id)
 	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = "payment", "pi_third"
 	e.hook("{}")
-	if b := e.booking(t, id); !b.RefundFailed || b.History[len(b.History)-1].Action != "refund_failed" {
+	if b := e.booking(t, id); !b.DepositRefundFailed || b.History[len(b.History)-1].Action != "refund_failed" {
 		t.Errorf("booking = %+v", b)
 	}
 }
@@ -1080,7 +1099,7 @@ func TestWebhookLateRefundFailureAfterConcurrentRefund(t *testing.T) {
 		t.Fatalf("status = %d, body %s", w.Code, w.Body)
 	}
 	b := e.booking(t, id)
-	if b.RefundFailed || b.RefundID != "re_twin" || countAction(b, "refund_failed") != 0 {
+	if b.DepositRefundFailed || b.DepositRefundID != "re_twin" || countAction(b, "refund_failed") != 0 {
 		t.Errorf("booking = %+v, history %v", b, actions(b))
 	}
 }

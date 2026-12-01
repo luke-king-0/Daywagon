@@ -408,6 +408,11 @@ export interface ManageBooking {
   cancelPolicyText: string;
   // The hours before drop-off that the free-change and full-refund cutoff sits at.
   cancelFreeHours?: number;
+  // The balance (total minus deposit) and where it stands: none, due, charging, paid, failed or action_required. The
+  // status is empty until the booking is confirmed. canPayBalance is true when the customer may pay it now.
+  balanceCents: number;
+  balanceStatus: string;
+  canPayBalance: boolean;
 }
 
 export interface RescheduleRequest {
@@ -418,6 +423,7 @@ export interface RescheduleRequest {
 }
 
 export interface ManageCancelled {
+  balanceRefundFailed?: boolean;
   status: 'cancelled';
   refundCents: number;
   message: string;
@@ -469,6 +475,34 @@ export function cancelManage(
     `${manageUrl(token)}/cancel`,
     { confirm: true },
     signal,
+    MONEY_TIMEOUT_MS,
+  );
+}
+
+export interface BalancePayment {
+  clientSecret: string;
+  publishableKey: string;
+  status: 'requires_payment_method' | 'requires_action';
+  fake: boolean;
+}
+
+export function payBalanceManage(
+  token: string,
+  signal?: AbortSignal,
+): Promise<BalancePayment> {
+  return postJSON<BalancePayment>(
+    `${manageUrl(token)}/pay-balance`,
+    {},
+    signal,
+    MONEY_TIMEOUT_MS,
+  );
+}
+
+export function confirmFakeBalance(token: string): Promise<{ status: string }> {
+  return postJSON(
+    `${manageUrl(token)}/pay-balance/fake`,
+    {},
+    undefined,
     MONEY_TIMEOUT_MS,
   );
 }

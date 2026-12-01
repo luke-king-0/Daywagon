@@ -109,6 +109,31 @@ func TestNewPaymentsDevFakeGuards(t *testing.T) {
 	})
 }
 
+func TestStripePublishableKey(t *testing.T) {
+	const param = "/readyborrow/dev/stripe/publishable"
+	for _, tc := range []struct {
+		name, override, value, want string
+		pay                         payments.Checkout
+		loadErr                     error
+		calls                       int
+	}{
+		{name: "SSM", value: " pk_test_example\n", want: "pk_test_example", pay: &payments.Stripe{}, calls: 1},
+		{name: "override", override: "pk_test_override", want: "pk_test_override", pay: &payments.Stripe{}},
+		{name: "wrong key type", value: "sk_test_example", pay: &payments.Stripe{}, calls: 1},
+		{name: "read failure", loadErr: errors.New("unavailable"), pay: &payments.Stripe{}, calls: 1},
+		{name: "provider unavailable", value: "pk_test_example"},
+		{name: "fake provider", value: "pk_test_example", pay: &payments.Fake{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Config{StripePublishableParam: param, StripePublishableKey: tc.override}
+			loader := &fakeLoader{values: map[string]string{param: tc.value}, err: tc.loadErr}
+			if got := stripePublishableKey(context.Background(), cfg, tc.pay, loader); got != tc.want || loader.calls != tc.calls {
+				t.Fatalf("key match = %v, SSM calls = %d, want %d", got == tc.want, loader.calls, tc.calls)
+			}
+		})
+	}
+}
+
 // A failed SSM read logs which parameter and what kind of failure, never a value.
 func TestNewPaymentsLogsFailureCause(t *testing.T) {
 	var buf bytes.Buffer
@@ -116,7 +141,7 @@ func TestNewPaymentsLogsFailureCause(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	t.Cleanup(func() { slog.SetDefault(old) })
 
-	cfg := config.Config{StripeSecretParam: "/rb/stripe/secret", StripeWebhookParam: "/rb/stripe/webhook"} //nolint:gosec // SSM parameter names, not credentials
+	cfg := config.Config{StripeSecretParam: "/readyborrow/dev/stripe/secret", StripeWebhookParam: "/readyborrow/dev/stripe/webhook"} //nolint:gosec // SSM parameter names, not credentials
 	denied := &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "sk_live_leak not allowed"}
 	if newPayments(context.Background(), cfg, &fakeLoader{err: denied}) != nil {
 		t.Fatal("payments should be nil")
@@ -125,7 +150,7 @@ func TestNewPaymentsLogsFailureCause(t *testing.T) {
 		t.Fatal("payments should be nil")
 	}
 	log := buf.String()
-	for _, want := range []string{"param=/rb/stripe/secret", "kind=AccessDeniedException", "kind=*errors.errorString"} {
+	for _, want := range []string{"param=/readyborrow/dev/stripe/secret", "kind=AccessDeniedException", "kind=*errors.errorString"} {
 		if !strings.Contains(log, want) {
 			t.Errorf("log missing %q:\n%s", want, log)
 		}

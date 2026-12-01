@@ -307,7 +307,7 @@ func TestCancelWithRefund(t *testing.T) {
 		t.Fatalf("refunds = %+v", rs)
 	}
 	b := e.booking(t, id)
-	if b.Status != bookings.StatusCancelled || b.RefundID != "re_fake_pi_secret" || b.RefundedAt == "" || b.RefundFailed {
+	if b.Status != bookings.StatusCancelled || b.DepositRefundID != "re_fake_pi_secret" || b.DepositRefundedAt == "" || b.DepositRefundFailed {
 		t.Errorf("booking = %+v", b)
 	}
 	if !sameStrings(actions(b), []string{"cancelled", "refunded"}) {
@@ -358,7 +358,7 @@ func TestCancelKeepingTheDepositMovesNoMoney(t *testing.T) {
 		t.Error("a refund was made")
 	}
 	b := e.booking(t, id)
-	if b.Status != bookings.StatusCancelled || b.RefundID != "" || !sameStrings(actions(b), []string{"cancelled"}) ||
+	if b.Status != bookings.StatusCancelled || b.DepositRefundID != "" || !sameStrings(actions(b), []string{"cancelled"}) ||
 		b.History[0].Details.Refund == nil || *b.History[0].Details.Refund {
 		t.Errorf("booking = %+v", b)
 	}
@@ -445,7 +445,7 @@ func TestRefundFailureThenRetry(t *testing.T) {
 		t.Errorf("body = %v", got)
 	}
 	b := e.booking(t, id)
-	if b.Status != bookings.StatusCancelled || !b.RefundFailed || b.RefundID != "" || !sameStrings(actions(b), []string{"cancelled", "refund_failed"}) {
+	if b.Status != bookings.StatusCancelled || !b.DepositRefundFailed || b.DepositRefundID != "" || !sameStrings(actions(b), []string{"cancelled", "refund_failed"}) {
 		t.Fatalf("booking = %+v", b)
 	}
 	if !e.stockFree(t) || len(scheduleFor(t, e.store, id)) != 0 {
@@ -475,7 +475,7 @@ func TestRefundFailureThenRetry(t *testing.T) {
 		t.Errorf("body = %v", got)
 	}
 	b = e.booking(t, id)
-	if b.RefundFailed || b.RefundID == "" || b.RefundedAt == "" || b.Status != bookings.StatusCancelled {
+	if b.DepositRefundFailed || b.DepositRefundID == "" || b.DepositRefundedAt == "" || b.Status != bookings.StatusCancelled {
 		t.Errorf("booking = %+v", b)
 	}
 	if !sameStrings(actions(b), []string{"cancelled", "refund_failed", "refund_failed", "refunded"}) {
@@ -510,7 +510,7 @@ func TestRefundRetryRefusals(t *testing.T) {
 	wantStatus(t, e2.act(id, "cancel", map[string]any{"refund": true}), http.StatusOK, "")
 	e2.h = NewRouter(config.Config{}, nil, nil, nil, nil, e2.flaky, nil, e2.store, nil, nil, nil, WithAdmin(e2.svc), WithBlocks(e2.blocks))
 	wantStatus(t, e2.act(id, "refund", nil), http.StatusServiceUnavailable, "payments_unavailable")
-	if !e2.booking(t, id).RefundFailed {
+	if !e2.booking(t, id).DepositRefundFailed {
 		t.Error("the flag was cleared without a refund")
 	}
 }
@@ -550,7 +550,7 @@ func TestCancelStockReleaseFailureThenRepeat(t *testing.T) {
 		t.Fatal("stock should still be held after the failed release")
 	}
 	wantStatus(t, e.act(id, "cancel", body), http.StatusOK, "")
-	if !e.stockFree(t) || len(e.pay.Refunds()) != 1 || e.booking(t, id).RefundID == "" {
+	if !e.stockFree(t) || len(e.pay.Refunds()) != 1 || e.booking(t, id).DepositRefundID == "" {
 		t.Errorf("repeat: stock free %v, refunds %v", e.stockFree(t), e.pay.Refunds())
 	}
 	if b := e.booking(t, id); !sameStrings(actions(b), []string{"cancelled", "refunded"}) {
@@ -570,7 +570,7 @@ func TestRepeatedCancelCanStillRefundARecordedDeposit(t *testing.T) {
 	for range 2 {
 		wantStatus(t, e.act(id, "cancel", map[string]any{"refund": true}), http.StatusOK, "")
 	}
-	if len(e.pay.Refunds()) != 1 || e.booking(t, id).RefundID == "" {
+	if len(e.pay.Refunds()) != 1 || e.booking(t, id).DepositRefundID == "" {
 		t.Errorf("refunds = %v", e.pay.Refunds())
 	}
 }
@@ -714,7 +714,7 @@ func TestApproveRaceRefundsTheCharge(t *testing.T) {
 		t.Fatalf("refunds = %+v", rs)
 	}
 	b := e.booking(t, id)
-	if b.Status != bookings.StatusCancelled || b.DepositPaymentIntentID != "pi_fake_"+id || b.RefundID == "" || b.RefundFailed {
+	if b.Status != bookings.StatusCancelled || b.DepositPaymentIntentID != "pi_fake_"+id || b.DepositRefundID == "" || b.DepositRefundFailed {
 		t.Errorf("booking = %+v", b)
 	}
 	if lg := e.log.String(); !strings.Contains(lg, "event=payment.refund") || !strings.Contains(lg, "operation=approve_race") || !strings.Contains(lg, "outcome=started") {
@@ -752,7 +752,7 @@ func TestApproveRaceRefundsTheCharge(t *testing.T) {
 		e2.h = NewRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e2.flaky, e2.pay, fb2, nil, nil, nil, WithAdmin(e2.svc), WithBlocks(e2.blocks))
 		wantStatus(t, e2.act(id2, "approve", nil), http.StatusConflict, "wrong_status")
 		b2 := e2.booking(t, id2)
-		if b2.DepositPaymentIntentID != "pi_fake_"+id2 || !b2.RefundFailed || b2.RefundID != "" {
+		if b2.DepositPaymentIntentID != "pi_fake_"+id2 || !b2.DepositRefundFailed || b2.DepositRefundID != "" {
 			t.Errorf("booking = %+v", b2)
 		}
 		// The whole incident shares one event: the start line and the failure line.
@@ -859,7 +859,7 @@ func TestApproveDoubleTapDoesNotRefund(t *testing.T) {
 		t.Errorf("body = %v", got)
 	}
 	b := e.booking(t, id)
-	if b.Status != bookings.StatusConfirmed || b.RefundID != "" || b.RefundFailed || e.pay.CreatedCharges() != 1 || len(e.pay.Refunds()) != 0 {
+	if b.Status != bookings.StatusConfirmed || b.DepositRefundID != "" || b.DepositRefundFailed || e.pay.CreatedCharges() != 1 || len(e.pay.Refunds()) != 0 {
 		t.Errorf("booking = %+v, refunds %v", b, e.pay.Refunds())
 	}
 }
@@ -885,7 +885,7 @@ func TestApproveConcurrentDoubleTap(t *testing.T) {
 	if codes[0] != http.StatusOK && codes[1] != http.StatusOK {
 		t.Errorf("codes = %v, want a winner", codes)
 	}
-	if b := e.booking(t, id); b.Status != bookings.StatusConfirmed || b.RefundID != "" || e.pay.CreatedCharges() != 1 || len(e.pay.Refunds()) != 0 {
+	if b := e.booking(t, id); b.Status != bookings.StatusConfirmed || b.DepositRefundID != "" || e.pay.CreatedCharges() != 1 || len(e.pay.Refunds()) != 0 {
 		t.Errorf("booking = %+v, refunds %v", b, e.pay.Refunds())
 	}
 }
@@ -896,7 +896,7 @@ func TestRefundKeyMovesOnlyAfterADefiniteRefusal(t *testing.T) {
 	id, _ := e.seedPaid(t)
 	e.pay.RefundErr = &stripe.Error{HTTPStatusCode: 400, Code: stripe.ErrorCodeChargeAlreadyRefunded}
 	wantStatus(t, e.act(id, "cancel", map[string]any{"refund": true}), http.StatusOK, "")
-	if b := e.booking(t, id); b.RefundAttempt != "1" || !b.RefundFailed {
+	if b := e.booking(t, id); b.DepositRefundAttempt != "1" || !b.DepositRefundFailed {
 		t.Fatalf("booking = %+v", b)
 	}
 	e.pay.RefundErr = context.DeadlineExceeded
@@ -912,7 +912,7 @@ func TestRefundKeyMovesOnlyAfterADefiniteRefusal(t *testing.T) {
 	if !sameStrings(keys, want) {
 		t.Errorf("keys = %v, want %v", keys, want)
 	}
-	if b := e.booking(t, id); b.RefundID == "" || b.RefundFailed {
+	if b := e.booking(t, id); b.DepositRefundID == "" || b.DepositRefundFailed {
 		t.Errorf("booking = %+v", b)
 	}
 }
@@ -961,7 +961,7 @@ func (f recordRefundFirst) Apply(ctx context.Context, id string, t bookings.Tran
 		if err := f.Store.Apply(ctx, id, bookings.Transition{
 			From: bookings.StatusCancelled, To: bookings.StatusCancelled, OnlyIfNoRefund: true,
 			Entry:   bookings.HistoryEntry{Action: "refunded"},
-			Payment: &bookings.PaymentFields{RefundID: "re_twin", RefundedAt: "2026-11-01T10:00:00Z", RefundFailed: &no},
+			Payment: &bookings.PaymentFields{DepositRefundID: "re_twin", DepositRefundedAt: "2026-11-01T10:00:00Z", DepositRefundFailed: &no},
 		}); err != nil {
 			return err
 		}
@@ -995,7 +995,7 @@ func TestRefundFailureAfterConcurrentRefundReportsRefunded(t *testing.T) {
 				t.Errorf("body = %s", w.Body)
 			}
 			b := e.booking(t, id)
-			if b.RefundFailed || b.RefundID != "re_twin" {
+			if b.DepositRefundFailed || b.DepositRefundID != "re_twin" {
 				t.Errorf("booking = %+v", b)
 			}
 			if n := countAction(b, "refund_failed"); n != failedBefore {

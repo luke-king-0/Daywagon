@@ -20,6 +20,7 @@ import {
   useAction,
   type Notice,
 } from './AdminActions';
+import { BalanceCard, balanceLabel } from './AdminBalance';
 import { LoadState, Title, formatWhen, useAdminData } from './AdminParts';
 import { AdminMap } from './AdminMap';
 import { absoluteManageUrl } from './api';
@@ -210,6 +211,11 @@ function StopCard(props: {
         )}
         <strong>{KIND_LABEL[stop.kind] ?? stop.kind}</strong>
         <StatusBadge status={stop.status} />
+        {(stop.balanceStatus === 'failed' ||
+          stop.balanceStatus === 'action_required' ||
+          stop.balanceStatus === 'charging') && (
+          <span class="badge">Balance: {balanceLabel(stop.balanceStatus)}</span>
+        )}
       </div>
       <a class="admin-name" href={`#/admin/booking/${stop.bookingId}`}>
         {stop.customerName}
@@ -233,6 +239,7 @@ function StopCard(props: {
       <p class="admin-packs">{packsText(stop.packs)}</p>
       <QuickAction
         bookingId={stop.bookingId}
+        revision={stop.revision}
         kind={stop.kind}
         status={stop.status}
         name={stop.customerName}
@@ -464,6 +471,7 @@ function Detail(props: {
         {b.refundFailed && <span class="badge">Refund failed</span>}
       </p>
       <BookingActions b={b} busy={props.busy} run={props.run} />
+      <BalanceCard b={b} busy={props.busy} run={props.run} />
       {b.countsReturned && (
         <section class="admin-card">
           <h2 class="admin-window">Collection</h2>

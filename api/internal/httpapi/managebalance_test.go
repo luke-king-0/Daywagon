@@ -1,0 +1,170 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/balance"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
+)
+
+type balanceManageEnv struct {
+	*manageEnv
+	pay *payments.Fake
+}
+
+func newBalanceManageEnv(t *testing.T) *balanceManageEnv {
+	t.Helper()
+	e := newManageEnv(t)
+	pay := &payments.Fake{}
+	e.h = NewRouter(config.Config{StripePublishableKey: "pk_test_example"}, nil, nil, nil, nil, newMem(), pay, e.store, nil, nil, nil,
+		WithManageLimiter(admin.NewMemory()))
+	return &balanceManageEnv{manageEnv: e, pay: pay}
+}
+
+func (e *balanceManageEnv) post(token, action, body string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/api/manage/"+token+"/"+action, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	e.h.ServeHTTP(w, r)
+	return w
+}
+
+func (e *balanceManageEnv) charge(id, outcome string) bookings.Booking {
+	e.t.Helper()
+	ctx := context.Background()
+	e.paid(id)
+	e.pay.QueueIntentOutcomes(outcome)
+	if _, err := balance.Charge(ctx, e.store, e.pay, nil, bookings.Booking{ID: id}, 0); err != nil {
+		e.t.Fatal(err)
+	}
+	b, err := e.store.Get(ctx, id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return b
+}
+
+func (e *balanceManageEnv) webhook(ev payments.Event) *httptest.ResponseRecorder {
+	e.pay.ParseEvent = ev
+	w := httptest.NewRecorder()
+	e.h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/stripe/webhook", strings.NewReader("{}")))
+	return w
+}
+
+func TestManagePayBalanceReturnsOnlyThePinnedIntent(t *testing.T) {
+	e := newBalanceManageEnv(t)
+	id := e.seed(bookings.StatusConfirmed, 0, nil)
+	token := e.token(id)
+	if out := decode(t, e.get(token)); out["balanceCents"] != float64(7400) || out["canPayBalance"] != false {
+		t.Fatalf("due balance: %v", out)
+	}
+	wantStatus(t, e.post(token, "pay-balance", "{}"), http.StatusConflict, "wrong_status")
+	b := e.charge(id, payments.FakeDecline)
+	if out := decode(t, e.get(token)); out["balanceStatus"] != "failed" || out["canPayBalance"] != true {
+		t.Fatalf("declined balance: %v", out)
+	}
+	for range 2 {
+		w := e.post(token, "pay-balance", "{}")
+		wantStatus(t, w, http.StatusOK, "")
+		out := decode(t, w)
+		if out["clientSecret"] != b.BalancePaymentIntentID+"_secret_fake" || out["publishableKey"] != "pk_test_example" ||
+			out["status"] != payments.IntentNeedsMethod || w.Header().Get("Cache-Control") != "no-store" || len(e.pay.Inputs()) != 0 {
+			t.Fatalf("pay balance: %v", out)
+		}
+	}
+	wantStatus(t, e.post("invalid-token", "pay-balance", "{}"), http.StatusNotFound, "")
+}
+
+func TestManageHidesTheFormWithoutAPublishableKey(t *testing.T) {
+	e := newBalanceManageEnv(t)
+	id := e.seed(bookings.StatusConfirmed, 0, nil)
+	e.charge(id, payments.FakeAuthenticate)
+	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, newMem(), e.pay, e.store, nil, nil, nil)
+	token := e.token(id)
+	if out := decode(t, e.get(token)); out["canPayBalance"] != false {
+		t.Fatalf("balance: %v", out)
+	}
+	wantStatus(t, e.post(token, "pay-balance", "{}"), http.StatusServiceUnavailable, "payments_unavailable")
+	wantStatus(t, e.post(token, "pay-balance/fake", "{}"), http.StatusNotFound, "not_found")
+}
+
+func TestManageFakeBalanceFormConfirmsAndSettlesTheSameIntent(t *testing.T) {
+	e := newBalanceManageEnv(t)
+	id := e.seed(bookings.StatusConfirmed, 0, nil)
+	e.paid(id)
+	fake := payments.NewDevFake()
+	e.h = NewRouter(config.Config{Stage: "local"}, nil, nil, nil, nil, newMem(), fake, e.store, nil, nil, nil)
+	ctx := context.Background()
+	if res, err := balance.Charge(ctx, e.store, fake, nil, bookings.Booking{ID: id}, 0); res != balance.ResultActionRequired || err != nil {
+		t.Fatalf("charge = %s, %v", res, err)
+	}
+	token := e.token(id)
+	if out := decode(t, e.post(token, "pay-balance", "{}")); out["fake"] != true {
+		t.Fatalf("payment form: %v", out)
+	}
+	wantStatus(t, e.post(token, "pay-balance/fake", "{}"), http.StatusOK, "")
+	wantStatus(t, e.post(token, "pay-balance/fake", "{}"), http.StatusConflict, "wrong_status")
+	if got := decode(t, e.get(token)); got["balanceStatus"] != "paid" || fake.CreatedCharges() != 1 {
+		t.Fatalf("balance = %v", got)
+	}
+}
+
+func TestBalanceWebhooksRetrieveCurrentStateAndIgnoreUnpinnedEvents(t *testing.T) {
+	e := newBalanceManageEnv(t)
+	id := e.seed(bookings.StatusConfirmed, 0, nil)
+	b := e.charge(id, payments.FakeDecline)
+	ev := payments.Event{ID: "evt_unknown", Type: payments.EventIntentSucceeded, BookingID: id,
+		Purpose: payments.PurposeBalance, PaymentIntentID: "pi_untracked"}
+	wantStatus(t, e.webhook(ev), http.StatusOK, "")
+	if got, _ := e.store.Get(context.Background(), id); got.BalanceStatus != bookings.BalanceFailed {
+		t.Fatalf("untracked event changed balance to %s", got.BalanceStatus)
+	}
+	if _, err := e.pay.PayFakeIntent(context.Background(), b.BalancePaymentIntentID); err != nil {
+		t.Fatal(err)
+	}
+	ev.PaymentIntentID = b.BalancePaymentIntentID
+	ev.Type, ev.ID = payments.EventIntentFailed, "evt_old_failure"
+	wantStatus(t, e.webhook(ev), http.StatusOK, "")
+	paid, _ := e.store.Get(context.Background(), id)
+	ev.Type, ev.ID = payments.EventIntentCanceled, "evt_stale_canceled"
+	wantStatus(t, e.webhook(ev), http.StatusOK, "")
+	wantStatus(t, e.webhook(ev), http.StatusOK, "")
+	got, _ := e.store.Get(context.Background(), id)
+	if got.BalanceStatus != bookings.BalancePaid || got.BalancePaidAt == "" || got.MoneyVersion != paid.MoneyVersion ||
+		got.Status != bookings.StatusConfirmed {
+		t.Fatalf("webhook state = %s, %s, version %d", got.Status, got.BalanceStatus, got.MoneyVersion)
+	}
+}
+
+func TestCustomerCancelRefundsTheBalanceAndDepositIndependently(t *testing.T) {
+	e := newBalanceManageEnv(t)
+	id := e.seed(bookings.StatusConfirmed, 30, nil)
+	b := e.charge(id, "")
+	token := e.token(id)
+	e.pay.LoseNextRefundResponse()
+	out := decode(t, e.post(token, "cancel", `{"confirm":true}`))
+	if out["balanceRefundFailed"] != true || out["refundFailed"] != nil {
+		t.Fatalf("cancel response: %v", out)
+	}
+	cur, _ := e.store.Get(context.Background(), id)
+	if cur.DepositRefundID == "" || cur.DepositRefundFailed || cur.BalanceRefundStatus != bookings.BalanceRefundFailed {
+		t.Fatalf("refund state = %s, deposit failed %v", cur.BalanceRefundStatus, cur.DepositRefundFailed)
+	}
+	wantStatus(t, e.post(token, "cancel", `{"confirm":true}`), http.StatusOK, "")
+	cur, _ = e.store.Get(context.Background(), id)
+	if cur.BalanceRefundStatus != bookings.BalanceRefundDone || e.pay.CreatedRefunds() != 2 {
+		t.Fatalf("refund state = %s, provider refunds %d", cur.BalanceRefundStatus, e.pay.CreatedRefunds())
+	}
+	for _, r := range e.pay.Refunds() {
+		if r.IdempotencyKey == "refund:"+id+":balance" && r.PaymentIntentID != b.BalancePaymentIntentID {
+			t.Fatal("balance refund used a different PaymentIntent")
+		}
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/luke-king-0/ReadyBorrow/api/internal/balance"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
@@ -200,9 +201,9 @@ func refundApproveRace(ctx context.Context, store bookings.Store, pay payments.C
 		logOperationError(ctx, "payment.refund", "approve_race", "approve race refund failed", err)
 	} else {
 		failed = false
-		p.RefundID, p.RefundedAt = res.RefundID, time.Now().UTC().Format(time.RFC3339)
+		p.DepositRefundID, p.DepositRefundedAt = res.RefundID, time.Now().UTC().Format(time.RFC3339)
 	}
-	p.RefundFailed = &failed
+	p.DepositRefundFailed = &failed
 	if err := store.SetPayment(ctx, b.ID, p); err != nil {
 		logOperationError(ctx, "payment.refund", "approve_race", "approve race save failed", err)
 	}
@@ -221,7 +222,7 @@ type cancelRequest struct {
 // a customer cancel may refund less under its policy). It returns refunded, and ok=false only after writing an error
 // response.
 func refundDeposit(ctx context.Context, w http.ResponseWriter, store bookings.Store, pay payments.Checkout, b bookings.Booking, amount int64) (refunded, ok bool) {
-	attempt, _ := strconv.Atoi(b.RefundAttempt)
+	attempt, _ := strconv.Atoi(b.DepositRefundAttempt)
 	res, err := pay.Refund(ctx, payments.RefundInput{
 		PaymentIntentID: b.DepositPaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":" + strconv.Itoa(attempt),
 		AmountCents: partialAmount(amount, b.Quote.DepositCents),
@@ -229,9 +230,9 @@ func refundDeposit(ctx context.Context, w http.ResponseWriter, store bookings.St
 	yes, no := true, false
 	if err != nil {
 		logErrorKind(ctx, "admin refund failed", err)
-		p := &bookings.PaymentFields{RefundFailed: &yes}
+		p := &bookings.PaymentFields{DepositRefundFailed: &yes}
 		if payments.DefiniteFailure(err) {
-			p.RefundAttempt = strconv.Itoa(attempt + 1)
+			p.DepositRefundAttempt = strconv.Itoa(attempt + 1)
 		}
 		t := bookings.Transition{
 			From: bookings.StatusCancelled, To: bookings.StatusCancelled, OnlyIfNoRefund: true,
@@ -255,7 +256,7 @@ func refundDeposit(ctx context.Context, w http.ResponseWriter, store bookings.St
 		From: bookings.StatusCancelled, To: bookings.StatusCancelled, OnlyIfNoRefund: true,
 		Entry: nowEntry("refunded", bookings.HistoryDetails{Refunded: &amount}),
 		Payment: &bookings.PaymentFields{
-			RefundID: res.RefundID, RefundedAt: time.Now().UTC().Format(time.RFC3339), RefundFailed: &no,
+			DepositRefundID: res.RefundID, DepositRefundedAt: time.Now().UTC().Format(time.RFC3339), DepositRefundFailed: &no,
 		},
 	}
 	err = store.Apply(ctx, b.ID, t)
@@ -325,7 +326,7 @@ func adminCancel(store bookings.Store, holdStore stock.Store, pay payments.Check
 			wrongStatus(w)
 			return
 		}
-		refundNeeded := wantRefund && b.DepositPaymentIntentID != "" && b.RefundID == ""
+		refundNeeded := wantRefund && b.DepositPaymentIntentID != "" && b.DepositRefundID == ""
 		if refundNeeded && pay == nil {
 			unavailable(w, http.StatusServiceUnavailable)
 			return
@@ -335,7 +336,7 @@ func adminCancel(store bookings.Store, holdStore stock.Store, pay payments.Check
 				From: b.Status, To: bookings.StatusCancelled,
 				Entry: nowEntry("cancelled", bookings.HistoryDetails{Refund: req.Refund, Reason: reason}),
 			}
-			if !applyOrFail(ctx, w, store, b.ID, t) {
+			if !cancelOrFail(ctx, w, store, pay, b.ID, t) {
 				return
 			}
 		}
@@ -347,13 +348,16 @@ func adminCancel(store bookings.Store, holdStore stock.Store, pay payments.Check
 		if res.refundFailed {
 			out["refundFailed"] = true
 		}
+		if res.balanceRefundFailed {
+			out["balanceRefundFailed"] = true
+		}
 		writeJSON(w, http.StatusOK, out)
 	}
 }
 
 // cancelResult is how the money side of a cancel ended: refunded is true when a refund is recorded (now or before),
 // and refundFailed when one was asked for and Stripe did not take it.
-type cancelResult struct{ refunded, refundFailed bool }
+type cancelResult struct{ refunded, refundFailed, balanceRefundFailed bool }
 
 // finishCancel is the part of a cancel that follows the booking's move to cancelled, shared by the admin and the
 // customer cancel: it expires an open pay-now session (first cancel only, so the link is not payable and a late
@@ -364,20 +368,42 @@ func finishCancel(ctx context.Context, w http.ResponseWriter, store bookings.Sto
 	if !repeat && pay != nil && b.Status == bookings.StatusAwaitingPayment && b.PaySessionID != "" {
 		expireSession(ctx, pay, b.PaySessionID)
 	}
+	// Settle the balance before a stock or deposit error can end this request. The cancellation
+	// transition made any outstanding balance refund durable for the webhook and nightly run.
+	cur, err := store.Get(ctx, b.ID)
+	if err != nil {
+		storeUnavailable(w, "booking_unavailable")
+		return cancelResult{}, false
+	}
+	balanceRefundFailed := cur.BalancePaymentIntentID != "" &&
+		(balance.Engine{Store: store, Pay: pay}).RetryRefund(ctx, b.ID) != nil
 	if !releaseBookingStock(ctx, w, holdStore, b.HoldID, b.ID, releaseMsg) {
 		return cancelResult{}, false
 	}
-	res := cancelResult{refunded: b.RefundID != ""}
+	res := cancelResult{refunded: b.DepositRefundID != "", balanceRefundFailed: balanceRefundFailed}
 	if refundNeeded {
 		refunded, ok := refundDeposit(ctx, w, store, pay, b, amount)
 		if !ok {
 			return cancelResult{}, false
 		}
-		res = cancelResult{refunded: refunded, refundFailed: !refunded}
-	} else if b.RefundFailed {
+		res.refunded, res.refundFailed = refunded, !refunded
+	} else if b.DepositRefundFailed {
 		res.refundFailed = true
 	}
 	return res, true
+}
+
+func cancelOrFail(ctx context.Context, w http.ResponseWriter, store bookings.Store, pay payments.Checkout, id string, t bookings.Transition) bool {
+	err := (balance.Engine{Store: store, Pay: pay}).Cancel(ctx, id, t)
+	if errors.Is(err, balance.ErrProviderUnavailable) {
+		unavailable(w, http.StatusServiceUnavailable)
+		return false
+	}
+	if !applyResult(ctx, w, err, t.Entry.Action) {
+		return false
+	}
+	logTransition(ctx, t.Entry.Action)
+	return true
 }
 
 // releaseBookingStock gives a booking's stock back after it is declined or cancelled, writing the 503 itself on
@@ -410,7 +436,7 @@ func adminRefund(store bookings.Store, pay payments.Checkout) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if b.Status != bookings.StatusCancelled || !b.RefundFailed || b.DepositPaymentIntentID == "" || b.RefundID != "" {
+		if b.Status != bookings.StatusCancelled || !b.DepositRefundFailed || b.DepositPaymentIntentID == "" || b.DepositRefundID != "" {
 			wrongStatus(w)
 			return
 		}

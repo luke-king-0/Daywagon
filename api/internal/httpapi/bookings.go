@@ -617,7 +617,7 @@ func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 		if b.Status == bookings.StatusAwaitingPayment {
 			out.PayLink = b.CheckoutURL
 		}
-		out.Refunded = b.Status == bookings.StatusCancelled && (b.RefundID != "" || b.RefundFailed)
+		out.Refunded = b.Status == bookings.StatusCancelled && (b.DepositRefundID != "" || b.DepositRefundFailed)
 		if b.SelfPickup && b.Handoff != nil {
 			out.HandoffLabel, out.HandoffAddress, out.HandoffInstructions = b.Handoff.Label, b.Handoff.Address, b.Handoff.Instructions
 		}

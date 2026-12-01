@@ -145,9 +145,20 @@ func (m *Memory) SetStatus(_ context.Context, id, from, to string) error {
 	}
 	next := b
 	next.Status = to
+	initBalance(&next)
 	m.ensureToken(&next)
 	m.put(b, next)
 	return nil
+}
+
+// initBalance gives a booking that was just confirmed its balance status, once.
+func initBalance(b *Booking) {
+	if b.Status == StatusConfirmed && b.BalanceStatus == "" {
+		b.BalanceStatus = InitialBalanceStatus(*b)
+		if b.BalanceStatus == BalanceDue {
+			b.MoneyCheckedAt = string(b.Trip.DropoffDate)
+		}
+	}
 }
 
 // Apply implements Store.
@@ -158,7 +169,10 @@ func (m *Memory) Apply(_ context.Context, id string, t Transition) error {
 	if !ok || b.Status != t.From {
 		return ErrWrongStatus
 	}
-	if t.OnlyIfNoRefund && b.RefundID != "" {
+	if err := checkTransition(b, t); err != nil {
+		return err
+	}
+	if t.OnlyIfNoRefund && b.DepositRefundID != "" {
 		return ErrRefundRecorded
 	}
 	next := b
@@ -180,6 +194,10 @@ func (m *Memory) Apply(_ context.Context, id string, t Transition) error {
 	if t.Payment != nil {
 		applyPayment(&next, *t.Payment)
 	}
+	if t.To == StatusCancelled && cancelUnpinnedExtras(&next) {
+		next.MoneyVersion++
+	}
+	initBalance(&next)
 	m.ensureToken(&next)
 	m.put(b, next)
 	return nil
@@ -196,14 +214,15 @@ func applyPayment(b *Booking, p PaymentFields) {
 	set(&b.DepositPaymentIntentID, p.DepositPaymentIntentID)
 	set(&b.DepositPaidAt, p.DepositPaidAt)
 	set(&b.CheckoutURL, p.CheckoutURL)
-	set(&b.RefundID, p.RefundID)
-	set(&b.RefundedAt, p.RefundedAt)
+	set(&b.DepositRefundID, p.DepositRefundID)
+	set(&b.DepositRefundedAt, p.DepositRefundedAt)
 	set(&b.PaySessionID, p.PaySessionID)
-	set(&b.RefundAttempt, p.RefundAttempt)
+	set(&b.DepositRefundAttempt, p.DepositRefundAttempt)
 	set(&b.PayLinkAttempt, p.PayLinkAttempt)
 	set(&b.PayLinkExpiresAt, p.PayLinkExpiresAt)
-	if p.RefundFailed != nil {
-		b.RefundFailed = *p.RefundFailed
+	set(&b.BalanceRefundStatus, p.BalanceRefundStatus)
+	if p.DepositRefundFailed != nil {
+		b.DepositRefundFailed = *p.DepositRefundFailed
 	}
 }
 

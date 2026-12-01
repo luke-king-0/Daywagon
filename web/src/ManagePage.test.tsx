@@ -7,6 +7,7 @@ import {
   waitFor,
 } from '@testing-library/preact';
 import { App } from './App';
+import { paymentReturnURL, restoreBalanceManage } from './balancePayment';
 import {
   resetTracking,
   track,
@@ -54,6 +55,9 @@ const view = (over: Partial<ManageBooking> = {}): ManageBooking => ({
   depositCents: 2500,
   depositPaid: true,
   dueLaterCents: 13200,
+  balanceCents: 13200,
+  balanceStatus: 'due',
+  canPayBalance: false,
   reschedulesUsed: 0,
   reschedulesLeft: 2,
   canReschedule: true,
@@ -127,6 +131,7 @@ afterEach(() => {
   resetTracking();
   resetSource();
   vi.unstubAllGlobals();
+  sessionStorage.clear();
   window.history.replaceState(null, '', '/');
 });
 
@@ -175,6 +180,226 @@ describe('manage page', () => {
     expect(screen.getByRole('link', { name: 'Terms' })).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Privacy' })).toBeTruthy();
   });
+
+  it('shows a paid balance without a pay button', async () => {
+    stub({
+      [`GET ${MANAGE}`]: json(
+        view({ balanceStatus: 'paid', balanceCents: 13200 }),
+      ),
+    });
+    open();
+    await screen.findByText('Hi Dana');
+    expect(screen.getByText('Balance paid')).toBeTruthy();
+    expect(screen.queryByText('Balance due on delivery day')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Pay balance/ })).toBeNull();
+  });
+
+  it('opens the Stripe Payment Element lazily and confirms the pinned intent', async () => {
+    const mount = vi.fn();
+    const destroy = vi.fn();
+    const create = vi.fn(() => ({ mount, destroy }));
+    const elements = vi.fn(() => ({ create }));
+    let paid = false;
+    const confirmPayment = vi.fn(async () => {
+      paid = true;
+      return { paymentIntent: { status: 'succeeded' } };
+    });
+    const stripe = vi.fn(() => ({ elements, confirmPayment }));
+    vi.stubGlobal('Stripe', stripe);
+    const { calls } = stub({
+      [`GET ${MANAGE}`]: () =>
+        json(
+          view({
+            balanceStatus: paid ? 'paid' : 'failed',
+            canPayBalance: !paid,
+          }),
+        ),
+      [`POST ${MANAGE}/pay-balance`]: json({
+        clientSecret: 'pi_example_secret_test',
+        status: 'requires_payment_method',
+        publishableKey: 'pk_test_example',
+        fake: false,
+      }),
+    });
+    open();
+    await screen.findByText('Hi Dana');
+    expect(stripe).not.toHaveBeenCalled();
+    click('Pay balance $132.00');
+    const pay = await screen.findByRole('button', { name: 'Pay $132.00' });
+    await waitFor(() => expect(mount).toHaveBeenCalled());
+    expect(elements).toHaveBeenCalledWith({
+      clientSecret: 'pi_example_secret_test',
+    });
+    expect(window.location.search).toBe('?balanceReturn=1');
+    fireEvent.submit(pay.closest('form')!);
+    await screen.findByText('Balance paid');
+    expect(confirmPayment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        confirmParams: {
+          return_url: `${window.location.origin}/?balanceReturn=1`,
+        },
+        redirect: 'if_required',
+      }),
+    );
+    await waitFor(() => expect(destroy).toHaveBeenCalled());
+    expect(calls.filter((c) => c.url.endsWith('/pay-balance'))).toHaveLength(1);
+  });
+
+  it('restores the booking on a Stripe redirect without keeping query credentials', async () => {
+    paymentReturnURL(TOKEN);
+    window.history.replaceState(
+      null,
+      '',
+      '/?balanceReturn=1&payment_intent_client_secret=secret',
+    );
+    const { events } = stub({
+      [`GET ${MANAGE}`]: json(view({ balanceStatus: 'paid' })),
+    });
+    render(<App />);
+    await screen.findByText('Balance paid');
+    expect(window.location.search).toBe('?balanceReturn=1');
+    expect(events).toEqual([]);
+  });
+
+  it('still opens Stripe when session storage rejects writes', async () => {
+    const handleNextAction = vi.fn(async () => ({
+      paymentIntent: { status: 'processing' },
+    }));
+    vi.stubGlobal(
+      'Stripe',
+      vi.fn(() => ({ handleNextAction })),
+    );
+    stub({
+      [`GET ${MANAGE}`]: json(
+        view({ balanceStatus: 'action_required', canPayBalance: true }),
+      ),
+      [`POST ${MANAGE}/pay-balance`]: json({
+        clientSecret: 'pi_example_secret_test',
+        status: 'requires_action',
+        publishableKey: 'pk_test_example',
+      }),
+    });
+    const storage = vi
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementation(() => {
+        throw new DOMException('Storage unavailable', 'SecurityError');
+      });
+    try {
+      open();
+      await screen.findByText('Hi Dana');
+      click('Pay balance $132.00');
+      const approve = await screen.findByRole('button', {
+        name: 'Approve saved card',
+      });
+      expect(window.location.search).toBe('?balanceReturn=1');
+      expect(screen.queryByLabelText('Card details')).toBeNull();
+      fireEvent.submit(approve.closest('form')!);
+      await screen.findByText(
+        'Payment submitted. Refresh in a moment to check its status.',
+      );
+      expect(handleNextAction).toHaveBeenCalledWith({
+        clientSecret: 'pi_example_secret_test',
+      });
+    } finally {
+      storage.mockRestore();
+    }
+  });
+
+  it('clears the return token when authentication fails or the form closes', async () => {
+    const handleNextAction = vi.fn(async () => ({
+      error: { type: 'card_error' },
+    }));
+    vi.stubGlobal(
+      'Stripe',
+      vi.fn(() => ({ handleNextAction })),
+    );
+    stub({
+      [`GET ${MANAGE}`]: json(
+        view({ balanceStatus: 'action_required', canPayBalance: true }),
+      ),
+      [`POST ${MANAGE}/pay-balance`]: json({
+        clientSecret: 'pi_example_secret_test',
+        status: 'requires_action',
+        publishableKey: 'pk_test_example',
+      }),
+    });
+    open();
+    await screen.findByText('Hi Dana');
+    click('Pay balance $132.00');
+    const approve = await screen.findByRole('button', {
+      name: 'Approve saved card',
+    });
+    expect(restoreBalanceManage()).toBe(TOKEN);
+    fireEvent.submit(approve.closest('form')!);
+    await screen.findByText(/payment hasn't been confirmed/);
+    expect(restoreBalanceManage()).toBeNull();
+    click('Close payment');
+    click('Pay balance $132.00');
+    await screen.findByRole('button', { name: 'Approve saved card' });
+    expect(restoreBalanceManage()).toBe(TOKEN);
+    click('Close payment');
+    expect(restoreBalanceManage()).toBeNull();
+  });
+
+  it('completes a test payment without loading Stripe', async () => {
+    let paid = false;
+    const stripe = vi.fn();
+    vi.stubGlobal('Stripe', stripe);
+    stub({
+      [`GET ${MANAGE}`]: () =>
+        json(
+          view({
+            balanceStatus: paid ? 'paid' : 'action_required',
+            canPayBalance: !paid,
+          }),
+        ),
+      [`POST ${MANAGE}/pay-balance`]: json({
+        clientSecret: 'pi_fake_secret',
+        status: 'requires_action',
+        fake: true,
+      }),
+      [`POST ${MANAGE}/pay-balance/fake`]: () => {
+        paid = true;
+        return json({ status: 'paid' });
+      },
+    });
+    open();
+    await screen.findByText('Hi Dana');
+    click('Pay balance $132.00');
+    const pay = await screen.findByRole('button', { name: 'Pay $132.00' });
+    fireEvent.submit(pay.closest('form')!);
+    await screen.findByText('Balance paid');
+    expect(stripe).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [502, 'payments_unavailable', /couldn't start the payment/],
+    [409, 'wrong_status', /nothing to pay right now/],
+    [404, 'not_found', /link isn't valid or has expired/],
+    [429, 'rate_limited', /Too many tries/],
+  ])(
+    'explains why a balance payment could not start (%i)',
+    async (status, code, message) => {
+      stub({
+        [`GET ${MANAGE}`]: json(
+          view({ balanceStatus: 'action_required', canPayBalance: true }),
+        ),
+        [`POST ${MANAGE}/pay-balance`]: json({ error: code }, status),
+      });
+      open();
+      await screen.findByText('Hi Dana');
+      expect(screen.getByRole('alert').textContent).toMatch(/bank needs you/);
+      click(/Pay balance/);
+      expect(await screen.findByText(message)).toBeTruthy();
+      expect(
+        (
+          screen.getByRole('button', {
+            name: /Pay balance/,
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false);
+    },
+  );
 
   it('keeps the token in the URL', async () => {
     stub({ [`GET ${MANAGE}`]: json(view()) });

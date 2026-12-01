@@ -88,7 +88,7 @@ export function NoticeBar(props: { notice: Notice | null }) {
   );
 }
 
-function Confirm(props: {
+export function Confirm(props: {
   question: string;
   yes: string;
   busy: boolean;
@@ -221,6 +221,20 @@ export function CountForm(props: {
       </div>
     </div>
   );
+}
+
+// What the owner is told about the balance after a delivered mark or "Charge balance now".
+export function balanceNote(r: ActionResult): string {
+  switch (r.balance) {
+    case 'paid':
+      return ' Balance charged.';
+    case 'failed':
+    case 'action_required':
+      return " The balance couldn't be charged: see the booking.";
+    case 'ambiguous':
+      return " The balance charge didn't get an answer. It will be retried: see the booking.";
+  }
+  return '';
 }
 
 export const deliveredWords = (self: boolean) =>
@@ -449,7 +463,7 @@ export function BookingActions(props: {
       );
       break;
     case 'cancelled':
-      if (b.refundFailed) buttons = btn('refund', 'Retry refund');
+      if (b.refundFailed) buttons = btn('refund', 'Retry deposit refund');
       break;
   }
   if (b.status === 'awaiting_payment' && b.payLink)
@@ -464,8 +478,8 @@ export function BookingActions(props: {
         busy={busy}
         onYes={() =>
           run(
-            () => adminApi.delivered(b.id),
-            () => del.done,
+            () => adminApi.delivered(b.id, b.revision),
+            (r) => del.done + balanceNote(r),
           )
         }
         onNo={back}
@@ -536,13 +550,15 @@ export function BookingActions(props: {
           run(
             () => adminApi.cancel(b.id, refund, why),
             (r) =>
-              r.refundFailed
-                ? 'Cancelled, but the refund failed. Retry below.'
-                : r.refunded
-                  ? 'Cancelled. Refund sent.'
-                  : b.depositPaid
-                    ? 'Cancelled. Deposit kept.'
-                    : 'Cancelled. Nothing was charged.',
+              r.balanceRefundFailed
+                ? 'Cancelled, but the balance refund failed. Retry it in the Balance card.'
+                : r.refundFailed
+                  ? 'Cancelled, but the refund failed. Retry below.'
+                  : r.refunded
+                    ? 'Cancelled. Refund sent.'
+                    : b.depositPaid
+                      ? 'Cancelled. Deposit kept.'
+                      : 'Cancelled. Nothing was charged.',
           )
         }
       />
@@ -592,6 +608,7 @@ export function quickKind(
 
 export function QuickAction(props: {
   bookingId: string;
+  revision: number;
   kind: string;
   status: string;
   name: string;
@@ -636,8 +653,8 @@ export function QuickAction(props: {
         busy={props.busy}
         onYes={() =>
           props.run(
-            () => adminApi.delivered(props.bookingId),
-            () => who + del.done,
+            () => adminApi.delivered(props.bookingId, props.revision),
+            (r) => who + del.done + balanceNote(r),
           )
         }
         onNo={() => setOpen(false)}

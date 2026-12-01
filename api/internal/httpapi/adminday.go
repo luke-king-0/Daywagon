@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
 
+	"github.com/luke-king-0/ReadyBorrow/api/internal/balance"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
@@ -51,6 +53,7 @@ func packsOf(b bookings.Booking) itemCountsJSON {
 }
 
 type stopJSON struct {
+	Revision      int            `json:"revision"`
 	BookingID     string         `json:"bookingId"`
 	Kind          string         `json:"kind"`
 	WindowID      string         `json:"windowId"`
@@ -61,6 +64,9 @@ type stopJSON struct {
 	Address       *addressJSON   `json:"address,omitempty"`
 	Packs         itemCountsJSON `json:"packs"`
 	HandoffLabel  string         `json:"handoffLabel,omitempty"`
+	// BalanceStatus is the balance state of a booking that went out or is confirmed (due, charging, paid, failed or
+	// action_required), so the owner sees a card that needs chasing. Empty when there is no balance to track.
+	BalanceStatus string `json:"balanceStatus,omitempty"`
 }
 
 // windowsFor is the window list a stop of this kind draws from: handoff appointments for a self-pickup, else the
@@ -143,10 +149,20 @@ func dayStops(ctx context.Context, cal calendar.Config, store bookings.Store, da
 			}
 			cache[it.BookingID] = b
 		}
+		if !slices.ContainsFunc(bookings.ScheduleItems(b), func(current bookings.ScheduleItem) bool {
+			return current.PK() == it.PK() && current.SK() == it.SK() && current.WindowID == it.WindowID
+		}) {
+			continue
+		}
 		ws := windowsFor(cal, it.Kind)
 		st := stopJSON{
-			BookingID: it.BookingID, Kind: it.Kind, WindowID: it.WindowID, WindowLabel: windowLabel(ws, it.WindowID),
+			BookingID: it.BookingID, Revision: b.Revision, Kind: it.Kind, WindowID: it.WindowID, WindowLabel: windowLabel(ws, it.WindowID),
 			Status: b.Status, CustomerName: b.Contact.Name, CustomerPhone: b.Contact.Phone, Packs: packsOf(b),
+		}
+		if bookings.BalanceChargeable(b.Status) {
+			if bs := bookings.EffectiveBalanceStatus(b); bs != bookings.BalanceNone {
+				st.BalanceStatus = bs
+			}
 		}
 		switch it.Kind {
 		case bookings.KindDropoff:
@@ -287,6 +303,7 @@ type handoffJSON struct {
 }
 
 type bookingDetailJSON struct {
+	Revision           int              `json:"revision"`
 	ID                 string           `json:"id"`
 	Status             string           `json:"status"`
 	Mode               string           `json:"mode"`
@@ -328,6 +345,55 @@ type bookingDetailJSON struct {
 	// ManagePath is the customer's manage link (/?manage=<token>), for the owner to copy or text. Always returned
 	// once the booking has one; the public status only shows it for a short while.
 	ManagePath string `json:"managePath,omitempty"`
+	// Balance is the balance state and the owner's extra charges. Stripe ids are not returned.
+	Balance balanceJSON `json:"balance"`
+	Extras  []extraJSON `json:"extras"`
+}
+
+type balanceJSON struct {
+	Cents  int64  `json:"cents"`
+	Status string `json:"status"`
+	// Attempts is the claimed charge attempts, MaxAttempts the automatic cap. ErrorKind is the kind of the last
+	// failure (card_declined, authentication_required and so on), never a Stripe message.
+	Attempts     int    `json:"attempts"`
+	MaxAttempts  int    `json:"maxAttempts"`
+	ErrorKind    string `json:"errorKind,omitempty"`
+	PaidAt       string `json:"paidAt,omitempty"`
+	Refunded     bool   `json:"refunded"`
+	RefundStatus string `json:"refundStatus,omitempty"`
+	// CanCharge is true when "Charge balance now" would make an attempt.
+	CanCharge bool `json:"canCharge"`
+}
+
+type extraJSON struct {
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	AmountCents int64  `json:"amountCents"`
+	Status      string `json:"status"`
+	ErrorKind   string `json:"errorKind,omitempty"`
+	Note        string `json:"note,omitempty"`
+	CreatedAt   string `json:"createdAt"`
+}
+
+// balanceView is the admin's view of a booking's balance.
+func balanceView(b bookings.Booking) balanceJSON {
+	out := balanceJSON{
+		Cents: bookings.BalanceCents(b.Quote), Status: bookings.EffectiveBalanceStatus(b), Attempts: b.BalanceAttempts,
+		MaxAttempts: balance.MaxAttempts, RefundStatus: b.BalanceRefundStatus, ErrorKind: b.BalanceErrorKind, PaidAt: b.BalancePaidAt, Refunded: b.BalanceRefundID != "",
+	}
+	switch out.Status {
+	case bookings.BalanceDue, bookings.BalanceFailed, bookings.BalanceActionRequired, bookings.BalanceCharging:
+		out.CanCharge = bookings.BalanceChargeable(b.Status)
+	}
+	return out
+}
+
+func extrasView(b bookings.Booking) []extraJSON {
+	out := make([]extraJSON, 0, len(b.Extras))
+	for _, e := range b.Extras {
+		out = append(out, extraJSON{ID: e.ID, Kind: e.Kind, AmountCents: e.AmountCents, Status: e.Status, ErrorKind: e.ErrorKind, Note: e.Note, CreatedAt: e.CreatedAt})
+	}
+	return out
 }
 
 // adminBooking returns one booking in full, for the owner.
@@ -342,7 +408,7 @@ func adminBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 		cal := calendarFor(cfg)
 		q := b.Quote
 		out := bookingDetailJSON{
-			ID: b.ID, Status: b.Status, Mode: b.Mode, Plan: b.Trip.Plan,
+			ID: b.ID, Status: b.Status, Revision: b.Revision, Mode: b.Mode, Plan: b.Trip.Plan,
 			DropoffDate: b.Trip.DropoffDate.String(), DropoffWindow: b.Trip.DropoffWindow,
 			DropoffWindowLabel: windowLabel(cal.DropoffWindows(b.SelfPickup), b.Trip.DropoffWindow),
 			PickupDate:         b.Trip.PickupDate.String(), PickupWindow: b.Trip.PickupWindow,
@@ -358,11 +424,12 @@ func adminBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 		}
 		out.CountsOut, out.CountsReturned, out.MissingItems = b.CountsOut, b.CountsReturned, b.MissingItems
 		out.DepositPaid, out.DepositPaidAt = b.DepositPaymentIntentID != "", b.DepositPaidAt
-		out.Refunded, out.RefundedAt, out.RefundFailed = b.RefundID != "", b.RefundedAt, b.RefundFailed
+		out.Refunded, out.RefundedAt, out.RefundFailed = b.DepositRefundID != "", b.DepositRefundedAt, b.DepositRefundFailed
 		if b.Status == bookings.StatusAwaitingPayment {
 			out.PayLink = b.CheckoutURL
 		}
 		out.ManagePath = bookingManagePath(ctx, store, b.ID, false)
+		out.Balance, out.Extras = balanceView(b), extrasView(b)
 		out.History = append([]bookings.HistoryEntry{}, b.History...)
 		if out.Quote.Lines == nil {
 			out.Quote.Lines = []pricing.Line{}

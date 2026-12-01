@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-cdk-go/awscdk/v2/awslogs"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awss3"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awss3deployment"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awsscheduler"
 	"github.com/aws/constructs-go/constructs/v10"
 	"github.com/aws/jsii-runtime-go"
 )
@@ -46,6 +47,8 @@ type StackProps struct {
 	// The API takes it as ADMIN_ORIGIN, the WebAuthn origin; empty (a first deploy) leaves it unset, so /api/admin
 	// answers 503.
 	SiteOrigin string
+	// StripeEnabled provisions access to the stage Stripe parameters.
+	StripeEnabled bool
 }
 
 // viewerIPFunctionCode is the viewer-request function on /api/*. event.viewer.ip is a bare IPv4 or IPv6 address.
@@ -134,7 +137,7 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	}
 	// Not GrantReadWriteData: that also grants Scan, BatchGetItem, BatchWriteItem, DescribeTable and more.
 	// The API uses only these calls; TransactWriteItems is authorised per item action (Put, Update, Delete,
-	// ConditionCheck). The index ARNs cover the one GSI (holds.pending-by-expiry).
+	// ConditionCheck). The index ARNs cover the holds and bookings work queues.
 	fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 		Actions: &[]*string{
 			jsii.String("dynamodb:GetItem"), jsii.String("dynamodb:PutItem"), jsii.String("dynamodb:UpdateItem"),
@@ -148,6 +151,22 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 		Actions:   &[]*string{jsii.String("ssm:GetParameter")},
 		Resources: &[]*string{jsii.String("arn:aws:ssm:" + *stack.Region() + ":" + *stack.Account() + ":parameter" + originParam)},
 	}))
+	if p.StripeEnabled {
+		stripeParams := map[string]string{
+			"STRIPE_SECRET_PARAM":      "/stripe/secret",
+			"STRIPE_WEBHOOK_PARAM":     "/stripe/webhook",
+			"STRIPE_PUBLISHABLE_PARAM": "/stripe/publishable",
+		}
+		var resources []*string
+		for _, env := range []string{"STRIPE_SECRET_PARAM", "STRIPE_WEBHOOK_PARAM", "STRIPE_PUBLISHABLE_PARAM"} {
+			path := "/readyborrow/" + p.Stage + stripeParams[env]
+			fn.AddEnvironment(jsii.String(env), jsii.String(path), nil)
+			resources = append(resources, jsii.String("arn:aws:ssm:"+*stack.Region()+":"+*stack.Account()+":parameter"+path))
+		}
+		fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions: &[]*string{jsii.String("ssm:GetParameter")}, Resources: &resources,
+		}))
+	}
 	// Places V2 has one default provider; only these two operations are granted.
 	fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 		Actions:   &[]*string{jsii.String("geo-places:Autocomplete"), jsii.String("geo-places:GetPlace")},
@@ -200,15 +219,15 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 
 	// Security headers on both behaviours. The CSP is built from what the web app loads: same-origin fonts (index.html),
 	// the Amazon Location Maps V2 host for style, tiles, sprites and glyphs (mapconfig.go), a same-origin MapLibre
-	// worker (map.ts setWorkerUrl) plus blob: for its tile workers, and same-origin /api calls. Stripe Checkout is a
-	// full-page redirect, so no Stripe host is listed. MapLibre 6 needs no unsafe-eval, and it sets styles through the
+	// worker (map.ts setWorkerUrl) plus blob: for its tile workers, and same-origin /api calls. The Stripe Payment
+	// Element uses Stripe.js and its hosted payment and authentication frames. MapLibre sets styles through the
 	// CSSOM, which a CSP allows, so style-src has no unsafe-inline.
 	mapHost := awscdk.Fn_Join(jsii.String(""), &[]*string{jsii.String("https://maps.geo."), stack.Region(), jsii.String(".amazonaws.com")})
 	csp := awscdk.Fn_Join(jsii.String(""), &[]*string{
 		jsii.String("default-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob: "),
 		mapHost,
 		jsii.String("; connect-src 'self' "), mapHost,
-		jsii.String("; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"),
+		jsii.String(" https://api.stripe.com; script-src 'self' https://js.stripe.com; frame-src https://js.stripe.com https://hooks.stripe.com; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"),
 	})
 	// The headers are set by a viewer-response CloudFront Function, not a response headers policy: the CloudFront
 	// Free flat-rate plan (founder, 2026-11-29) does not allow custom response headers policies. The CSP is enforced
@@ -331,6 +350,7 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	shell.Node().AddDependency(fonts)
 
 	addAlarms(stack, p.Stage, fn, api, logGroup)
+	addBalanceSchedule(stack, p.Stage, fn)
 
 	awscdk.NewCfnOutput(stack, jsii.String("SiteUrl"), &awscdk.CfnOutputProps{
 		Value: jsii.String("https://" + *dist.DistributionDomainName()),
@@ -340,6 +360,40 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	})
 
 	return stack
+}
+
+func addBalanceSchedule(stack awscdk.Stack, stage string, fn awslambda.Function) {
+	group := awsscheduler.NewCfnScheduleGroup(stack, jsii.String("BalanceScheduleGroup"), &awsscheduler.CfnScheduleGroupProps{
+		Name: jsii.String("ReadyBorrow-" + stage + "-balance"),
+	})
+	role := awsiam.NewRole(stack, jsii.String("BalanceScheduleRole"), &awsiam.RoleProps{
+		AssumedBy: awsiam.NewServicePrincipal(jsii.String("scheduler.amazonaws.com"), &awsiam.ServicePrincipalOpts{
+			Conditions: &map[string]any{
+				"StringEquals": map[string]any{"aws:SourceAccount": stack.Account(), "aws:SourceArn": group.AttrArn()},
+			},
+		}),
+		InlinePolicies: &map[string]awsiam.PolicyDocument{
+			"InvokeApiFunction": awsiam.NewPolicyDocument(&awsiam.PolicyDocumentProps{
+				Statements: &[]awsiam.PolicyStatement{awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+					Actions:   &[]*string{jsii.String("lambda:InvokeFunction")},
+					Resources: &[]*string{fn.FunctionArn()},
+				})},
+			}),
+		},
+	})
+	awsscheduler.NewCfnSchedule(stack, jsii.String("BalanceSchedule"), &awsscheduler.CfnScheduleProps{
+		Name:                       jsii.String("ReadyBorrow-" + stage + "-balance"),
+		GroupName:                  group.Ref(),
+		ScheduleExpression:         jsii.String("cron(0 19 * * ? *)"),
+		ScheduleExpressionTimezone: jsii.String("America/New_York"),
+		FlexibleTimeWindow:         &awsscheduler.CfnSchedule_FlexibleTimeWindowProperty{Mode: jsii.String("OFF")},
+		Target: &awsscheduler.CfnSchedule_TargetProperty{
+			Arn:         fn.FunctionArn(),
+			RoleArn:     role.RoleArn(),
+			Input:       jsii.String(`{"job":"balance"}`),
+			RetryPolicy: &awsscheduler.CfnSchedule_RetryPolicyProperty{MaximumRetryAttempts: jsii.Number(2)},
+		},
+	})
 }
 
 // gsiSpec is a global secondary index; every index projects ALL attributes.
@@ -364,7 +418,9 @@ var tableSpecs = []tableSpec{
 	{name: "holds", pk: "holdId", ttl: "deleteAfter", pitr: true, gsis: []gsiSpec{
 		{name: "pending-by-expiry", pk: "pendingQueue", sk: "expiresAt"},
 	}},
-	{name: "bookings", pk: "bookingId", pitr: true},
+	{name: "bookings", pk: "bookingId", pitr: true, gsis: []gsiSpec{
+		{name: "pending-money", pk: "moneyQueue", sk: "moneyCheckedAt"},
+	}},
 	{name: "schedule", pk: "serviceMonth", sk: "stopId", pitr: true},
 	{name: "admin", pk: "kind", sk: "id", ttl: "deleteAfter", pitr: true},
 	{name: "webhooks", pk: "eventId", ttl: "deleteAfter"},

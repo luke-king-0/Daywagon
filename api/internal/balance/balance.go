@@ -1,0 +1,254 @@
+// Package balance settles saved-card balances and extra charges.
+package balance
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"time"
+
+	"github.com/stripe/stripe-go/v87"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
+)
+
+// MaxAttempts is how many automatic tries a balance gets before it stays failed for the owner.
+const MaxAttempts = 5
+
+// Result is how one Charge ended.
+type Result string
+
+// Charge results.
+const (
+	ResultPaid           Result = "paid"
+	ResultDeclined       Result = "declined"
+	ResultActionRequired Result = "action_required"
+	// ResultAmbiguous: Stripe gave no answer. The next run reads the pinned intent to determine the outcome.
+	ResultAmbiguous Result = "ambiguous"
+	// ResultSkipped: nothing to charge (paid, none, wrong status, attempts used up, or another run is on it).
+	ResultSkipped   Result = "skipped"
+	ResultExhausted Result = "exhausted"
+)
+
+// Summary counts the outcomes of one run.
+type Summary struct {
+	Considered     int `json:"considered"`
+	Paid           int `json:"paid"`
+	Declined       int `json:"declined"`
+	ActionRequired int `json:"actionRequired"`
+	Ambiguous      int `json:"ambiguous"`
+	Skipped        int `json:"skipped"`
+	Exhausted      int `json:"exhausted"`
+	Errors         int `json:"errors"`
+	// Truncated counts discovered bookings deferred by the work budget.
+	Truncated int `json:"truncated"`
+}
+
+// Job is the scheduled balance run.
+type Job struct {
+	Store            bookings.Store
+	Pay              payments.Checkout
+	StripeConfigured bool
+	Notifier         notify.Notifier
+	Cal              calendar.Config
+	Now              func() time.Time
+}
+
+const (
+	startWorkBudget = 15 * time.Second
+	runBudget       = 20 * time.Second
+)
+
+// Run reconciles and attempts eligible payments within the nightly invocation budget.
+func (j *Job) Run(ctx context.Context) (Summary, error) {
+	log := reqlog.Logger(ctx)
+	var sum Summary
+	if j.Store == nil {
+		log.ErrorContext(ctx, "balance run skipped", "event", "balance.skipped", "reason", "no_store")
+		return sum, errors.New("balance: no booking store")
+	}
+	if j.Pay == nil {
+		level := slog.LevelInfo
+		if j.StripeConfigured {
+			level = slog.LevelError
+			sum.Errors++
+		}
+		log.Log(ctx, level, "balance run skipped", "event", "balance.skipped", "reason", "no_payments")
+		return sum, nil
+	}
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, runBudget)
+	defer cancel()
+	now := time.Now
+	if j.Now != nil {
+		now = j.Now
+	}
+	today := j.Cal.Today(now())
+	candidates, truncated, storeErr := j.candidates(ctx, start, today)
+	sum.Truncated = truncated
+	if storeErr != nil {
+		sum.Errors++
+		log.ErrorContext(ctx, "balance candidates unavailable", "event", "balance.run", "outcome", "failed", "kind", errorKind(storeErr))
+	}
+	engine := Engine{Store: j.Store, Pay: j.Pay, Notifier: j.Notifier}
+	for i, b := range candidates {
+		if time.Since(start) >= startWorkBudget || ctx.Err() != nil {
+			sum.Truncated += len(candidates) - i
+			break
+		}
+		// Mark the booking before starting provider work so slow or broken payments yield to older work.
+		next := b.Money()
+		next.CheckedAt = time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
+		if next.Status == "" {
+			next.Status = bookings.EffectiveBalanceStatus(b)
+		}
+		if err := j.Store.SaveMoney(ctx, b, next); err != nil {
+			if !errors.Is(err, bookings.ErrMoneyChanged) {
+				sum.Errors++
+			}
+			continue
+		}
+		if dueNow(b, today) && (bookings.EffectiveBalanceStatus(b) != bookings.BalanceNone || b.BalancePaymentIntentID != "") ||
+			(b.Status == bookings.StatusCancelled && b.BalancePaymentIntentID != "") {
+			sum.Considered++
+			eligible := func(fresh bookings.Booking) bool { return dueNow(fresh, today) }
+			res, _, err := engine.run(ctx, b.ID, target{}, work{confirm: true, limit: MaxAttempts, eligible: eligible, reconcile: true, autoDate: today})
+			if err != nil {
+				sum.Errors++
+			}
+			switch res {
+			case ResultPaid:
+				sum.Paid++
+			case ResultDeclined:
+				sum.Declined++
+			case ResultActionRequired:
+				sum.ActionRequired++
+			case ResultAmbiguous:
+				sum.Ambiguous++
+			case ResultExhausted:
+				sum.Exhausted++
+			default:
+				sum.Skipped++
+			}
+		}
+		for _, extra := range b.Extras {
+			if extra.Status != bookings.ExtraCharging {
+				continue
+			}
+			if time.Since(start) >= startWorkBudget || ctx.Err() != nil {
+				sum.Truncated++
+				break
+			}
+			if _, _, err := engine.run(ctx, b.ID, target{extraID: extra.ID}, work{confirm: true, reconcile: true}); err != nil {
+				sum.Errors++
+			}
+		}
+	}
+	level := slog.LevelInfo
+	// Truncated work is retried tomorrow, but a backlog that recurs nightly must reach the owner.
+	if sum.Errors > 0 || sum.Truncated > 0 {
+		level = slog.LevelError
+	}
+	log.LogAttrs(ctx, level, "balance run", slog.String("event", "balance.run"), slog.String("outcome", "done"),
+		slog.Int("considered", sum.Considered), slog.Int("paid", sum.Paid), slog.Int("declined", sum.Declined),
+		slog.Int("action_required", sum.ActionRequired), slog.Int("ambiguous", sum.Ambiguous), slog.Int("skipped", sum.Skipped),
+		slog.Int("exhausted", sum.Exhausted), slog.Int("errors", sum.Errors), slog.Int("truncated", sum.Truncated))
+	return sum, nil
+}
+
+func (j *Job) candidates(ctx context.Context, start time.Time, today calendar.Date) ([]bookings.Booking, int, error) {
+	// Separate deadlines, so a long pending queue can't starve the schedule sweep.
+	queueCtx, cancelQueue := context.WithDeadline(ctx, start.Add(startWorkBudget/8))
+	defer cancelQueue()
+	ids, firstErr := j.Store.PendingMoney(queueCtx, 100)
+	queued := len(ids)
+	// Keep a schedule sweep for pre-index bookings and reconciliation of already settled balances.
+	// The durable pending index also covers older trips and cancelled rows removed from the schedule.
+	first, _ := time.Parse("2006-01-02", string(today)[:7]+"-01")
+	listCtx, cancelList := context.WithDeadline(ctx, start.Add(startWorkBudget/4))
+	defer cancelList()
+	items, err := j.Store.Schedule(listCtx, calendar.Date(first.AddDate(0, -1, 0).Format("2006-01-02")), today.AddDays(14))
+	if firstErr == nil {
+		firstErr = err
+	}
+	for _, it := range items {
+		if it.Leg == bookings.LegDropoff && bookings.BalanceChargeable(it.Status) {
+			ids = append(ids, it.BookingID)
+		}
+	}
+	seen := map[string]bool{}
+	var candidates []bookings.Booking
+	truncated := 0
+	for i, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if time.Since(start) >= startWorkBudget/2 || ctx.Err() != nil {
+			truncated++
+			continue
+		}
+		b, err := j.Store.Get(ctx, id)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if needsWork(b, today) {
+			candidates = append(candidates, b)
+		} else if i < queued && !b.HasPendingMoney() {
+			if err := j.Store.SaveMoney(ctx, b, b.Money()); err != nil && !errors.Is(err, bookings.ErrMoneyChanged) && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	slices.SortFunc(candidates, func(a, b bookings.Booking) int {
+		return cmp.Or(cmp.Compare(a.MoneyCheckedAt, b.MoneyCheckedAt), cmp.Compare(a.ID, b.ID))
+	})
+	return candidates, truncated, firstErr
+}
+
+func needsWork(b bookings.Booking, today calendar.Date) bool {
+	if b.Status == bookings.StatusCancelled {
+		switch b.BalanceRefundStatus {
+		case bookings.BalanceRefundOwed, bookings.BalanceRefundPending, bookings.BalanceRefundFailed:
+			return true
+		}
+	}
+	if dueNow(b, today) && (bookings.EffectiveBalanceStatus(b) != bookings.BalanceNone || b.BalancePaymentIntentID != "") {
+		return true
+	}
+	return slices.ContainsFunc(b.Extras, func(e bookings.ExtraCharge) bool { return e.Status == bookings.ExtraCharging })
+}
+
+// dueNow is true when the job should charge b: it was delivered or collected, or it is confirmed with a drop-off date
+// before today.
+func dueNow(b bookings.Booking, today calendar.Date) bool {
+	switch b.Status {
+	case bookings.StatusDelivered, bookings.StatusCollected:
+		return true
+	case bookings.StatusConfirmed:
+		return b.Trip.DropoffDate < today
+	}
+	return false
+}
+
+// errorKind names an error without its message.
+func errorKind(err error) string {
+	var se *stripe.Error
+	if errors.As(err, &se) {
+		return "stripe_error"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	return fmt.Sprintf("%T", err)
+}

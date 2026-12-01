@@ -1085,7 +1085,7 @@ func TestDevFakeBookingEndToEnd(t *testing.T) {
 		// Admin cancel with refund succeeds using DevFake.
 		cw := ops.act(out.BookingID, "cancel", map[string]any{"refund": true, "reason": "test"})
 		wantStatus(t, cw, http.StatusOK, "")
-		if b2 := ops.booking(t, out.BookingID); b2.Status != bookings.StatusCancelled || b2.RefundID != "re_dev_pi_dev_"+out.BookingID {
+		if b2 := ops.booking(t, out.BookingID); b2.Status != bookings.StatusCancelled || b2.DepositRefundID != "re_dev_pi_dev_"+out.BookingID {
 			t.Errorf("after cancel = %+v", b2)
 		}
 	})

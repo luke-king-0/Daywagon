@@ -73,6 +73,7 @@ export type StopKind = 'dropoff' | 'handoff_pickup' | 'pickup' | 'self_return';
 
 export interface Stop {
   bookingId: string;
+  revision: number;
   kind: StopKind;
   windowId: string;
   windowLabel: string;
@@ -82,6 +83,8 @@ export interface Stop {
   address?: { label: string; lat: number; lng: number };
   packs: ItemCounts;
   handoffLabel?: string;
+  // The balance state of a confirmed or delivered booking with a balance: due, charging, paid, failed or action_required.
+  balanceStatus?: string;
 }
 
 export interface DayCounts {
@@ -102,6 +105,7 @@ export interface AdminPlace {
 
 export interface BookingDetail {
   id: string;
+  revision: number;
   status: string;
   mode: string;
   plan: string;
@@ -146,6 +150,35 @@ export interface BookingDetail {
   refundFailed: boolean;
   // The customer's manage link (/?manage=<token>), relative to the site.
   managePath?: string;
+  balance: BalanceInfo;
+  extras: ExtraCharge[];
+}
+
+export interface BalanceInfo {
+  cents: number;
+  // none, due, charging, paid, failed or action_required.
+  status: string;
+  attempts: number;
+  maxAttempts: number;
+  errorKind?: string;
+  paidAt?: string;
+  refunded: boolean;
+  refundStatus?: string;
+  // True when "Charge balance now" would make an attempt.
+  canCharge: boolean;
+}
+
+export type ExtraKind = 'extension' | 'late' | 'damage';
+
+export interface ExtraCharge {
+  id: string;
+  kind: ExtraKind;
+  amountCents: number;
+  // charging, paid, failed or action_required.
+  status: string;
+  errorKind?: string;
+  note?: string;
+  createdAt: string;
 }
 
 export type Counts = ItemCounts;
@@ -192,7 +225,12 @@ export interface ActionResult {
   payLink?: string;
   refunded?: boolean;
   refundFailed?: boolean;
+  balanceRefundFailed?: boolean;
+  balanceRefundStatus?: string;
   missingItems?: boolean;
+  // How charging the balance ended on a delivered mark or "Charge balance now": paid, failed, action_required,
+  // ambiguous (no answer from Stripe) or none.
+  balance?: string;
 }
 
 export const adminApi = {
@@ -237,7 +275,8 @@ export const adminApi = {
     ),
   booking: (id: string) =>
     call<BookingDetail>('GET', `/bookings/${encodeURIComponent(id)}`),
-  delivered: (id: string) => act(id, 'delivered'),
+  delivered: (id: string, revision: number) =>
+    act(id, 'delivered', { revision }),
   collected: (id: string, counts: Counts) => act(id, 'collected', counts),
   decline: (id: string, reason?: string) =>
     act(id, 'decline', reason ? { reason } : {}),
@@ -245,6 +284,23 @@ export const adminApi = {
   cancel: (id: string, refund: boolean, reason?: string) =>
     act(id, 'cancel', reason ? { refund, reason } : { refund }),
   refund: (id: string) => act(id, 'refund'),
+  refundBalance: (id: string) => act(id, 'refund-balance'),
+  chargeBalance: (id: string) => act(id, 'charge-balance'),
+  addCharge: (
+    id: string,
+    charge: {
+      submissionId: string;
+      kind: ExtraKind;
+      amountCents: number;
+      note?: string;
+    },
+  ) =>
+    call<ExtraCharge>(
+      'POST',
+      `/bookings/${encodeURIComponent(id)}/charges`,
+      charge,
+      MONEY_TIMEOUT_MS,
+    ),
   blocks: (from?: string, to?: string) => {
     const q = new URLSearchParams();
     if (from) q.set('from', from);
@@ -263,7 +319,14 @@ export const adminApi = {
 
 // The server gives money calls 20 s and the Lambda stops at 25 s, so the client waits past both (MONEY_TIMEOUT_MS)
 // and always sees the server's answer (or its timeout) rather than aborting at the same moment.
-const MONEY_VERBS = ['approve', 'cancel', 'refund'];
+const MONEY_VERBS = [
+  'approve',
+  'cancel',
+  'refund',
+  'delivered',
+  'charge-balance',
+  'refund-balance',
+];
 
 function act(id: string, verb: string, body?: unknown) {
   return call<ActionResult>(

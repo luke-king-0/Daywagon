@@ -2,6 +2,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/balance"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/blocks"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
@@ -62,13 +64,26 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		r.Delete("/holds/{id}", releaseHold(holdStore))
 		r.Post("/bookings", createBooking(cfg, provider, routeProvider, holdStore, pay, bookingStore, o.blocks, notifier))
 		r.Get("/bookings/{id}", getBooking(cfg, bookingStore))
-		r.Get("/manage/{token}", manageView(cfg, bookingStore, o.manageLimiter))
-		r.Post("/manage/{token}/reschedule", manageReschedule(cfg, bookingStore, holdStore, o.blocks, o.manageLimiter))
-		r.Post("/manage/{token}/cancel", manageCancel(cfg, bookingStore, holdStore, pay, o.manageLimiter))
+		manageCfg := cfg
+		fake, fakeActive := pay.(*payments.DevFake)
+		manageCfg.FakePaymentsEnabled = fakeActive && (cfg.Stage == "local" || cfg.Stage == "dev")
+		if pay == nil {
+			manageCfg.StripePublishableKey = ""
+		}
+		r.Get("/manage/{token}", manageView(manageCfg, bookingStore, o.manageLimiter))
+		r.Post("/manage/{token}/reschedule", manageReschedule(manageCfg, bookingStore, holdStore, o.blocks, o.manageLimiter))
+		r.Post("/manage/{token}/cancel", manageCancel(manageCfg, bookingStore, holdStore, pay, o.manageLimiter))
+		r.Post("/manage/{token}/pay-balance", managePayBalance(manageCfg, bookingStore, pay, o.manageLimiter))
+		if manageCfg.FakePaymentsEnabled {
+			r.Post("/manage/{token}/pay-balance/fake", manageFakePayBalance(bookingStore, fake, o.manageLimiter))
+		}
 		r.Post("/events", recordEvent(funnelCounter))
 		r.Post("/waitlist", joinWaitlist(waitlistStore))
 		r.Post("/csp-report", cspReport())
 		r.Post("/stripe/webhook", stripeWebhook(pay, bookingStore, holdStore, notifier))
+		if cfg.Stage == "local" && o.balanceJob != nil {
+			r.Post("/dev/run-balance", devRunBalance(o.balanceJob))
+		}
 		r.Route("/admin", adminRoutes(o.admin, cfg, bookingStore, holdStore, o.blocks, pay, notifier))
 	})
 
@@ -113,6 +128,7 @@ type routerOptions struct {
 	blocks        blocks.Store
 	manageLimiter AttemptLimiter
 	originGuard   func(http.Handler) http.Handler
+	balanceJob    func(context.Context) (balance.Summary, error)
 }
 
 // WithOriginGuard wraps the routes with origin verification inside the request log.
@@ -123,6 +139,12 @@ func WithOriginGuard(guard func(http.Handler) http.Handler) RouterOption {
 // WithBlocks turns on blocked dates: availability, holds and bookings respect them and the admin manages them. Without it
 // nothing is blocked and the admin block routes answer 503 blocks_unavailable.
 func WithBlocks(s blocks.Store) RouterOption { return func(o *routerOptions) { o.blocks = s } }
+
+// WithBalanceJob gives the local-only POST /api/dev/run-balance route the balance job to run. The route exists only on
+// stage "local".
+func WithBalanceJob(run func(context.Context) (balance.Summary, error)) RouterOption {
+	return func(o *routerOptions) { o.balanceJob = run }
+}
 
 // WithAdmin turns on the passkey admin routes under /api/admin.
 func WithAdmin(svc *admin.Service) RouterOption { return func(o *routerOptions) { o.admin = svc } }

@@ -21,6 +21,8 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("HUB_LNG", "")
 	t.Setenv("STRIPE_SECRET_PARAM", "")
 	t.Setenv("STRIPE_WEBHOOK_PARAM", "")
+	t.Setenv("STRIPE_PUBLISHABLE_PARAM", "")
+	t.Setenv("STRIPE_PUBLISHABLE_KEY", "")
 	t.Setenv("ORIGIN_VERIFY_PARAM", "")
 	t.Setenv("PUBLIC_BASE_URL", "")
 	t.Setenv("SELF_PICKUP_ENABLED", "")
@@ -41,8 +43,9 @@ func TestLoadFromEnv(t *testing.T) {
 	t.Setenv("AWS_REGION", "us-east-1")
 	t.Setenv("HUB_LAT", "39.1")
 	t.Setenv("HUB_LNG", "-84.5")
-	t.Setenv("STRIPE_SECRET_PARAM", "/rb/dev/stripe/secret")
-	t.Setenv("STRIPE_WEBHOOK_PARAM", "/rb/dev/stripe/webhook")
+	t.Setenv("STRIPE_SECRET_PARAM", "/readyborrow/dev/stripe/secret")
+	t.Setenv("STRIPE_WEBHOOK_PARAM", "/readyborrow/dev/stripe/webhook")
+	t.Setenv("STRIPE_PUBLISHABLE_PARAM", "/readyborrow/dev/stripe/publishable")
 	t.Setenv("ORIGIN_VERIFY_PARAM", "/rb/dev/origin-verify")
 	t.Setenv("PUBLIC_BASE_URL", "https://dev.example.test/")
 
@@ -50,8 +53,9 @@ func TestLoadFromEnv(t *testing.T) {
 	want := Config{ //nolint:gosec // SSM parameter names, not credentials
 		Stage: "dev", TablePrefix: "readyborrow-dev", Version: "abc123", MapKeyName: "rb-dev-map", Region: "us-east-1",
 		Hub:               pricing.Point{Lat: 39.1, Lng: -84.5},
-		StripeSecretParam: "/rb/dev/stripe/secret", StripeWebhookParam: "/rb/dev/stripe/webhook",
-		OriginVerifyParam: "/rb/dev/origin-verify", PublicBaseURL: "https://dev.example.test",
+		StripeSecretParam: "/readyborrow/dev/stripe/secret", StripeWebhookParam: "/readyborrow/dev/stripe/webhook",
+		StripePublishableParam: "/readyborrow/dev/stripe/publishable",
+		OriginVerifyParam:      "/rb/dev/origin-verify", PublicBaseURL: "https://dev.example.test",
 	}
 	if got != want {
 		t.Fatalf("Load() = %+v, want %+v", got, want)

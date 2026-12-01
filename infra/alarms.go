@@ -15,7 +15,7 @@ import (
 const logMetricNamespace = "ReadyBorrow"
 
 // addAlarms adds the slice 15 alarms. Each emails the ReadyBorrow-alerts topic from the account stack
-// (`make deploy-account`), found by name. Five alarms stay inside the CloudWatch free tier of 10.
+// (`make deploy-account`), found by name. Six alarms stay inside the CloudWatch free tier of 10.
 func addAlarms(stack awscdk.Stack, stage string, fn awslambda.Function, api awsapigatewayv2.HttpApi, logs awslogs.LogGroup) {
 	topicArn := "arn:" + *awscdk.Aws_PARTITION() + ":sns:" + *stack.Region() + ":" + *stack.Account() + ":" + alertsTopicName
 	action := awscloudwatchactions.NewSnsAction(awssns.Topic_FromTopicArn(stack, jsii.String("AlertsTopic"), jsii.String(topicArn)))
@@ -52,6 +52,9 @@ func addAlarms(stack awscdk.Stack, stage string, fn awslambda.Function, api awsa
 		{"HoldSweepAlarm", "hold-sweep-failed", "Expired-hold sweep failed at least once in 5 min",
 			logMetric("HoldSweepFilter", "hold-sweep-failed",
 				`{ $.level = "ERROR" && $.operation = "sweep_expired" }`), 1},
+		{"BalanceChargeAlarm", "balance-charge-failed", "Balance or extra payment error or reconciliation mismatch in 5 min",
+			logMetric("BalanceChargeFilter", "balance-charge-failed",
+				`{ $.level = "ERROR" && ($.event = "balance.charge" || $.event = "extra.charge" || $.event = "balance.reconcile" || $.event = "balance.run" || $.event = "balance.skipped") }`), 1},
 	}
 	for _, a := range alarms {
 		alarm := awscloudwatch.NewAlarm(stack, jsii.String(a.id), &awscloudwatch.AlarmProps{

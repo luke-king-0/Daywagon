@@ -29,10 +29,12 @@ type Config struct {
 	Region string
 	// Hub is where deliveries start: the Places search bias, the map centre and the quote distance origin.
 	Hub pricing.Point
-	// StripeSecretParam and StripeWebhookParam are SSM parameter names (not secrets) for the Stripe API key and
-	// webhook signing secret. Payments are off unless both are set.
-	StripeSecretParam  string
-	StripeWebhookParam string
+	// Stripe parameters use /readyborrow/<stage>/stripe/{secret,webhook,publishable}. Real payments require the
+	// secret API key and webhook signing secret. The customer form also needs the publishable key.
+	StripeSecretParam      string
+	StripeWebhookParam     string
+	StripePublishableParam string
+	StripePublishableKey   string
 	// OriginVerifyParam is the SSM parameter name for the CloudFront origin header. Empty disables the guard.
 	OriginVerifyParam string
 	// PublicBaseURL is the site origin, without a trailing slash, for Checkout success and cancel URLs.
@@ -46,6 +48,11 @@ type Config struct {
 	// FakePaymentsEnabled turns on the dev-only fake payment provider when Stripe SSM parameters are unset.
 	// Load forces it false unless Stage is "dev" or "local", so prod can never enable it.
 	FakePaymentsEnabled bool
+}
+
+// StripeConfigured reports whether the deployment expects Stripe payments.
+func (c Config) StripeConfigured() bool {
+	return c.StripeSecretParam != "" || c.StripeWebhookParam != "" || c.StripePublishableParam != ""
 }
 
 // Table returns the full DynamoDB table name for a short name such as "inventory": <TablePrefix>-<name>.
@@ -74,13 +81,15 @@ func Load() Config {
 			Lng: getenvCoord("HUB_LNG", defaultHubLng, 180),
 		},
 
-		StripeSecretParam:   getenv("STRIPE_SECRET_PARAM", ""),
-		StripeWebhookParam:  getenv("STRIPE_WEBHOOK_PARAM", ""),
-		OriginVerifyParam:   getenv("ORIGIN_VERIFY_PARAM", ""),
-		PublicBaseURL:       strings.TrimRight(getenv("PUBLIC_BASE_URL", ""), "/"),
-		AdminOrigin:         strings.TrimRight(getenv("ADMIN_ORIGIN", ""), "/"),
-		SelfPickupEnabled:   getenv("SELF_PICKUP_ENABLED", "") == "true",
-		FakePaymentsEnabled: getenv("FAKE_PAYMENTS_ENABLED", "") == "true" && (d.Stage == "dev" || d.Stage == "local"),
+		StripeSecretParam:      getenv("STRIPE_SECRET_PARAM", ""),
+		StripeWebhookParam:     getenv("STRIPE_WEBHOOK_PARAM", ""),
+		StripePublishableParam: getenv("STRIPE_PUBLISHABLE_PARAM", ""),
+		StripePublishableKey:   getenv("STRIPE_PUBLISHABLE_KEY", ""),
+		OriginVerifyParam:      getenv("ORIGIN_VERIFY_PARAM", ""),
+		PublicBaseURL:          strings.TrimRight(getenv("PUBLIC_BASE_URL", ""), "/"),
+		AdminOrigin:            strings.TrimRight(getenv("ADMIN_ORIGIN", ""), "/"),
+		SelfPickupEnabled:      getenv("SELF_PICKUP_ENABLED", "") == "true",
+		FakePaymentsEnabled:    getenv("FAKE_PAYMENTS_ENABLED", "") == "true" && (d.Stage == "dev" || d.Stage == "local"),
 	}
 }
 

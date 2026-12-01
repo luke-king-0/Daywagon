@@ -2,14 +2,14 @@ package payments
 
 import "context"
 
-// DevFake is a stateless Checkout for testing end-to-end on dev before Stripe keys are configured.
+// DevFake is a Checkout for testing end-to-end on dev before Stripe keys are configured.
 // CreateSession points straight to the booking's SuccessURL so the customer returns immediately, and Parse always
 // fails closed so the Stripe webhook endpoint cannot be triggered by unauthenticated HTTP requests.
-type DevFake struct{}
+type DevFake struct{ Fake }
 
 var _ Checkout = (*DevFake)(nil)
 
-// NewDevFake returns a stateless dev-only Checkout implementation.
+// NewDevFake returns a dev-only Checkout implementation.
 func NewDevFake() *DevFake { return &DevFake{} }
 
 // CreateSession returns a dev session whose URL sends the customer directly to SuccessURL.
@@ -38,8 +38,24 @@ func (d *DevFake) ChargeOffSession(_ context.Context, in ChargeInput) (Charge, e
 }
 
 // Refund returns a deterministic dev refund id.
-func (d *DevFake) Refund(_ context.Context, in RefundInput) (RefundResult, error) {
-	return RefundResult{RefundID: "re_dev_" + in.PaymentIntentID}, nil
+func (d *DevFake) Refund(ctx context.Context, in RefundInput) (RefundResult, error) {
+	if _, err := d.RetrieveIntent(ctx, in.PaymentIntentID); err == nil {
+		return d.Fake.Refund(ctx, in)
+	}
+	return RefundResult{RefundID: "re_dev_" + in.PaymentIntentID, Status: RefundSucceeded}, nil
+}
+
+// ConfirmIntent exercises the customer fallback for balances on the fake provider.
+func (d *DevFake) ConfirmIntent(ctx context.Context, in ConfirmIntentInput) (Intent, error) {
+	pi, err := d.RetrieveIntent(ctx, in.IntentID)
+	if err != nil {
+		return Intent{}, err
+	}
+	fallback := ""
+	if pi.Purpose == PurposeBalance {
+		fallback = FakeAuthenticate
+	}
+	return d.confirmIntent(ctx, in, fallback, false)
 }
 
 // ExpireSession is a no-op for DevFake.

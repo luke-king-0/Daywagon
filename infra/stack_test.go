@@ -109,7 +109,15 @@ func TestTableIndexes(t *testing.T) {
 	if !reflect.DeepEqual(holds["GlobalSecondaryIndexes"], wantHolds) {
 		t.Errorf("holds GSIs = %v", holds["GlobalSecondaryIndexes"])
 	}
-	for _, name := range []string{"inventory", "reservations", "bookings", "schedule", "admin", "webhooks", "analytics"} {
+	bookings := tableByName(t, tpl, "readyborrow-dev-bookings")
+	wantMoney := []any{map[string]any{
+		"IndexName": "pending-money", "KeySchema": keySchema("moneyQueue", "moneyCheckedAt"),
+		"Projection": map[string]any{"ProjectionType": "ALL"},
+	}}
+	if !reflect.DeepEqual(bookings["GlobalSecondaryIndexes"], wantMoney) {
+		t.Errorf("bookings GSIs = %v", bookings["GlobalSecondaryIndexes"])
+	}
+	for _, name := range []string{"inventory", "reservations", "schedule", "admin", "webhooks", "analytics"} {
 		if _, has := tableByName(t, tpl, "readyborrow-dev-"+name)["GlobalSecondaryIndexes"]; has {
 			t.Errorf("%s has a GSI", name)
 		}
@@ -390,7 +398,9 @@ func TestSecurityHeaders(t *testing.T) {
 				"style-src 'self';",
 				"font-src 'self';",
 				"img-src 'self' data: blob: https://maps.geo.<region>.amazonaws.com;",
-				"connect-src 'self' https://maps.geo.<region>.amazonaws.com;",
+				"connect-src 'self' https://maps.geo.<region>.amazonaws.com https://api.stripe.com;",
+				"script-src 'self' https://js.stripe.com;",
+				"frame-src https://js.stripe.com https://hooks.stripe.com;",
 				"worker-src 'self' blob:",
 				"frame-ancestors 'none'",
 				"base-uri 'self'",
@@ -401,7 +411,7 @@ func TestSecurityHeaders(t *testing.T) {
 					t.Errorf("function code is missing %q:\n%s", want, code)
 				}
 			}
-			for _, bad := range []string{"unsafe-eval", "unsafe-inline", "stripe", "Report-Only"} {
+			for _, bad := range []string{"unsafe-eval", "unsafe-inline", "Report-Only"} {
 				if strings.Contains(code, bad) {
 					t.Errorf("function code must not contain %q", bad)
 				}
@@ -638,6 +648,34 @@ func TestOriginVerify(t *testing.T) {
 	}
 }
 
+func TestStripeParameterPathsAndPolicy(t *testing.T) {
+	for _, stage := range []string{"dev", "prod"} {
+		t.Run(stage, func(t *testing.T) {
+			tpl := synthProps(t, StackProps{Stage: stage, StripeEnabled: true})
+			prefix := "/readyborrow/" + stage + "/stripe/"
+			vars := map[string]any{
+				"STRIPE_SECRET_PARAM": prefix + "secret", "STRIPE_WEBHOOK_PARAM": prefix + "webhook",
+				"STRIPE_PUBLISHABLE_PARAM": prefix + "publishable",
+			}
+			tpl.HasResourceProperties(jsii.String("AWS::Lambda::Function"), m(map[string]any{
+				"Environment": map[string]any{"Variables": vars},
+			}))
+			var resources []any
+			for _, key := range []string{"secret", "webhook", "publishable"} {
+				resources = append(resources, map[string]any{"Fn::Join": []any{"", []any{
+					"arn:aws:ssm:", map[string]any{"Ref": "AWS::Region"}, ":", map[string]any{"Ref": "AWS::AccountId"}, ":parameter" + prefix + key,
+				}}})
+			}
+			for _, stmt := range statements(tpl) {
+				if stmt["Action"] == "ssm:GetParameter" && reflect.DeepEqual(stmt["Resource"], resources) {
+					return
+				}
+			}
+			t.Fatal("missing policy for the three Stripe parameters")
+		})
+	}
+}
+
 // The CloudFront Free plan attaches a web ACL and refuses its removal, so a deploy must pass the attached one back.
 func TestWebACL(t *testing.T) {
 	const arn = "arn:aws:wafv2:us-east-1:111122223333:global/webacl/CreatedByCloudFront-test/abc"
@@ -778,11 +816,69 @@ func TestStackEnv(t *testing.T) {
 	}
 }
 
+func TestBalanceSchedule(t *testing.T) {
+	for _, stage := range []string{"dev", "prod"} {
+		t.Run(stage, func(t *testing.T) {
+			tpl := synth(t, stage)
+			fnID := tpl.GetResourceId(jsii.String("AWS::Lambda::Function"), m(map[string]any{
+				"Properties": map[string]any{"Handler": "bootstrap"},
+			}))
+			fnArn := map[string]any{"Fn::GetAtt": []any{*fnID, "Arn"}}
+			groupID := tpl.GetResourceId(jsii.String("AWS::Scheduler::ScheduleGroup"), m(map[string]any{
+				"Properties": map[string]any{"Name": "ReadyBorrow-" + stage + "-balance"},
+			}))
+			groupArn := map[string]any{"Fn::GetAtt": []any{*groupID, "Arn"}}
+			roleID := tpl.GetResourceId(jsii.String("AWS::IAM::Role"), m(map[string]any{
+				"Properties": assertions.Match_Exact(map[string]any{
+					"AssumeRolePolicyDocument": map[string]any{
+						"Version": "2012-10-17",
+						"Statement": []any{map[string]any{
+							"Action":    "sts:AssumeRole",
+							"Effect":    "Allow",
+							"Principal": map[string]any{"Service": "scheduler.amazonaws.com"},
+							"Condition": map[string]any{"StringEquals": map[string]any{
+								"aws:SourceAccount": map[string]any{"Ref": "AWS::AccountId"},
+								"aws:SourceArn":     groupArn,
+							}},
+						}},
+					},
+					"Policies": []any{map[string]any{
+						"PolicyName": "InvokeApiFunction",
+						"PolicyDocument": map[string]any{
+							"Version": "2012-10-17",
+							"Statement": []any{map[string]any{
+								"Action": "lambda:InvokeFunction", "Effect": "Allow", "Resource": fnArn,
+							}},
+						},
+					}},
+				}),
+			}))
+			tpl.ResourcePropertiesCountIs(jsii.String("AWS::IAM::Policy"), m(map[string]any{
+				"Roles": assertions.Match_ArrayWith(&[]any{map[string]any{"Ref": *roleID}}),
+			}), jsii.Number(0))
+			tpl.ResourceCountIs(jsii.String("AWS::Scheduler::Schedule"), jsii.Number(1))
+			tpl.HasResourceProperties(jsii.String("AWS::Scheduler::Schedule"), m(map[string]any{
+				"Name":                       "ReadyBorrow-" + stage + "-balance",
+				"GroupName":                  map[string]any{"Ref": *groupID},
+				"ScheduleExpression":         "cron(0 19 * * ? *)",
+				"ScheduleExpressionTimezone": "America/New_York",
+				"FlexibleTimeWindow":         map[string]any{"Mode": "OFF"},
+				"Target": map[string]any{
+					"Arn":         fnArn,
+					"RoleArn":     map[string]any{"Fn::GetAtt": []any{*roleID, "Arn"}},
+					"Input":       `{"job":"balance"}`,
+					"RetryPolicy": map[string]any{"MaximumRetryAttempts": 2},
+				},
+			}))
+		})
+	}
+}
+
 func TestAlarms(t *testing.T) {
 	tpl := synth(t, "dev")
-	tpl.ResourceCountIs(jsii.String("AWS::CloudWatch::Alarm"), jsii.Number(5))
-	tpl.ResourceCountIs(jsii.String("AWS::Logs::MetricFilter"), jsii.Number(2))
-	for _, name := range []string{"lambda-errors", "lambda-throttles", "http-5xx", "dynamodb-throttles", "hold-sweep-failed"} {
+	tpl.ResourceCountIs(jsii.String("AWS::CloudWatch::Alarm"), jsii.Number(6))
+	tpl.ResourceCountIs(jsii.String("AWS::Logs::MetricFilter"), jsii.Number(3))
+	for _, name := range []string{"lambda-errors", "lambda-throttles", "http-5xx", "dynamodb-throttles", "hold-sweep-failed", "balance-charge-failed"} {
 		alarms := tpl.FindResources(jsii.String("AWS::CloudWatch::Alarm"), m(map[string]any{
 			"Properties": map[string]any{"AlarmName": "ReadyBorrow-dev-" + name},
 		}))
@@ -802,5 +898,19 @@ func TestAlarms(t *testing.T) {
 	}
 	tpl.HasResourceProperties(jsii.String("AWS::Logs::MetricFilter"), m(map[string]any{
 		"FilterPattern": `{ $.level = "ERROR" && $.operation = "sweep_expired" }`,
+	}))
+	tpl.HasResourceProperties(jsii.String("AWS::Logs::MetricFilter"), m(map[string]any{
+		"FilterPattern": `{ $.level = "ERROR" && ($.event = "balance.charge" || $.event = "extra.charge" || $.event = "balance.reconcile" || $.event = "balance.run" || $.event = "balance.skipped") }`,
+		"MetricTransformations": []any{map[string]any{
+			"MetricName": "ReadyBorrow-dev-balance-charge-failed", "MetricNamespace": "ReadyBorrow", "MetricValue": "1",
+		}},
+	}))
+	tpl.HasResourceProperties(jsii.String("AWS::CloudWatch::Alarm"), m(map[string]any{
+		"AlarmName":        "ReadyBorrow-dev-balance-charge-failed",
+		"AlarmDescription": "Balance or extra payment error or reconciliation mismatch in 5 min",
+		"MetricName":       "ReadyBorrow-dev-balance-charge-failed",
+		"Namespace":        "ReadyBorrow",
+		"Period":           300,
+		"Threshold":        1,
 	}))
 }

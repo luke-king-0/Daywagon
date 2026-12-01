@@ -16,6 +16,7 @@ const (
 	currency      = "usd"
 	productName   = "ReadyBorrow deposit"
 	metaBookingID = "bookingId"
+	metaPurpose   = "purpose"
 	httpTimeout   = 10 * time.Second
 )
 
@@ -85,8 +86,8 @@ func (s *Stripe) CreateSession(ctx context.Context, in SessionInput) (Session, e
 			},
 		}}
 		params.PaymentIntentData = &stripe.CheckoutSessionCreatePaymentIntentDataParams{
-			SetupFutureUsage: stripe.String("off_session"),
 			Metadata:         map[string]string{metaBookingID: in.BookingID},
+			SetupFutureUsage: stripe.String("off_session"),
 		}
 	case ModeSetup:
 		params.Mode = stripe.String(string(stripe.CheckoutSessionModeSetup))
@@ -123,6 +124,21 @@ func (s *Stripe) Parse(payload []byte, sigHeader string) (Event, error) {
 	}
 	switch string(ev.Type) {
 	case EventCompleted, EventExpired:
+	case EventIntentSucceeded, EventIntentFailed, EventIntentCanceled:
+		var pi struct {
+			ID       string            `json:"id"`
+			Metadata map[string]string `json:"metadata"`
+		}
+		if err := json.Unmarshal(ev.Data.Raw, &pi); err != nil {
+			return Event{}, fmt.Errorf("decode payment intent: %w", err)
+		}
+		purpose := pi.Metadata[metaPurpose]
+		bookingID, submissionID := intentMetadata(pi.Metadata)
+		if bookingID == "" || (purpose != PurposeBalance && purpose != PurposeExtra) {
+			return Event{}, ErrIgnored
+		}
+		return Event{ID: ev.ID, Type: string(ev.Type), BookingID: bookingID,
+			PaymentIntentID: pi.ID, Purpose: purpose, SubmissionID: submissionID}, nil
 	default:
 		return Event{}, ErrIgnored
 	}
@@ -145,6 +161,7 @@ func (s *Stripe) Parse(payload []byte, sigHeader string) (Event, error) {
 	return Event{
 		ID: ev.ID, Type: string(ev.Type), BookingID: cs.Metadata[metaBookingID], SessionID: cs.ID, PaymentStatus: cs.PaymentStatus,
 		Mode: cs.Mode, PaymentIntentID: cs.PaymentIntent, CustomerID: cs.Customer, SetupIntentID: cs.SetupIntent,
+		Purpose: cs.Metadata[metaPurpose],
 	}, nil
 }
 
@@ -251,5 +268,5 @@ func (s *Stripe) Refund(ctx context.Context, in RefundInput) (RefundResult, erro
 	if err != nil {
 		return RefundResult{}, fmt.Errorf("create refund: %w", err)
 	}
-	return RefundResult{RefundID: r.ID}, nil
+	return RefundResult{RefundID: r.ID, Status: string(r.Status), AmountCents: r.Amount}, nil
 }

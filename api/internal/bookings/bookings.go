@@ -134,20 +134,20 @@ type Booking struct {
 	PaymentMethodID        string
 	DepositPaymentIntentID string
 	DepositPaidAt          string
-	// RefundID and RefundedAt record the deposit refund. RefundFailed is true when a refund was asked for and
+	// DepositRefundID and DepositRefundedAt record the deposit refund. DepositRefundFailed is true when a refund was asked for and
 	// Stripe did not take it, until a retry succeeds.
-	RefundID     string
-	RefundedAt   string
-	RefundFailed bool
+	DepositRefundID     string
+	DepositRefundedAt   string
+	DepositRefundFailed bool
 	// PaySessionID is the pay-now Checkout session of an awaiting_payment booking, kept so a cancel can expire it.
 	// PayLinkAttempt and PayLinkExpiresAt are the parameters of the pay-link attempt in progress, written before the
 	// Stripe call so a retry sends identical parameters under the same idempotency key.
 	PaySessionID string
-	// RefundAttempt is the suffix of the deposit refund's idempotency key. It moves on only after Stripe definitely
+	// DepositRefundAttempt is the suffix of the deposit refund's idempotency key. It moves on only after Stripe definitely
 	// refused a refund, so a retry after a timeout replays the same key.
-	RefundAttempt    string
-	PayLinkAttempt   string
-	PayLinkExpiresAt string
+	DepositRefundAttempt string
+	PayLinkAttempt       string
+	PayLinkExpiresAt     string
 	// ManageTokenHash is the SHA-256 (hex) of the customer's manage token, empty until one is made. ManageIssuedAt and
 	// ManageExpiresAt bound the token's use. The token itself is only readable through ManageToken on the store.
 	ManageTokenHash string
@@ -161,6 +161,24 @@ type Booking struct {
 	OperationID string
 	// History is the admin actions on the booking, oldest first.
 	History []HistoryEntry
+	// BalanceStatus is where the balance (quote total minus deposit) stands, set when the booking is confirmed; empty
+	// on a booking confirmed before balances existed (see EffectiveBalanceStatus). BalanceAttempts counts the claimed
+	// charge attempts and is the suffix of the off-session idempotency key. BalanceErrorKind is the kind of the last
+	// failure, never a Stripe message. BalanceRefundID is the refund of a paid balance on a cancelled booking.
+	BalanceRefundStatus     string
+	BalanceRefundAttempt    int
+	MoneyVersion            int
+	MoneyCheckedAt          string
+	BalanceStatus           string
+	BalanceAttempts         int
+	BalanceLastAttemptDate  calendar.Date
+	BalanceIntentGeneration int
+	BalancePaymentIntentID  string
+	BalancePaidAt           string
+	BalanceErrorKind        string
+	BalanceRefundID         string
+	// Extras are the owner's extension, late and damage charges.
+	Extras []ExtraCharge
 }
 
 // Counts is tote and dolly units.
@@ -237,9 +255,14 @@ type Transition struct {
 	// OnlyIfNoRefund makes the write fail with ErrRefundRecorded when the booking already has a refundId, so two
 	// requests that refund together record it once.
 	OnlyIfNoRefund bool
+	// ExpectedRevision pins the admin action to the trip that was displayed.
+	ExpectedRevision *int
+	// ExpectedBalanceIntent prevents cancellation from racing the first intent attachment.
+	ExpectedBalanceIntent *string
+	ExpectedMoneyVersion  *int
 }
 
-// PaymentFields are payment attributes to store. An empty string leaves the attribute as it is. RefundFailed is
+// PaymentFields are payment attributes to store. An empty string leaves the attribute as it is. DepositRefundFailed is
 // stored when not nil.
 type PaymentFields struct {
 	StripeCustomerID       string
@@ -247,13 +270,14 @@ type PaymentFields struct {
 	DepositPaymentIntentID string
 	DepositPaidAt          string
 	CheckoutURL            string
-	RefundID               string
-	RefundedAt             string
-	RefundFailed           *bool
+	DepositRefundID        string
+	DepositRefundedAt      string
+	DepositRefundFailed    *bool
 	PaySessionID           string
-	RefundAttempt          string
+	DepositRefundAttempt   string
 	PayLinkAttempt         string
 	PayLinkExpiresAt       string
+	BalanceRefundStatus    string
 }
 
 // Store persists bookings.
@@ -298,6 +322,10 @@ type Store interface {
 	ManageToken(ctx context.Context, id string) (string, time.Time, error)
 	// Schedule lists the schedule items whose date is from..to inclusive, in any order.
 	Schedule(ctx context.Context, from, to calendar.Date) ([]ScheduleItem, error)
+	// PendingMoney lists bookings with unsettled payments, oldest check first, reading up to pageSize per query.
+	PendingMoney(ctx context.Context, pageSize int32) ([]string, error)
+	// SaveMoney compares the booking status, trip revision and money version before storing a new snapshot.
+	SaveMoney(ctx context.Context, before Booking, next MoneyState) error
 	// HasEvent reports whether the webhook event id was marked.
 	HasEvent(ctx context.Context, eventID string) (bool, error)
 	// MarkEvent records a webhook event id with a 30 day ttl, after the event was fully handled. It returns

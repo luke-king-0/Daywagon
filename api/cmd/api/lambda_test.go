@@ -1,0 +1,53 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-lambda-go/events"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/balance"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
+)
+
+func TestLambdaHandlerRoutesSchedulerAndHTTP(t *testing.T) {
+	var proxied []string
+	proxy := func(_ context.Context, r events.APIGatewayV2HTTPRequest) (events.APIGatewayV2HTTPResponse, error) {
+		proxied = append(proxied, r.RawPath)
+		return events.APIGatewayV2HTTPResponse{StatusCode: 200, Body: "ok"}, nil
+	}
+	job := &balance.Job{Store: bookings.NewMemory(), Pay: &payments.Fake{}, Cal: calendar.DefaultConfig(), Now: time.Now}
+	h := lambdaHandler(proxy, job)
+
+	out, err := h(context.Background(), json.RawMessage(`{"job":"balance"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := out.(balance.Summary); !ok || len(proxied) != 0 {
+		t.Fatalf("scheduler event: out = %#v, proxied = %v", out, proxied)
+	}
+
+	out, err = h(context.Background(), json.RawMessage(`{"version":"2.0","rawPath":"/api/health","requestContext":{"http":{"method":"GET","path":"/api/health"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, ok := out.(events.APIGatewayV2HTTPResponse); !ok || res.StatusCode != 200 || len(proxied) != 1 || proxied[0] != "/api/health" {
+		t.Fatalf("http event: out = %#v, proxied = %v", out, proxied)
+	}
+
+	// Another job name is not ours: it goes to the adapter like any other event.
+	if _, err = h(context.Background(), json.RawMessage(`{"job":"other"}`)); err != nil || len(proxied) != 2 {
+		t.Fatalf("other job: err = %v, proxied = %v", err, proxied)
+	}
+}
+
+func TestLambdaHandlerBalanceWithoutJobFails(t *testing.T) {
+	h := lambdaHandler(nil, nil)
+	if _, err := h(context.Background(), json.RawMessage(`{"job":"balance"}`)); err == nil {
+		t.Fatal("want an error so the Lambda reports it")
+	}
+}

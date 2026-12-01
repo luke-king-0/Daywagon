@@ -108,6 +108,10 @@ func (e *opsEnv) seedOps(t *testing.T, drop, pick calendar.Date, status string) 
 }
 
 func (e *opsEnv) act(id, action string, body any) *httptest.ResponseRecorder {
+	if action == "delivered" && body == nil {
+		b, _ := e.store.Get(context.Background(), id)
+		body = map[string]any{"revision": b.Revision}
+	}
 	return e.do(adminReq{method: http.MethodPost, path: "/bookings/" + id + "/" + action, body: body, cookie: e.cookie})
 }
 
@@ -154,6 +158,11 @@ func TestDeliveredTransitionsAndRefusals(t *testing.T) {
 	e := newOpsEnv(t)
 	drop, pick := today().AddDays(3), today().AddDays(10)
 	id, _ := e.seedOps(t, drop, pick, bookings.StatusConfirmed)
+	request := adminReq{method: http.MethodPost, path: "/bookings/" + id + "/delivered", cookie: e.cookie, body: map[string]int{}}
+	wantStatus(t, e.do(request), http.StatusBadRequest, "revision_required")
+	if b := e.booking(t, id); b.Status != bookings.StatusConfirmed || len(b.History) != 0 {
+		t.Fatal("delivered without a revision changed the booking")
+	}
 
 	w := e.act(id, "delivered", nil)
 	wantStatus(t, w, http.StatusOK, "")
