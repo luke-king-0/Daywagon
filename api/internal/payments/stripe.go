@@ -133,11 +133,12 @@ func (s *Stripe) Parse(payload []byte, sigHeader string) (Event, error) {
 			return Event{}, fmt.Errorf("decode payment intent: %w", err)
 		}
 		purpose := pi.Metadata[metaPurpose]
-		if pi.Metadata[metaIntentBooking] == "" || (purpose != PurposeBalance && purpose != PurposeExtra) {
+		bookingID, submissionID := intentMetadata(pi.Metadata)
+		if bookingID == "" || (purpose != PurposeBalance && purpose != PurposeExtra) {
 			return Event{}, ErrIgnored
 		}
-		return Event{ID: ev.ID, Type: string(ev.Type), BookingID: pi.Metadata[metaIntentBooking],
-			PaymentIntentID: pi.ID, Purpose: purpose, SubmissionID: pi.Metadata[metaSubmission]}, nil
+		return Event{ID: ev.ID, Type: string(ev.Type), BookingID: bookingID,
+			PaymentIntentID: pi.ID, Purpose: purpose, SubmissionID: submissionID}, nil
 	default:
 		return Event{}, ErrIgnored
 	}

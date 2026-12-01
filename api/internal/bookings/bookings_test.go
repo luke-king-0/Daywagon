@@ -647,14 +647,25 @@ func (f *fakeDDB) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*d
 		return nil, err
 	}
 	if in.IndexName != nil && *in.IndexName == "pending-money" {
+		order := func(row map[string]types.AttributeValue) string {
+			return strAttr(row, "moneyCheckedAt") + "#" + strAttr(row, "bookingId")
+		}
 		var rows []map[string]types.AttributeValue
 		for _, row := range f.items {
-			if evalCondition(row, *in.KeyConditionExpression, in.ExpressionAttributeNames, in.ExpressionAttributeValues) {
+			if evalCondition(row, *in.KeyConditionExpression, in.ExpressionAttributeNames, in.ExpressionAttributeValues) &&
+				(len(in.ExclusiveStartKey) == 0 || order(row) > order(in.ExclusiveStartKey)) {
 				rows = append(rows, row)
 			}
 		}
-		sort.Slice(rows, func(i, j int) bool { return strAttr(rows[i], "moneyCheckedAt") < strAttr(rows[j], "moneyCheckedAt") })
-		return &dynamodb.QueryOutput{Items: rows[:min(len(rows), int(*in.Limit))]}, nil
+		sort.Slice(rows, func(i, j int) bool { return order(rows[i]) < order(rows[j]) })
+		if len(rows) <= int(*in.Limit) {
+			return &dynamodb.QueryOutput{Items: rows}, nil
+		}
+		page := rows[:*in.Limit]
+		last := page[len(page)-1]
+		return &dynamodb.QueryOutput{Items: page, LastEvaluatedKey: map[string]types.AttributeValue{
+			"bookingId": last["bookingId"], "moneyQueue": last["moneyQueue"], "moneyCheckedAt": last["moneyCheckedAt"],
+		}}, nil
 	}
 	f.ops = append(f.ops, "Query")
 	f.qrys = append(f.qrys, in)

@@ -52,7 +52,7 @@ func (e Engine) Cancel(ctx context.Context, id string, t bookings.Transition) er
 
 func (e Engine) stopIntent(ctx context.Context, b bookings.Booking, t target, pin string) (payments.Intent, error) {
 	if pin == "" {
-		if t.extraID == "" && b.BalanceAttempts > 0 {
+		if t.extraID == "" && b.BalanceAttempts > 0 && b.BalanceIntentGeneration == 0 {
 			return payments.Intent{}, errLegacyAttempt
 		}
 		return payments.Intent{}, nil

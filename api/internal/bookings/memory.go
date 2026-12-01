@@ -194,6 +194,9 @@ func (m *Memory) Apply(_ context.Context, id string, t Transition) error {
 	if t.Payment != nil {
 		applyPayment(&next, *t.Payment)
 	}
+	if t.To == StatusCancelled && cancelUnpinnedExtras(&next) {
+		next.MoneyVersion++
+	}
 	initBalance(&next)
 	m.ensureToken(&next)
 	m.put(b, next)

@@ -7,6 +7,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/stripe/stripe-go/v87"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/balance"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
@@ -87,7 +90,15 @@ func TestDeliveredSCAAndAmbiguousOutcomes(t *testing.T) {
 	}
 	// The job retries against the same intent after retrieving it.
 	pay2.ChargeErr = nil
-	job := &balance.Job{Store: e2.store, Pay: pay2, Cal: defaultCalendar()}
+	lastAttempt, err := time.ParseInLocation("2006-01-02", e2.booking(t, id2).BalanceLastAttemptDate.String(), calendar.NewYork())
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := &balance.Job{Store: e2.store, Pay: pay2, Cal: defaultCalendar(), Now: func() time.Time { return lastAttempt }}
+	if sum, err := job.Run(context.Background()); err != nil || sum.Skipped != 1 || len(pay2.Confirmations()) != 1 {
+		t.Fatalf("same-day job = %+v, %v", sum, err)
+	}
+	job.Now = func() time.Time { return lastAttempt.AddDate(0, 0, 1) }
 	if sum, err := job.Run(context.Background()); err != nil || sum.Paid != 1 {
 		t.Fatalf("job = %+v, %v", sum, err)
 	}
@@ -144,7 +155,10 @@ func TestAdminChargeBalanceNowRetriesPastTheCap(t *testing.T) {
 	pay.ChargeErr = payments.ErrCardDeclined
 	e.act(id, "delivered", nil)
 	job := &balance.Job{Store: e.store, Pay: pay, Cal: defaultCalendar()}
+	day := time.Now().In(calendar.NewYork())
 	for range 6 {
+		day = day.AddDate(0, 0, 1)
+		job.Now = func() time.Time { return day }
 		if _, err := job.Run(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -235,6 +249,7 @@ func TestAdminExtraChargeValidationAndRefusals(t *testing.T) {
 		"missing kind": {"amountCents": 100},
 	} {
 		t.Run(name, func(t *testing.T) {
+			body["submissionId"] = "11223344-0000-4000-8000-112233445566"
 			wantStatus(t, e.act(id, "charges", body), http.StatusBadRequest, "invalid_charge")
 		})
 	}
@@ -284,14 +299,31 @@ func TestBalanceRefundRetryCannotUseTheDepositIntent(t *testing.T) {
 		t.Fatalf("cancel response = %v", got)
 	}
 	wantStatus(t, e.act(id, "refund", nil), http.StatusConflict, "wrong_status")
+	pay.RefundErr = &stripe.Error{HTTPStatusCode: http.StatusBadRequest}
+	w = e.act(id, "refund-balance", nil)
+	wantStatus(t, w, http.StatusOK, "")
+	if got := decode(t, w)["balanceRefundStatus"]; got != "failed" {
+		t.Fatalf("failed retry status = %v", got)
+	}
+	if attempt := e.booking(t, id).BalanceRefundAttempt; attempt != 1 {
+		t.Fatalf("refund attempt after a definite rejection = %d", attempt)
+	}
 	pay.RefundErr = nil
 	w = e.act(id, "refund-balance", nil)
 	wantStatus(t, w, http.StatusOK, "")
 	if got := decode(t, w)["balanceRefundStatus"]; got != "refunded" {
 		t.Fatalf("balance refund = %v", got)
 	}
-	for _, r := range pay.Refunds() {
-		if r.PaymentIntentID != b.BalancePaymentIntentID || r.IdempotencyKey != "refund:"+id+":balance" {
+	refunds := pay.Refunds()
+	if len(refunds) != 3 {
+		t.Fatalf("refund requests = %d, want 3", len(refunds))
+	}
+	for i, r := range refunds {
+		key := "refund:" + id + ":balance"
+		if i == 2 {
+			key += ":1"
+		}
+		if r.PaymentIntentID != b.BalancePaymentIntentID || r.IdempotencyKey != key {
 			t.Fatal("balance retry used a different payment")
 		}
 	}

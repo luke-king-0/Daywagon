@@ -39,6 +39,7 @@ func adminChargeBalance(store bookings.Store, pay payments.Checkout, notifier no
 		}
 		res, err := balance.Charge(ctx, store, pay, notifier, b, 0)
 		if err != nil {
+			logOperationError(ctx, "balance.charge", "settle", "balance charge could not be reconciled", err)
 			storeUnavailable(w, "booking_unavailable")
 			return
 		}

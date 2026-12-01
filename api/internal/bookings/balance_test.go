@@ -2,6 +2,20 @@ package bookings
 
 import "testing"
 
+func TestValidSubmissionID(t *testing.T) {
+	const valid = "11223344-0000-4000-8000-112233445566"
+	if !ValidSubmissionID(valid) {
+		t.Fatal("rejected a lowercase UUID v4")
+	}
+	for _, invalid := range []string{"", valid[:35], valid + "0", "11223344_0000-4000-8000-112233445566",
+		"11223344-0000-1000-8000-112233445566", "11223344-0000-4000-7000-112233445566",
+		"A1223344-0000-4000-8000-112233445566", "g1223344-0000-4000-8000-112233445566"} {
+		if ValidSubmissionID(invalid) {
+			t.Errorf("accepted %q", invalid)
+		}
+	}
+}
+
 func eachStore(t *testing.T, fn func(t *testing.T, s Store)) {
 	t.Helper()
 	t.Run("memory", func(t *testing.T) { fn(t, NewMemory()) })

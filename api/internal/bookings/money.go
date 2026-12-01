@@ -9,6 +9,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 )
 
 // Balance refund states recorded independently of the deposit refund.
@@ -28,6 +30,8 @@ type MoneyState struct {
 	RefundStatus, RefundID              string
 	CheckedAt                           string
 	Attempts, RefundAttempt             int
+	LastAttemptDate                     calendar.Date
+	IntentGeneration                    int
 	Extras                              []ExtraCharge
 }
 
@@ -37,6 +41,7 @@ func (b Booking) Money() MoneyState {
 		Status: b.BalanceStatus, IntentID: b.BalancePaymentIntentID, PaidAt: b.BalancePaidAt, ErrorKind: b.BalanceErrorKind,
 		RefundStatus: b.BalanceRefundStatus, RefundID: b.BalanceRefundID, CheckedAt: b.MoneyCheckedAt,
 		Attempts: b.BalanceAttempts, RefundAttempt: b.BalanceRefundAttempt, Extras: slices.Clone(b.Extras),
+		LastAttemptDate: b.BalanceLastAttemptDate, IntentGeneration: b.BalanceIntentGeneration,
 	}
 }
 
@@ -45,11 +50,16 @@ func (b *Booking) applyMoney(s MoneyState) {
 	b.BalanceRefundStatus, b.BalanceRefundID, b.MoneyCheckedAt = s.RefundStatus, s.RefundID, s.CheckedAt
 	b.BalanceAttempts, b.Extras = s.Attempts, slices.Clone(s.Extras)
 	b.BalanceRefundAttempt = s.RefundAttempt
+	b.BalanceLastAttemptDate, b.BalanceIntentGeneration = s.LastAttemptDate, s.IntentGeneration
 	b.MoneyVersion++
 }
 
 func checkMoney(before Booking, next MoneyState) error {
-	if before.BalancePaymentIntentID != "" && next.IntentID != before.BalancePaymentIntentID {
+	// A caller that has verified a pinned intent is canceled can retire it and advance the creation key.
+	retiring := before.BalancePaymentIntentID != "" && before.BalancePaidAt == "" &&
+		BalanceChargeable(before.Status) && next.IntentID == "" && next.IntentGeneration == before.BalanceIntentGeneration+1
+	if !retiring && (next.IntentGeneration != before.BalanceIntentGeneration ||
+		(before.BalancePaymentIntentID != "" && next.IntentID != before.BalancePaymentIntentID)) {
 		return errors.New("bookings: cannot replace the balance payment intent")
 	}
 	for i, extra := range before.Extras {
@@ -108,6 +118,10 @@ func (a *AWS) SaveMoney(ctx context.Context, before Booking, next MoneyState) er
 			cond += " AND attribute_not_exists(balancePaymentIntentId)"
 		}
 	}
+	var removes []string
+	if next.IntentID == "" && before.BalancePaymentIntentID != "" {
+		removes = append(removes, "balancePaymentIntentId")
+	}
 	extras, err := toAV(next.Extras)
 	if err != nil {
 		return err
@@ -117,6 +131,8 @@ func (a *AWS) SaveMoney(ctx context.Context, before Booking, next MoneyState) er
 	put("balancePaidAt", str(next.PaidAt))
 	put("balanceErrorKind", str(next.ErrorKind))
 	put("balanceAttempts", num(int64(next.Attempts)))
+	put("balanceLastAttemptDate", str(string(next.LastAttemptDate)))
+	put("balanceIntentGeneration", num(int64(next.IntentGeneration)))
 	put("balanceRefundId", str(next.RefundID))
 	put("balanceRefundStatus", str(next.RefundStatus))
 	put("balanceRefundAttempt", num(int64(next.RefundAttempt)))
@@ -133,7 +149,10 @@ func (a *AWS) SaveMoney(ctx context.Context, before Booking, next MoneyState) er
 	}
 	expr := "SET " + strings.Join(sets, ", ")
 	if !queue {
-		expr += " REMOVE moneyQueue"
+		removes = append(removes, "moneyQueue")
+	}
+	if len(removes) != 0 {
+		expr += " REMOVE " + strings.Join(removes, ", ")
 	}
 	_, err = a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName: &a.table, Key: key(before.ID), UpdateExpression: &expr, ConditionExpression: &cond,
@@ -188,8 +207,25 @@ func pendingMoney(status string, next MoneyState) bool {
 	}
 }
 
+// HasPendingMoney reports whether the booking belongs in the unsettled payment index.
+func (b Booking) HasPendingMoney() bool { return pendingMoney(b.Status, b.Money()) }
+
+func cancelUnpinnedExtras(b *Booking) bool {
+	changed := false
+	for i, extra := range b.Extras {
+		if extra.Status == ExtraCharging && extra.PaymentIntentID == "" {
+			if !changed {
+				b.Extras = slices.Clone(b.Extras)
+				changed = true
+			}
+			b.Extras[i].Status, b.Extras[i].ErrorKind = ExtraFailed, "canceled"
+		}
+	}
+	return changed
+}
+
 // PendingMoney implements Store.
-func (m *Memory) PendingMoney(ctx context.Context, limit int32) ([]string, error) {
+func (m *Memory) PendingMoney(ctx context.Context, _ int32) ([]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -197,33 +233,39 @@ func (m *Memory) PendingMoney(ctx context.Context, limit int32) ([]string, error
 	}
 	var pending []Booking
 	for _, b := range m.bookings {
-		if pendingMoney(b.Status, b.Money()) {
+		if b.HasPendingMoney() {
 			pending = append(pending, b)
 		}
 	}
 	slices.SortFunc(pending, func(a, b Booking) int {
 		return cmp.Or(cmp.Compare(a.MoneyCheckedAt, b.MoneyCheckedAt), cmp.Compare(a.ID, b.ID))
 	})
-	ids := make([]string, 0, min(len(pending), int(limit)))
-	for _, b := range pending[:cap(ids)] {
+	ids := make([]string, 0, len(pending))
+	for _, b := range pending {
 		ids = append(ids, b.ID)
 	}
 	return ids, nil
 }
 
 // PendingMoney implements Store.
-func (a *AWS) PendingMoney(ctx context.Context, limit int32) ([]string, error) {
-	res, err := a.c.Query(ctx, &dynamodb.QueryInput{
-		TableName: &a.table, IndexName: ptr("pending-money"), Limit: &limit,
+func (a *AWS) PendingMoney(ctx context.Context, pageSize int32) ([]string, error) {
+	in := &dynamodb.QueryInput{
+		TableName: &a.table, IndexName: ptr("pending-money"), Limit: &pageSize,
 		KeyConditionExpression: ptr("moneyQueue = :q"), ProjectionExpression: ptr("bookingId"),
 		ExpressionAttributeValues: map[string]types.AttributeValue{":q": str("pending")},
-	})
-	if err != nil {
-		return nil, err
 	}
-	ids := make([]string, 0, len(res.Items))
-	for _, row := range res.Items {
-		ids = append(ids, strAttr(row, "bookingId"))
+	var ids []string
+	for {
+		res, err := a.c.Query(ctx, in)
+		if err != nil {
+			return ids, err
+		}
+		for _, row := range res.Items {
+			ids = append(ids, strAttr(row, "bookingId"))
+		}
+		if len(res.LastEvaluatedKey) == 0 {
+			return ids, nil
+		}
+		in.ExclusiveStartKey = res.LastEvaluatedKey
 	}
-	return ids, nil
 }

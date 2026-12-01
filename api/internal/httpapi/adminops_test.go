@@ -158,6 +158,11 @@ func TestDeliveredTransitionsAndRefusals(t *testing.T) {
 	e := newOpsEnv(t)
 	drop, pick := today().AddDays(3), today().AddDays(10)
 	id, _ := e.seedOps(t, drop, pick, bookings.StatusConfirmed)
+	request := adminReq{method: http.MethodPost, path: "/bookings/" + id + "/delivered", cookie: e.cookie, body: map[string]int{}}
+	wantStatus(t, e.do(request), http.StatusBadRequest, "revision_required")
+	if b := e.booking(t, id); b.Status != bookings.StatusConfirmed || len(b.History) != 0 {
+		t.Fatal("delivered without a revision changed the booking")
+	}
 
 	w := e.act(id, "delivered", nil)
 	wantStatus(t, w, http.StatusOK, "")

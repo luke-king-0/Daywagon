@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
@@ -436,6 +437,39 @@ func TestAdminDaySkipsOrphanItems(t *testing.T) {
 type hidingBooking struct {
 	*bookings.Memory
 	id string
+}
+
+type staleSchedule struct {
+	bookings.Store
+	items []bookings.ScheduleItem
+}
+
+func (s staleSchedule) Schedule(context.Context, calendar.Date, calendar.Date) ([]bookings.ScheduleItem, error) {
+	return s.items, nil
+}
+
+func TestAdminDaySkipsStaleStopsForAnExistingBooking(t *testing.T) {
+	e := newDayEnv(t)
+	id := e.seed("a0000000000000000000000000000001", bookings.StatusConfirmed, nil)
+	ctx := context.Background()
+	items, err := e.store.Schedule(ctx, "2026-12-05", "2026-12-05")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("initial stops = %+v, %v", items, err)
+	}
+	wrongWindow := items[0]
+	wrongWindow.WindowID = "sat-pm"
+	store := staleSchedule{Store: e.store, items: append(items, wrongWindow)}
+	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, store, nil, nil, nil, WithAdmin(e.svc))
+	got := e.get("/day?date=2026-12-05")["stops"].([]any)
+	if len(got) != 1 || got[0].(map[string]any)["windowId"] != items[0].WindowID {
+		t.Fatalf("stale window included: %+v", got)
+	}
+	if err := e.store.Apply(ctx, id, bookings.Transition{From: bookings.StatusConfirmed, To: bookings.StatusCancelled}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.get("/day?date=2026-12-05")["stops"].([]any); len(got) != 0 {
+		t.Fatalf("cancelled stops included: %+v", got)
+	}
 }
 
 func (h hidingBooking) Get(ctx context.Context, id string) (bookings.Booking, error) {

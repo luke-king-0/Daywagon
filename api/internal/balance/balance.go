@@ -47,15 +47,18 @@ type Summary struct {
 	Skipped        int `json:"skipped"`
 	Exhausted      int `json:"exhausted"`
 	Errors         int `json:"errors"`
+	// Truncated counts discovered bookings deferred by the work budget.
+	Truncated int `json:"truncated"`
 }
 
 // Job is the scheduled balance run.
 type Job struct {
-	Store    bookings.Store
-	Pay      payments.Checkout
-	Notifier notify.Notifier
-	Cal      calendar.Config
-	Now      func() time.Time
+	Store            bookings.Store
+	Pay              payments.Checkout
+	StripeConfigured bool
+	Notifier         notify.Notifier
+	Cal              calendar.Config
+	Now              func() time.Time
 }
 
 const (
@@ -72,7 +75,12 @@ func (j *Job) Run(ctx context.Context) (Summary, error) {
 		return sum, errors.New("balance: no booking store")
 	}
 	if j.Pay == nil {
-		log.InfoContext(ctx, "balance run skipped", "event", "balance.skipped", "reason", "no_payments")
+		level := slog.LevelInfo
+		if j.StripeConfigured {
+			level = slog.LevelError
+			sum.Errors++
+		}
+		log.Log(ctx, level, "balance run skipped", "event", "balance.skipped", "reason", "no_payments")
 		return sum, nil
 	}
 	start := time.Now()
@@ -83,14 +91,16 @@ func (j *Job) Run(ctx context.Context) (Summary, error) {
 		now = j.Now
 	}
 	today := j.Cal.Today(now())
-	candidates, storeErr := j.candidates(ctx, start, today)
+	candidates, truncated, storeErr := j.candidates(ctx, start, today)
+	sum.Truncated = truncated
 	if storeErr != nil {
 		sum.Errors++
 		log.ErrorContext(ctx, "balance candidates unavailable", "event", "balance.run", "outcome", "failed", "kind", errorKind(storeErr))
 	}
 	engine := Engine{Store: j.Store, Pay: j.Pay, Notifier: j.Notifier}
-	for _, b := range candidates {
+	for i, b := range candidates {
 		if time.Since(start) >= startWorkBudget || ctx.Err() != nil {
+			sum.Truncated += len(candidates) - i
 			break
 		}
 		// Mark the booking before starting provider work so slow or broken payments yield to older work.
@@ -102,7 +112,6 @@ func (j *Job) Run(ctx context.Context) (Summary, error) {
 		if err := j.Store.SaveMoney(ctx, b, next); err != nil {
 			if !errors.Is(err, bookings.ErrMoneyChanged) {
 				sum.Errors++
-				storeErr = err
 			}
 			continue
 		}
@@ -110,10 +119,9 @@ func (j *Job) Run(ctx context.Context) (Summary, error) {
 			(b.Status == bookings.StatusCancelled && b.BalancePaymentIntentID != "") {
 			sum.Considered++
 			eligible := func(fresh bookings.Booking) bool { return dueNow(fresh, today) }
-			res, _, err := engine.run(ctx, b.ID, target{}, work{confirm: true, limit: MaxAttempts, eligible: eligible, reconcile: true})
+			res, _, err := engine.run(ctx, b.ID, target{}, work{confirm: true, limit: MaxAttempts, eligible: eligible, reconcile: true, autoDate: today})
 			if err != nil {
 				sum.Errors++
-				storeErr = err
 			}
 			switch res {
 			case ResultPaid:
@@ -131,15 +139,15 @@ func (j *Job) Run(ctx context.Context) (Summary, error) {
 			}
 		}
 		for _, extra := range b.Extras {
-			if time.Since(start) >= startWorkBudget || ctx.Err() != nil {
-				break
-			}
 			if extra.Status != bookings.ExtraCharging {
 				continue
 			}
+			if time.Since(start) >= startWorkBudget || ctx.Err() != nil {
+				sum.Truncated++
+				break
+			}
 			if _, _, err := engine.run(ctx, b.ID, target{extraID: extra.ID}, work{confirm: true, reconcile: true}); err != nil {
 				sum.Errors++
-				storeErr = err
 			}
 		}
 	}
@@ -150,16 +158,19 @@ func (j *Job) Run(ctx context.Context) (Summary, error) {
 	log.LogAttrs(ctx, level, "balance run", slog.String("event", "balance.run"), slog.String("outcome", "done"),
 		slog.Int("considered", sum.Considered), slog.Int("paid", sum.Paid), slog.Int("declined", sum.Declined),
 		slog.Int("action_required", sum.ActionRequired), slog.Int("ambiguous", sum.Ambiguous), slog.Int("skipped", sum.Skipped),
-		slog.Int("exhausted", sum.Exhausted), slog.Int("errors", sum.Errors))
-	return sum, storeErr
+		slog.Int("exhausted", sum.Exhausted), slog.Int("errors", sum.Errors), slog.Int("truncated", sum.Truncated))
+	return sum, nil
 }
 
-func (j *Job) candidates(ctx context.Context, start time.Time, today calendar.Date) ([]bookings.Booking, error) {
-	ids, firstErr := j.Store.PendingMoney(ctx, 100)
+func (j *Job) candidates(ctx context.Context, start time.Time, today calendar.Date) ([]bookings.Booking, int, error) {
+	listCtx, cancel := context.WithDeadline(ctx, start.Add(startWorkBudget/4))
+	defer cancel()
+	ids, firstErr := j.Store.PendingMoney(listCtx, 100)
+	queued := len(ids)
 	// Keep a schedule sweep for pre-index bookings and reconciliation of already settled balances.
 	// The durable pending index also covers older trips and cancelled rows removed from the schedule.
 	first, _ := time.Parse("2006-01-02", string(today)[:7]+"-01")
-	items, err := j.Store.Schedule(ctx, calendar.Date(first.AddDate(0, -1, 0).Format("2006-01-02")), today.AddDays(14))
+	items, err := j.Store.Schedule(listCtx, calendar.Date(first.AddDate(0, -1, 0).Format("2006-01-02")), today.AddDays(14))
 	if firstErr == nil {
 		firstErr = err
 	}
@@ -170,14 +181,16 @@ func (j *Job) candidates(ctx context.Context, start time.Time, today calendar.Da
 	}
 	seen := map[string]bool{}
 	var candidates []bookings.Booking
-	for _, id := range ids {
-		if time.Since(start) >= startWorkBudget/2 || ctx.Err() != nil {
-			break
-		}
+	truncated := 0
+	for i, id := range ids {
 		if seen[id] {
 			continue
 		}
 		seen[id] = true
+		if time.Since(start) >= startWorkBudget/2 || ctx.Err() != nil {
+			truncated++
+			continue
+		}
 		b, err := j.Store.Get(ctx, id)
 		if err != nil {
 			if firstErr == nil {
@@ -187,12 +200,16 @@ func (j *Job) candidates(ctx context.Context, start time.Time, today calendar.Da
 		}
 		if needsWork(b, today) {
 			candidates = append(candidates, b)
+		} else if i < queued && !b.HasPendingMoney() {
+			if err := j.Store.SaveMoney(ctx, b, b.Money()); err != nil && !errors.Is(err, bookings.ErrMoneyChanged) && firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
 	slices.SortFunc(candidates, func(a, b bookings.Booking) int {
 		return cmp.Or(cmp.Compare(a.MoneyCheckedAt, b.MoneyCheckedAt), cmp.Compare(a.ID, b.ID))
 	})
-	return candidates, firstErr
+	return candidates, truncated, firstErr
 }
 
 func needsWork(b bookings.Booking, today calendar.Date) bool {

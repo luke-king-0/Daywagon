@@ -40,8 +40,7 @@ var ErrInvalidSignature = errors.New("payments: invalid signature")
 // through. The caller can ask the customer to authenticate.
 var ErrAuthenticationRequired = errors.New("payments: authentication required")
 
-// ErrCardDeclined means the card was declined: declined by the issuer, expired, or otherwise refused. The caller falls
-// back to a Checkout pay link, where the customer can use another card.
+// ErrCardDeclined means the payment method was refused, for example by the issuer or because the card expired.
 var ErrCardDeclined = errors.New("payments: card declined")
 
 // SessionInput describes one Checkout session. AmountCents is used in payment mode only.

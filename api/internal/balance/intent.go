@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
@@ -22,7 +23,7 @@ var (
 	ErrSubmissionUsed = errors.New("balance: submission ID already has different charge details")
 )
 
-// Engine reconciles a booking with the provider before acting on its immutable payment intent IDs.
+// Engine reconciles a booking with the provider before acting on its pinned payment intent IDs.
 type Engine struct {
 	Store    bookings.Store
 	Pay      payments.Checkout
@@ -89,7 +90,7 @@ func (e Engine) attach(ctx context.Context, b bookings.Booking, t target) error 
 	if amount <= 0 || b.StripeCustomerID == "" || !bookings.BalanceChargeable(b.Status) {
 		return bookings.ErrBalanceNotDue
 	}
-	if (t.extraID == "" && b.BalanceAttempts > 0) || (t.extraID != "" && !bookings.ValidSubmissionID(t.extraID)) {
+	if (t.extraID == "" && b.BalanceAttempts > 0 && b.BalanceIntentGeneration == 0) || (t.extraID != "" && !bookings.ValidSubmissionID(t.extraID)) {
 		// Legacy charges created and confirmed in one call. A missing id does not prove no money moved.
 		return errLegacyAttempt
 	}
@@ -101,6 +102,9 @@ func (e Engine) attach(ctx context.Context, b bookings.Booking, t target) error 
 	var chosen payments.Intent
 	for _, pi := range intents {
 		if pi.BookingID != b.ID || pi.Purpose != t.purpose() || pi.SubmissionID != t.extraID {
+			continue
+		}
+		if t.extraID == "" && pi.Status == payments.IntentCanceled {
 			continue
 		}
 		if err := t.validate(b, pi, false); err != nil {
@@ -115,6 +119,8 @@ func (e Engine) attach(ctx context.Context, b bookings.Booking, t target) error 
 		key := t.purpose() + "-pi:" + b.ID
 		if t.extraID != "" {
 			key += ":" + t.extraID
+		} else {
+			key += ":" + strconv.Itoa(b.BalanceIntentGeneration)
 		}
 		chosen, err = e.Pay.CreateIntent(ctx, payments.IntentInput{
 			BookingID: b.ID, Purpose: t.purpose(), SubmissionID: t.extraID, AmountCents: amount,
@@ -140,7 +146,7 @@ func (e Engine) attach(ctx context.Context, b bookings.Booking, t target) error 
 			return readErr
 		}
 		winner, _, _ := t.locate(current)
-		if winner != "" {
+		if winner != "" && (t.extraID != "" || current.BalanceIntentGeneration == b.BalanceIntentGeneration) {
 			e.cancelOrphans(ctx, t, winner, append(matches, chosen))
 		} else if current.Status == bookings.StatusCancelled {
 			e.cancelOrphans(ctx, t, "", append(matches, chosen))
@@ -255,6 +261,7 @@ type work struct {
 	reconcile bool
 	eligible  func(bookings.Booking) bool
 	eventPI   string
+	autoDate  calendar.Date
 }
 
 func (e Engine) run(ctx context.Context, id string, t target, w work) (Result, payments.Intent, error) {
@@ -272,6 +279,13 @@ func (e Engine) run(ctx context.Context, id string, t target, w work) (Result, p
 			return ResultSkipped, payments.Intent{}, nil
 		}
 		if pin == "" {
+			if i >= 0 && b.Status == bookings.StatusCancelled && b.Extras[i].Status == bookings.ExtraCharging {
+				res, err := e.saveObservation(ctx, b, t, payments.Intent{Status: payments.IntentCanceled}, w.reconcile)
+				if errors.Is(err, bookings.ErrMoneyChanged) {
+					continue
+				}
+				return res, payments.Intent{}, err
+			}
 			if !w.confirm || !eligible {
 				return ResultSkipped, payments.Intent{}, nil
 			}
@@ -314,6 +328,20 @@ func (e Engine) run(ctx context.Context, id string, t target, w work) (Result, p
 				return ResultSkipped, payments.Intent{}, err
 			}
 		}
+		if i < 0 && pi.Status == payments.IntentCanceled && bookings.BalanceChargeable(b.Status) {
+			next := b.Money()
+			next.IntentID, next.Status, next.ErrorKind = "", bookings.BalanceDue, ""
+			next.IntentGeneration++
+			err = e.Store.SaveMoney(ctx, b, next)
+			if errors.Is(err, bookings.ErrMoneyChanged) {
+				continue
+			}
+			if err != nil {
+				return ResultAmbiguous, payments.Intent{}, err
+			}
+			logReconciled(ctx, t, next.Status)
+			continue
+		}
 		res, err := e.step(ctx, b, t, w, i, pi, eligible)
 		if errors.Is(err, bookings.ErrMoneyChanged) {
 			continue
@@ -332,6 +360,10 @@ func (e Engine) step(ctx context.Context, b bookings.Booking, t target, w work, 
 		(i >= 0 && b.Extras[i].Status != bookings.ExtraCharging) {
 		return e.saveObservation(ctx, b, t, pi, w.reconcile)
 	}
+	if i < 0 && w.autoDate != "" && b.BalanceLastAttemptDate == w.autoDate {
+		_, err := e.saveObservation(ctx, b, t, pi, w.reconcile)
+		return ResultSkipped, err
+	}
 	if i < 0 && w.limit > 0 && b.BalanceAttempts >= w.limit {
 		_, err := e.saveObservation(ctx, b, t, pi, w.reconcile)
 		return ResultExhausted, err
@@ -342,6 +374,10 @@ func (e Engine) step(ctx context.Context, b bookings.Booking, t target, w work, 
 		next.Attempts++
 		attempt = next.Attempts
 		next.Status = bookings.BalanceCharging
+		next.LastAttemptDate = w.autoDate
+		if next.LastAttemptDate == "" {
+			next.LastAttemptDate = calendar.DefaultConfig().Today(time.Now())
+		}
 	}
 	// The CAS is the last authorization before sending money to Stripe. If cancellation wins
 	// after this write, Stripe itself serializes confirm against cancellation on the same id.
@@ -381,7 +417,11 @@ func (e Engine) logError(ctx context.Context, t target, err error) {
 
 // Charge attempts the balance after delivery (or at the owner's request when limit is 0).
 func Charge(ctx context.Context, store bookings.Store, pay payments.Checkout, notifier notify.Notifier, b bookings.Booking, limit int) (Result, error) {
-	res, _, err := (Engine{Store: store, Pay: pay, Notifier: notifier}).run(ctx, b.ID, target{}, work{confirm: true, limit: limit})
+	w := work{confirm: true, limit: limit}
+	if limit > 0 {
+		w.autoDate = calendar.DefaultConfig().Today(time.Now())
+	}
+	res, _, err := (Engine{Store: store, Pay: pay, Notifier: notifier}).run(ctx, b.ID, target{}, w)
 	return res, err
 }
 

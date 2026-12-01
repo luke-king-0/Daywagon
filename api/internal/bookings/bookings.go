@@ -165,16 +165,18 @@ type Booking struct {
 	// on a booking confirmed before balances existed (see EffectiveBalanceStatus). BalanceAttempts counts the claimed
 	// charge attempts and is the suffix of the off-session idempotency key. BalanceErrorKind is the kind of the last
 	// failure, never a Stripe message. BalanceRefundID is the refund of a paid balance on a cancelled booking.
-	BalanceRefundStatus    string
-	BalanceRefundAttempt   int
-	MoneyVersion           int
-	MoneyCheckedAt         string
-	BalanceStatus          string
-	BalanceAttempts        int
-	BalancePaymentIntentID string
-	BalancePaidAt          string
-	BalanceErrorKind       string
-	BalanceRefundID        string
+	BalanceRefundStatus     string
+	BalanceRefundAttempt    int
+	MoneyVersion            int
+	MoneyCheckedAt          string
+	BalanceStatus           string
+	BalanceAttempts         int
+	BalanceLastAttemptDate  calendar.Date
+	BalanceIntentGeneration int
+	BalancePaymentIntentID  string
+	BalancePaidAt           string
+	BalanceErrorKind        string
+	BalanceRefundID         string
 	// Extras are the owner's extension, late and damage charges.
 	Extras []ExtraCharge
 }
@@ -320,8 +322,8 @@ type Store interface {
 	ManageToken(ctx context.Context, id string) (string, time.Time, error)
 	// Schedule lists the schedule items whose date is from..to inclusive, in any order.
 	Schedule(ctx context.Context, from, to calendar.Date) ([]ScheduleItem, error)
-	// PendingMoney lists bookings with unsettled payments, oldest check first.
-	PendingMoney(ctx context.Context, limit int32) ([]string, error)
+	// PendingMoney lists bookings with unsettled payments, oldest check first, reading up to pageSize per query.
+	PendingMoney(ctx context.Context, pageSize int32) ([]string, error)
 	// SaveMoney compares the booking status, trip revision and money version before storing a new snapshot.
 	SaveMoney(ctx context.Context, before Booking, next MoneyState) error
 	// HasEvent reports whether the webhook event id was marked.

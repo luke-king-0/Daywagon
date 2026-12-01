@@ -124,19 +124,11 @@ func chargeOnDelivery(ctx context.Context, store bookings.Store, pay payments.Ch
 	ctx, cancel := context.WithTimeout(ctx, moneyTimeout)
 	defer cancel()
 	res, err := balance.Charge(ctx, store, pay, notifier, b, balance.MaxAttempts)
-	switch {
-	case err != nil:
+	if err != nil {
+		logOperationError(ctx, "balance.charge", "settle", "balance charge could not be reconciled", err)
 		return string(balance.ResultAmbiguous) // the job picks it up
-	case res == balance.ResultPaid:
-		return bookings.BalancePaid
-	case res == balance.ResultDeclined:
-		return bookings.BalanceFailed
-	case res == balance.ResultActionRequired:
-		return bookings.BalanceActionRequired
-	case res == balance.ResultAmbiguous:
-		return string(balance.ResultAmbiguous)
 	}
-	return bookings.BalanceNone
+	return chargeResultName(res)
 }
 
 type collectedRequest struct {

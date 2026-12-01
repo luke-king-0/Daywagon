@@ -1,6 +1,7 @@
 package bookings
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -354,7 +355,11 @@ func (a *AWS) withStops(b, next Booking, u *types.Update) ([]types.TransactWrite
 	if err != nil {
 		return nil, err
 	}
-	expr := *u.UpdateExpression + ", stopKeys = :sk, #rev = #rev + :one"
+	expr, removes, _ := strings.Cut(*u.UpdateExpression, " REMOVE ")
+	expr += ", stopKeys = :sk, #rev = #rev + :one"
+	if removes != "" {
+		expr += " REMOVE " + removes
+	}
 	cond := *u.ConditionExpression + " AND #rev = :rev"
 	u.UpdateExpression, u.ConditionExpression = &expr, &cond
 	u.ExpressionAttributeNames["#rev"] = "revision"
@@ -441,8 +446,11 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 			return b, nil, err
 		}
 		u := a.statusUpdate(id, t.From, t.To)
+		closingMoney := !BalanceChargeable(t.To)
 		if t.ExpectedMoneyVersion != nil {
 			u.ConditionExpression = ptr(*u.ConditionExpression + moneyVersionGuard(*t.ExpectedMoneyVersion, u.ExpressionAttributeValues))
+		} else if closingMoney {
+			u.ConditionExpression = ptr(*u.ConditionExpression + moneyVersionGuard(b.MoneyVersion, u.ExpressionAttributeValues))
 		}
 		if t.ExpectedBalanceIntent != nil {
 			cond := *u.ConditionExpression
@@ -477,6 +485,7 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 			u.ExpressionAttributeValues[":mi"] = &types.AttributeValueMemberBOOL{Value: t.MissingItems}
 		}
 		if t.Payment != nil {
+			b.BalanceRefundStatus = cmp.Or(t.Payment.BalanceRefundStatus, b.BalanceRefundStatus)
 			if t.Payment.BalanceRefundStatus == BalanceRefundOwed {
 				expr += ", moneyQueue = :queue, moneyCheckedAt = if_not_exists(moneyCheckedAt, :unchecked)"
 				u.ExpressionAttributeValues[":queue"], u.ExpressionAttributeValues[":unchecked"] = str("pending"), str("0")
@@ -487,6 +496,15 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 				maps.Copy(u.ExpressionAttributeNames, pn)
 				maps.Copy(u.ExpressionAttributeValues, pv)
 			}
+		}
+		if t.To == StatusCancelled && cancelUnpinnedExtras(&b) {
+			av, err := toAV(b.Extras)
+			if err != nil {
+				return b, nil, err
+			}
+			expr += ", extras = :cancelExtras, moneyVersion = :cancelVersion"
+			u.ExpressionAttributeValues[":cancelExtras"] = av
+			u.ExpressionAttributeValues[":cancelVersion"] = num(int64(b.MoneyVersion + 1))
 		}
 		// Paying a pay-now link confirms the booking long after the token was issued at approval: the public manage
 		// window (ManagePublicWindow, read from manageIssuedAt) starts again at payment, in the same update.
@@ -502,6 +520,9 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 		balanceInit(b, u)
 		if err := a.tokenWrites(b, u); err != nil {
 			return b, nil, err
+		}
+		if closingMoney && !b.HasPendingMoney() {
+			u.UpdateExpression = ptr(*u.UpdateExpression + " REMOVE moneyQueue")
 		}
 		return b, u, nil
 	})
@@ -720,6 +741,7 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	b.PaySessionID, b.PayLinkAttempt, b.PayLinkExpiresAt = s("paySessionId"), s("payLinkAttempt"), s("payLinkExpiresAt")
 	b.DepositRefundAttempt = s("refundAttempt")
 	b.BalanceStatus, b.BalanceAttempts, b.BalanceErrorKind = s("balanceStatus"), int(n("balanceAttempts")), s("balanceErrorKind")
+	b.BalanceLastAttemptDate, b.BalanceIntentGeneration = calendar.Date(s("balanceLastAttemptDate")), int(n("balanceIntentGeneration"))
 	b.BalanceRefundAttempt = int(n("balanceRefundAttempt"))
 	b.BalanceRefundStatus, b.MoneyCheckedAt, b.MoneyVersion = s("balanceRefundStatus"), s("moneyCheckedAt"), int(n("moneyVersion"))
 	b.BalancePaymentIntentID, b.BalancePaidAt, b.BalanceRefundID = s("balancePaymentIntentId"), s("balancePaidAt"), s("balanceRefundId")

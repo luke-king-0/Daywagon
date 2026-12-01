@@ -77,6 +77,24 @@ func (e *webhookEnv) holdStatus(t *testing.T, id string) string {
 	return h.Status
 }
 
+func TestLegacyBalanceCheckoutEventsLeaveDepositAndBookingAlone(t *testing.T) {
+	e := newWebhookEnv()
+	id, holdID := e.book(t, "near")
+	holdStatus := e.holdStatus(t, holdID)
+	for _, typ := range []string{payments.EventCompleted, payments.EventExpired} {
+		e.event(typ, typ, id)
+		e.pay.ParseEvent.Purpose = payments.PurposeBalance
+		e.pay.ParseEvent.Mode = string(payments.ModePayment)
+		e.pay.ParseEvent.PaymentIntentID = "pi_legacy_balance"
+		wantStatus(t, e.hook("{}"), http.StatusOK, "")
+		b := e.booking(t, id)
+		if b.Status != bookings.StatusPendingPayment || b.DepositPaymentIntentID != "" || b.BalancePaymentIntentID != "" ||
+			e.holdStatus(t, holdID) != holdStatus || len(e.pay.Refunds()) != 0 || e.notify.n != 0 {
+			t.Fatalf("legacy event %q changed the booking, hold or refunds", typ)
+		}
+	}
+}
+
 func TestWebhookCompletedPayment(t *testing.T) {
 	e := newWebhookEnv()
 	id, holdID := e.book(t, "near")

@@ -10,6 +10,7 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -35,6 +36,28 @@ func cancelBooking(ctx context.Context, engine Engine, id string) error {
 		return err
 	}
 	return engine.Cancel(ctx, id, bookings.Transition{From: b.Status, To: bookings.StatusCancelled})
+}
+
+type failCancelApply struct{ bookings.Store }
+
+func (failCancelApply) Apply(context.Context, string, bookings.Transition) error {
+	return context.DeadlineExceeded
+}
+
+type checkRetiredPins struct {
+	bookings.Store
+	pay *payments.Fake
+	t   *testing.T
+}
+
+func (s checkRetiredPins) SaveMoney(ctx context.Context, b bookings.Booking, next bookings.MoneyState) error {
+	if b.BalancePaymentIntentID != "" && next.IntentID != b.BalancePaymentIntentID {
+		pi, err := s.pay.RetrieveIntent(ctx, b.BalancePaymentIntentID)
+		if err != nil || pi.Status != payments.IntentCanceled || next.IntentID != "" {
+			s.t.Errorf("retired pin must already be canceled: %s, %v", pi.Status, err)
+		}
+	}
+	return s.Store.SaveMoney(ctx, b, next)
 }
 
 func assertMoney(ctx context.Context, t *testing.T, e *env, id string, neverCharge bool) {
@@ -120,7 +143,10 @@ func TestMoneyProof(t *testing.T) {
 		t.Run(strconv.Itoa(seed), func(t *testing.T) {
 			ctx := quietContext()
 			e := newEnv()
-			engine := newEngine(e)
+			store := checkRetiredPins{Store: e.store, pay: e.pay, t: t}
+			e.job.Store = store
+			engine := Engine{Store: store, Pay: e.pay}
+			broken := Engine{Store: failCancelApply{store}, Pay: e.pay}
 			rng := rand.New(rand.NewSource(int64(seed))) // #nosec G404 -- deterministic test interleavings
 			var ids []string
 			for i := range 4 {
@@ -133,9 +159,19 @@ func TestMoneyProof(t *testing.T) {
 					}
 					continue
 				}
-				_, err := Charge(ctx, e.store, e.pay, nil, bookings.Booking{ID: id}, MaxAttempts)
+				_, err := Charge(ctx, store, e.pay, nil, bookings.Booking{ID: id}, MaxAttempts)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if i == 1 {
+					if err := cancelBooking(ctx, broken, id); !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatalf("failed cancellation: %v", err)
+					}
+					b := e.get(t, id)
+					pi, err := e.pay.RetrieveIntent(ctx, b.BalancePaymentIntentID)
+					if err != nil || b.Status != bookings.StatusConfirmed || pi.Status != payments.IntentCanceled {
+						t.Fatalf("failed cancellation did not leave a canceled pin: %s, %s, %v", b.Status, pi.Status, err)
+					}
 				}
 			}
 			outcomes := []string{"", payments.FakeDecline, payments.FakeAuthenticate, payments.FakeLostResponse, payments.FakeTimeout, payments.FakeProcessing}
@@ -149,7 +185,7 @@ func TestMoneyProof(t *testing.T) {
 				delivered := func() {
 					entry := bookings.Transition{From: bookings.StatusConfirmed, To: bookings.StatusDelivered, ExpectedRevision: &original.Revision}
 					if e.store.Apply(ctx, id, entry) == nil {
-						_, _ = Charge(ctx, e.store, e.pay, nil, original, MaxAttempts)
+						_, _ = Charge(ctx, store, e.pay, nil, original, MaxAttempts)
 					}
 				}
 				customer := func() {
@@ -159,8 +195,9 @@ func TestMoneyProof(t *testing.T) {
 					}
 				}
 				cancel := func() { _ = cancelBooking(ctx, engine, id) }
+				failedCancel := func() { _ = cancelBooking(ctx, broken, id) }
 				extraSubmit := func() { _, _ = engine.AddExtra(ctx, id, extra) }
-				owner := func() { _, _ = Charge(ctx, e.store, e.pay, nil, original, 0) }
+				owner := func() { _, _ = Charge(ctx, store, e.pay, nil, original, 0) }
 				ev := payments.Event{
 					ID: "evt_stale_" + id, Type: payments.EventIntentFailed, BookingID: id,
 					Purpose: payments.PurposeBalance, PaymentIntentID: original.BalancePaymentIntentID,
@@ -176,7 +213,7 @@ func TestMoneyProof(t *testing.T) {
 				ev.ID, ev.Type = "evt_success_"+id, payments.EventIntentSucceeded
 				success := replay(ev)
 				actions = append(actions, delivered, delivered, customer, customer, oldFailure, oldFailure,
-					success, cancel, owner, extraSubmit, extraSubmit)
+					success, cancel, failedCancel, owner, extraSubmit, extraSubmit)
 			}
 			job := func() { _, _ = e.job.Run(ctx) }
 			actions = append(actions, job, job, job, func() { e.pay.Advance(25 * time.Hour) })
@@ -214,6 +251,46 @@ type pausedConfirm struct {
 	payments.Checkout
 	entered, resume chan struct{}
 	once            sync.Once
+}
+
+func TestFailedCancelApplyAllowsOneReplacement(t *testing.T) {
+	ctx := quietContext()
+	e := newEnv()
+	id := e.confirmed(t, yesterday, nil)
+	e.pay.QueueIntentOutcomes(payments.FakeDecline)
+	if result, err := Charge(ctx, e.store, e.pay, nil, bookings.Booking{ID: id}, 0); err != nil || result != ResultDeclined {
+		t.Fatalf("first charge: %s, %v", result, err)
+	}
+	before := e.get(t, id)
+	broken := Engine{Store: failCancelApply{e.store}, Pay: e.pay}
+	if err := cancelBooking(ctx, broken, id); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	log := captureLogs(t)
+	ctx = reqlog.WithLogger(ctx, slog.Default())
+	if result, err := Charge(ctx, e.store, e.pay, nil, before, 0); err != nil || result != ResultPaid {
+		t.Fatalf("replacement charge: %s, %v", result, err)
+	}
+	after := e.get(t, id)
+	if after.BalanceIntentGeneration != 1 || after.BalancePaymentIntentID == before.BalancePaymentIntentID ||
+		after.BalanceAttempts != 2 || after.Status != bookings.StatusConfirmed {
+		t.Fatalf("replacement: %s, generation %d, attempts %d, status %s", after.BalancePaymentIntentID,
+			after.BalanceIntentGeneration, after.BalanceAttempts, after.Status)
+	}
+	input := payments.IntentInput{BookingID: id, Purpose: payments.PurposeBalance,
+		CustomerID: after.StripeCustomerID, PaymentMethodID: after.PaymentMethodID, AmountCents: bookings.BalanceCents(after.Quote),
+		IdempotencyKey: "balance-pi:" + id + ":1"}
+	replayed, err := e.pay.CreateIntent(ctx, input)
+	if err != nil || replayed.ID != after.BalancePaymentIntentID {
+		t.Fatalf("generation key did not replay the replacement: %s, %v", replayed.ID, err)
+	}
+	if !strings.Contains(log.String(), `"event":"balance.reconcile"`) || !strings.Contains(log.String(), `"level":"ERROR"`) {
+		t.Fatalf("replacement was not logged: %s", log.String())
+	}
+	if _, err := e.pay.PayFakeIntent(ctx, before.BalancePaymentIntentID); err == nil {
+		t.Fatal("the canceled pin could still charge")
+	}
+	assertMoney(ctx, t, e, id, false)
 }
 
 func (p *pausedConfirm) ConfirmIntent(ctx context.Context, in payments.ConfirmIntentInput) (payments.Intent, error) {

@@ -1,6 +1,7 @@
 package payments
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,10 +9,12 @@ import (
 	"github.com/stripe/stripe-go/v87"
 )
 
-const (
-	metaIntentBooking = "booking_id"
-	metaSubmission    = "submission_id"
-)
+const metaSubmission = "submissionId"
+
+func intentMetadata(metadata map[string]string) (bookingID, submissionID string) {
+	// Existing intents can still be recovered by either retrieval or listing after the metadata change.
+	return cmp.Or(metadata[metaBookingID], metadata["booking_id"]), cmp.Or(metadata[metaSubmission], metadata["submission_id"])
+}
 
 // CreateIntent creates a card-only PaymentIntent without charging it.
 func (s *Stripe) CreateIntent(ctx context.Context, in IntentInput) (Intent, error) {
@@ -22,7 +25,7 @@ func (s *Stripe) CreateIntent(ctx context.Context, in IntentInput) (Intent, erro
 		Amount: stripe.Int64(in.AmountCents), Currency: stripe.String(currency),
 		Customer: stripe.String(in.CustomerID), Confirm: stripe.Bool(false),
 		ConfirmationMethod: stripe.String("automatic"), CaptureMethod: stripe.String("automatic"),
-		Metadata: map[string]string{metaIntentBooking: in.BookingID, metaPurpose: in.Purpose},
+		Metadata: map[string]string{metaBookingID: in.BookingID, metaPurpose: in.Purpose},
 	}
 	params.AddExtra("payment_method_types[0]", "card")
 	if in.PaymentMethodID != "" {
@@ -76,9 +79,10 @@ func stripeIntent(pi *stripe.PaymentIntent, err error) (Intent, error) {
 	if pi == nil || pi.ID == "" {
 		return Intent{}, errors.New("payments: missing payment intent")
 	}
+	bookingID, submissionID := intentMetadata(pi.Metadata)
 	in := Intent{
 		ID: pi.ID, ClientSecret: pi.ClientSecret, Status: string(pi.Status),
-		BookingID: pi.Metadata[metaIntentBooking], Purpose: pi.Metadata[metaPurpose], SubmissionID: pi.Metadata[metaSubmission],
+		BookingID: bookingID, Purpose: pi.Metadata[metaPurpose], SubmissionID: submissionID,
 		Currency: string(pi.Currency), AmountCents: pi.Amount, ReceivedCents: pi.AmountReceived,
 	}
 	if pi.Customer != nil {

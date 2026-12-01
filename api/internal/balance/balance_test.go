@@ -175,6 +175,10 @@ func TestRunAmbiguousThenOKCreatesOneCharge(t *testing.T) {
 		t.Fatalf("booking = %+v", got)
 	}
 	e.pay.ChargeErr = nil
+	if sum, err = e.job.Run(context.Background()); err != nil || sum.Skipped != 1 || len(e.pay.Confirmations()) != 1 {
+		t.Fatalf("same-day run attempted the intent again: %+v, %v", sum, err)
+	}
+	e.job.Now = fixed("2026-12-06", 7)
 	if sum, err = e.job.Run(context.Background()); err != nil || sum.Paid != 1 {
 		t.Fatalf("sum = %+v, %v", sum, err)
 	}
@@ -199,7 +203,9 @@ func TestRunDeclinedAndSCARetryUpToFiveThenStop(t *testing.T) {
 			e := newEnv()
 			id := e.confirmed(t, "2026-12-01", nil) // dropped off days ago: still retried
 			e.pay.ChargeErr = tc.err
-			for range 7 {
+			for day := range 7 {
+				now := fixed(today, 7)().AddDate(0, 0, day)
+				e.job.Now = func() time.Time { return now }
 				if _, err := e.job.Run(context.Background()); err != nil {
 					t.Fatal(err)
 				}
@@ -278,6 +284,138 @@ func TestRunChargesDeliveredBookings(t *testing.T) {
 	}
 }
 
+func TestRunSettlesAnExtraInOldestCheckedOrder(t *testing.T) {
+	e := newEnv()
+	ctx := quietContext()
+	newer := e.confirmed(t, yesterday, nil)
+	older := e.confirmed(t, today, nil)
+	for _, id := range []string{newer, older} {
+		b := e.get(t, id)
+		next := b.Money()
+		next.CheckedAt = "2026-12-03"
+		if id == older {
+			next.CheckedAt = "2026-12-02"
+			next.Extras = []bookings.ExtraCharge{{ID: submission, Kind: bookings.ExtraLate, Status: bookings.ExtraCharging, AmountCents: 1200}}
+		}
+		if err := e.store.SaveMoney(ctx, b, next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sum, err := e.job.Run(ctx); err != nil || sum.Paid != 1 || sum.Considered != 1 {
+		t.Fatalf("run = %+v, %v", sum, err)
+	}
+	extra := e.get(t, older).Extras[0]
+	calls := e.pay.Confirmations()
+	if extra.Status != bookings.ExtraPaid || len(calls) != 2 || calls[0].IntentID != extra.PaymentIntentID ||
+		calls[1].IntentID != e.get(t, newer).BalancePaymentIntentID {
+		t.Fatalf("checked order: extra %s, confirmations %+v", extra.Status, calls)
+	}
+}
+
+func TestRunRepairsAnUnpinnedExtraOnAPreviousCancellation(t *testing.T) {
+	e := newEnv()
+	ctx := quietContext()
+	id := e.confirmed(t, yesterday, nil)
+	b := e.get(t, id)
+	next := b.Money()
+	next.Extras = []bookings.ExtraCharge{{ID: submission, Kind: bookings.ExtraLate, Status: bookings.ExtraCharging, AmountCents: 1200}}
+	if err := e.store.SaveMoney(ctx, b, next); err != nil {
+		t.Fatal(err)
+	}
+	// Model a cancellation from before Apply closed unpinned extras.
+	if err := e.store.SetStatus(ctx, id, bookings.StatusConfirmed, bookings.StatusCancelled); err != nil {
+		t.Fatal(err)
+	}
+	if sum, err := e.job.Run(ctx); err != nil || sum.Errors != 0 {
+		t.Fatalf("run = %+v, %v", sum, err)
+	}
+	b = e.get(t, id)
+	if extra := b.Extras[0]; extra.Status != bookings.ExtraFailed || extra.ErrorKind != "canceled" ||
+		b.HasPendingMoney() || len(e.pay.Confirmations()) != 0 {
+		t.Fatalf("extra = %+v, still pending = %v", extra, b.HasPendingMoney())
+	}
+}
+
+type failMoneySave struct {
+	bookings.Store
+	id string
+}
+
+func (s failMoneySave) SaveMoney(ctx context.Context, b bookings.Booking, next bookings.MoneyState) error {
+	if b.ID == s.id {
+		return errors.New("failed money write")
+	}
+	return s.Store.SaveMoney(ctx, b, next)
+}
+
+func TestRunLogsBookingErrorsWithoutAskingSchedulerToRetry(t *testing.T) {
+	e := newEnv()
+	bad := e.confirmed(t, yesterday, nil)
+	good := e.confirmed(t, yesterday, nil)
+	e.job.Store = failMoneySave{Store: e.store, id: bad}
+	logs := captureLogs(t)
+	if sum, err := e.job.Run(context.Background()); err != nil || sum.Errors != 1 || sum.Paid != 1 {
+		t.Fatalf("run = %+v, %v", sum, err)
+	}
+	if !strings.Contains(logs.String(), `"level":"ERROR"`) || !strings.Contains(logs.String(), `"event":"balance.run"`) ||
+		!strings.Contains(logs.String(), `"truncated":0`) || e.get(t, good).BalanceStatus != bookings.BalancePaid {
+		t.Fatalf("run log or paid booking missing: %s", logs.String())
+	}
+}
+
+type staleMoneyQueue struct {
+	bookings.Store
+	ids   []string
+	saved []string
+}
+
+func (s *staleMoneyQueue) PendingMoney(context.Context, int32) ([]string, error) {
+	return s.ids, nil
+}
+
+func (s *staleMoneyQueue) SaveMoney(ctx context.Context, b bookings.Booking, next bookings.MoneyState) error {
+	s.saved = append(s.saved, b.ID)
+	return s.Store.SaveMoney(ctx, b, next)
+}
+
+func TestCandidatesClearStaleQueueRowsAndPreserveFutureWork(t *testing.T) {
+	e := newEnv()
+	ctx := quietContext()
+	stale := e.confirmed(t, yesterday, nil)
+	future := e.confirmed(t, today, nil)
+	if err := e.store.SetStatus(ctx, stale, bookings.StatusConfirmed, bookings.StatusCancelled); err != nil {
+		t.Fatal(err)
+	}
+	store := &staleMoneyQueue{Store: e.store, ids: []string{stale, future}}
+	e.job.Store = store
+	if candidates, truncated, err := e.job.candidates(ctx, time.Now(), today); err != nil || truncated != 0 || len(candidates) != 0 {
+		t.Fatalf("candidates = %d, truncated = %d, err = %v", len(candidates), truncated, err)
+	}
+	if len(store.saved) != 1 || store.saved[0] != stale || !e.get(t, future).HasPendingMoney() {
+		t.Fatalf("saved %v, future still pending = %v", store.saved, e.get(t, future).HasPendingMoney())
+	}
+	if _, truncated, _ := e.job.candidates(ctx, time.Now().Add(-startWorkBudget), today); truncated != 2 {
+		t.Fatalf("truncated = %d, want 2", truncated)
+	}
+}
+
+func TestExtraSubmissionConflictKeepsOriginalCharge(t *testing.T) {
+	e := newEnv()
+	id := e.confirmed(t, today, nil)
+	extra := bookings.ExtraCharge{ID: submission, Kind: bookings.ExtraDamage, AmountCents: 1200, Status: bookings.ExtraCharging}
+	engine := newEngine(e)
+	if _, err := engine.AddExtra(quietContext(), id, extra); err != nil {
+		t.Fatal(err)
+	}
+	extra.AmountCents *= 2
+	if original, err := engine.AddExtra(quietContext(), id, extra); !errors.Is(err, ErrSubmissionUsed) || original.AmountCents != 1200 {
+		t.Fatalf("conflicting submission: %+v, %v", original, err)
+	}
+	if len(e.pay.Confirmations()) != 1 {
+		t.Fatal("conflicting submission reached Stripe")
+	}
+}
+
 func TestRunNothingDueWhenDepositCoversTotal(t *testing.T) {
 	e := newEnv()
 	e.confirmed(t, yesterday, func(b *bookings.Booking) { b.Quote.DepositCents = b.Quote.TotalCents })
@@ -310,6 +448,14 @@ func TestRunSkipsWithoutPayments(t *testing.T) {
 	}
 	if e.get(t, id).BalanceStatus != bookings.BalanceDue {
 		t.Fatal("booking changed")
+	}
+	logs.Reset()
+	e.job.StripeConfigured = true
+	if sum, err := e.job.Run(context.Background()); err != nil || sum.Errors != 1 {
+		t.Fatalf("configured sum = %+v, %v", sum, err)
+	}
+	if !strings.Contains(logs.String(), `"level":"ERROR"`) {
+		t.Fatalf("configured payments unavailable: %s", logs.String())
 	}
 }
 
