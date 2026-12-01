@@ -28,7 +28,7 @@ type client interface {
 }
 
 // AWS stores the capacity map, its reservation mirror, checkout holds and per-window crew slot counters in
-// separate tables (slot counters share the schedule table under stopId = "slot#<date>#<windowId>").
+// separate tables (slot counters share the schedule table with whole-day blocks).
 type AWS struct {
 	c                                        client
 	inventory, reservations, holds, schedule string
@@ -102,6 +102,9 @@ func update(table string, key, fields item, remove []string, condition string, v
 type mutation struct {
 	items    writes
 	deadline time.Time
+	// deadlineError overrides ErrNotPending for pre-cutover confirmation, which
+	// must settle legacy checkout separately when it expires during a send.
+	deadlineError error
 	// committed strongly checks the operation ID or its terminal state after an ambiguous outcome.
 	committed func(context.Context) (bool, error)
 }
@@ -185,13 +188,17 @@ func (a *AWS) run(ctx context.Context, build func() (mutation, error)) (bool, er
 		if err != nil || len(m.items) == 0 {
 			return false, err
 		}
+		expired := m.deadlineError
+		if expired == nil {
+			expired = ErrNotPending
+		}
 		started := a.now()
 		input := &dynamodb.TransactWriteItemsInput{TransactItems: m.items, ClientRequestToken: ptr(id())}
 		for send := 0; ; send++ {
 			now := a.now()
 			if (!m.deadline.IsZero() && !now.Before(m.deadline)) || !now.Before(started.Add(tokenWindow)) {
 				if send == 0 {
-					return false, ErrNotPending
+					return false, expired
 				}
 				break
 			}
@@ -237,7 +244,7 @@ func (a *AWS) run(ctx context.Context, build func() (mutation, error)) (bool, er
 				return true, nil
 			}
 			if !m.deadline.IsZero() && !a.now().Before(m.deadline) {
-				return false, ErrNotPending
+				return false, expired
 			}
 		}
 		return false, err
@@ -284,6 +291,9 @@ func decodeHold(row item) (Info, error) {
 			h.ReservationKeys[sku] = k
 		}
 	}
+	h.LegacySlotClaim = field(row, "legacySlotClaim") == "yes"
+	h.LegacyRejected = field(row, "legacyRejected") == "yes"
+	h.HasSlotKeys = row["slotKeys"] != nil
 	h.Slots, err = decodeSlotKeys(row["slotKeys"])
 	if err != nil {
 		return Info{}, err
@@ -322,7 +332,7 @@ func (a *AWS) applied(id, op string, target func(Info) bool) func(context.Contex
 }
 
 // Hold reserves every line over the days range, claims the trip's window slots in the schedule table, and writes
-// the pending hold in one transaction (2n + 1 + slots actions; at most 2n + 3).
+// the pending hold in one transaction (2n + 1 + service dates; at most 2n + 3 actions).
 func (a *AWS) Hold(ctx context.Context, req HoldReq) (string, error) {
 	if err := validate(req); err != nil {
 		return "", err
@@ -346,7 +356,7 @@ func (a *AWS) Hold(ctx context.Context, req HoldReq) (string, error) {
 		if err != nil {
 			return mutation{}, err
 		}
-		sItems, err := a.slotWrites(ctx, nil, slots, "")
+		sItems, err := a.slotWrites(ctx, nil, slots, req.Trip, "", false, false)
 		if err != nil {
 			return mutation{}, err
 		}
@@ -355,7 +365,7 @@ func (a *AWS) Hold(ctx context.Context, req HoldReq) (string, error) {
 		if len(slots) > 0 {
 			row["slotKeys"] = slotKeyMap(slots)
 		}
-		return mutation{append(items, create(a.holds, "holdId", row)), req.ExpiresAt, a.applied(hid, op, func(Info) bool { return true })}, nil
+		return mutation{items: append(items, create(a.holds, "holdId", row)), deadline: req.ExpiresAt, committed: a.applied(hid, op, func(Info) bool { return true })}, nil
 	})
 	if err != nil {
 		return "", err

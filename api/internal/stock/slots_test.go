@@ -27,7 +27,13 @@ func TestBarrierLastWindowSlot(t *testing.T) {
 		{"cap 2 one taken", 2, 1, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := testStock(Need{Dollies: 50})
+			const n = 20
+			sku := func(i int) string { return fmt.Sprintf("item-%d", i) }
+			limits := Need{Dollies: 1}
+			for i := range n {
+				limits[sku(i)] = 1
+			}
+			m := testStock(limits)
 			m.SetStopsPerWindow(tc.cap)
 			exp := clockBase.Add(time.Hour)
 			drop := calendar.Date("2026-12-05")
@@ -41,7 +47,6 @@ func TestBarrierLastWindowSlot(t *testing.T) {
 				must(t, err)
 			}
 
-			const n = 20
 			var ready sync.WaitGroup
 			ready.Add(n)
 			gate := make(chan struct{})
@@ -61,7 +66,7 @@ func TestBarrierLastWindowSlot(t *testing.T) {
 					// Give each contender a distinct pickup window so all 20 contend on the exact drop-off slot.
 					pDate := calendar.Date("2026-12-10").AddDays(i)
 					hid, err := m.Hold(ctx, HoldReq{
-						Days: calendar.HeldDays(drop, pDate, 1), Need: Need{Dollies: 1}, ExpiresAt: exp,
+						Days: calendar.HeldDays(drop, pDate, 1), Need: Need{sku(i): 1}, ExpiresAt: exp,
 						Trip: Trip{DropoffDate: drop, DropoffWindow: "wke-0800", PickupDate: pDate, PickupWindow: "wkd-1700", Plan: "2w"},
 					})
 					switch {
@@ -85,6 +90,15 @@ func TestBarrierLastWindowSlot(t *testing.T) {
 			if got := usage[Slot{Date: drop, WindowID: "wke-0800"}]; got != tc.expected {
 				t.Fatalf("slot count = %d, want %d", got, tc.expected)
 			}
+			used, _, err := m.Capacity(ctx, limits, drop, drop)
+			must(t, err)
+			h, err := m.Get(ctx, winner.Load().(string))
+			must(t, err)
+			for i := range n {
+				if used[drop][sku(i)] != h.Need[sku(i)] {
+					t.Fatalf("losing SKU %s reserved", sku(i))
+				}
+			}
 			// Releasing the winner returns the slot cleanly.
 			must(t, m.Release(ctx, winner.Load().(string)))
 			usage, err = m.WindowUsage(ctx, drop, drop)
@@ -92,11 +106,7 @@ func TestBarrierLastWindowSlot(t *testing.T) {
 			if got := usage[Slot{Date: drop, WindowID: "wke-0800"}]; got != tc.prefill {
 				t.Fatalf("after release slot count = %d, want %d", got, tc.prefill)
 			}
-			if tc.prefill == 0 {
-				if _, ok := m.db.rows[rowKey{tableSchedule, "2026-12", "slot#2026-12-05#wke-0800"}]; ok {
-					t.Fatal("empty slot row was not deleted on release")
-				}
-			}
+
 		})
 	}
 }
@@ -142,6 +152,14 @@ func TestSelfReturnAndSelfPickupSlotCounting(t *testing.T) {
 	})
 	if !errors.Is(err, ErrWindowFull) {
 		t.Fatalf("duplicate collection err = %v, want ErrWindowFull", err)
+	}
+	// The existing collection also excludes a new delivery or handoff at that same time.
+	for _, handoff := range []bool{false, true} {
+		next := pick.AddDays(1)
+		_, err = m.Hold(ctx, HoldReq{Days: calendar.HeldDays(pick, next, 1), Need: Need{Dollies: 1}, ExpiresAt: exp, Trip: Trip{DropoffDate: pick, DropoffWindow: "wkd-1700", PickupDate: next, PickupWindow: "wkd-1900", Plan: "4d", SelfPickup: handoff}})
+		if !errors.Is(err, ErrWindowFull) {
+			t.Fatalf("handoff %v into an existing collection: %v", handoff, err)
+		}
 	}
 	// Both self-pickup and self-return counts only the handoff appointment.
 	h3, err := m.Hold(ctx, HoldReq{
@@ -292,7 +310,8 @@ func TestSeededCrewCapMix(t *testing.T) {
 			h, gerr := m.Get(ctx, hid)
 			must(t, gerr)
 			if h.Status == StatusConfirmed {
-				err = m.ShortenTo(ctx, hid, h.Trip.DropoffDate.AddDays(rng.Intn(4)))
+				last := h.Trip.DropoffDate.AddDays(rng.Intn(4))
+				err = m.ShortenTo(ctx, hid, last, last)
 			}
 		}
 		if err != nil && !errors.Is(err, ErrSoldOut) && !errors.Is(err, ErrWindowFull) && !errors.Is(err, ErrNotPending) && !errors.Is(err, ErrNotConfirmed) {
@@ -368,7 +387,7 @@ func TestThirtyLineRescheduleBudgetWithCrewSlots(t *testing.T) {
 	to := Trip{DropoffDate: "2026-12-12", DropoffWindow: "wke-1000", PickupDate: "2026-12-15", PickupWindow: "wkd-1900", Plan: "4d"}
 	actions, err := m.BuildReschedule(ctx, hid, owner, id(), from, to, calendar.HeldDays(to.DropoffDate, to.PickupDate, 1))
 	must(t, err)
-	// 30*3 stock + 1 hold + 4 slot actions = 95; plus 1 booking + 4 schedule stops = 100 (DynamoDB limit).
+	// 30*3 stock + 1 hold + 4 date-state actions = 95; plus 1 booking + 4 schedule stops = 100 (DynamoDB limit).
 	if len(actions) != 95 || len(actions)+5 != 100 {
 		t.Fatalf("actions = %d (with booking+stops = %d), want 95 (100 total)", len(actions), len(actions)+5)
 	}
@@ -392,4 +411,101 @@ func TestLegacyStopOccupiesOverlappingWindows(t *testing.T) {
 	req.Trip.DropoffWindow = "wke-1200"
 	_, err = m.Hold(ctx, req)
 	must(t, err)
+}
+
+func TestEarlyCollectionReleasesCrewSlotDuringCleaning(t *testing.T) {
+	m := testStock(Need{Dollies: 2})
+	drop, collect := calendar.Date("2026-12-05"), calendar.Date("2026-12-07")
+	trip := Trip{DropoffDate: drop, DropoffWindow: "wke-0800", PickupDate: collect, PickupWindow: "wkd-1700", Plan: "4d"}
+	hid, err := m.Hold(ctx, HoldReq{Days: calendar.HeldDays(drop, collect, 1), Need: Need{Dollies: 1}, ExpiresAt: clockBase.Add(time.Hour), Trip: trip})
+	must(t, err)
+	must(t, m.Confirm(ctx, hid))
+	must(t, m.ShortenTo(ctx, hid, collect, collect.AddDays(-1)))
+	usage, err := m.WindowUsage(ctx, drop, collect)
+	must(t, err)
+	used, _, err := m.Capacity(ctx, Need{Dollies: 1}, collect, collect)
+	must(t, err)
+	if usage[Slot{collect, trip.PickupWindow}] != 0 || used[collect][Dollies] != 1 {
+		t.Fatalf("collection slot or cleaning inventory: %v %v", usage, used)
+	}
+}
+
+func TestPreparedMoveLosesTargetWindowToDifferentSKU(t *testing.T) {
+	m := testStock(Need{BigTotes: 5, Dollies: 5})
+	from := Trip{DropoffDate: "2026-12-05", DropoffWindow: "wke-0800", PickupDate: "2026-12-07", PickupWindow: "wkd-1700", Plan: "4d"}
+	to := from
+	to.DropoffDate = "2026-12-06"
+	exp := clockBase.Add(time.Hour)
+	hid, err := m.Hold(ctx, HoldReq{Days: calendar.HeldDays(from.DropoffDate, from.PickupDate, 1), Need: Need{BigTotes: 1}, Trip: from, ExpiresAt: exp})
+	must(t, err)
+	owner := id()
+	must(t, m.ClaimForBooking(ctx, hid, "", owner, noop))
+	must(t, m.ConfirmForBooking(ctx, hid, owner))
+	days := calendar.HeldDays(to.DropoffDate, to.PickupDate, 1)
+	actions, err := m.BuildReschedule(ctx, hid, owner, id(), from, to, days)
+	must(t, err)
+	other := to
+	other.SelfReturn = true
+	_, err = m.Hold(ctx, HoldReq{Days: days, Need: Need{Dollies: 1}, Trip: other, ExpiresAt: exp})
+	must(t, err)
+	err = m.CommitReschedule(ctx, actions, func() error { t.Fatal("booking moved despite losing the slot"); return nil })
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale transaction = %v", err)
+	}
+	if _, err = m.BuildReschedule(ctx, hid, owner, id(), from, to, days); !errors.Is(err, ErrWindowFull) {
+		t.Fatalf("rebuilt transaction = %v", err)
+	}
+	h, err := m.Get(ctx, hid)
+	must(t, err)
+	if h.Trip != from {
+		t.Fatalf("partial move: %+v", h.Trip)
+	}
+}
+
+func TestMovePreWindowSelfReturnIntoOwnOverlappingSlot(t *testing.T) {
+	m := testStock(Need{Dollies: 8})
+	d := calendar.Date("2026-12-05")
+	legacy := Trip{DropoffDate: d, DropoffWindow: "sat-am", PickupDate: d.AddDays(1), PickupWindow: "sun-pm", Plan: "1w"}
+	days := calendar.HeldDays(d, legacy.PickupDate, 1)
+	// The old writer saved the trip without its self-return flag or crew keys.
+	hid, err := m.Hold(ctx, HoldReq{Days: days, Need: Need{Dollies: 1}, ExpiresAt: clockBase.Add(time.Hour)})
+	must(t, err)
+	owner := id()
+	must(t, m.ClaimForBooking(ctx, hid, "", owner, noop))
+	must(t, m.ConfirmForBooking(ctx, hid, owner))
+	m.db.rows[rowKey{tableHolds, hid, ""}]["trip"] = encodeTrip(legacy)
+	legacy.SelfReturn = true
+	addStop := func(booking string) rowKey {
+		k := rowKey{tableSchedule, "2026-12", string(d) + "#08:00#dropoff#" + booking}
+		m.db.rows[k] = item{"serviceMonth": str(k.partition), "stopId": str(k.sort), "date": str(string(d)), "windowId": str("sat-am"), "kind": str("dropoff"), "bookingId": str(booking)}
+		return k
+	}
+	own := addStop(owner)
+	other := addStop("other")
+	usage, err := m.WindowUsageForBooking(ctx, d, d, owner)
+	must(t, err)
+	if usage[Slot{d, "wke-1000"}] != 1 {
+		t.Fatalf("other legacy booking disappeared: %v", usage)
+	}
+	to := legacy
+	to.DropoffWindow = "wke-1000"
+	to.PickupWindow = "wke-1400"
+	_, err = m.BuildReschedule(ctx, hid, owner, id(), legacy, to, days)
+	if !errors.Is(err, ErrWindowFull) {
+		t.Fatalf("overlapping other legacy stop: %v", err)
+	}
+	delete(m.db.rows, other)
+	usage, err = m.WindowUsageForBooking(ctx, d, d, owner)
+	must(t, err)
+	if len(usage) != 0 {
+		t.Fatalf("own legacy stop counted: %v", usage)
+	}
+	actions, err := m.BuildReschedule(ctx, hid, owner, id(), legacy, to, days)
+	must(t, err)
+	must(t, m.CommitReschedule(ctx, actions, func() error { delete(m.db.rows, own); return nil }))
+	h, err := m.Get(ctx, hid)
+	must(t, err)
+	if h.Trip != to || len(h.Slots) != 1 || h.Slots[Slot{d, to.DropoffWindow}] != 1 {
+		t.Fatalf("migrated trip %+v slots %+v", h.Trip, h.Slots)
+	}
 }

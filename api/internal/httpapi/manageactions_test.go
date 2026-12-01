@@ -51,8 +51,7 @@ func newActEnv(t *testing.T, withPay bool) *actEnv {
 	return e
 }
 
-// seedTrip makes a booking with a confirmed hold over drop..pick plus the buffer day. The drop-off window is wke-0800
-// and the pickup window wke-1400, so both must be weekend days to be valid targets later.
+// seedTrip confirms a hold over drop..pick and the cleaning buffer, using win for delivery and wke-1400 for collection.
 func (e *actEnv) seedTrip(status string, drop, pick calendar.Date, win string, paid bool) (id, holdID string) {
 	e.t.Helper()
 	ctx := context.Background()

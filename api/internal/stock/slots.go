@@ -6,9 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
@@ -50,19 +48,6 @@ func TripSlots(t Trip) map[Slot]int {
 	return out
 }
 
-func slotKey(s Slot) item {
-	return item{"serviceMonth": str(string(s.Date)[:7]), "stopId": str("slot#" + s.Key())}
-}
-
-func slotRow(s Slot, count int) item {
-	row := slotKey(s)
-	row["kind"] = str("slot")
-	row["date"] = str(string(s.Date))
-	row["windowId"] = str(s.WindowID)
-	row["count"] = numInt(count)
-	return row
-}
-
 func slotKeyMap(slots map[Slot]int) types.AttributeValue {
 	m := item{}
 	for s, n := range slots {
@@ -77,6 +62,9 @@ func decodeSlotKeys(av types.AttributeValue) (map[Slot]int, error) {
 	out := map[Slot]int{}
 	m := asMap(av)
 	if m == nil {
+		if av != nil {
+			return nil, errors.New("stock: malformed hold slots")
+		}
 		return out, nil
 	}
 	for k := range m {
@@ -112,108 +100,259 @@ func (a *AWS) SetStopsPerWindow(n int) {
 	a.stopsPerWindow = n
 }
 
-// slotWrites builds conditional TransactWriteItems in the schedule table for the net delta between oldSlots and
-// nextSlots. Adding a stop fails with ErrWindowFull when the window is at capacity; concurrent races cancel on the
-// item condition (attribute_not_exists or #count = :seen) and retry from fresh strong reads.
-func (a *AWS) slotWrites(ctx context.Context, oldSlots, nextSlots map[Slot]int, bookingID string) (writes, error) {
-	deltas := map[Slot]int{}
-	for s, n := range nextSlots {
-		if n > 0 {
-			deltas[s] += n
+// tripBlockWindows includes both stops, even unchanged during reschedule. A
+// self-return does not need an open owner window, but still needs an open day.
+func tripBlockWindows(t Trip) map[calendar.Date][]string {
+	out := map[calendar.Date][]string{}
+	if t.DropoffDate.Valid() {
+		out[t.DropoffDate] = nil
+		if t.DropoffWindow != "" {
+			out[t.DropoffDate] = []string{t.DropoffWindow}
 		}
 	}
-	for s, n := range oldSlots {
-		if n > 0 {
-			deltas[s] -= n
+	if t.PickupDate.Valid() {
+		if _, ok := out[t.PickupDate]; !ok {
+			out[t.PickupDate] = nil
+		}
+		if !t.SelfReturn && t.PickupWindow != "" && !slices.Contains(out[t.PickupDate], t.PickupWindow) {
+			out[t.PickupDate] = append(out[t.PickupDate], t.PickupWindow)
 		}
 	}
-	var changed []Slot
-	for s, d := range deltas {
-		if d != 0 {
-			if !s.Valid() {
-				return nil, ErrInvalid
+	return out
+}
+
+// TripOpenChecks fences the whole-day and applicable window blocks in a booking claim.
+func TripOpenChecks(table string, t Trip) []types.TransactWriteItem {
+	if table == "" {
+		return nil
+	}
+	byDay := tripBlockWindows(t)
+	var out writes
+	for _, day := range slices.Sorted(maps.Keys(byDay)) {
+		out = append(out, schedule.OpenCheck(table, day, byDay[day]))
+	}
+	return out
+}
+
+// slotWrites folds all count changes and open-window conditions into one write
+// per touched date, so hold/booking/stop changes fit with 30 stock lines. Only
+// additions need to query the legacy stop index. Reads of the date rows come
+// first, so a concurrent legacy migration always invalidates a stale update.
+func (a *AWS) slotWrites(ctx context.Context, oldSlots, nextSlots map[Slot]int, check Trip, bookingID string, wasLegacy, isLegacy bool) (writes, error) {
+	open := tripBlockWindows(check)
+	deltas := map[calendar.Date]map[string]int{}
+	apply := func(slots map[Slot]int, sign int) error {
+		for s, n := range slots {
+			if !s.Valid() || n <= 0 {
+				return ErrInvalid
 			}
-			changed = append(changed, s)
+			if deltas[s.Date] == nil {
+				deltas[s.Date] = map[string]int{}
+			}
+			deltas[s.Date][s.WindowID] += sign * n
 		}
+		return nil
 	}
-	if len(changed) == 0 {
-		return nil, nil
-	}
-	if a.schedule == "" {
-		return nil, ErrInvalid
-	}
-	slices.SortFunc(changed, func(x, y Slot) int { return strings.Compare(x.Key(), y.Key()) })
-	limit := a.StopsPerWindow()
-	legacy := map[Slot]int{}
-	if err := a.legacyUsage(ctx, changed[0].Date, changed[len(changed)-1].Date, bookingID, legacy); err != nil {
+	if err := apply(oldSlots, -1); err != nil {
 		return nil, err
 	}
-	var items writes
-	for _, s := range changed {
-		delta := deltas[s]
-		row, err := a.read(ctx, a.schedule, slotKey(s))
+	if err := apply(nextSlots, 1); err != nil {
+		return nil, err
+	}
+	for day := range open {
+		if deltas[day] == nil {
+			deltas[day] = map[string]int{}
+		}
+	}
+	type dayState struct {
+		day         calendar.Date
+		row         item
+		delta       map[string]int
+		legacyOwner bool
+		changed     bool
+	}
+	var states []dayState
+	var firstAdd, lastAdd calendar.Date
+	covered := map[calendar.Date]item{}
+	for _, day := range slices.Sorted(maps.Keys(deltas)) {
+		delta := deltas[day]
+		oldOwner, nextOwner := false, false
+		for s := range oldSlots {
+			oldOwner = oldOwner || (s.Date == day && wasLegacy)
+		}
+		for s := range nextSlots {
+			nextOwner = nextOwner || (s.Date == day && isLegacy)
+		}
+		changed := oldOwner != nextOwner
+		for _, n := range delta {
+			changed = changed || n != 0
+			if n > 0 {
+				if firstAdd == "" {
+					firstAdd = day
+				}
+				lastAdd = day
+			}
+		}
+		windows, checkDay := open[day]
+		if !changed && !checkDay {
+			continue
+		}
+		if a.schedule == "" {
+			return nil, ErrInvalid
+		}
+		row, err := a.read(ctx, a.schedule, schedule.AvailabilityKey(day))
 		if err != nil {
 			return nil, err
 		}
-		seen := 0
-		exists := row != nil
-		if exists {
-			seen, err = intAttr(row, "count")
-			if err != nil || seen < 0 {
-				return nil, errors.New("stock: malformed slot row")
+		if checkDay && schedule.IsBlocked(row, windows) {
+			return nil, ErrDateBlocked
+		}
+		covered[day] = asMap(row["legacyOwners"])
+		states = append(states, dayState{day, row, delta, nextOwner, changed})
+	}
+	legacy := map[Slot]int{}
+	if firstAdd != "" {
+		if err := schedule.Read(ctx, a.c, a.schedule, firstAdd, lastAdd, false, func(row item) {
+			addLegacyUsage(row, bookingID, covered, legacy)
+		}); err != nil {
+			return nil, err
+		}
+	}
+	var items writes
+	for _, st := range states {
+		windows, checkDay := open[st.day]
+		if !st.changed {
+			items = append(items, schedule.OpenCheck(a.schedule, st.day, windows))
+			continue
+		}
+		counts, err := decodeCounts(st.row)
+		if err != nil {
+			return nil, err
+		}
+		for win, n := range st.delta {
+			next := counts[win] + n
+			if n > 0 && next+legacy[Slot{st.day, win}] > a.StopsPerWindow() {
+				return nil, ErrWindowFull
+			}
+			if next < 0 {
+				return nil, ErrConflict
+			}
+			counts[win] = next
+		}
+		owners := maps.Clone(covered[st.day])
+		if owners == nil {
+			owners = item{}
+		}
+		if st.legacyOwner {
+			owners[bookingID] = str(bookingID)
+		} else {
+			delete(owners, bookingID)
+		}
+		version := st.row["slotVersion"]
+		cond := "attribute_not_exists(slotVersion)"
+		vals := item{}
+		if version != nil {
+			cond = "slotVersion = :seen"
+			vals[":seen"] = version
+		}
+		counters := item{}
+		for win, n := range counts {
+			if n > 0 {
+				counters[win] = numInt(n)
 			}
 		}
-		next := seen + delta
-		if delta > 0 && next+legacy[s] > limit {
-			return nil, ErrWindowFull
+		u := update(a.schedule, schedule.AvailabilityKey(st.day), item{
+			"crewDate": str(string(st.day)), "slotCounts": object(counters), "slotVersion": str(id()), "legacyOwners": object(owners),
+		}, nil, cond, vals)
+		if checkDay {
+			*u.Update.ConditionExpression += " AND " + schedule.OpenCondition(windows, u.Update.ExpressionAttributeNames)
 		}
-		if next < 0 {
-			// A concurrent transition already moved or released this hold's slot; re-read the hold and retry.
-			return nil, ErrConflict
-		}
-		switch {
-		case !exists:
-			items = append(items, create(a.schedule, "stopId", slotRow(s, next)))
-		case next == 0:
-			items = append(items, types.TransactWriteItem{Delete: &types.Delete{
-				TableName:                 &a.schedule,
-				Key:                       slotKey(s),
-				ConditionExpression:       ptr("#count = :seen"),
-				ExpressionAttributeNames:  map[string]string{"#count": "count"},
-				ExpressionAttributeValues: item{":seen": numInt(seen)},
-			}})
-		default:
-			items = append(items, update(a.schedule, slotKey(s), item{"count": numInt(next)}, nil, "#count = :seen", item{":seen": numInt(seen)}))
-		}
+		items = append(items, u)
 	}
 	return items, nil
 }
 
-// Retired windows have no slot counter. Count existing stops against each overlapping
-// active window until those bookings have finished or moved onto the new schedule.
-func (a *AWS) legacyUsage(ctx context.Context, from, to calendar.Date, omitBooking string, usage map[Slot]int) error {
-	cal := calendar.DefaultConfig()
-	return schedule.Read(ctx, a.c, a.schedule, from, to, false, func(row item) {
-		id := field(row, "bookingId")
-		if id == "" || id == omitBooking || field(row, "kind") == "self_return" {
-			return
+func decodeCounts(row item) (map[string]int, error) {
+	out := map[string]int{}
+	counts := asMap(row["slotCounts"])
+	if (row["slotCounts"] != nil || row["slotVersion"] != nil) && counts == nil {
+		return nil, errors.New("stock: malformed slot counts")
+	}
+	for w := range counts {
+		n, err := intAttr(counts, w)
+		if err != nil || n <= 0 || w == "" {
+			return nil, errors.New("stock: malformed slot count")
 		}
-		date := calendar.Date(field(row, "date"))
-		for _, old := range calendar.LegacyWindows {
-			if old.ID != field(row, "windowId") {
-				continue
-			}
-			for _, w := range cal.WindowsOn(date) {
-				if w.StartMinute < old.EndMinute && old.StartMinute < w.EndMinute {
-					usage[Slot{date, w.ID}]++
-				}
-			}
-		}
-	})
+		out[w] = n
+	}
+	return out, nil
 }
 
-// WindowUsage returns the active stop count per (date, window) in from..to inclusive from the schedule table.
+func retiredWindow(id string) (calendar.Window, bool) {
+	for _, old := range calendar.LegacyWindows {
+		if old.ID == id {
+			return old, true
+		}
+	}
+	return calendar.Window{}, false
+}
+
+func retiredTrip(t Trip) bool {
+	_, drop := retiredWindow(t.DropoffWindow)
+	_, pick := retiredWindow(t.PickupWindow)
+	return drop || (!t.SelfReturn && pick)
+}
+
+func windowOverlap(s Slot, single bool) map[Slot]int {
+	old, ok := retiredWindow(s.WindowID)
+	if !ok {
+		if single {
+			return map[Slot]int{s: 1}
+		}
+		return nil
+	}
+	out := map[Slot]int{}
+	for _, w := range calendar.DefaultConfig().WindowsOn(s.Date) {
+		if w.Overlaps(old) {
+			out[Slot{s.Date, w.ID}]++
+		}
+	}
+	return out
+}
+
+// LegacyCheckout reports whether a trip with service stops has no capacity claim from the window system.
+func (h Info) LegacyCheckout() bool {
+	return !h.HasSlotKeys && len(h.Slots) == 0 && h.Trip.DropoffDate.Valid() && h.Trip.DropoffWindow != ""
+}
+
+func legacyCheckoutSlots(t Trip) map[Slot]int {
+	out := map[Slot]int{}
+	for s, count := range TripSlots(t) {
+		for overlapping, n := range windowOverlap(s, true) {
+			out[overlapping] += count * n
+		}
+	}
+	return out
+}
+
+func addLegacyUsage(row item, omitBooking string, covered map[calendar.Date]item, usage map[Slot]int) {
+	id := field(row, "bookingId")
+	d := calendar.Date(field(row, "date"))
+	if id == "" || id == omitBooking || !d.Valid() || covered[d][id] != nil || field(row, "status") == "collected" || field(row, "kind") == "self_return" {
+		return
+	}
+	for s, n := range windowOverlap(Slot{d, field(row, "windowId")}, false) {
+		usage[s] += n
+	}
+}
+
+// WindowUsage returns the active stop count per (date, window) in from..to inclusive.
 func (a *AWS) WindowUsage(ctx context.Context, from, to calendar.Date) (map[Slot]int, error) {
+	return a.WindowUsageForBooking(ctx, from, to, "")
+}
+
+// WindowUsageForBooking omits the moving booking's legacy schedule rows.
+func (a *AWS) WindowUsageForBooking(ctx context.Context, from, to calendar.Date, bookingID string) (map[Slot]int, error) {
 	if !from.Valid() || !to.Valid() || to < from {
 		return nil, ErrInvalid
 	}
@@ -221,44 +360,32 @@ func (a *AWS) WindowUsage(ctx context.Context, from, to calendar.Date) (map[Slot
 	if a.schedule == "" {
 		return out, nil
 	}
-	first, _ := time.Parse("2006-01", string(from)[:7])
-	last, _ := time.Parse("2006-01", string(to)[:7])
-	lo := "slot#" + string(from) + "#"
-	hi := "slot#" + string(to) + "$"
-	for month := first; !month.After(last); month = month.AddDate(0, 1, 0) {
-		q := &dynamodb.QueryInput{
-			TableName:              &a.schedule,
-			ConsistentRead:         ptr(true),
-			KeyConditionExpression: ptr("serviceMonth = :month AND stopId BETWEEN :lo AND :hi"),
-			ExpressionAttributeValues: item{
-				":month": str(month.Format("2006-01")),
-				":lo":    str(lo),
-				":hi":    str(hi),
-			},
+	covered := map[calendar.Date]item{}
+	var legacyRows []item
+	var decodeErr error
+	err := schedule.ReadAll(ctx, a.c, a.schedule, from, to, func(row item) {
+		if row["slotCounts"] != nil || row["slotVersion"] != nil {
+			d := calendar.Date(field(row, "crewDate"))
+			counts, err := decodeCounts(row)
+			if err != nil || !d.Valid() || d < from || d > to || field(row, "stopId") != field(schedule.AvailabilityKey(d), "stopId") {
+				decodeErr = errors.New("stock: malformed crew availability row")
+				return
+			}
+			for w, n := range counts {
+				out[Slot{d, w}] = n
+			}
+			covered[d] = asMap(row["legacyOwners"])
+		} else if field(row, "bookingId") != "" {
+			legacyRows = append(legacyRows, row)
 		}
-		for {
-			res, err := a.c.Query(ctx, q)
-			if err != nil {
-				return nil, err
-			}
-			for _, row := range res.Items {
-				d := calendar.Date(field(row, "date"))
-				w := field(row, "windowId")
-				n, err := intAttr(row, "count")
-				if err != nil || n <= 0 || !d.Valid() || w == "" {
-					continue
-				}
-				if d >= from && d <= to {
-					out[Slot{Date: d, WindowID: w}] = n
-				}
-			}
-			if len(res.LastEvaluatedKey) == 0 {
-				break
-			}
-			q.ExclusiveStartKey = res.LastEvaluatedKey
-		}
+	})
+	if err := errors.Join(err, decodeErr); err != nil {
+		return nil, err
 	}
-	return out, a.legacyUsage(ctx, from, to, "", out)
+	for _, row := range legacyRows {
+		addLegacyUsage(row, bookingID, covered, out)
+	}
+	return out, nil
 }
 
 func filterSlotsThrough(slots map[Slot]int, last calendar.Date) map[Slot]int {

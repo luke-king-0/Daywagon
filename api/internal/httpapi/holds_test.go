@@ -102,7 +102,7 @@ func TestAvailabilityShape(t *testing.T) {
 	}
 }
 
-func TestAvailabilityRequiresWindows(t *testing.T) {
+func TestAvailabilityOffersWeekdayEveningWindows(t *testing.T) {
 	sat := nextSaturday(2)
 	out := getAvail(t, newMem(), "from="+sat.String()+"&to="+sat.AddDays(2).String())
 	mon := out.Days[2]
@@ -376,7 +376,14 @@ func TestHoldBusyOnConflict(t *testing.T) {
 
 type failStore struct {
 	stock.Store
-	holdErr, usedErr, sweepErr, releaseErr, getErr, extendErr, confirmErr error
+	slotErr, holdErr, usedErr, sweepErr, releaseErr, getErr, extendErr, confirmErr error
+}
+
+func (f failStore) WindowUsageForBooking(ctx context.Context, from, to calendar.Date, booking string) (map[stock.Slot]int, error) {
+	if f.slotErr != nil {
+		return nil, f.slotErr
+	}
+	return f.Store.WindowUsageForBooking(ctx, from, to, booking)
 }
 
 func (f failStore) Get(ctx context.Context, id string) (stock.Info, error) {
@@ -393,11 +400,11 @@ func (f failStore) Extend(ctx context.Context, id string, until time.Time) error
 	return f.Store.Extend(ctx, id, until)
 }
 
-func (f failStore) ConfirmForBooking(ctx context.Context, id, bookingID string) error {
+func (f failStore) ConfirmForBooking(ctx context.Context, id, bookingID string, trip ...stock.Trip) error {
 	if f.confirmErr != nil {
 		return f.confirmErr
 	}
-	return f.Store.ConfirmForBooking(ctx, id, bookingID)
+	return f.Store.ConfirmForBooking(ctx, id, bookingID, trip...)
 }
 
 func (f failStore) Hold(ctx context.Context, req stock.HoldReq) (string, error) {
@@ -450,6 +457,15 @@ func TestAvailabilityUsedError(t *testing.T) {
 	w := serve(failStore{Store: newMem(), usedErr: errBoom}, http.MethodGet, "/api/availability?from="+d.String()+"&to="+d.String(), "")
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "availability_unavailable" {
 		t.Errorf("status %d body %s", w.Code, w.Body)
+	}
+}
+
+func TestAvailabilitySlotReadFailure(t *testing.T) {
+	d := nextMonday(5)
+	w := serve(failStore{Store: newMem(), slotErr: errBoom}, http.MethodGet, "/api/availability?from="+d.String()+"&to="+d.String(), "")
+	wantStatus(t, w, http.StatusServiceUnavailable, "availability_unavailable")
+	if strings.Contains(w.Body.String(), `"days"`) {
+		t.Fatal("advertised unverified availability")
 	}
 }
 

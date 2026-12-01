@@ -56,6 +56,7 @@ const PRICING = {
   selfReturnDiscountCents: 1500,
   depositCents: 2500,
   plans: [
+    { code: '4d', name: '4-day rental', extraCents: -3000, days: 4 },
     { code: '1w', name: '1-week rental', extraCents: 0, days: 7 },
     { code: '2w', name: '2-week rental', extraCents: 5000, days: 14 },
   ],
@@ -218,7 +219,7 @@ describe('quote screen, pricing and revealed', () => {
     // the options hold the switch, the plan, the add-ons and the home-size link
     const inOptions = within(options);
     expect(inOptions.getByRole('switch')).toBeTruthy();
-    expect(inOptions.getAllByRole('radio')).toHaveLength(2);
+    expect(inOptions.getAllByRole('radio')).toHaveLength(3);
     expect(
       inOptions.getByRole('button', { name: 'Add 5 big totes' }),
     ).toBeTruthy();
@@ -730,32 +731,39 @@ describe('quote screen, saved snapshot', () => {
     expect((saved()?.result as { totalCents: number }).totalCents).toBe(15000);
   });
 
-  it('does not restore a snapshot older than 30 minutes', async () => {
-    stub();
-    const first = render(<App />);
-    await pick(DROP, 'drop st');
-    await pick(PICK, 'pick rd');
-    await priceHeading();
-    await waitFor(() => expect(saved()).not.toBeNull());
-    const old = { ...saved(), savedAt: Date.now() - 31 * 60 * 1000 };
-    sessionStorage.setItem('rb.quote.v1', JSON.stringify(old));
-    first.unmount();
-    window.history.replaceState(null, '', '/?step=dates');
-    stub();
-    render(<App />);
-    await screen.findByText(/Your quote stays in the tab where you started/);
-    // The expired entry is deleted, not just ignored.
-    expect(sessionStorage.getItem('rb.quote.v1')).toBeNull();
-    // A fresh one is restored.
-    cleanup();
-    window.history.replaceState(null, '', '/?step=dates');
-    sessionStorage.setItem(
-      'rb.quote.v1',
-      JSON.stringify({ ...old, savedAt: Date.now() - 5 * 60 * 1000 }),
-    );
-    render(<App />);
-    expect(await screen.findByText('Step 2 of 3 · Dates')).toBeTruthy();
-  });
+  it.each(['1w', '4d'])(
+    'restores a fresh %s quote and drops it once expired',
+    async (plan) => {
+      stub();
+      const first = render(<App />);
+      await pick(DROP, 'drop st');
+      await pick(PICK, 'pick rd');
+      await priceHeading();
+      await waitFor(() => expect(saved()).not.toBeNull());
+      if (plan === '4d') {
+        fireEvent.click(screen.getByRole('radio', { name: '4 days (−$30)' }));
+        await waitFor(() => expect(saved()?.plan).toBe('4d'));
+      }
+      const old = { ...saved(), savedAt: Date.now() - 31 * 60 * 1000 };
+      sessionStorage.setItem('rb.quote.v1', JSON.stringify(old));
+      first.unmount();
+      window.history.replaceState(null, '', '/?step=dates');
+      stub();
+      render(<App />);
+      await screen.findByText(/Your quote stays in the tab where you started/);
+      // The expired entry is deleted, not just ignored.
+      expect(sessionStorage.getItem('rb.quote.v1')).toBeNull();
+      // A fresh one is restored.
+      cleanup();
+      window.history.replaceState(null, '', '/?step=dates');
+      sessionStorage.setItem(
+        'rb.quote.v1',
+        JSON.stringify({ ...old, savedAt: Date.now() - 5 * 60 * 1000 }),
+      );
+      render(<App />);
+      expect(await screen.findByText('Step 2 of 3 · Dates')).toBeTruthy();
+    },
+  );
 
   it('keeps the original timestamp of a restored quote, so it still expires 30 minutes after it was quoted', async () => {
     stub();

@@ -222,7 +222,7 @@ export interface AvailabilityWindow {
 }
 
 // One calendar day. date is a plain YYYY-MM-DD. A booking D to P is feasible when fits holds on D..P-1 and
-// pickupFits holds on P.
+// pickupFits holds on P and staffed stops have an open window. Self-return needs no crew window.
 export interface AvailabilityDay {
   date: string;
   windows: AvailabilityWindow[];
@@ -234,7 +234,7 @@ export interface AvailabilityDay {
   pickupFits: boolean;
   // The owner closed this day. The API always sends it; it stays optional only so test fixtures can omit it.
   blocked?: boolean;
-  // True when stock fits but every arrival window on this day is at crew capacity.
+  // A day with windows and no open arrival time, excluding days closed entirely by blocks.
   full?: boolean;
 }
 
@@ -245,6 +245,7 @@ export async function getAvailability(
   signal?: AbortSignal,
   // With selfPickup, each day's windows are the handoff appointment windows and deliveryWindows the normal ones.
   selfPickup = false,
+  manageToken?: string,
 ): Promise<AvailabilityDay[]> {
   const qs = new URLSearchParams({
     from,
@@ -255,7 +256,7 @@ export async function getAvailability(
   });
   if (selfPickup) qs.set('selfPickup', 'true');
   const body = await getJSON<{ days: AvailabilityDay[] }>(
-    `/api/availability?${qs}`,
+    `${manageToken ? manageUrl(manageToken) + '/availability' : '/api/availability'}?${qs}`,
     signal,
   );
   return body.days;

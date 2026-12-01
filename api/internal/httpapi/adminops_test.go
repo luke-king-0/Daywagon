@@ -26,7 +26,7 @@ type flakyStock struct {
 	freeErr               error
 }
 
-func (f *flakyStock) ShortenTo(ctx context.Context, id string, lastHeld calendar.Date) error {
+func (f *flakyStock) ShortenTo(ctx context.Context, id string, lastHeld, lastStop calendar.Date) error {
 	if f.freeErr != nil {
 		return f.freeErr
 	}
@@ -34,7 +34,7 @@ func (f *flakyStock) ShortenTo(ctx context.Context, id string, lastHeld calendar
 		f.failFree = false
 		return errors.New("boom")
 	}
-	return f.Store.ShortenTo(ctx, id, lastHeld)
+	return f.Store.ShortenTo(ctx, id, lastHeld, lastStop)
 }
 
 func (f *flakyStock) ReleaseConfirmed(ctx context.Context, id string) error {
@@ -265,7 +265,7 @@ func TestCollectedEarlyFreesLaterDaysButKeepsTheBufferDay(t *testing.T) {
 	if again := e.used(t, drop, pick.AddDays(1)); !sameUsed(again, used) {
 		t.Errorf("a repeat changed stock: %v", again)
 	}
-	if err := e.stock.ShortenTo(context.Background(), hold, today().AddDays(1)); err != nil {
+	if err := e.stock.ShortenTo(context.Background(), hold, today().AddDays(1), today()); err != nil {
 		t.Fatal(err)
 	}
 	// Freeing every day again, which includes already freed ones, only takes the days not freed yet.
@@ -627,7 +627,7 @@ func TestAvailabilityNeedsSomeFreePickupDayInThePlanRange(t *testing.T) {
 	if a, _ := get(); !a {
 		t.Fatal("unblocked day should be available")
 	}
-	// The first pickup days (Sunday d+1, and Saturday d+7) are blocked, a later one is free.
+	// The first pickup day is blocked, and a later one is free.
 	put(d.AddDays(1))
 	if a, _ := get(); !a {
 		t.Error("a blocked earliest pickup with a later free one should stay available")
@@ -644,19 +644,15 @@ func TestAvailabilityNeedsSomeFreePickupDayInThePlanRange(t *testing.T) {
 		t.Error("one free pickup day at the end of the range should make the day available")
 	}
 
-	// Near HorizonDays: a drop-off whose earliest weekend pickup (d+MinDays=d+3+) passes horizonEnd is unavailable.
+	// A drop-off on the final day cannot have a later pickup inside the horizon.
 	horizon := today().AddDays(calendar.DefaultConfig().HorizonDays)
-	lastWeekend := horizon
-	for len(calendar.DefaultConfig().WindowsOn(lastWeekend)) == 0 {
-		lastWeekend = lastWeekend.AddDays(-1)
-	}
 	w := httptest.NewRecorder()
-	blocksRouter(st, blk).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/availability?from="+lastWeekend.String()+"&to="+lastWeekend.String(), nil))
+	blocksRouter(st, blk).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/availability?from="+horizon.String()+"&to="+horizon.String(), nil))
 	var out struct {
 		Days []struct{ Available bool }
 	}
 	if err := decodeInto(w, &out); err != nil || len(out.Days) != 1 || out.Days[0].Available {
-		t.Errorf("lastWeekend %s = %d %s (%+v)", lastWeekend, w.Code, w.Body, out)
+		t.Errorf("horizon %s = %d %s (%+v)", horizon, w.Code, w.Body, out)
 	}
 }
 

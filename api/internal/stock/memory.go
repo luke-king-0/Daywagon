@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/schedule"
 )
 
 // Memory runs the stock transaction builder against an in-memory DynamoDB-shaped client.
@@ -87,6 +88,16 @@ func (m *Memory) ClaimForBooking(ctx context.Context, holdID, predecessor, booki
 	}
 	if field(h, "status") != StatusPending || field(h, "expiresAt") <= expiry(m.now()) {
 		return ErrNotPending
+	}
+	trip := decodeTrip(h["trip"])
+	if (Info{Trip: trip}).LegacyCheckout() && h["slotKeys"] == nil {
+		return ErrNotPending
+	}
+	for day, windows := range tripBlockWindows(trip) {
+		row := m.db.rows[memKey(tableSchedule, schedule.AvailabilityKey(day))]
+		if schedule.IsBlocked(row, windows) {
+			return ErrDateBlocked
+		}
 	}
 	if err := applyBooking(); err != nil {
 		return err
@@ -169,7 +180,11 @@ func (d *memoryDB) Query(ctx context.Context, in *dynamodb.QueryInput, _ ...func
 func conditions(row item, expr string, names map[string]string, values item) (bool, error) {
 	for _, clause := range strings.Split(expr, " AND ") {
 		if k, ok := strings.CutPrefix(clause, "attribute_not_exists("); ok {
-			if row[strings.TrimSuffix(k, ")")] != nil {
+			k = strings.TrimSuffix(k, ")")
+			if strings.HasPrefix(k, "#") {
+				k = names[k]
+			}
+			if row[k] != nil {
 				return false, nil
 			}
 			continue

@@ -1313,6 +1313,11 @@ label,
   font-size: var(--fs-15);
 }
 
+.dp-win-reason {
+  display: block;
+  font-size: var(--fs-13);
+}
+
 .dp-win.on {
   background: var(--green-tint);
   border-color: var(--green);

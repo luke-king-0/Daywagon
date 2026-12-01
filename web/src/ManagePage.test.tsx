@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/preact';
 import { App } from './App';
 import { paymentReturnURL, restoreBalanceManage } from './balancePayment';
@@ -82,14 +83,14 @@ function days(): AvailabilityDay[] {
         : dow === 0
           ? [{ id: 'sun-pm', label: 'Sun 1–4 PM' }]
           : [];
-    const own = date >= '2026-12-12' && date <= '2026-12-19';
-    const ok = windows.length > 0 && !own;
+
+    const ok = windows.length > 0;
     return {
       date,
       windows,
       available: ok,
-      fits: !own,
-      pickupFits: !own,
+      fits: true,
+      pickupFits: true,
     };
   });
 }
@@ -776,8 +777,34 @@ describe('stale tabs', () => {
 describe('reschedule', () => {
   const routes = (post: Handler, get = json(view())) => ({
     [`GET ${MANAGE}`]: get,
-    'GET /api/availability': () => json({ days: days() }),
+    [`GET ${MANAGE}/availability`]: () => json({ days: days() }),
     [`POST ${MANAGE}/reschedule`]: post,
+  });
+
+  it('limits a four-day reschedule to four calendar days after delivery', async () => {
+    const windows = [{ id: 'wkd-1700', label: '5–7 pm' }];
+    stub({
+      [`GET ${MANAGE}`]: json(view({ plan: '4d' })),
+      [`GET ${MANAGE}/availability`]: json({
+        days: days().map((d) => ({ ...d, available: true, windows })),
+      }),
+    });
+    open();
+    await screen.findByText('Hi Dana');
+    click('Change dates');
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Monday, December 7$/ }),
+    );
+    click('Delivery Mon Dec 7, 5–7 pm');
+    const picks = within(
+      await screen.findByRole('group', { name: 'Collection day' }),
+    );
+    expect(
+      picks.getByRole('button', { name: /Friday, December 11$/ }),
+    ).toBeTruthy();
+    expect(
+      picks.queryByRole('button', { name: /Saturday, December 12$/ }),
+    ).toBeNull();
   });
 
   it('asks availability with the booking packs, lets own days be picked, and moves', async () => {
@@ -797,7 +824,7 @@ describe('reschedule', () => {
               })
             : view(),
         ),
-      'GET /api/availability': () => json({ days: days() }),
+      [`GET ${MANAGE}/availability`]: () => json({ days: days() }),
       [`POST ${MANAGE}/reschedule`]: () => {
         moved = true;
         return json(view());
@@ -810,7 +837,7 @@ describe('reschedule', () => {
       name: /Saturday, December 12$/,
     });
     expect((own as HTMLButtonElement).disabled).toBe(false);
-    const av = s.calls.find((c) => c.url.startsWith('/api/availability'))!;
+    const av = s.calls.find((c) => c.url.startsWith(`${MANAGE}/availability`))!;
     const q = new URLSearchParams(av.url.split('?')[1]);
     // the booking's add-on packs, sent as they are (not worked out from the kit items)
     expect(q.get('bigTotes')).toBe('1');
@@ -845,14 +872,20 @@ describe('reschedule', () => {
 
   it.each([
     ['sold_out', 'Those dates just got taken. Pick others.'],
+    ['window_full', 'That time window just filled up. Pick another time.'],
     ['date_blocked', "We're not available that day. Pick another."],
   ])('shows %s and stays on the picker', async (code, msg) => {
-    stub(routes(() => json({ error: code }, 409)));
+    const s = stub(routes(() => json({ error: code }, 409)));
     open();
     await screen.findByText('Hi Dana');
     await pickNewDates();
     fireEvent.click(screen.getByRole('button', { name: 'Move my booking' }));
     expect((await screen.findByRole('alert')).textContent).toBe(msg);
+    await waitFor(() =>
+      expect(
+        s.calls.filter((c) => c.url.startsWith(`${MANAGE}/availability`)),
+      ).toHaveLength(2),
+    );
     expect(screen.getByRole('heading', { name: 'Change dates' })).toBeTruthy();
   });
 
@@ -890,7 +923,7 @@ describe('reschedule', () => {
         }),
       ),
       // Handoff windows, with the normal schedule alongside for the collection day.
-      'GET /api/availability': () =>
+      [`GET ${MANAGE}/availability`]: () =>
         json({
           days: days().map((d) => ({
             ...d,
@@ -905,7 +938,9 @@ describe('reschedule', () => {
     await screen.findByText('Hi Dana');
     click('Change dates');
     await screen.findByRole('button', { name: /Saturday, December 5$/ });
-    const av = s.calls.filter((c) => c.url.startsWith('/api/availability'));
+    const av = s.calls.filter((c) =>
+      c.url.startsWith(`${MANAGE}/availability`),
+    );
     expect(av).toHaveLength(1);
     expect(av[0].url).toContain('selfPickup=true');
     fireEvent.click(
@@ -927,10 +962,10 @@ describe('held days and add-ons', () => {
           heldDays: ['2026-12-26'],
         }),
       ),
-      'GET /api/availability': () =>
+      [`GET ${MANAGE}/availability`]: () =>
         json({
           days: days().map((d) =>
-            d.date === '2026-12-26' || d.date === '2026-12-05'
+            d.date === '2026-12-05'
               ? { ...d, available: false, fits: false, pickupFits: false }
               : d,
           ),
@@ -948,7 +983,7 @@ describe('held days and add-ons', () => {
       name: /Saturday, December 5\s*sold out/i,
     });
     expect((booked as HTMLButtonElement).disabled).toBe(true);
-    const av = s.calls.find((c) => c.url.startsWith('/api/availability'))!;
+    const av = s.calls.find((c) => c.url.startsWith(`${MANAGE}/availability`))!;
     const q = new URLSearchParams(av.url.split('?')[1]);
     expect([q.get('bigTotes'), q.get('smallTotes'), q.get('dollies')]).toEqual([
       '2',
@@ -1088,7 +1123,7 @@ describe('failed actions keep the page usable', () => {
   it('a 500 on reschedule shows an alert and keeps the picker', async () => {
     stub({
       [`GET ${MANAGE}`]: json(view()),
-      'GET /api/availability': () => json({ days: days() }),
+      [`GET ${MANAGE}/availability`]: () => json({ days: days() }),
       [`POST ${MANAGE}/reschedule`]: json({ error: '' }, 500),
     });
     open();
@@ -1108,7 +1143,7 @@ describe('failed actions keep the page usable', () => {
       [`GET ${MANAGE}`]: json(
         view({ selfReturn: true, pickupLabel: undefined }),
       ),
-      'GET /api/availability': () => json({ days: days() }),
+      [`GET ${MANAGE}/availability`]: () => json({ days: days() }),
       [`POST ${MANAGE}/reschedule`]: json(view({ selfReturn: true })),
     });
     open();

@@ -199,7 +199,7 @@ func adminCollected(cfg config.Config, store bookings.Store, holdStore stock.Sto
 // freeStockOnCollection gives back the hold's days after the cleaning buffer. A hold that is gone or not confirmed
 // has nothing to give back and is logged, not failed.
 func freeStockOnCollection(ctx context.Context, holdStore stock.Store, b bookings.Booking, today calendar.Date, buffer int) error {
-	err := holdStore.ShortenTo(ctx, b.HoldID, today.AddDays(buffer))
+	err := holdStore.ShortenTo(ctx, b.HoldID, today.AddDays(buffer), today)
 	if errors.Is(err, stock.ErrNotFound) {
 		RequestLogger(ctx).WarnContext(ctx, "collected booking without hold", "event", "stock.hold", "operation", "collection", "outcome", "hold_missing")
 		return nil
@@ -402,8 +402,10 @@ func adminBlockAdd(cfg config.Config, store bookings.Store, blk blocks.Store) ht
 		}
 		if req.WindowID != "" {
 			var filtered []stopJSON
+			selected, _ := cal.FindWindow(req.WindowID, false)
 			for _, s := range stops {
-				if s.Kind != bookings.KindSelfReturn && s.WindowID == req.WindowID {
+				win, found := cal.FindWindow(s.WindowID, s.Kind == bookings.KindHandoffPickup)
+				if s.Kind != bookings.KindSelfReturn && found && win.Overlaps(selected) {
 					filtered = append(filtered, s)
 				}
 			}
@@ -429,6 +431,10 @@ func adminBlockDelete(blk blocks.Store) http.HandlerFunc {
 			return
 		}
 		windowID := r.URL.Query().Get("window")
+		if values, present := r.URL.Query()["window"]; present && (len(values) != 1 || windowID == "" || windowID == "day") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_window"})
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), dayTimeout)
 		defer cancel()
 		if err := blk.Delete(ctx, date, windowID); err != nil {

@@ -144,7 +144,8 @@ func (s *Memory) Delete(_ context.Context, date calendar.Date, windowID string) 
 
 type client interface {
 	UpdateItem(ctx context.Context, in *dynamodb.UpdateItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error)
-	DeleteItem(ctx context.Context, in *dynamodb.DeleteItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error)
+	GetItem(ctx context.Context, in *dynamodb.GetItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error)
+	TransactWriteItems(ctx context.Context, in *dynamodb.TransactWriteItemsInput, optFns ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error)
 	Query(ctx context.Context, in *dynamodb.QueryInput, optFns ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error)
 }
 
@@ -188,11 +189,10 @@ var ErrInvalidDate = errors.New("blocks: invalid date")
 
 // blockKey is the deterministic key of a whole-day or single-window block; the caller has checked d.Valid().
 func blockKey(d calendar.Date, windowID string) map[string]types.AttributeValue {
-	suffix := "day"
-	if windowID != "" {
-		suffix = windowID
+	if windowID == "" {
+		return schedule.AvailabilityKey(d)
 	}
-	return map[string]types.AttributeValue{"serviceMonth": str(string(d)[:7]), "stopId": str(string(d) + "#block#" + suffix)}
+	return map[string]types.AttributeValue{"serviceMonth": str(string(d)[:7]), "stopId": str(string(d) + "#block#" + windowID)}
 }
 
 func blockTimes(d calendar.Date, windowID string) (string, string, bool) {
@@ -206,8 +206,8 @@ func blockTimes(d calendar.Date, windowID string) (string, string, bool) {
 	return string(d) + "T00:00", string(d.AddDays(1)) + "T00:00", false
 }
 
-// Put creates the block or changes the reason of an existing one, keeping its original createdAt. A single
-// UpdateItem does both, and returns the stored item.
+// Put keeps the original createdAt. A window block and its flag on the date's
+// availability item change together, so admissions cannot race the block.
 func (a *AWS) Put(ctx context.Context, b Block) (Block, error) {
 	if !b.Date.Valid() {
 		return Block{}, ErrInvalidDate
@@ -225,30 +225,59 @@ func (a *AWS) Put(ctx context.Context, b Block) (Block, error) {
 	} else {
 		expr += " REMOVE reason"
 	}
-	res, err := a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName:                &a.table,
-		Key:                      blockKey(b.Date, b.WindowID),
-		UpdateExpression:         &expr,
-		ExpressionAttributeNames: map[string]string{"#kind": "kind", "#date": "date"}, ExpressionAttributeValues: vals,
-		ReturnValues: types.ReturnValueAllNew,
-	})
-	if err != nil {
-		return Block{}, err
+	key := blockKey(b.Date, b.WindowID)
+	names := map[string]string{"#kind": "kind", "#date": "date"}
+	var row map[string]types.AttributeValue
+	if b.WindowID == "" {
+		res, err := a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+			TableName: &a.table, Key: key, UpdateExpression: &expr,
+			ExpressionAttributeNames: names, ExpressionAttributeValues: vals, ReturnValues: types.ReturnValueAllNew,
+		})
+		if err != nil {
+			return Block{}, err
+		}
+		row = res.Attributes
+	} else {
+		flag := "SET #win = :blocked"
+		_, err := a.c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
+			{Update: &types.Update{TableName: &a.table, Key: key, UpdateExpression: &expr, ExpressionAttributeNames: names, ExpressionAttributeValues: vals}},
+			{Update: &types.Update{TableName: &a.table, Key: schedule.AvailabilityKey(b.Date), UpdateExpression: &flag,
+				ExpressionAttributeNames:  map[string]string{"#win": schedule.WindowBlockAttribute(b.WindowID)},
+				ExpressionAttributeValues: map[string]types.AttributeValue{":blocked": &types.AttributeValueMemberBOOL{Value: true}}}},
+		}})
+		if err != nil {
+			return Block{}, err
+		}
+		consistent := true
+		res, err := a.c.GetItem(ctx, &dynamodb.GetItemInput{TableName: &a.table, Key: key, ConsistentRead: &consistent})
+		if err != nil {
+			return Block{}, err
+		}
+		row = res.Item
 	}
-	if c, ok := res.Attributes["createdAt"].(*types.AttributeValueMemberS); ok {
+	if c, ok := row["createdAt"].(*types.AttributeValueMemberS); ok {
 		b.CreatedAt = c.Value
 	}
 	return b, nil
 }
 
-// Delete removes the item; deleting an absent one succeeds.
+// Delete removes the block but leaves the day's crew counts and other blocks alone.
 func (a *AWS) Delete(ctx context.Context, date calendar.Date, windowID string) error {
 	if !date.Valid() {
-		return nil // no block can exist on an invalid date
+		return nil
 	}
-	_, err := a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-		TableName: &a.table,
-		Key:       blockKey(date, windowID),
-	})
+	day := schedule.AvailabilityKey(date)
+	if windowID == "" {
+		expr := "REMOVE createdAt, #kind, #date, startsAt, endsAt, fullDay, reason"
+		_, err := a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{TableName: &a.table, Key: day, UpdateExpression: &expr,
+			ExpressionAttributeNames: map[string]string{"#kind": "kind", "#date": "date"}})
+		return err
+	}
+	expr := "REMOVE #win"
+	_, err := a.c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
+		{Delete: &types.Delete{TableName: &a.table, Key: blockKey(date, windowID)}},
+		{Update: &types.Update{TableName: &a.table, Key: day, UpdateExpression: &expr,
+			ExpressionAttributeNames: map[string]string{"#win": schedule.WindowBlockAttribute(windowID)}}},
+	}})
 	return err
 }

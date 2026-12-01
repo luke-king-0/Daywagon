@@ -86,6 +86,11 @@ type Window struct {
 	EndMinute   int
 }
 
+// Overlaps reports whether the two local time intervals share any time.
+func (w Window) Overlaps(other Window) bool {
+	return w.StartMinute < other.EndMinute && other.StartMinute < w.EndMinute
+}
+
 // Handoff is the spot where a self-pickup customer collects the kit, with its own appointment windows. Label,
 // Address and Instructions are customer-facing text. PROPOSED placeholders until the founder confirms them.
 type Handoff struct {
@@ -260,7 +265,11 @@ func (c Config) DropoffWindowsOn(d Date, selfPickup bool) []Window {
 // sorting and policy calculations on both current and historical bookings. It never admits legacy IDs to booking
 // validation.
 func (c Config) FindWindow(id string, selfPickup bool) (Window, bool) {
-	lists := [][]Window{c.DropoffWindows(selfPickup), c.Windows, c.Handoff.Windows, LegacyWindows}
+	return LookupWindow(id, c.DropoffWindows(selfPickup), c.Windows, c.Handoff.Windows, LegacyWindows)
+}
+
+// LookupWindow finds an ID in the supplied schedules, in priority order.
+func LookupWindow(id string, lists ...[]Window) (Window, bool) {
 	for _, ws := range lists {
 		for _, w := range ws {
 			if w.ID == id {

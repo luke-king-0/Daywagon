@@ -330,7 +330,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			return
 		}
 		need := stock.NeedFor(stock.DefaultConfig(), pcfg, addOns)
-		if !maps.Equal(compactNeed(hold.Need), compactNeed(need)) || hold.Trip.Plan != req.Plan || hold.Trip.SelfPickup != req.SelfPickup || hold.Trip.SelfReturn != req.SelfReturn ||
+		if !maps.Equal(compactNeed(hold.Need), compactNeed(need)) || hold.Trip.Plan != req.Plan || hold.Trip.SelfPickup != req.SelfPickup || (hold.Trip.SelfReturn != req.SelfReturn && !hold.LegacyCheckout()) ||
 			hold.Trip.DropoffDate == "" || hold.Trip.PickupDate == "" || !req.datesMatch(hold.Trip) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_mismatch"})
 			return
@@ -346,6 +346,13 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			// The same attempt again, whose Stripe session was never saved: send the same Checkout inputs under the
 			// same idempotency key, so Stripe returns the session it already made or makes the only one.
 			startCheckout(r.Context(), w, cfg, pay, store, holdStore, notifier, *owned, true)
+			return
+		}
+
+		if hold.LegacyCheckout() {
+			// Replay above can return the original Checkout or resume its exact
+			// inputs. A new attempt must select windows backed by a fresh hold.
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_expired"})
 			return
 		}
 
@@ -431,6 +438,10 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		reqlog.SetBookingID(r.Context(), id)
 		if errors.Is(err, bookings.ErrHoldClaimed) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_mismatch"})
+			return
+		}
+		if errors.Is(err, stock.ErrDateBlocked) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "date_blocked"})
 			return
 		}
 		if errors.Is(err, bookings.ErrHoldNotPending) {
@@ -957,15 +968,8 @@ type bookingStatusJSON struct {
 // windowLabel is the calendar's label for a window id (including legacy launch windows so older bookings still
 // display cleanly), or the id itself when unknown.
 func windowLabel(ws []calendar.Window, id string) string {
-	for _, w := range ws {
-		if w.ID == id {
-			return w.Label
-		}
-	}
-	for _, w := range calendar.LegacyWindows {
-		if w.ID == id {
-			return w.Label
-		}
+	if w, ok := calendar.LookupWindow(id, ws, calendar.LegacyWindows); ok {
+		return w.Label
 	}
 	return id
 }

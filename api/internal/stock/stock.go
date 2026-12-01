@@ -25,12 +25,15 @@ var Types = []string{BigTotes, SmallTotes, Dollies}
 
 // Errors; callers map them to API error codes.
 var (
-	ErrSoldOut      = errors.New("sold out")
-	ErrWindowFull   = errors.New("window is full")
-	ErrNotPending   = errors.New("hold is not pending")
-	ErrNotConfirmed = errors.New("hold is not confirmed")
-	ErrInvalid      = errors.New("invalid hold request")
-	ErrNotFound     = errors.New("hold not found")
+	ErrSoldOut     = errors.New("sold out")
+	ErrWindowFull  = errors.New("window is full")
+	ErrDateBlocked = errors.New("service date or window is blocked")
+	// ErrLegacyUnavailable means a pre-cutover checkout lost capacity and its hold cannot confirm.
+	ErrLegacyUnavailable = errors.New("legacy checkout has no window capacity")
+	ErrNotPending        = errors.New("hold is not pending")
+	ErrNotConfirmed      = errors.New("hold is not confirmed")
+	ErrInvalid           = errors.New("invalid hold request")
+	ErrNotFound          = errors.New("hold not found")
 	// ErrConflict means concurrent transactions kept cancelling this one past the retry limit. Nothing was written.
 	ErrConflict = errors.New("too much contention")
 )
@@ -97,7 +100,7 @@ type HoldReq struct {
 //
 // Naming: "dropoff" and "pickup" are the original names. Customers see them as Delivery and Collection. The Go fields,
 // JSON keys, item attributes and enum values all keep the old names. "Pickup" has four meanings in the code:
-//   - Trip.PickupDate and PickupWindow: the collection (return) date, when the owner takes the kit back.
+//   - Trip.PickupDate and PickupWindow: the owner's collection appointment, or a return-by date and unused window placeholder for self-return.
 //   - bookings.KindPickup: the owner collecting the kit from the customer (a Collection stop).
 //   - bookings.SelfPickup (and Trip.SelfPickup): the customer collects the kit themselves at the handoff spot. Then
 //     DropoffDate and DropoffWindow are the handoff appointment instead of a delivery.
@@ -128,6 +131,9 @@ type Info struct {
 	StartsAt, EndsAt       string
 	ReservationKeys        map[string]string
 	Slots                  map[Slot]int
+	HasSlotKeys            bool
+	LegacySlotClaim        bool
+	LegacyRejected         bool
 }
 
 // Store reserves all lines of a hold atomically.
@@ -138,14 +144,17 @@ type Store interface {
 	Confirm(context.Context, string) error
 	Release(context.Context, string) error
 	ReleaseConfirmed(context.Context, string) error
-	ConfirmForBooking(ctx context.Context, id, bookingID string) error
+	ConfirmForBooking(ctx context.Context, id, bookingID string, checkoutTrip ...Trip) error
 	ReleaseForBooking(ctx context.Context, id, bookingID string) error
 	ReleaseConfirmedForBooking(ctx context.Context, id, bookingID string) error
-	ShortenTo(ctx context.Context, id string, lastHeld calendar.Date) error
+	ShortenTo(ctx context.Context, id string, lastHeld, lastStop calendar.Date) error
 	BuildReschedule(ctx context.Context, holdID, bookingID, operationID string, from, to Trip, days []calendar.Date) ([]types.TransactWriteItem, error)
 	Sweep(context.Context, time.Time, int) (int, error)
 	Used(context.Context, calendar.Date, calendar.Date) (map[calendar.Date]map[string]int, error)
 	Capacity(ctx context.Context, need Need, from, to calendar.Date) (map[calendar.Date]map[string]int, Need, error)
+	StopsPerWindow() int
+	CapacityForHold(ctx context.Context, need Need, from, to calendar.Date, hold Info) (map[calendar.Date]map[string]int, Need, error)
+	WindowUsageForBooking(ctx context.Context, from, to calendar.Date, bookingID string) (map[Slot]int, error)
 	WindowUsage(ctx context.Context, from, to calendar.Date) (map[Slot]int, error)
 }
 

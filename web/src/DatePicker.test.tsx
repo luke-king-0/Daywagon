@@ -9,7 +9,12 @@ import {
   within,
 } from '@testing-library/preact';
 import { App } from './App';
-import { DatePicker, unavailableText, useDateSelection } from './DatePicker';
+import {
+  DatePicker,
+  pickupOptions,
+  unavailableText,
+  useDateSelection,
+} from './DatePicker';
 import type { AvailabilityDay, QuoteRequest } from './api';
 
 vi.mock('./map', () => ({
@@ -500,16 +505,17 @@ describe('date picker', () => {
     await waitFor(() => expect(availCalls(f)).toHaveLength(2));
   });
 
-  it('shows the taken message on 409, clears the selection and refetches', async () => {
-    const f = stub({ hold: () => json({ error: 'sold_out' }, 409) });
+  it.each([
+    ['sold_out', 'Those dates just got taken. Pick another day.'],
+    ['window_full', 'That time window just filled up. Pick another time.'],
+  ])('clears and refetches after %s', async (code, message) => {
+    const f = stub({ hold: () => json({ error: code }, 409) });
     picker();
     await pickDropSat5();
     pickSat12();
     fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
     await waitFor(() =>
-      expect(screen.getByRole('status').textContent).toBe(
-        'Those dates just got taken. Pick another day.',
-      ),
+      expect(screen.getByRole('status').textContent).toBe(message),
     );
     await waitFor(() => expect(availCalls(f)).toHaveLength(2));
     expect(
@@ -518,6 +524,50 @@ describe('date picker', () => {
     expect(
       (await btn(/Saturday, December 5$/)).getAttribute('aria-pressed'),
     ).toBe('false');
+  });
+
+  it('labels unavailable staffed windows and allows a self-return on a day with no crew slot', async () => {
+    const windows = [
+      {
+        id: 'wkd-1700',
+        label: '5–7 pm',
+        available: false,
+        reason: 'full' as const,
+      },
+      { id: 'wkd-1900', label: '7–9 pm', available: true },
+    ];
+    const days = makeDays({
+      '2026-12-07': { available: true, windows },
+      '2026-12-08': {
+        available: false,
+        windows: [
+          windows[0],
+          { ...windows[1], available: false, reason: 'blocked' },
+        ],
+      },
+      '2026-12-09': {
+        available: true,
+        windows: [{ ...windows[0], reason: 'blocked' }, windows[1]],
+      },
+    });
+    stub({ days: () => days });
+    picker();
+    fireEvent.click(await btn(/Monday, December 7$/));
+    expect(
+      ((await btn('Delivery Mon Dec 7, 5–7 pm — Full')) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    fireEvent.click(await btn(/Wednesday, December 9$/));
+    expect(
+      ((await btn('Delivery Wed Dec 9, 5–7 pm — Closed')) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    for (const selfReturn of [false, true]) {
+      const picks = pickupOptions(days, '2026-12-07', 4, selfReturn);
+      expect(picks.find((p) => p.day.date === '2026-12-08')?.enabled).toBe(
+        selfReturn,
+      );
+    }
   });
 
   it('shows try-again on 503 and on a network failure, keeping the selection', async () => {

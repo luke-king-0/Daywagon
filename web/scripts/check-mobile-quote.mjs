@@ -90,6 +90,7 @@ const pricing = {
   selfReturnDiscountCents: 2000,
   depositCents: 2500,
   plans: [
+    { code: '4d', name: '4-day rental', extraCents: -3000, days: 4 },
     { code: '1w', name: '1-week rental', extraCents: 0, days: 7 },
     { code: '2w', name: '2-week rental', extraCents: 4000, days: 14 },
   ],
@@ -120,23 +121,37 @@ async function mock(route) {
       return route.fulfill({ json: pricing });
     case '/api/quote': {
       const selection = request.postDataJSON();
-      if (!selection.selfReturn) return route.fulfill({ json: quote });
-      const subtotalCents = selection.plan === '2w' ? 15900 : 11900;
+      const plan = pricing.plans.find((p) => p.code === selection.plan);
+      const subtotalCents =
+        (selection.selfReturn ? 11900 : quote.subtotalCents) + plan.extraCents;
       const taxCents = Math.round(subtotalCents * 0.0675);
       const totalCents = subtotalCents + taxCents;
       return route.fulfill({
         json: {
           ...quote,
           lines: [
-            quote.lines[0],
-            {
-              code: 'self_return',
-              label: 'Return it yourself',
-              amountCents: -2000,
-              why: 'No pickup trip',
-            },
+            ...(selection.selfReturn ? [quote.lines[0]] : quote.lines),
+            ...(plan.extraCents
+              ? [
+                  {
+                    code: 'plan',
+                    label: plan.name,
+                    amountCents: plan.extraCents,
+                  },
+                ]
+              : []),
+            ...(selection.selfReturn
+              ? [
+                  {
+                    code: 'self_return',
+                    label: 'Return it yourself',
+                    amountCents: -2000,
+                    why: 'No pickup trip',
+                  },
+                ]
+              : []),
           ],
-          trips: quote.trips.slice(0, 1),
+          trips: selection.selfReturn ? quote.trips.slice(0, 1) : quote.trips,
           subtotalCents,
           taxCents,
           totalCents,

@@ -145,6 +145,10 @@ func TestSingleWindowBlocksLifecycleAndEnforcement(t *testing.T) {
 		return e.do(adminReq{method: method, path: path, body: body, cookie: e.cookie})
 	}
 
+	for _, query := range []string{"?window=day", "?window=", "?window=wkd-1700&window=wkd-1900"} {
+		wantStatus(t, adminDo(http.MethodDelete, "/blocks/"+mon.String()+query, nil), http.StatusBadRequest, "invalid_window")
+	}
+
 	// Invalid window for Monday (a weekend window) is rejected with 400 invalid_window.
 	wantStatus(t, adminDo(http.MethodPost, "/blocks", map[string]string{
 		"date": mon.String(), "windowId": "wke-0800", "reason": "wrong day",
@@ -177,7 +181,9 @@ func TestSingleWindowBlocksLifecycleAndEnforcement(t *testing.T) {
 	var added2 struct {
 		ExistingStops []stopJSON `json:"existingStops"`
 	}
-	_ = json.Unmarshal(w2.Body.Bytes(), &added2)
+	if err := json.Unmarshal(w2.Body.Bytes(), &added2); err != nil {
+		t.Fatalf("decode response: %v: %s", err, w2.Body.String())
+	}
 	if len(added2.ExistingStops) != 0 {
 		t.Errorf("wkd-1900 existingStops = %+v, want 0", added2.ExistingStops)
 	}
@@ -188,11 +194,23 @@ func TestSingleWindowBlocksLifecycleAndEnforcement(t *testing.T) {
 	var listResp struct {
 		Blocks []blocks.Block `json:"blocks"`
 	}
-	_ = json.Unmarshal(lw.Body.Bytes(), &listResp)
+	if err := json.Unmarshal(lw.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode response: %v: %s", err, lw.Body.String())
+	}
 	if len(listResp.Blocks) != 2 || listResp.Blocks[0].WindowLabel == "" || listResp.Blocks[1].WindowLabel == "" {
 		t.Errorf("list = %+v", listResp.Blocks)
 	}
 
+	// Individual window blocks close staffed trips while the date still fits a self-return.
+	awBoth := httptest.NewRecorder()
+	e.h.ServeHTTP(awBoth, httptest.NewRequest(http.MethodGet, "/api/availability?from="+mon.String()+"&to="+mon.String(), nil))
+	var both availResp
+	if err := json.Unmarshal(awBoth.Body.Bytes(), &both); err != nil || len(both.Days) != 1 {
+		t.Fatalf("all window blocks: %s", awBoth.Body.String())
+	}
+	if d := both.Days[0]; !d.Blocked || d.Full || !d.PickupFits {
+		t.Fatalf("individually blocked windows: %+v", d)
+	}
 	// DELETE ?window=wkd-1900 removes only wkd-1900; wkd-1700 stays blocked.
 	wantStatus(t, adminDo(http.MethodDelete, "/blocks/"+mon.String()+"?window=wkd-1900", nil), http.StatusNoContent, "")
 
@@ -201,7 +219,9 @@ func TestSingleWindowBlocksLifecycleAndEnforcement(t *testing.T) {
 	e.h.ServeHTTP(aw, httptest.NewRequest(http.MethodGet, "/api/availability?from="+mon.String()+"&to="+mon.String(), nil))
 	wantStatus(t, aw, http.StatusOK, "")
 	var av availResp
-	_ = json.Unmarshal(aw.Body.Bytes(), &av)
+	if err := json.Unmarshal(aw.Body.Bytes(), &av); err != nil {
+		t.Fatalf("decode response: %v: %s", err, aw.Body.String())
+	}
 	if !av.Days[0].Available || av.Days[0].Blocked {
 		t.Errorf("day = %+v, want available=true blocked=false", av.Days[0])
 	}
@@ -228,7 +248,9 @@ func TestSingleWindowBlocksLifecycleAndEnforcement(t *testing.T) {
 	var dayOut struct {
 		Windows []windowJSON `json:"windows"`
 	}
-	_ = json.Unmarshal(dw.Body.Bytes(), &dayOut)
+	if err := json.Unmarshal(dw.Body.Bytes(), &dayOut); err != nil {
+		t.Fatalf("decode response: %v: %s", err, dw.Body.String())
+	}
 	if len(dayOut.Windows) != 2 || dayOut.Windows[0].ID != "wkd-1700" || dayOut.Windows[1].ID != "wkd-1900" {
 		t.Errorf("admin day windows = %+v", dayOut.Windows)
 	}
@@ -256,14 +278,18 @@ func TestFourDayPlanEndToEnd(t *testing.T) {
 	var h struct {
 		HoldID string `json:"holdId"`
 	}
-	_ = json.Unmarshal(hw.Body.Bytes(), &h)
+	if err := json.Unmarshal(hw.Body.Bytes(), &h); err != nil {
+		t.Fatalf("decode response: %v: %s", err, hw.Body.String())
+	}
 
 	// Booking with 4d stores the $109 subtotal and plan "4d".
 	bBody := strings.Replace(bookBody(h.HoldID, "near", "near", goodContact, ""), `"plan":"1w"`, `"plan":"4d"`, 1)
 	bw := e.do(http.MethodPost, "/api/bookings", bBody)
 	wantStatus(t, bw, http.StatusCreated, "")
 	var bout bookingResp
-	_ = json.Unmarshal(bw.Body.Bytes(), &bout)
+	if err := json.Unmarshal(bw.Body.Bytes(), &bout); err != nil {
+		t.Fatalf("decode response: %v: %s", err, bw.Body.String())
+	}
 	b, err := e.bookings.Get(context.Background(), bout.BookingID)
 	if err != nil {
 		t.Fatal(err)
@@ -273,10 +299,14 @@ func TestFourDayPlanEndToEnd(t *testing.T) {
 	}
 }
 
-func TestLegacyWindowIDsStillDisplayWithoutCrashing(t *testing.T) {
-	e := newDayEnv(t)
+func TestLegacyWindowDisplaysAndWarnsOnOverlappingBlocks(t *testing.T) {
+	e := newOpsEnv(t)
 	sat := nextSaturday(10)
-	id := e.seed("h_legacy", bookings.StatusConfirmed, func(b *bookings.Booking) {
+	hid, err := e.stock.Hold(context.Background(), stock.HoldReq{Days: calendar.HeldDays(sat, sat.AddDays(1), 1), Need: opsNeed(), ExpiresAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := e.seed(hid, bookings.StatusConfirmed, func(b *bookings.Booking) {
 		b.Trip = stock.Trip{
 			DropoffDate: sat, DropoffWindow: "sat-am",
 			PickupDate: sat.AddDays(1), PickupWindow: "sun-pm",
@@ -289,7 +319,9 @@ func TestLegacyWindowIDsStillDisplayWithoutCrashing(t *testing.T) {
 	e.h.ServeHTTP(gw, httptest.NewRequest(http.MethodGet, "/api/bookings/"+id, nil))
 	wantStatus(t, gw, http.StatusOK, "")
 	var pub map[string]any
-	_ = json.Unmarshal(gw.Body.Bytes(), &pub)
+	if err := json.Unmarshal(gw.Body.Bytes(), &pub); err != nil {
+		t.Fatalf("decode response: %v: %s", err, gw.Body.String())
+	}
 	if pub["dropoffWindowLabel"] != "Sat 8–11 AM" || pub["pickupWindowLabel"] != "Sun 1–4 PM" {
 		t.Errorf("public booking = %v", pub)
 	}
@@ -300,17 +332,120 @@ func TestLegacyWindowIDsStillDisplayWithoutCrashing(t *testing.T) {
 	var dayOut struct {
 		Stops []stopJSON `json:"stops"`
 	}
-	_ = json.Unmarshal(dw.Body.Bytes(), &dayOut)
+	if err := json.Unmarshal(dw.Body.Bytes(), &dayOut); err != nil {
+		t.Fatalf("decode response: %v: %s", err, dw.Body.String())
+	}
 	if len(dayOut.Stops) != 1 || dayOut.Stops[0].WindowLabel != "Sat 8–11 AM" {
 		t.Errorf("admin day stops = %+v", dayOut.Stops)
+	}
+
+	for _, window := range []string{"wke-0800", "wke-1000", "wke-1200"} {
+		response := e.do(adminReq{method: http.MethodPost, path: "/blocks", cookie: e.cookie,
+			body: map[string]string{"date": sat.String(), "windowId": window, "reason": "Owner unavailable"}})
+		wantStatus(t, response, http.StatusCreated, "")
+		var warning struct {
+			ExistingStops []stopJSON `json:"existingStops"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &warning); err != nil {
+			t.Fatal(err)
+		}
+		if window == "wke-1200" {
+			if len(warning.ExistingStops) != 0 {
+				t.Errorf("noon block reported a morning stop: %+v", warning.ExistingStops)
+			}
+		} else if len(warning.ExistingStops) != 1 || warning.ExistingStops[0].BookingID != id {
+			t.Errorf("%s block should report the overlapping legacy stop, got %+v", window, warning.ExistingStops)
+		}
 	}
 
 	// Admin booking detail resolves legacy labels too.
 	abw := e.do(adminReq{method: http.MethodGet, path: "/bookings/" + id, cookie: e.cookie})
 	wantStatus(t, abw, http.StatusOK, "")
 	var detail map[string]any
-	_ = json.Unmarshal(abw.Body.Bytes(), &detail)
+	if err := json.Unmarshal(abw.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("decode response: %v: %s", err, abw.Body.String())
+	}
 	if detail["dropoffWindowLabel"] != "Sat 8–11 AM" || detail["pickupWindowLabel"] != "Sun 1–4 PM" {
 		t.Errorf("admin booking = %v", detail)
+	}
+}
+
+func TestManageAvailabilityCreditsOnlyBookingAndPreservesBlock(t *testing.T) {
+	e := newActEnv(t, false)
+	d := nextSaturday(7)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, d, d.AddDays(1), "wke-0800", false)
+	_, err := e.blocks.Put(context.Background(), blocks.Block{Date: d, WindowID: "wke-1000"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string) availabilityDay {
+		t.Helper()
+		w := httptest.NewRecorder()
+		e.h.ServeHTTP(w, httptest.NewRequest("GET", path+"?from="+d.String()+"&to="+d.String(), nil))
+		wantStatus(t, w, 200, "")
+		var out struct{ Days []availabilityDay }
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || len(out.Days) != 1 {
+			t.Fatalf("bad availability: %s", w.Body.String())
+		}
+		return out.Days[0]
+	}
+	public := get("/api/availability")
+	own := get("/api/manage/" + e.token(id) + "/availability")
+	if public.Windows[0].Reason != "full" || !own.Available || !own.Windows[0].Available || own.Windows[1].Reason != "blocked" {
+		t.Fatalf("public %+v, own %+v", public, own)
+	}
+}
+
+func TestBlockedCollectionAllowsReturnOrOtherWindow(t *testing.T) {
+	confirmedCalendar(t)
+	store := bigStockMem()
+	cfg := config.Config{SelfPickupEnabled: true}
+	blk := blocks.NewMemory()
+	d := nextMonday(5)
+	p := d.AddDays(1)
+	_, err := blk.Put(context.Background(), blocks.Block{Date: p, WindowID: "wkd-1700"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := NewRouter(cfg, nil, nil, nil, nil, store, nil, nil, nil, nil, nil, WithBlocks(blk))
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		if body != "" {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		return w
+	}
+	body := strings.ReplaceAll(strings.ReplaceAll(holdBody(d, p, ""), "wke-0800", "wkd-1700"), "wke-1400", "wkd-1700")
+	wantStatus(t, do("POST", "/api/holds", body), 409, "date_blocked")
+	wantStatus(t, do("POST", "/api/holds", strings.Replace(body, `"pickupWindow":"wkd-1700"`, `"pickupWindow":"wkd-1900"`, 1)), 201, "")
+	body = strings.Replace(body, `"dropoffWindow":"wkd-1700"`, `"dropoffWindow":"wkd-1900"`, 1)
+	body = strings.Replace(body, `"selfReturn":false`, `"selfReturn":true`, 1)
+	wantStatus(t, do("POST", "/api/holds", body), 201, "")
+	w := do("GET", "/api/availability?selfPickup=true&from="+p.String()+"&to="+p.String(), "")
+	var av struct{ Days []availabilityDay }
+	if err := json.Unmarshal(w.Body.Bytes(), &av); err != nil || len(av.Days) != 1 {
+		t.Fatalf("unexpected availability: %s", w.Body.String())
+	}
+	for _, ws := range [][]windowJSON{av.Days[0].Windows, av.Days[0].DeliveryWindows} {
+		if len(ws) != 2 || ws[0].Reason != "blocked" || ws[1].Reason != "full" {
+			t.Fatalf("status on collection day: %+v", ws)
+		}
+	}
+}
+
+func TestRescheduleRejectsBlockedCollectionWindow(t *testing.T) {
+	e := newActEnv(t, false)
+	d := nextSaturday(10)
+	pick := d.AddDays(1)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, d, pick, "wke-0800", false)
+	_, err := e.blocks.Put(context.Background(), blocks.Block{Date: pick, WindowID: "wke-1600"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, e.reschedule(id, d, "wke-0800", pick, "wke-1600"), http.StatusConflict, "date_blocked")
+	if got := e.booking(id); got.Trip.PickupWindow != "wke-1400" {
+		t.Fatalf("changed blocked trip: %+v", got.Trip)
 	}
 }

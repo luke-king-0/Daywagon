@@ -71,6 +71,7 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 			manageCfg.StripePublishableKey = ""
 		}
 		r.Get("/manage/{token}", manageView(manageCfg, bookingStore, o.manageLimiter))
+		r.Get("/manage/{token}/availability", manageAvailability(manageCfg, holdStore, o.blocks, bookingStore, o.manageLimiter))
 		r.Post("/manage/{token}/reschedule", manageReschedule(manageCfg, bookingStore, holdStore, o.blocks, o.manageLimiter))
 		r.Post("/manage/{token}/cancel", manageCancel(manageCfg, bookingStore, holdStore, pay, o.manageLimiter))
 		r.Post("/manage/{token}/pay-balance", managePayBalance(manageCfg, bookingStore, pay, o.manageLimiter))

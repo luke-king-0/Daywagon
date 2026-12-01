@@ -102,6 +102,7 @@ const PRICING = {
   selfReturnDiscountCents: 1500,
   depositCents: 2500,
   plans: [
+    { code: '4d', name: '4-day rental', extraCents: -3000, days: 4 },
     { code: '1w', name: '1-week rental', extraCents: 0, days: 7 },
     { code: '2w', name: '2-week rental', extraCents: 5000, days: 14 },
   ],
@@ -854,7 +855,9 @@ describe('pricing from the API', () => {
         'Delivery and collection (first 15 road miles each way free)',
       ),
     ).toBeTruthy();
-    expect(screen.getByText('1 week rental (2 weeks +$50)')).toBeTruthy();
+    expect(
+      screen.getByText('1 week rental (4 days −$30, 2 weeks +$50)'),
+    ).toBeTruthy();
     expect(
       screen.getByText("What if I'm more than 40 road miles away?"),
     ).toBeTruthy();

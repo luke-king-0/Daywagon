@@ -378,6 +378,12 @@ func TestBookingHoldChecks(t *testing.T) {
 		t.Errorf("mismatched need: %d %s", w.Code, w.Body)
 	}
 
+	// Changing only the fulfillment mode cannot claim the existing hold.
+	w = e.do(http.MethodPost, "/api/bookings", pickupBookBody(id, false, true, "near"))
+	wantStatus(t, w, http.StatusConflict, "hold_mismatch")
+	if _, err := e.bookings.HoldOwner(ctx, id); !errors.Is(err, bookings.ErrNotFound) {
+		t.Fatalf("hold owner after mismatch: %v", err)
+	}
 	// The hold was for the 1w plan.
 	body = strings.Replace(bookBody(id, "near", "near", goodContact, ""), `"plan":"1w"`, `"plan":"2w"`, 1)
 	w = e.do(http.MethodPost, "/api/bookings", body)
@@ -1038,15 +1044,18 @@ func TestBookingWithoutSource(t *testing.T) {
 
 // A day blocked after the hold was made stops the booking before anything is created or charged.
 func TestCreateBookingRefusesABlockedDay(t *testing.T) {
-	for _, pickupDay := range []bool{false, true} {
+	for _, selector := range []struct {
+		pickup bool
+		window string
+	}{{false, ""}, {true, ""}, {true, "wke-1400"}, {false, "wke-0800"}} {
 		e := newBookingEnv()
 		holdID, sat := e.hold(t)
 		blk := blocks.NewMemory()
 		day := sat
-		if pickupDay {
+		if selector.pickup {
 			day = sat.AddDays(1)
 		}
-		if _, err := blk.Put(context.Background(), blocks.Block{Date: day}); err != nil {
+		if _, err := blk.Put(context.Background(), blocks.Block{Date: day, WindowID: selector.window}); err != nil {
 			t.Fatal(err)
 		}
 		r := postBooking(bookBody(holdID, "near", "near", goodContact, ""))

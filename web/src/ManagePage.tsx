@@ -455,61 +455,14 @@ export function whyNoReschedule(b: ManageBooking): string {
   return `It's less than ${freeHours(b)} hours before your ${stop}, so dates can't be changed online. ${TEXT_US}`;
 }
 
-// The days the booking holds count as open for itself: the server allows the overlap, whatever the availability
-// says about them.
-export function withOwnDays(
-  days: AvailabilityDay[],
-  held: ReadonlySet<string>,
-  trip?: Pick<
-    ManageBooking,
-    | 'dropoffDate'
-    | 'dropoffWindow'
-    | 'pickupDate'
-    | 'pickupWindow'
-    | 'selfReturn'
-  >,
-): AvailabilityDay[] {
-  return days.map((d) => {
-    if (!held.has(d.date)) return d;
-    const reopen = (windows: AvailabilityDay['windows']) =>
-      windows.map((w) =>
-        w.reason === 'full' &&
-        ((d.date === trip?.dropoffDate && w.id === trip.dropoffWindow) ||
-          (!trip?.selfReturn &&
-            d.date === trip?.pickupDate &&
-            w.id === trip.pickupWindow))
-          ? { ...w, available: true, reason: undefined }
-          : w,
-      );
-    return {
-      ...d,
-      available: !d.blocked,
-      fits: true,
-      pickupFits: d.blocked ? d.pickupFits : true,
-      windows: reopen(d.windows),
-      deliveryWindows: d.deliveryWindows && reopen(d.deliveryWindows),
-    };
-  });
-}
-
-function useReschedulePick(b: ManageBooking, reload: number) {
+function useReschedulePick(b: ManageBooking, reload: number, token: string) {
   const [days, setDays] = useState<AvailabilityDay[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [drop, setDrop] = useState<Choice | null>(null);
   const [pick, setPick] = useState<Choice | null>(null);
-  const {
-    selfPickup,
-    selfReturn,
-    dropoffDate,
-    dropoffWindow,
-    pickupDate,
-    pickupWindow,
-  } = b;
+  const { selfPickup, selfReturn } = b;
   const { bigTotes, smallTotes, dollies } = b.addOns;
-  // A stable key: the list is a new array on every refresh.
-  const heldKey = b.heldDays.join(',');
-
   useEffect(() => {
     setDays(null);
     setLoadFailed(false);
@@ -523,38 +476,18 @@ function useReschedulePick(b: ManageBooking, reload: number) {
       { bigTotes, smallTotes, dollies },
       ctrl.signal,
       selfPickup,
+      token,
     ).then(
       (d) => {
         if (ctrl.signal.aborted) return;
-        setDays(
-          withOwnDays(d, new Set(heldKey.split(',')), {
-            dropoffDate,
-            dropoffWindow,
-            pickupDate,
-            pickupWindow,
-            selfReturn,
-          }),
-        );
+        setDays(d);
       },
       () => {
         if (!ctrl.signal.aborted) setLoadFailed(true);
       },
     );
     return () => ctrl.abort();
-  }, [
-    dropoffDate,
-    dropoffWindow,
-    pickupDate,
-    pickupWindow,
-    selfReturn,
-    selfPickup,
-    bigTotes,
-    smallTotes,
-    dollies,
-    heldKey,
-    reload,
-    retry,
-  ]);
+  }, [token, selfPickup, bigTotes, smallTotes, dollies, reload, retry]);
 
   const planDays = rentalDays(b.plan);
   const pickDays = useMemo(
@@ -613,7 +546,7 @@ function tripText(
   ];
 }
 
-// The date step: the weekend strip, then one request to move the booking.
+// The date step: the date strip, then one request to move the booking.
 function Reschedule(props: {
   token: string;
   b: ManageBooking;
@@ -623,7 +556,11 @@ function Reschedule(props: {
 }) {
   const { b } = props;
   const [reload, setReload] = useState(0);
-  const { days, loadFailed, retryLoad, sel } = useReschedulePick(b, reload);
+  const { days, loadFailed, retryLoad, sel } = useReschedulePick(
+    b,
+    reload,
+    props.token,
+  );
   const [moving, setMoving] = useState(false);
   const [error, setError] = useState('');
   const headRef = useRef<HTMLHeadingElement>(null);

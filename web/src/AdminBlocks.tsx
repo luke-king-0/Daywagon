@@ -20,6 +20,8 @@ function blockError(e: unknown): string {
   if (e instanceof AdminError) {
     if (e.status === 400 && e.code === 'invalid_date')
       return 'Pick today or a later date.';
+    if (e.status === 400 && e.code === 'invalid_window')
+      return 'Pick a time window offered on that date, or choose Whole day.';
     if (e.status === 400 && e.code === 'invalid_reason')
       return 'That reason is too long.';
     if (e.status === 503)

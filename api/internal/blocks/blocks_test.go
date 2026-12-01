@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/schedule"
 )
 
 var ctx = context.Background()
@@ -41,6 +43,20 @@ func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ 
 		it = map[string]types.AttributeValue{"serviceMonth": in.Key["serviceMonth"], "stopId": in.Key["stopId"]}
 		f.items[key] = it
 	}
+	expr := *in.UpdateExpression
+	if strings.HasPrefix(expr, "REMOVE ") {
+		for _, k := range strings.Split(strings.TrimPrefix(expr, "REMOVE "), ", ") {
+			if strings.HasPrefix(k, "#") {
+				k = in.ExpressionAttributeNames[k]
+			}
+			delete(it, k)
+		}
+		return &dynamodb.UpdateItemOutput{Attributes: it}, nil
+	}
+	if expr == "SET #win = :blocked" {
+		it[in.ExpressionAttributeNames["#win"]] = in.ExpressionAttributeValues[":blocked"]
+		return &dynamodb.UpdateItemOutput{Attributes: it}, nil
+	}
 	if _, has := it["createdAt"]; !has {
 		it["createdAt"] = in.ExpressionAttributeValues[":now"]
 	}
@@ -66,6 +82,42 @@ func (f *fakeDDB) DeleteItem(_ context.Context, in *dynamodb.DeleteItemInput, _ 
 	return &dynamodb.DeleteItemOutput{}, nil
 }
 
+func (f *fakeDDB) GetItem(_ context.Context, in *dynamodb.GetItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
+	f.ops = append(f.ops, "GetItem")
+	if in.ConsistentRead == nil || !*in.ConsistentRead {
+		return nil, errors.New("expected strong read")
+	}
+	return &dynamodb.GetItemOutput{Item: f.items[sk(in.Key)]}, nil
+}
+
+func (f *fakeDDB) TransactWriteItems(ctx context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
+	f.ops = append(f.ops, "TransactWriteItems")
+	seen := map[string]bool{}
+	for _, action := range in.TransactItems {
+		var key map[string]types.AttributeValue
+		switch {
+		case action.Update != nil:
+			key = action.Update.Key
+		case action.Delete != nil:
+			key = action.Delete.Key
+		default:
+			return nil, errors.New("unexpected transaction item")
+		}
+		if seen[sk(key)] {
+			return nil, errors.New("duplicate transaction item")
+		}
+		seen[sk(key)] = true
+	}
+	for _, action := range in.TransactItems {
+		if u := action.Update; u != nil {
+			_, _ = f.UpdateItem(ctx, &dynamodb.UpdateItemInput{Key: u.Key, UpdateExpression: u.UpdateExpression, ExpressionAttributeNames: u.ExpressionAttributeNames, ExpressionAttributeValues: u.ExpressionAttributeValues})
+		} else {
+			_, _ = f.DeleteItem(ctx, &dynamodb.DeleteItemInput{Key: action.Delete.Key})
+		}
+	}
+	return &dynamodb.TransactWriteItemsOutput{}, nil
+}
+
 // Query serves serviceMonth = :pk AND stopId BETWEEN :lo AND :hi. A page is cut before the FilterExpression drops
 // rows, as DynamoDB does, so a page of stops comes back empty with a LastEvaluatedKey.
 func (f *fakeDDB) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
@@ -88,7 +140,8 @@ func (f *fakeDDB) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*d
 	}
 	var kept []map[string]types.AttributeValue
 	for _, it := range all {
-		if it["kind"].(*types.AttributeValueMemberS).Value == "block" && *in.FilterExpression == "#kind = :block" {
+		kind, _ := it["kind"].(*types.AttributeValueMemberS)
+		if kind != nil && kind.Value == "block" && *in.FilterExpression == "#kind = :block" {
 			kept = append(kept, it)
 		}
 	}
@@ -172,7 +225,7 @@ func TestAWS(t *testing.T) {
 	a.now = func() time.Time { return time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC) }
 	exercise(t, a)
 	for _, op := range f.ops {
-		if op != "UpdateItem" && op != "DeleteItem" && op != "Query" {
+		if op != "UpdateItem" && op != "DeleteItem" && op != "Query" && op != "GetItem" && op != "TransactWriteItems" {
 			t.Errorf("op %s is not granted", op)
 		}
 	}
@@ -249,5 +302,38 @@ func TestInvalidDatesDoNotPanic(t *testing.T) {
 	}
 	if got, err := a.List(ctx, "bad", "worse"); err != nil || len(got) != 0 {
 		t.Errorf("list = %v %v", got, err)
+	}
+}
+
+func TestWindowFlagsAndWholeDayDeletePreserveCrewState(t *testing.T) {
+	f := &fakeDDB{items: map[string]map[string]types.AttributeValue{}}
+	a := newAWS(f, "sched")
+	d := calendar.Date("2026-12-07")
+	key := schedule.AvailabilityKey(d)
+	crew := &types.AttributeValueMemberM{Value: map[string]types.AttributeValue{"wkd-1700": &types.AttributeValueMemberN{Value: "1"}}}
+	key["slotCounts"] = crew
+	f.items[sk(key)] = key
+	if _, err := a.Put(ctx, Block{Date: d, WindowID: "wkd-1700"}); err != nil {
+		t.Fatal(err)
+	}
+	if !schedule.IsBlocked(f.items[sk(key)], []string{"wkd-1700"}) || schedule.IsBlocked(f.items[sk(key)], []string{"wkd-1900"}) {
+		t.Fatal("window Put failed to fence just its window")
+	}
+	if _, err := a.Put(ctx, Block{Date: d}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Delete(ctx, d, ""); err != nil {
+		t.Fatal(err)
+	}
+	row := f.items[sk(key)]
+	if schedule.IsBlocked(row, nil) || !schedule.IsBlocked(row, []string{"wkd-1700"}) || row["slotCounts"] != crew {
+		t.Fatalf("whole-day Delete corrupted window or crew state: %v", row)
+	}
+	if err := a.Delete(ctx, d, "wkd-1700"); err != nil {
+		t.Fatal(err)
+	}
+	row = f.items[sk(key)]
+	if schedule.IsBlocked(row, []string{"wkd-1700"}) || row["slotCounts"] != crew {
+		t.Fatalf("window Delete corrupted crew state: %v", row)
 	}
 }

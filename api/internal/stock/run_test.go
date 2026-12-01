@@ -171,7 +171,7 @@ func TestBuildChangeBranches(t *testing.T) {
 	if err := m.ReleaseConfirmed(ctx, hid); !errors.Is(err, ErrNotConfirmed) {
 		t.Fatalf("release confirmed on pending: %v", err)
 	}
-	if err := m.ShortenTo(ctx, hid, "2026-12-06"); !errors.Is(err, ErrNotConfirmed) {
+	if err := m.ShortenTo(ctx, hid, "2026-12-06", "2026-12-06"); !errors.Is(err, ErrNotConfirmed) {
 		t.Fatalf("shorten pending: %v", err)
 	}
 	h, err := m.Get(ctx, hid)
@@ -181,7 +181,7 @@ func TestBuildChangeBranches(t *testing.T) {
 		t.Fatalf("identical extend changed revision %d -> %d (%v)", h.Revision, after.Revision, err)
 	}
 	must(t, m.Confirm(ctx, hid))
-	if err := m.ShortenTo(ctx, hid, ""); !errors.Is(err, ErrInvalid) {
+	if err := m.ShortenTo(ctx, hid, "", ""); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("shorten with invalid lastHeld: %v", err)
 	}
 }

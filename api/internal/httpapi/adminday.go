@@ -76,15 +76,8 @@ func windowsFor(cal calendar.Config, kind string) []calendar.Window {
 }
 
 func windowStart(ws []calendar.Window, id string) int {
-	for _, w := range ws {
-		if w.ID == id {
-			return w.StartMinute
-		}
-	}
-	for _, w := range calendar.LegacyWindows {
-		if w.ID == id {
-			return w.StartMinute
-		}
+	if w, ok := calendar.LookupWindow(id, ws, calendar.LegacyWindows); ok {
+		return w.StartMinute
 	}
 	return 24 * 60 // an unknown window goes last
 }

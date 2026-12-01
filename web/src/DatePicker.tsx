@@ -135,7 +135,7 @@ export function collectionDays(days: AvailabilityDay[]): AvailabilityDay[] {
   return days.map((d) => ({ ...d, windows: d.deliveryWindows ?? [] }));
 }
 
-// The days as a horizontally scrollable strip of chips, grouped by weekend. The chips are plain buttons, so touch
+// The days as a horizontally scrollable strip of chips, grouped by Monday-start week. The chips are plain buttons, so touch
 // scrolling and Tab both work.
 export function DayStrip(props: {
   id: string;
@@ -144,12 +144,12 @@ export function DayStrip(props: {
   selected: string | null;
   onSelect: (date: string) => void;
 }) {
-  const weekends = new Map<string, DayOption[]>();
+  const weeks = new Map<string, DayOption[]>();
   for (const o of props.options) {
     const key = weekStart(o.day.date);
-    weekends.set(key, [...(weekends.get(key) ?? []), o]);
+    weeks.set(key, [...(weeks.get(key) ?? []), o]);
   }
-  const entries = [...weekends];
+  const entries = [...weeks];
   const stripRef = useRef<HTMLDivElement>(null);
   const scrolledToOpen = useRef(false);
   const [canLeft, setCanLeft] = useState(false);

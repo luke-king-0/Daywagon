@@ -116,6 +116,9 @@ func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.S
 			logOperation(ctx, "stock.hold", "reschedule", "sold_out")
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "sold_out"})
 			return
+		case errors.Is(err, stock.ErrDateBlocked):
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "date_blocked"})
+			return
 		case errors.Is(err, stock.ErrWindowFull):
 			logOperation(ctx, "stock.hold", "reschedule", "window_full")
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "window_full"})
