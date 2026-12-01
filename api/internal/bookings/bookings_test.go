@@ -366,8 +366,7 @@ func evalAtom(row map[string]types.AttributeValue, atom string, names map[string
 	if len(fields) != 3 || row == nil {
 		return false
 	}
-	attr := resolveAttr(fields[0], names)
-	got := row[attr]
+	got := lookupPath(row, fields[0], names)
 	want := vals[fields[2]]
 	if got == nil || want == nil {
 		return false
@@ -388,6 +387,35 @@ func evalAtom(row map[string]types.AttributeValue, atom string, names map[string
 	}
 }
 
+// pathParts splits "extras[1].#st" into the list attribute, its index and the resolved field. ok is false for a plain
+// attribute name.
+func pathParts(path string, names map[string]string) (attr string, idx int, field string, ok bool) {
+	open := strings.Index(path, "[")
+	if open < 0 {
+		return "", 0, "", false
+	}
+	closeAt := strings.Index(path, "]")
+	idx, _ = strconv.Atoi(path[open+1 : closeAt])
+	return resolveAttr(path[:open], names), idx, resolveAttr(strings.TrimPrefix(path[closeAt+1:], "."), names), true
+}
+
+// lookupPath reads a plain attribute or a "list[i].field" path.
+func lookupPath(row map[string]types.AttributeValue, path string, names map[string]string) types.AttributeValue {
+	attr, idx, field, ok := pathParts(path, names)
+	if !ok {
+		return row[resolveAttr(path, names)]
+	}
+	l, _ := row[attr].(*types.AttributeValueMemberL)
+	if l == nil || idx >= len(l.Value) {
+		return nil
+	}
+	m, _ := l.Value[idx].(*types.AttributeValueMemberM)
+	if m == nil {
+		return nil
+	}
+	return m.Value[field]
+}
+
 func applyUpdateExpr(row map[string]types.AttributeValue, expr string, names map[string]string, vals map[string]types.AttributeValue) {
 	setPart, remPart, _ := strings.Cut(strings.TrimPrefix(expr, "SET "), " REMOVE ")
 	for _, assign := range splitTopLevel(setPart) {
@@ -401,6 +429,12 @@ func applyUpdateExpr(row map[string]types.AttributeValue, expr string, names map
 		}
 		attr := resolveAttr(strings.TrimSpace(lhs), names)
 		rhs = strings.TrimSpace(rhs)
+		if la, idx, field, ok := pathParts(strings.TrimSpace(lhs), names); ok {
+			l := row[la].(*types.AttributeValueMemberL)
+			m := l.Value[idx].(*types.AttributeValueMemberM)
+			m.Value[field] = vals[rhs]
+			continue
+		}
 		switch {
 		case strings.HasPrefix(rhs, "list_append("):
 			inner := strings.TrimSuffix(strings.TrimPrefix(rhs, "list_append("), ")")
@@ -411,6 +445,10 @@ func applyUpdateExpr(row map[string]types.AttributeValue, expr string, names map
 				cur = existing.Value
 			}
 			row[attr] = &types.AttributeValueMemberL{Value: append(append([]types.AttributeValue(nil), cur...), entry...)}
+		case strings.HasPrefix(rhs, "if_not_exists("):
+			if row[attr] == nil {
+				row[attr] = vals[strings.TrimSpace(splitTopLevel(strings.TrimSuffix(strings.TrimPrefix(rhs, "if_not_exists("), ")"))[1])]
+			}
 		case strings.Contains(rhs, " + "):
 			a, b, _ := strings.Cut(rhs, " + ")
 			curN := int64(0)

@@ -161,6 +161,18 @@ type Booking struct {
 	OperationID string
 	// History is the admin actions on the booking, oldest first.
 	History []HistoryEntry
+	// BalanceStatus is where the balance (quote total minus deposit) stands, set when the booking is confirmed; empty
+	// on a booking confirmed before balances existed (see EffectiveBalanceStatus). BalanceAttempts counts the claimed
+	// charge attempts and is the suffix of the off-session idempotency key. BalanceErrorKind is the kind of the last
+	// failure, never a Stripe message. BalanceRefundID is the refund of a paid balance on a cancelled booking.
+	BalanceStatus          string
+	BalanceAttempts        int
+	BalancePaymentIntentID string
+	BalancePaidAt          string
+	BalanceErrorKind       string
+	BalanceRefundID        string
+	// Extras are the owner's extension, late and damage charges.
+	Extras []ExtraCharge
 }
 
 // Counts is tote and dolly units.
@@ -254,6 +266,7 @@ type PaymentFields struct {
 	RefundAttempt          string
 	PayLinkAttempt         string
 	PayLinkExpiresAt       string
+	BalanceRefundID        string
 }
 
 // Store persists bookings.
@@ -298,6 +311,13 @@ type Store interface {
 	ManageToken(ctx context.Context, id string) (string, time.Time, error)
 	// Schedule lists the schedule items whose date is from..to inclusive, in any order.
 	Schedule(ctx context.Context, from, to calendar.Date) ([]ScheduleItem, error)
+	// ClaimBalance, SetBalanceOutcome, MarkBalancePaid, AddExtra and SetExtraOutcome keep the balance and extra charge
+	// fields (see balance.go). Each is conditional on the fields as it read them.
+	ClaimBalance(ctx context.Context, id string, limit int) (attempt int, err error)
+	SetBalanceOutcome(ctx context.Context, id string, attempt int, o BalanceOutcome) error
+	MarkBalancePaid(ctx context.Context, id, paymentIntentID, paidAt string) error
+	AddExtra(ctx context.Context, id string, e ExtraCharge) error
+	SetExtraOutcome(ctx context.Context, id, extraID, status, paymentIntentID, errorKind string) error
 	// HasEvent reports whether the webhook event id was marked.
 	HasEvent(ctx context.Context, eventID string) (bool, error)
 	// MarkEvent records a webhook event id with a 30 day ttl, after the event was fully handled. It returns

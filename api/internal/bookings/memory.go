@@ -145,9 +145,17 @@ func (m *Memory) SetStatus(_ context.Context, id, from, to string) error {
 	}
 	next := b
 	next.Status = to
+	initBalance(&next)
 	m.ensureToken(&next)
 	m.put(b, next)
 	return nil
+}
+
+// initBalance gives a booking that was just confirmed its balance status, once.
+func initBalance(b *Booking) {
+	if b.Status == StatusConfirmed && b.BalanceStatus == "" {
+		b.BalanceStatus = InitialBalanceStatus(*b)
+	}
 }
 
 // Apply implements Store.
@@ -180,6 +188,7 @@ func (m *Memory) Apply(_ context.Context, id string, t Transition) error {
 	if t.Payment != nil {
 		applyPayment(&next, *t.Payment)
 	}
+	initBalance(&next)
 	m.ensureToken(&next)
 	m.put(b, next)
 	return nil
@@ -202,6 +211,7 @@ func applyPayment(b *Booking, p PaymentFields) {
 	set(&b.RefundAttempt, p.RefundAttempt)
 	set(&b.PayLinkAttempt, p.PayLinkAttempt)
 	set(&b.PayLinkExpiresAt, p.PayLinkExpiresAt)
+	set(&b.BalanceRefundID, p.BalanceRefundID)
 	if p.RefundFailed != nil {
 		b.RefundFailed = *p.RefundFailed
 	}

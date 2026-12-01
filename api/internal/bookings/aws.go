@@ -383,6 +383,7 @@ func (a *AWS) SetStatus(ctx context.Context, id, from, to string) error {
 		}
 		b.Status = to
 		u := a.statusUpdate(id, from, to)
+		balanceInit(b, u)
 		if err := a.tokenWrites(b, u); err != nil {
 			return b, nil, err
 		}
@@ -478,6 +479,7 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 			cond := *u.ConditionExpression + " AND attribute_not_exists(refundId)"
 			u.ConditionExpression = &cond
 		}
+		balanceInit(b, u)
 		if err := a.tokenWrites(b, u); err != nil {
 			return b, nil, err
 		}
@@ -508,6 +510,7 @@ func paymentSets(p PaymentFields) (expr string, names map[string]string, vals ma
 	add("refundAttempt", p.RefundAttempt)
 	add("payLinkAttempt", p.PayLinkAttempt)
 	add("payLinkExpiresAt", p.PayLinkExpiresAt)
+	add("balanceRefundId", p.BalanceRefundID)
 	if p.RefundFailed != nil {
 		parts = append(parts, "#p_refundFailed = :p_refundFailed")
 		names["#p_refundFailed"] = "refundFailed"
@@ -696,6 +699,16 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	b.RefundID, b.RefundedAt = s("refundId"), s("refundedAt")
 	b.PaySessionID, b.PayLinkAttempt, b.PayLinkExpiresAt = s("paySessionId"), s("payLinkAttempt"), s("payLinkExpiresAt")
 	b.RefundAttempt = s("refundAttempt")
+	b.BalanceStatus, b.BalanceAttempts, b.BalanceErrorKind = s("balanceStatus"), int(n("balanceAttempts")), s("balanceErrorKind")
+	b.BalancePaymentIntentID, b.BalancePaidAt, b.BalanceRefundID = s("balancePaymentIntentId"), s("balancePaidAt"), s("balanceRefundId")
+	if av, ok := it["extras"]; ok {
+		if err := fromAV(av, &b.Extras); err != nil {
+			return Booking{}, fmt.Errorf("extras: %w", err)
+		}
+		if len(b.Extras) == 0 {
+			b.Extras = nil
+		}
+	}
 	b.ManageTokenHash, b.manageToken = s("manageTokenHash"), s("manageToken")
 	if x := n("manageIssuedAt"); x > 0 {
 		b.ManageIssuedAt = time.Unix(x, 0)
