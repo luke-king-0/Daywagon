@@ -183,7 +183,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		if !decodeJSON(w, r, maxBody, &req) {
 			return
 		}
-		if honeypotFilled(req.Website, "/api/bookings") {
+		if honeypotFilled(r.Context(), req.Website, "/api/bookings") {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 			return
 		}

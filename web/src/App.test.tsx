@@ -306,6 +306,31 @@ describe('quote page', () => {
     fireEvent.keyDown(two, { key: 'ArrowLeft' });
     await waitFor(() => expect(one.getAttribute('aria-checked')).toBe('true'));
     expect(document.activeElement).toBe(one);
+
+    // The ends wrap, and Up/Down mirror Left/Right.
+    const radios = screen
+      .getAllByRole('radio')
+      .filter((r) => /week|day/i.test(r.textContent ?? ''));
+    const last = radios[radios.length - 1];
+    fireEvent.keyDown(one, { key: 'ArrowLeft' });
+    await waitFor(() => expect(last.getAttribute('aria-checked')).toBe('true'));
+    expect(document.activeElement).toBe(last);
+    fireEvent.keyDown(last, { key: 'ArrowDown' });
+    await waitFor(() => expect(one.getAttribute('aria-checked')).toBe('true'));
+    expect(document.activeElement).toBe(one);
+    fireEvent.keyDown(one, { key: 'ArrowDown' });
+    await waitFor(() => expect(two.getAttribute('aria-checked')).toBe('true'));
+    fireEvent.keyDown(two, { key: 'ArrowUp' });
+    await waitFor(() => expect(one.getAttribute('aria-checked')).toBe('true'));
+    expect(document.activeElement).toBe(one);
+
+    // Other keys change nothing.
+    const quotes = quoteBodies(f).length;
+    fireEvent.keyDown(one, { key: 'a' });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(quoteBodies(f)).toHaveLength(quotes);
+    expect(one.getAttribute('aria-checked')).toBe('true');
+    expect(document.activeElement).toBe(one);
   });
 
   it('plan and steppers change the request body', async () => {

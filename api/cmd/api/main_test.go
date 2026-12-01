@@ -152,7 +152,7 @@ func TestLambdaStage(t *testing.T) {
 	var buf bytes.Buffer
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	defer slog.SetDefault(old)
+	t.Cleanup(func() { slog.SetDefault(old) })
 
 	got := lambdaStage(fake, true)
 	if got.FakePaymentsEnabled || newPayments(context.Background(), got, &fakeLoader{}) != nil {

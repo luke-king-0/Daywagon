@@ -7,16 +7,19 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"log/slog"
+	"fmt"
 	"net/url"
 	"slices"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
 )
 
-// Service runs the sign-in logic over a Store. It never logs: callers log the kind of any unexpected error.
+// Service runs the sign-in logic over a Store. Callers log the kind of any error it returns; it logs only failures it
+// can't return, such as the session sweep after codes were already replaced.
 type Service struct {
 	store  Store
 	wa     *webauthn.WebAuthn
@@ -274,7 +277,7 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, keepSessionID str
 		return nil, err
 	}
 	if err := s.store.DeleteSessionsExcept(ctx, keep); err != nil {
-		slog.Error("session sweep after recovery code rotation failed", "event", "admin.session_sweep_failed")
+		reqlog.Logger(ctx).ErrorContext(ctx, "session sweep after recovery code rotation failed", "event", "admin.session_sweep_failed", "kind", fmt.Sprintf("%T", err))
 	}
 	return codes, nil
 }
@@ -495,8 +498,9 @@ func (s *Service) Devices(ctx context.Context) ([]Device, error) {
 }
 
 // RemoveDevice deletes a credential by its device id; ErrNotFound or ErrLastCredential otherwise. Every session but
-// keepSessionID ends too, because a recovery session isn't tied to any device and would otherwise survive. Only a
-// removal that happened ends them, so a refused or raced one doesn't sign anyone out.
+// keepSessionID ends first, because a recovery session isn't tied to any device and would otherwise survive. The
+// sweep comes after the last-credential check so a refused removal signs no one out, and before the delete so a
+// failed sweep leaves the device in place for a retry. DeleteCredential repeats the check to stay safe under a race.
 func (s *Service) RemoveDevice(ctx context.Context, id, keepSessionID string) error {
 	creds, err := s.store.Credentials(ctx)
 	if err != nil {
@@ -504,10 +508,13 @@ func (s *Service) RemoveDevice(ctx context.Context, id, keepSessionID string) er
 	}
 	for _, c := range creds {
 		if deviceID(c.ID) == id {
-			if err := s.store.DeleteCredential(ctx, c.ID); err != nil {
+			if len(creds) <= 1 {
+				return ErrLastCredential
+			}
+			if err := s.store.DeleteSessionsExcept(ctx, Hash(keepSessionID)); err != nil {
 				return err
 			}
-			return s.store.DeleteSessionsExcept(ctx, Hash(keepSessionID))
+			return s.store.DeleteCredential(ctx, c.ID)
 		}
 	}
 	return ErrNotFound

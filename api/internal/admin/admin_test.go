@@ -258,3 +258,28 @@ func TestRegenerateSecondSweepFailureReturnsCodes(t *testing.T) {
 		t.Fatalf("codes = %d, err = %v", len(codes), err)
 	}
 }
+
+// A failed sweep leaves the device in place, so a retry still ends the sessions.
+func TestRemoveDeviceSweepFailureKeepsDevice(t *testing.T) {
+	ctx := context.Background()
+	boom := errors.New("sweep failed")
+	h := &sweepHook{fail: func(int) error { return boom }}
+	s := newRecoveryTestService(t, h)
+	now := time.Now()
+	_ = h.AddCredential(ctx, Credential{ID: "c1", CreatedAt: now})
+	_ = h.AddCredential(ctx, Credential{ID: "c2", CreatedAt: now.Add(time.Second)})
+	ds, err := s.Devices(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveDevice(ctx, ds[1].ID, "keep"); !errors.Is(err, boom) {
+		t.Fatalf("RemoveDevice = %v, want the sweep error", err)
+	}
+	if got, err := s.Devices(ctx); err != nil || len(got) != 2 {
+		t.Errorf("devices = %v, err = %v", got, err)
+	}
+	h.fail = nil
+	if err := s.RemoveDevice(ctx, ds[1].ID, "keep"); err != nil {
+		t.Errorf("retry = %v", err)
+	}
+}

@@ -156,3 +156,16 @@ func TestWaitlistHoneypot(t *testing.T) {
 		t.Errorf("unknown field: %d %s", w.Code, w.Body)
 	}
 }
+
+// A whitespace-only website counts as empty, so the sign-up is real.
+func TestWaitlistBlankHoneypotIsStored(t *testing.T) {
+	m := waitlist.NewMemory()
+	normal := postWaitlist(waitlist.NewMemory(), `{"email":"real@example.com","product":"seating"}`)
+	w := postWaitlist(m, `{"email":"real@example.com","product":"seating","website":"  "}`)
+	if w.Code != normal.Code || w.Body.String() != normal.Body.String() {
+		t.Errorf("blank honeypot got %d %s, normal got %d %s", w.Code, w.Body, normal.Code, normal.Body)
+	}
+	if got := m.Entries(); len(got) != 1 || got[0].Email != "real@example.com" {
+		t.Errorf("entries = %+v", got)
+	}
+}

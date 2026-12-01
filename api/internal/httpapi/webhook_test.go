@@ -1061,3 +1061,26 @@ type applyConflict struct{ bookings.Store }
 func (applyConflict) Apply(context.Context, string, bookings.Transition) error {
 	return bookings.ErrWriteConflict
 }
+
+// A refund recorded between the failed refund and its failure write must not be flagged as failed.
+func TestWebhookLateRefundFailureAfterConcurrentRefund(t *testing.T) {
+	e := newWebhookEnv()
+	id := e.awaitingBooking(t)
+	if err := e.bookings.Apply(context.Background(), id, bookings.Transition{
+		From: bookings.StatusAwaitingPayment, To: bookings.StatusCancelled, Entry: bookings.HistoryEntry{Action: "cancelled"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.event("evt_paid", payments.EventCompleted, id)
+	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = "payment", "pi_late"
+	e.pay.RefundErr = errors.New("down")
+	inner := e.bookings
+	e.bookings = recordRefundFirst{inner}
+	if w := e.hook("{}"); w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body)
+	}
+	b := e.booking(t, id)
+	if b.RefundFailed || b.RefundID != "re_twin" || countAction(b, "refund_failed") != 0 {
+		t.Errorf("booking = %+v, history %v", b, actions(b))
+	}
+}
