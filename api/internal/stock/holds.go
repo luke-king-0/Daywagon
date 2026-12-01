@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -49,6 +50,7 @@ func (a *AWS) buildChange(ctx context.Context, hid, op string, ch change) (mutat
 	}
 	now := a.now()
 	next := old
+	next.Slots = cloneSlots(old.Slots)
 	fields := item{"revision": numInt(old.Revision + 1), "operationId": str(op)}
 	cond := "#revision = :revision AND #status = :status"
 	vals := item{":revision": numInt(old.Revision), ":status": str(old.Status)}
@@ -115,6 +117,7 @@ func (a *AWS) buildChange(ctx context.Context, hid, op string, ch change) (mutat
 			vals[":cutoff"] = str(expiry(ch.cutoff))
 		}
 		next.Status = StatusReleased
+		next.Slots = nil
 		remove = []string{"pendingQueue"}
 		fields["deleteAfter"] = numInt(int(now.AddDate(0, 0, 30).Unix()))
 		target = func(h Info) bool { return h.Status == StatusReleased }
@@ -135,15 +138,17 @@ func (a *AWS) buildChange(ctx context.Context, hid, op string, ch change) (mutat
 				return mutation{}, err
 			}
 			next.Trip = ch.trip
+			next.Slots = TripSlots(ch.trip)
 			fields["trip"] = encodeTrip(ch.trip)
 		} else {
 			if !ch.lastHeld.Valid() {
 				return mutation{}, ErrInvalid
 			}
 			next.EndsAt = max(old.StartsAt, min(old.EndsAt, midnight(ch.lastHeld.AddDays(1))))
+			next.Slots = filterSlotsThrough(old.Slots, ch.lastHeld)
 		}
 		// A composed move must include the revision condition even for a window-only or identical trip.
-		if ch.from == nil && old.Trip == next.Trip && old.StartsAt == next.StartsAt && old.EndsAt == next.EndsAt {
+		if ch.from == nil && old.Trip == next.Trip && old.StartsAt == next.StartsAt && old.EndsAt == next.EndsAt && maps.Equal(old.Slots, next.Slots) {
 			return mutation{}, nil
 		}
 		fields["startsAt"] = str(next.StartsAt)
@@ -161,7 +166,13 @@ func (a *AWS) buildChange(ctx context.Context, hid, op string, ch change) (mutat
 		if err != nil {
 			return mutation{}, err
 		}
+		sItems, err := a.slotWrites(ctx, old.Slots, next.Slots)
+		if err != nil {
+			return mutation{}, err
+		}
+		items = append(items, sItems...)
 		fields["reservationKeys"] = keyMap(keys)
+		fields["slotKeys"] = slotKeyMap(next.Slots)
 		fields["status"] = str(next.Status)
 	}
 	items = append(items, update(a.holds, holdKey(hid), fields, remove, cond, vals))

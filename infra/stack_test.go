@@ -654,7 +654,7 @@ var wantTableActions = map[string][]string{
 	"reservations": {"PutItem", "UpdateItem", "DeleteItem", "Query"},
 	"holds":        {"GetItem", "PutItem", "UpdateItem", "ConditionCheckItem", "Query"},
 	"bookings":     {"GetItem", "PutItem", "UpdateItem", "ConditionCheckItem", "Query"},
-	"schedule":     {"PutItem", "UpdateItem", "DeleteItem", "Query"},
+	"schedule":     {"GetItem", "PutItem", "UpdateItem", "DeleteItem", "Query"},
 	"admin":        {"GetItem", "PutItem", "UpdateItem", "DeleteItem", "Query"},
 	"webhooks":     {"GetItem", "PutItem"},
 	"analytics":    {"PutItem", "UpdateItem"},

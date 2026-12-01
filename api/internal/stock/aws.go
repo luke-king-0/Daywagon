@@ -27,17 +27,22 @@ type client interface {
 	TransactWriteItems(context.Context, *dynamodb.TransactWriteItemsInput, ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error)
 }
 
-// AWS stores the capacity map, its reservation mirror, and checkout holds in separate tables.
+// AWS stores the capacity map, its reservation mirror, checkout holds and per-window crew slot counters in
+// separate tables (slot counters share the schedule table under stopId = "slot#<date>#<windowId>").
 type AWS struct {
-	c                              client
-	inventory, reservations, holds string
-	skus                           []string
-	now                            func() time.Time
+	c                                        client
+	inventory, reservations, holds, schedule string
+	skus                                     []string
+	stopsPerWindow                           int
+	now                                      func() time.Time
 }
 
-// NewAWS wires the stock store to its three named tables.
-func NewAWS(c *dynamodb.Client, inventory, reservations, holds string) *AWS {
-	return &AWS{c: c, inventory: inventory, reservations: reservations, holds: holds, skus: slices.Clone(Types), now: time.Now}
+// NewAWS wires the stock store to its inventory, reservations, holds and schedule tables.
+func NewAWS(c *dynamodb.Client, inventory, reservations, holds, schedule string) *AWS {
+	return &AWS{
+		c: c, inventory: inventory, reservations: reservations, holds: holds, schedule: schedule,
+		skus: slices.Clone(Types), stopsPerWindow: calendar.DefaultConfig().StopsPerWindow, now: time.Now,
+	}
 }
 
 func id() string { var b [16]byte; _, _ = rand.Read(b[:]); return hex.EncodeToString(b[:]) }
@@ -86,7 +91,7 @@ func update(table string, key, fields item, remove []string, condition string, v
 	if len(del) > 0 {
 		expr += " REMOVE " + strings.Join(del, ", ")
 	}
-	for _, k := range []string{"status", "version", "revision", "trip"} {
+	for _, k := range []string{"status", "version", "revision", "trip", "count"} {
 		if strings.Contains(condition, "#"+k) {
 			names["#"+k] = k
 		}
@@ -279,6 +284,10 @@ func decodeHold(row item) (Info, error) {
 			h.ReservationKeys[sku] = k
 		}
 	}
+	h.Slots, err = decodeSlotKeys(row["slotKeys"])
+	if err != nil {
+		return Info{}, err
+	}
 	start, _, ok := strings.Cut(h.StartsAt, "T")
 	end, _, endOK := strings.Cut(h.EndsAt, "T")
 	first, last := calendar.Date(start), calendar.Date(end)
@@ -312,7 +321,8 @@ func (a *AWS) applied(id, op string, target func(Info) bool) func(context.Contex
 	}
 }
 
-// Hold reserves every line over the days range and writes the pending hold in one transaction.
+// Hold reserves every line over the days range, claims the trip's window slots in the schedule table, and writes
+// the pending hold in one transaction (2n + 1 + slots actions; at most 2n + 3).
 func (a *AWS) Hold(ctx context.Context, req HoldReq) (string, error) {
 	if err := validate(req); err != nil {
 		return "", err
@@ -322,7 +332,8 @@ func (a *AWS) Hold(ctx context.Context, req HoldReq) (string, error) {
 		return "", err
 	}
 	hid, op := id(), id()
-	h := Info{Need: Need{}, Status: StatusPending, Trip: req.Trip, StartsAt: start, EndsAt: end, ReservationKeys: map[string]string{}}
+	slots := TripSlots(req.Trip)
+	h := Info{Need: Need{}, Status: StatusPending, Trip: req.Trip, StartsAt: start, EndsAt: end, ReservationKeys: map[string]string{}, Slots: slots}
 	lines := item{}
 	for sku, q := range req.Need {
 		if q > 0 {
@@ -335,7 +346,15 @@ func (a *AWS) Hold(ctx context.Context, req HoldReq) (string, error) {
 		if err != nil {
 			return mutation{}, err
 		}
+		sItems, err := a.slotWrites(ctx, nil, slots)
+		if err != nil {
+			return mutation{}, err
+		}
+		items = append(items, sItems...)
 		row := item{"holdId": str(hid), "revision": numInt(1), "operationId": str(op), "startsAt": str(start), "endsAt": str(end), "status": str(StatusPending), "pendingQueue": str(StatusPending), "expiresAt": str(expiry(req.ExpiresAt)), "trip": encodeTrip(req.Trip), "lines": object(lines), "reservationKeys": keyMap(keys)}
+		if len(slots) > 0 {
+			row["slotKeys"] = slotKeyMap(slots)
+		}
 		return mutation{append(items, create(a.holds, "holdId", row)), req.ExpiresAt, a.applied(hid, op, func(Info) bool { return true })}, nil
 	})
 	if err != nil {

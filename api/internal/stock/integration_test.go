@@ -35,7 +35,7 @@ func newLiveStock(t *testing.T) *liveStock {
 	cfg, err := config.LoadDefaultConfig(ctx)
 	must(t, err)
 	ddb := dynamodb.NewFromConfig(cfg)
-	s := &liveStock{AWS: NewAWS(ddb, prefix+"-inventory", prefix+"-reservations", prefix+"-holds"), ddb: ddb, sku: "ztest-" + id()}
+	s := &liveStock{AWS: NewAWS(ddb, prefix+"-inventory", prefix+"-reservations", prefix+"-holds", prefix+"-schedule"), ddb: ddb, sku: "ztest-" + id()}
 	s.skus = []string{s.sku}
 	_, err = ddb.PutItem(ctx, &dynamodb.PutItemInput{TableName: &s.inventory, Item: initialRow(s.sku, 3), ConditionExpression: ptr("attribute_not_exists(itemId)")})
 	must(t, err)

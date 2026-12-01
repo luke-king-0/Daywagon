@@ -1,0 +1,376 @@
+package stock
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+
+	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+)
+
+func TestBarrierLastWindowSlot(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		cap      int
+		prefill  int
+		expected int
+	}{
+		{"cap 1 empty", 1, 0, 1},
+		{"cap 2 one taken", 2, 1, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := testStock(Need{Dollies: 50})
+			m.SetStopsPerWindow(tc.cap)
+			exp := clockBase.Add(time.Hour)
+			drop := calendar.Date("2026-12-05")
+			pick := calendar.Date("2026-12-07")
+			days := calendar.HeldDays(drop, pick, 1)
+			for i := range tc.prefill {
+				_, err := m.Hold(ctx, HoldReq{
+					Days: days, Need: Need{Dollies: 1}, ExpiresAt: exp,
+					Trip: Trip{DropoffDate: drop, DropoffWindow: "wke-0800", PickupDate: pick.AddDays(i), PickupWindow: "wkd-1700", Plan: "4d"},
+				})
+				must(t, err)
+			}
+
+			const n = 20
+			var ready sync.WaitGroup
+			ready.Add(n)
+			gate := make(chan struct{})
+			var firstPass atomic.Int32
+			var wins atomic.Int32
+			var winner atomic.Value
+			m.c = intercept{client: m.db, write: func(c context.Context, in *dynamodb.TransactWriteItemsInput, o ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
+				if firstPass.Add(1) <= n {
+					ready.Done()
+					<-gate
+				}
+				return m.db.TransactWriteItems(c, in, o...)
+			}}
+			var wg sync.WaitGroup
+			for i := range n {
+				wg.Go(func() {
+					// Give each contender a distinct pickup window so all 20 contend on the exact drop-off slot.
+					pDate := calendar.Date("2026-12-10").AddDays(i)
+					hid, err := m.Hold(ctx, HoldReq{
+						Days: calendar.HeldDays(drop, pDate, 1), Need: Need{Dollies: 1}, ExpiresAt: exp,
+						Trip: Trip{DropoffDate: drop, DropoffWindow: "wke-0800", PickupDate: pDate, PickupWindow: "wkd-1700", Plan: "2w"},
+					})
+					switch {
+					case err == nil:
+						wins.Add(1)
+						winner.Store(hid)
+					case !errors.Is(err, ErrWindowFull):
+						t.Errorf("unexpected error: %v", err)
+					}
+				})
+			}
+			ready.Wait()
+			close(gate)
+			wg.Wait()
+
+			if wins.Load() != 1 {
+				t.Fatalf("wins = %d, want 1", wins.Load())
+			}
+			usage, err := m.WindowUsage(ctx, drop, drop)
+			must(t, err)
+			if got := usage[Slot{Date: drop, WindowID: "wke-0800"}]; got != tc.expected {
+				t.Fatalf("slot count = %d, want %d", got, tc.expected)
+			}
+			// Releasing the winner returns the slot cleanly.
+			must(t, m.Release(ctx, winner.Load().(string)))
+			usage, err = m.WindowUsage(ctx, drop, drop)
+			must(t, err)
+			if got := usage[Slot{Date: drop, WindowID: "wke-0800"}]; got != tc.prefill {
+				t.Fatalf("after release slot count = %d, want %d", got, tc.prefill)
+			}
+			if tc.prefill == 0 {
+				if _, ok := m.db.rows[rowKey{tableSchedule, "2026-12", "slot#2026-12-05#wke-0800"}]; ok {
+					t.Fatal("empty slot row was not deleted on release")
+				}
+			}
+		})
+	}
+}
+
+func TestSelfReturnAndSelfPickupSlotCounting(t *testing.T) {
+	m := testStock(Need{Dollies: 10})
+	m.SetStopsPerWindow(1)
+	exp := clockBase.Add(time.Hour)
+	drop := calendar.Date("2026-12-05")
+	pick := calendar.Date("2026-12-08")
+	days := calendar.HeldDays(drop, pick, 1)
+
+	// Self-return claims the drop-off slot only, NOT the pickup slot.
+	h1, err := m.Hold(ctx, HoldReq{
+		Days: days, Need: Need{Dollies: 1}, ExpiresAt: exp,
+		Trip: Trip{DropoffDate: drop, DropoffWindow: "wke-0800", PickupDate: pick, PickupWindow: "wkd-1700", Plan: "4d", SelfReturn: true},
+	})
+	must(t, err)
+	usage, err := m.WindowUsage(ctx, drop, pick)
+	must(t, err)
+	if usage[Slot{drop, "wke-0800"}] != 1 || usage[Slot{pick, "wkd-1700"}] != 0 {
+		t.Fatalf("self-return usage = %v", usage)
+	}
+
+	// Self-pickup handoff DOES claim its appointment slot, and another booking can still use pick's wkd-1700.
+	h2, err := m.Hold(ctx, HoldReq{
+		Days: days, Need: Need{Dollies: 1}, ExpiresAt: exp,
+		Trip: Trip{DropoffDate: drop, DropoffWindow: "wke-1000", PickupDate: pick, PickupWindow: "wkd-1700", Plan: "4d", SelfPickup: true},
+	})
+	must(t, err)
+	// A third booking trying to share the self-pickup handoff window is rejected as full.
+	_, err = m.Hold(ctx, HoldReq{
+		Days: days, Need: Need{Dollies: 1}, ExpiresAt: exp,
+		Trip: Trip{DropoffDate: drop, DropoffWindow: "wke-1000", PickupDate: pick, PickupWindow: "wkd-1900", Plan: "4d", SelfPickup: true},
+	})
+	if !errors.Is(err, ErrWindowFull) {
+		t.Fatalf("duplicate handoff err = %v, want ErrWindowFull", err)
+	}
+	// A third booking trying to share h2's doorstep collection slot is rejected as full.
+	_, err = m.Hold(ctx, HoldReq{
+		Days: days, Need: Need{Dollies: 1}, ExpiresAt: exp,
+		Trip: Trip{DropoffDate: drop, DropoffWindow: "wke-1200", PickupDate: pick, PickupWindow: "wkd-1700", Plan: "4d"},
+	})
+	if !errors.Is(err, ErrWindowFull) {
+		t.Fatalf("duplicate collection err = %v, want ErrWindowFull", err)
+	}
+	// Both self-pickup and self-return counts only the handoff appointment.
+	h3, err := m.Hold(ctx, HoldReq{
+		Days: days, Need: Need{Dollies: 1}, ExpiresAt: exp,
+		Trip: Trip{DropoffDate: drop, DropoffWindow: "wke-1400", PickupDate: pick, PickupWindow: "wkd-1700", Plan: "4d", SelfPickup: true, SelfReturn: true},
+	})
+	must(t, err)
+	usage, err = m.WindowUsage(ctx, drop, pick)
+	must(t, err)
+	if usage[Slot{drop, "wke-1400"}] != 1 || usage[Slot{pick, "wkd-1700"}] != 1 {
+		t.Fatalf("both-self usage = %v", usage)
+	}
+
+	must(t, m.Release(ctx, h1))
+	must(t, m.Release(ctx, h2))
+	must(t, m.Release(ctx, h3))
+	usage, err = m.WindowUsage(ctx, drop, pick)
+	must(t, err)
+	if len(usage) != 0 {
+		t.Fatalf("after releases usage = %v", usage)
+	}
+}
+
+func TestRescheduleMovesWindowSlots(t *testing.T) {
+	m := testStock(Need{Dollies: 10})
+	m.SetStopsPerWindow(1)
+	exp := clockBase.Add(time.Hour)
+	trip1 := Trip{DropoffDate: "2026-12-05", DropoffWindow: "wke-0800", PickupDate: "2026-12-08", PickupWindow: "wkd-1700", Plan: "4d"}
+	hid, err := m.Hold(ctx, HoldReq{Days: calendar.HeldDays(trip1.DropoffDate, trip1.PickupDate, 1), Need: Need{Dollies: 1}, ExpiresAt: exp, Trip: trip1})
+	must(t, err)
+	owner := id()
+	must(t, m.ClaimForBooking(ctx, hid, "", owner, noop))
+	must(t, m.ConfirmForBooking(ctx, hid, owner))
+
+	// Another booking occupies Sat wke-1000.
+	blockerTrip := Trip{DropoffDate: "2026-12-05", DropoffWindow: "wke-1000", PickupDate: "2026-12-09", PickupWindow: "wkd-1900", Plan: "4d"}
+	_, err = m.Hold(ctx, HoldReq{Days: calendar.HeldDays(blockerTrip.DropoffDate, blockerTrip.PickupDate, 1), Need: Need{Dollies: 1}, ExpiresAt: exp, Trip: blockerTrip})
+	must(t, err)
+
+	// Moving into the occupied window fails with ErrWindowFull and leaves original slots untouched.
+	fullTarget := trip1
+	fullTarget.DropoffWindow = "wke-1000"
+	if _, err := m.BuildReschedule(ctx, hid, owner, id(), trip1, fullTarget, calendar.HeldDays(fullTarget.DropoffDate, fullTarget.PickupDate, 1)); !errors.Is(err, ErrWindowFull) {
+		t.Fatalf("reschedule into full window = %v, want ErrWindowFull", err)
+	}
+	usage, err := m.WindowUsage(ctx, "2026-12-05", "2026-12-10")
+	must(t, err)
+	if usage[Slot{"2026-12-05", "wke-0800"}] != 1 || usage[Slot{"2026-12-08", "wkd-1700"}] != 1 {
+		t.Fatalf("failed reschedule changed slots: %v", usage)
+	}
+
+	// Window-only move on drop-off keeps pickup slot unchanged and frees old drop-off slot.
+	trip2 := trip1
+	trip2.DropoffWindow = "wke-1200"
+	items, err := m.BuildReschedule(ctx, hid, owner, id(), trip1, trip2, calendar.HeldDays(trip2.DropoffDate, trip2.PickupDate, 1))
+	must(t, err)
+	must(t, m.CommitReschedule(ctx, items, noop))
+	usage, err = m.WindowUsage(ctx, "2026-12-05", "2026-12-10")
+	must(t, err)
+	if usage[Slot{"2026-12-05", "wke-0800"}] != 0 || usage[Slot{"2026-12-05", "wke-1200"}] != 1 || usage[Slot{"2026-12-08", "wkd-1700"}] != 1 {
+		t.Fatalf("after window move usage = %v", usage)
+	}
+
+	// Move both legs to completely new dates and windows.
+	trip3 := Trip{DropoffDate: "2026-12-07", DropoffWindow: "wkd-1700", PickupDate: "2026-12-10", PickupWindow: "wkd-1900", Plan: "4d"}
+	items, err = m.BuildReschedule(ctx, hid, owner, id(), trip2, trip3, calendar.HeldDays(trip3.DropoffDate, trip3.PickupDate, 1))
+	must(t, err)
+	must(t, m.CommitReschedule(ctx, items, noop))
+	usage, err = m.WindowUsage(ctx, "2026-12-05", "2026-12-10")
+	must(t, err)
+	if usage[Slot{"2026-12-05", "wke-1200"}] != 0 || usage[Slot{"2026-12-08", "wkd-1700"}] != 0 ||
+		usage[Slot{"2026-12-07", "wkd-1700"}] != 1 || usage[Slot{"2026-12-10", "wkd-1900"}] != 1 {
+		t.Fatalf("after full move usage = %v", usage)
+	}
+
+	// A new customer can now claim the freed Sat wke-0800 window.
+	_, err = m.Hold(ctx, HoldReq{Days: calendar.HeldDays("2026-12-05", "2026-12-08", 1), Need: Need{Dollies: 1}, ExpiresAt: exp, Trip: trip1})
+	must(t, err)
+}
+
+func TestSeededCrewCapMix(t *testing.T) {
+	const capPerWindow = 2
+	m := testStock(Need{"a": 20, "b": 20})
+	m.SetStopsPerWindow(capPerWindow)
+	rng := rand.New(rand.NewSource(19019)) // #nosec G404 -- deterministic test
+	now := clockBase
+	m.now = func() time.Time { return now }
+
+	baseDay := calendar.Date("2026-12-05")
+	windowsFor := func(d calendar.Date) []string {
+		if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday {
+			return []string{"wke-0800", "wke-1000", "wke-1200"}
+		}
+		return []string{"wkd-1700", "wkd-1900"}
+	}
+	randTrip := func(selfPickup, selfReturn bool) (Trip, []calendar.Date) {
+		drop := baseDay.AddDays(rng.Intn(6))
+		pick := drop.AddDays(1 + rng.Intn(3))
+		dw := windowsFor(drop)
+		pw := windowsFor(pick)
+		tr := Trip{
+			DropoffDate:   drop,
+			DropoffWindow: dw[rng.Intn(len(dw))],
+			PickupDate:    pick,
+			PickupWindow:  pw[rng.Intn(len(pw))],
+			Plan:          "4d",
+			SelfPickup:    selfPickup,
+			SelfReturn:    selfReturn,
+		}
+		return tr, calendar.HeldDays(drop, pick, 1)
+	}
+
+	var ids []string
+	for step := range 1000 {
+		op := rng.Intn(9)
+		if len(ids) == 0 {
+			op = 0
+		}
+		var hid string
+		if len(ids) > 0 {
+			hid = ids[rng.Intn(len(ids))]
+		}
+		var err error
+		switch op {
+		case 0, 1, 2: // hold
+			tr, days := randTrip(rng.Intn(3) == 0, rng.Intn(3) == 0)
+			hid, err = m.Hold(ctx, HoldReq{Days: days, Need: Need{"a": 1, "b": 1}, ExpiresAt: now.Add(15 * time.Minute), Trip: tr})
+			if err == nil {
+				ids = append(ids, hid)
+			}
+		case 3: // confirm
+			err = m.Confirm(ctx, hid)
+		case 4: // release pending
+			err = m.Release(ctx, hid)
+		case 5: // expire & sweep
+			now = now.Add(5 * time.Minute)
+			_, err = m.Sweep(ctx, now, 25)
+		case 6: // reschedule confirmed
+			h, gerr := m.Get(ctx, hid)
+			must(t, gerr)
+			if h.Status == StatusConfirmed {
+				tr, days := randTrip(h.Trip.SelfPickup, h.Trip.SelfReturn)
+				err = m.change(ctx, hid, change{status: "move", trip: tr, days: days})
+			}
+		case 7: // cancel confirmed
+			err = m.ReleaseConfirmed(ctx, hid)
+		case 8: // shorten confirmed
+			h, gerr := m.Get(ctx, hid)
+			must(t, gerr)
+			if h.Status == StatusConfirmed {
+				err = m.ShortenTo(ctx, hid, h.Trip.DropoffDate.AddDays(rng.Intn(4)))
+			}
+		}
+		if err != nil && !errors.Is(err, ErrSoldOut) && !errors.Is(err, ErrWindowFull) && !errors.Is(err, ErrNotPending) && !errors.Is(err, ErrNotConfirmed) {
+			t.Fatalf("step %d op %d: %v", step, op, err)
+		}
+
+		// Recompute expected active slot counts across all holds and compare against schedule table + WindowUsage.
+		expected := map[Slot]int{}
+		for _, id := range ids {
+			h, gerr := m.Get(ctx, id)
+			must(t, gerr)
+			if h.Status == StatusReleased {
+				if len(h.Slots) != 0 {
+					t.Fatalf("step %d released hold %s still has slots %v", step, id, h.Slots)
+				}
+				continue
+			}
+			for s, n := range h.Slots {
+				expected[s] += n
+			}
+		}
+		usage, uerr := m.WindowUsage(ctx, baseDay, baseDay.AddDays(12))
+		must(t, uerr)
+		for s, n := range usage {
+			if n < 0 || n > capPerWindow {
+				t.Fatalf("step %d slot %v count %d exceeds cap %d", step, s, n, capPerWindow)
+			}
+			if expected[s] != n {
+				t.Fatalf("step %d slot %v usage=%d expected=%d", step, s, n, expected[s])
+			}
+		}
+		for s, n := range expected {
+			if n > capPerWindow {
+				t.Fatalf("step %d expected slot %v count %d exceeds cap %d", step, s, n, capPerWindow)
+			}
+			if usage[s] != n {
+				t.Fatalf("step %d slot %v missing from usage: got %d want %d", step, s, usage[s], n)
+			}
+		}
+	}
+}
+
+func TestWindowUsageCrossMonth(t *testing.T) {
+	m := testStock(Need{Dollies: 10})
+	exp := clockBase.Add(time.Hour)
+	_, err := m.Hold(ctx, HoldReq{
+		Days: calendar.HeldDays("2026-12-30", "2027-01-02", 1), Need: Need{Dollies: 1}, ExpiresAt: exp,
+		Trip: Trip{DropoffDate: "2026-12-30", DropoffWindow: "wkd-1700", PickupDate: "2027-01-02", PickupWindow: "wke-0800", Plan: "4d"},
+	})
+	must(t, err)
+	usage, err := m.WindowUsage(ctx, "2026-12-28", "2027-01-05")
+	must(t, err)
+	if usage[Slot{"2026-12-30", "wkd-1700"}] != 1 || usage[Slot{"2027-01-02", "wke-0800"}] != 1 || len(usage) != 2 {
+		t.Fatalf("cross-month usage = %v", usage)
+	}
+}
+
+func TestThirtyLineRescheduleBudgetWithCrewSlots(t *testing.T) {
+	limits := Need{}
+	need := Need{}
+	for i := range 30 {
+		sku := fmt.Sprintf("sku-%02d", i) + strings.Repeat("x", 100)
+		limits[sku] = 100
+		need[sku] = 1
+	}
+	m := testStock(limits)
+	from := Trip{DropoffDate: "2026-12-05", DropoffWindow: "wke-0800", PickupDate: "2026-12-08", PickupWindow: "wkd-1700", Plan: "4d"}
+	hid, err := m.Hold(ctx, HoldReq{Days: calendar.HeldDays(from.DropoffDate, from.PickupDate, 1), Need: need, ExpiresAt: clockBase.Add(time.Hour), Trip: from})
+	must(t, err)
+	owner := id()
+	must(t, m.ClaimForBooking(ctx, hid, "", owner, noop))
+	must(t, m.ConfirmForBooking(ctx, hid, owner))
+	to := Trip{DropoffDate: "2026-12-12", DropoffWindow: "wke-1000", PickupDate: "2026-12-15", PickupWindow: "wkd-1900", Plan: "4d"}
+	actions, err := m.BuildReschedule(ctx, hid, owner, id(), from, to, calendar.HeldDays(to.DropoffDate, to.PickupDate, 1))
+	must(t, err)
+	// 30*3 stock + 1 hold + 4 slot actions = 95; plus 1 booking + 4 schedule stops = 100 (DynamoDB limit).
+	if len(actions) != 95 || len(actions)+5 != 100 {
+		t.Fatalf("actions = %d (with booking+stops = %d), want 95 (100 total)", len(actions), len(actions)+5)
+	}
+	must(t, m.CommitReschedule(ctx, actions, noop))
+}

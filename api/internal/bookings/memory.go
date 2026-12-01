@@ -51,6 +51,8 @@ func (m *Memory) Create(ctx context.Context, b Booking, replaces string) (string
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	b.ID = id
+	b.Trip.SelfPickup = b.SelfPickup
+	b.Trip.SelfReturn = b.SelfReturn
 	b.CreatedAt = m.now().UTC().Format(time.RFC3339)
 	b.SessionID, b.CheckoutURL = "", ""
 	b.Revision, b.StopKeys, b.OperationID = 0, nil, id

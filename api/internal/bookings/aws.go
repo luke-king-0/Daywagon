@@ -782,6 +782,7 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	b.CardSaved, b.MissingItems, b.SelfReturn, b.DepositRefundFailed = flag("cardSaved"), flag("missingItems"), flag("selfReturn"), flag("refundFailed")
 	b.SelfPickup = flag("selfPickup")
 	b.Trip.SelfPickup = b.SelfPickup
+	b.Trip.SelfReturn = b.SelfReturn
 	if av, ok := it["source"]; ok {
 		if err := fromAV(av, &b.Source); err != nil {
 			return Booking{}, fmt.Errorf("source: %w", err)
@@ -874,12 +875,13 @@ const transactionTokenWindow = 10 * time.Minute
 // reschedulePasses bounds the rebuilds of one reschedule after compare-and-swap cancellations.
 const reschedulePasses = 6
 
-// Reschedule moves the booking and its hold's stock in ONE transaction: the stock write set from BuildReschedule
-// (3n+1 actions), the booking update, and the stop writes. One operation id names the logical write across rebuilds.
-// A cancellation (a stock version, hold revision or booking revision moved) rebuilds from fresh reads with the same
-// operation id and a new ClientRequestToken. An ambiguous answer retries once with the same token while still inside
-// the ten minute window, and is otherwise reconciled by strong reads: the operation id, or the target dates, mean it
-// was applied.
+// Reschedule moves the booking, its hold's stock and its per-window crew slots in ONE transaction: the stock write
+// set from BuildReschedule (up to 3n+5 actions: 3n stock, 1 hold, up to 4 window slots), the booking update (1),
+// and the stop writes (up to 4), staying within 100 actions at n = 30. One operation id names the logical write
+// across rebuilds. A cancellation (a stock version, slot count, hold revision or booking revision moved) rebuilds
+// from fresh reads with the same operation id and a new ClientRequestToken. An ambiguous answer retries once with
+// the same token while still inside the ten minute window, and is otherwise reconciled by strong reads: the
+// operation id, or the target dates, mean it was applied.
 func (a *AWS) Reschedule(ctx context.Context, id string, r Reschedule) error {
 	if a.stock == nil {
 		return errors.New("bookings: no stock store for reschedule")

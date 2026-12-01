@@ -362,12 +362,13 @@ func TestPreparedRescheduleAtomicity(t *testing.T) {
 	if _, err := m.BuildReschedule(ctx, hid, owner, id(), Trip{}, next, days3); !errors.Is(err, ErrConflict) {
 		t.Fatal(err)
 	}
-	// A reused key (window-only move) must be one conditional update on the existing mirror.
+	// A reused key (window-only move) must be one conditional update on the existing mirror, plus the inventory
+	// update, the newly claimed pickup slot, and the hold update.
 	w := next
 	w.PickupWindow = "pm"
 	same, err := m.BuildReschedule(ctx, hid, owner, id(), next, w, h.Days)
 	must(t, err)
-	if len(same) != 3 {
+	if len(same) != 4 {
 		t.Fatal(len(same))
 	}
 	must(t, m.CommitReschedule(ctx, same, noop))

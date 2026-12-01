@@ -983,6 +983,7 @@ func TestCreateHoldClaimConditionsBothStores(t *testing.T) {
 			var mkHold func(status string, exp time.Time) string
 			if kind == "memory" {
 				sm := stock.NewMemoryWithClock(map[string]int{stock.Dollies: 10}, func() time.Time { return now })
+				sm.SetStopsPerWindow(10)
 				m := NewMemoryWithStock(sm)
 				m.SetNow(func() time.Time { return now })
 				s = m

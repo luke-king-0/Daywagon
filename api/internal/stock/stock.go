@@ -26,6 +26,7 @@ var Types = []string{BigTotes, SmallTotes, Dollies}
 // Errors; callers map them to API error codes.
 var (
 	ErrSoldOut      = errors.New("sold out")
+	ErrWindowFull   = errors.New("window is full")
 	ErrNotPending   = errors.New("hold is not pending")
 	ErrNotConfirmed = errors.New("hold is not confirmed")
 	ErrInvalid      = errors.New("invalid hold request")
@@ -110,6 +111,9 @@ type Trip struct {
 	// SelfPickup means DropoffWindow is a handoff appointment and the customer collects the kit. Holds made
 	// before the field existed read as false.
 	SelfPickup bool
+	// SelfReturn means the customer returns the kit themselves, so PickupWindow needs no owner trip and claims
+	// no crew slot. Holds made before the field existed read as false.
+	SelfReturn bool
 }
 
 // Info is a stored hold as Get reads it.
@@ -123,6 +127,7 @@ type Info struct {
 	BookingID, OperationID string
 	StartsAt, EndsAt       string
 	ReservationKeys        map[string]string
+	Slots                  map[Slot]int
 }
 
 // Store reserves all lines of a hold atomically.
@@ -141,6 +146,7 @@ type Store interface {
 	Sweep(context.Context, time.Time, int) (int, error)
 	Used(context.Context, calendar.Date, calendar.Date) (map[calendar.Date]map[string]int, error)
 	Capacity(ctx context.Context, need Need, from, to calendar.Date) (map[calendar.Date]map[string]int, Need, error)
+	WindowUsage(ctx context.Context, from, to calendar.Date) (map[Slot]int, error)
 }
 
 // Availability reports, per day, whether need fits on top of used.
