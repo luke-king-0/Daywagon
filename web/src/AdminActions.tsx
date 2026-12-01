@@ -88,7 +88,7 @@ export function NoticeBar(props: { notice: Notice | null }) {
   );
 }
 
-function Confirm(props: {
+export function Confirm(props: {
   question: string;
   yes: string;
   busy: boolean;
@@ -221,6 +221,20 @@ export function CountForm(props: {
       </div>
     </div>
   );
+}
+
+// What the owner is told about the balance after a delivered mark or "Charge balance now".
+export function balanceNote(r: ActionResult): string {
+  switch (r.balance) {
+    case 'paid':
+      return ' Balance charged.';
+    case 'failed':
+    case 'action_required':
+      return " The balance couldn't be charged: see the booking.";
+    case 'ambiguous':
+      return " The balance charge didn't get an answer. It will be retried: see the booking.";
+  }
+  return '';
 }
 
 export const deliveredWords = (self: boolean) =>
@@ -465,7 +479,7 @@ export function BookingActions(props: {
         onYes={() =>
           run(
             () => adminApi.delivered(b.id),
-            () => del.done,
+            (r) => del.done + balanceNote(r),
           )
         }
         onNo={back}
@@ -637,7 +651,7 @@ export function QuickAction(props: {
         onYes={() =>
           props.run(
             () => adminApi.delivered(props.bookingId),
-            () => who + del.done,
+            (r) => who + del.done + balanceNote(r),
           )
         }
         onNo={() => setOpen(false)}
