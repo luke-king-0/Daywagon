@@ -4,6 +4,8 @@ import (
 	"github.com/aws/aws-cdk-go/awscdk/v2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsbudgets"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsiam"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awssns"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awssnssubscriptions"
 	"github.com/aws/constructs-go/constructs/v10"
 	"github.com/aws/jsii-runtime-go"
 )
@@ -11,12 +13,15 @@ import (
 // AccountStackProps configures the account-wide ReadyBorrow-account stack.
 type AccountStackProps struct {
 	Env *awscdk.Environment
-	// AlertEmail receives budget notifications and budget-action alerts.
+	// AlertEmail receives budget notifications, budget-action alerts and the site stack's CloudWatch alarms.
 	AlertEmail string
 }
 
 const (
 	budgetName = "ReadyBorrow-monthly"
+	// alertsTopicName is the SNS topic for CloudWatch alarms. The site stack builds its ARN from this name, so
+	// deploy-dev never needs the alert email and the stacks share no CloudFormation export.
+	alertsTopicName = "ReadyBorrow-alerts"
 	// cdkBootstrapQualifier is the default CDK bootstrap qualifier.
 	cdkBootstrapQualifier = "hnb659fds"
 )
@@ -118,6 +123,16 @@ func NewAccountStack(scope constructs.Construct, p AccountStackProps) awscdk.Sta
 		},
 	})
 	action.Node().AddDependency(budget, execPermissions.PolicyDependable)
+
+	alerts := awssns.NewTopic(stack, jsii.String("AlertsTopic"), &awssns.TopicProps{TopicName: jsii.String(alertsTopicName)})
+	alerts.AddSubscription(awssnssubscriptions.NewEmailSubscription(jsii.String(p.AlertEmail), nil))
+	// CloudWatch publishes alarm notifications as this service principal.
+	alerts.AddToResourcePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+		Actions:    &[]*string{jsii.String("sns:Publish")},
+		Principals: &[]awsiam.IPrincipal{awsiam.NewServicePrincipal(jsii.String("cloudwatch.amazonaws.com"), nil)},
+		Resources:  &[]*string{alerts.TopicArn()},
+		Conditions: &map[string]any{"StringEquals": map[string]any{"aws:SourceAccount": account}},
+	}))
 
 	return stack
 }
