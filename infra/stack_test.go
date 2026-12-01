@@ -816,7 +816,7 @@ func TestBalanceSchedule(t *testing.T) {
 			tpl.ResourceCountIs(jsii.String("AWS::Scheduler::Schedule"), jsii.Number(1))
 			tpl.HasResourceProperties(jsii.String("AWS::Scheduler::Schedule"), m(map[string]any{
 				"Name":                       "ReadyBorrow-" + stage + "-balance",
-				"ScheduleExpression":         "cron(0 7,13,19 * * ? *)",
+				"ScheduleExpression":         "cron(0 19 * * ? *)",
 				"ScheduleExpressionTimezone": "America/New_York",
 				"FlexibleTimeWindow":         map[string]any{"Mode": "OFF"},
 				"Target": map[string]any{

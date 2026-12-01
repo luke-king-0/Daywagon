@@ -362,7 +362,7 @@ func addBalanceSchedule(stack awscdk.Stack, stage string, fn awslambda.Function)
 	})
 	awsscheduler.NewCfnSchedule(stack, jsii.String("BalanceSchedule"), &awsscheduler.CfnScheduleProps{
 		Name:                       jsii.String("ReadyBorrow-" + stage + "-balance"),
-		ScheduleExpression:         jsii.String("cron(0 7,13,19 * * ? *)"),
+		ScheduleExpression:         jsii.String("cron(0 19 * * ? *)"),
 		ScheduleExpressionTimezone: jsii.String("America/New_York"),
 		FlexibleTimeWindow:         &awsscheduler.CfnSchedule_FlexibleTimeWindowProperty{Mode: jsii.String("OFF")},
 		Target: &awsscheduler.CfnSchedule_TargetProperty{
