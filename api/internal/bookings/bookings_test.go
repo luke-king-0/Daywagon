@@ -1797,6 +1797,70 @@ func TestApplyOnlyIfNoRefundBothStores(t *testing.T) {
 	}
 }
 
+// OnlyIfNoDeposit records a deposit PaymentIntent and the confirmed status in one write: the first intent wins, the same
+// intent again is accepted (a repeat delivery), and another intent gets ErrDepositRecorded and writes nothing.
+func TestApplyOnlyIfNoDepositBothStores(t *testing.T) {
+	for name, mk := range map[string]func() Store{"memory": func() Store { return NewMemory() }, "aws": func() Store { return newPlainAWS(&fakeDDB{}) }} {
+		t.Run(name, func(t *testing.T) {
+			s := mk()
+			id := newBooking(t, s, "a0000000000000000000000000000001", nil)
+			pay := func(from, to, pi string) error {
+				return s.Apply(ctx, id, Transition{From: from, To: to, OnlyIfNoDeposit: true, Entry: HistoryEntry{Action: "paid"},
+					Payment: &PaymentFields{DepositPaymentIntentID: pi}})
+			}
+			if err := pay(StatusPendingPayment, StatusConfirmed, "pi_a"); err != nil {
+				t.Fatal(err)
+			}
+			// The status moved first: the loser sees the wrong status, as on a plain SetStatus.
+			if err := pay(StatusPendingPayment, StatusConfirmed, "pi_b"); !errors.Is(err, ErrWrongStatus) {
+				t.Fatalf("loser on a moved status = %v", err)
+			}
+			// Same status, another intent: the deposit condition alone refuses it.
+			if err := pay(StatusConfirmed, StatusConfirmed, "pi_b"); !errors.Is(err, ErrDepositRecorded) {
+				t.Fatalf("other intent = %v, want ErrDepositRecorded", err)
+			}
+			if err := pay(StatusConfirmed, StatusConfirmed, "pi_a"); err != nil {
+				t.Fatalf("same intent = %v", err)
+			}
+			if b, _ := s.Get(ctx, id); b.DepositPaymentIntentID != "pi_a" || len(b.History) != 2 {
+				t.Errorf("booking = %+v", b)
+			}
+			// The burned-key count is stored with the payment fields and only ever grows.
+			if err := s.SetPayment(ctx, id, PaymentFields{CheckoutKeysBurned: 2}); err != nil {
+				t.Fatal(err)
+			}
+			if b, _ := s.Get(ctx, id); b.CheckoutKeysBurned != 2 {
+				t.Errorf("burned = %d", b.CheckoutKeysBurned)
+			}
+		})
+	}
+}
+
+// A different intent written after the read but before the write fails the stored condition, so the loser cannot
+// overwrite the winner's intent.
+func TestAWSApplyOnlyIfNoDepositRaceCondition(t *testing.T) {
+	f := &fakeDDB{}
+	r := &racyRefundDDB{fakeDDB: f}
+	a := newPlainAWS(r)
+	id := newBooking(t, a, "a0000000000000000000000000000001", nil)
+	r.onGet = func(it map[string]types.AttributeValue) {
+		it["depositPaymentIntentId"] = str("pi_other")
+		r.onGet = nil
+	}
+	err := a.Apply(ctx, id, Transition{From: StatusPendingPayment, To: StatusConfirmed, OnlyIfNoDeposit: true,
+		Entry: HistoryEntry{Action: "paid"}, Payment: &PaymentFields{DepositPaymentIntentID: "pi_mine"}})
+	if !errors.Is(err, ErrDepositRecorded) {
+		t.Fatalf("err = %v, want ErrDepositRecorded", err)
+	}
+	cond := *f.txs[len(f.txs)-1].TransactItems[0].Update.ConditionExpression
+	if !strings.Contains(cond, "attribute_not_exists(depositPaymentIntentId)") {
+		t.Errorf("ConditionExpression = %q", cond)
+	}
+	if b, _ := a.Get(ctx, id); b.Status != StatusPendingPayment || b.DepositPaymentIntentID != "pi_other" {
+		t.Errorf("booking = %+v", b)
+	}
+}
+
 type racyRefundDDB struct {
 	*fakeDDB
 	onGet func(it map[string]types.AttributeValue)

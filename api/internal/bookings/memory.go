@@ -175,6 +175,9 @@ func (m *Memory) Apply(_ context.Context, id string, t Transition) error {
 	if t.OnlyIfNoRefund && b.DepositRefundID != "" {
 		return ErrRefundRecorded
 	}
+	if depositTaken(b, t) {
+		return ErrDepositRecorded
+	}
 	next := b
 	if t.From == StatusAwaitingPayment && t.To == StatusConfirmed && b.ManageTokenHash != "" {
 		// Paying the link starts the public manage window anew, as the AWS store does in its update.
@@ -221,6 +224,9 @@ func applyPayment(b *Booking, p PaymentFields) {
 	set(&b.PayLinkAttempt, p.PayLinkAttempt)
 	set(&b.PayLinkExpiresAt, p.PayLinkExpiresAt)
 	set(&b.BalanceRefundStatus, p.BalanceRefundStatus)
+	if p.CheckoutKeysBurned > 0 {
+		b.CheckoutKeysBurned = p.CheckoutKeysBurned
+	}
 	if p.DepositRefundFailed != nil {
 		b.DepositRefundFailed = *p.DepositRefundFailed
 	}

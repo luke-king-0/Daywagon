@@ -544,8 +544,7 @@ func TestBookingRepeatForOtherStates(t *testing.T) {
 		t.Errorf("confirmed repeat: %d %s", w.Code, w.Body)
 	}
 
-	// The session was never saved (the save failed): the same attempt recreates it under the same key, and one session
-	// exists.
+	// The session was never saved (the save failed): the same attempt finds the one session Stripe made, and one exists.
 	e = newBookingEnv()
 	holdID, _ = e.hold(t)
 	fb := &failBookings{Store: e.bookings, setSessionErr: errBoom}
@@ -558,10 +557,9 @@ func TestBookingRepeatForOtherStates(t *testing.T) {
 	if got := e.pay.SessionsCreated(); got != 1 {
 		t.Errorf("sessions = %d, want 1", got)
 	}
-	ins := e.pay.Inputs()
-	if len(ins) != 2 || ins[0].BookingID != ins[1].BookingID || ins[0].ExpiresAt != ins[1].ExpiresAt ||
-		ins[0].SuccessURL != ins[1].SuccessURL || ins[0].AmountCents != ins[1].AmountCents {
-		t.Errorf("retry inputs differ: %+v", ins)
+	// The retry listed the sessions, found the one the first attempt made, and returned it without creating another.
+	if ins := e.pay.Inputs(); len(ins) != 1 {
+		t.Errorf("retry created another session: %+v", ins)
 	}
 }
 
@@ -894,6 +892,19 @@ func (f *failBookings) SetStatus(ctx context.Context, id, from, to string) error
 		return f.setStatusErr
 	}
 	return f.Store.SetStatus(ctx, id, from, to)
+}
+
+// Apply fails or hooks the deposit confirmation the way SetStatus does: it is the one write that confirms a booking.
+func (f *failBookings) Apply(ctx context.Context, id string, t bookings.Transition) error {
+	if t.From == bookings.StatusPendingPayment && t.To == bookings.StatusConfirmed {
+		if f.beforeSetStatus != nil {
+			f.beforeSetStatus()
+		}
+		if f.setStatusErr != nil {
+			return f.setStatusErr
+		}
+	}
+	return f.Store.Apply(ctx, id, t)
 }
 
 func (f *failBookings) SetSession(ctx context.Context, id, sessionID, url string) error {
@@ -1266,6 +1277,13 @@ func (f *failConfirmOnly) Create(ctx context.Context, b bookings.Booking, replac
 	id, err := f.Store.Create(ctx, b, replaces)
 	f.id = id
 	return id, err
+}
+
+func (f *failConfirmOnly) Apply(ctx context.Context, id string, t bookings.Transition) error {
+	if t.To == bookings.StatusConfirmed {
+		return errBoom
+	}
+	return f.Store.Apply(ctx, id, t)
 }
 
 func (f *failConfirmOnly) SetStatus(ctx context.Context, id, from, to string) error {

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -40,8 +41,8 @@ const (
 	holdSlack               = 10 * time.Minute
 	sessionTimeout          = 10 * time.Second
 
-	// maxCheckoutKeys bounds the idempotency keys one retry walks through after cached 5xx answers.
-	maxCheckoutKeys = 3
+	// sessionListSlack widens the created-since bound of the session reconcile, for clock skew with Stripe.
+	sessionListSlack = time.Minute
 
 	maxNameRunes  = 80
 	maxNotesRunes = 500
@@ -450,8 +451,14 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 // startCheckout extends the hold past the Checkout session, creates the session from the booking's persisted inputs,
 // saves it and answers with the Checkout URL: 201 for a new booking, 200 for a retry of one whose session was never
 // saved. Only a definite Stripe refusal marks the booking failed. Any other error (a timeout, a network failure, a
-// 5xx) leaves it pending with the same inputs and the same idempotency key, so the retry gets the one session
-// Stripe may already have made. A retry never replaces the booking on the hold until the booking is failed.
+// 5xx) leaves it pending with the same inputs. A retry never replaces the booking on the hold until the booking is
+// failed.
+//
+// A failed or unanswered create is indeterminate: Stripe may have made a session whose id we never got, and a 5xx
+// answer is cached under its idempotency key. A retry therefore never picks a new key blindly. It first lists the
+// Stripe sessions the booking made (reconcileCheckout) and adopts a complete one, returns the one open one (expiring
+// any extra), and only when every session found is expired, or none exists and the list itself succeeded, creates with
+// the next key. A 5xx burns its key (CheckoutKeysBurned), so that next key is not the one that answered 5xx.
 func startCheckout(ctx context.Context, w http.ResponseWriter, cfg config.Config, pay payments.Checkout, store bookings.Store, holdStore stock.Store, notifier notify.Notifier, b bookings.Booking, replay bool) {
 	id := b.ID
 	// failed marks the booking dead when a later step fails. The hold is left to expire.
@@ -473,6 +480,15 @@ func startCheckout(ctx context.Context, w http.ResponseWriter, cfg config.Config
 		return
 	}
 	mode := payments.Mode(b.Mode)
+
+	// A retry first finds out what Stripe already has for this booking. Nothing is created until that is known.
+	found := 0
+	if replay {
+		var done bool
+		if found, done = reconcileCheckout(ctx, w, pay, store, b); done {
+			return
+		}
+	}
 
 	ectx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	err := holdStore.Extend(ectx, b.HoldID, sessionExpires.Add(holdSlack))
@@ -502,25 +518,23 @@ func startCheckout(ctx context.Context, w http.ResponseWriter, cfg config.Config
 		SuccessURL:  confirmationURL(b.CheckoutBase, id, "success"),
 		CancelURL:   confirmationURL(b.CheckoutBase, id, "cancel"),
 	}
-	var sess payments.Session
-	// Stripe caches a 5xx answer under the idempotency key that made it, so an unchanged retry would get the same error
-	// for ever. A retry whose first key answers 5xx moves on to the next key. Every key sends the same inputs, and a
-	// session paid twice is refunded as a duplicate.
-	for attempt := 0; ; attempt++ {
-		if attempt > 0 {
-			in.IdempotencyKey = "checkout-" + id + "-" + strconv.Itoa(attempt+1)
-		}
-		sctx, scancel := context.WithTimeout(ctx, sessionTimeout)
-		sess, err = pay.CreateSession(sctx, in)
-		scancel()
-		if err == nil || !replay || !payments.ServerError(err) || attempt+1 >= maxCheckoutKeys {
-			break
-		}
+	// The key is the first one no earlier attempt used: not a burned one (it answered 5xx and Stripe replays that) and
+	// not one that made a session we found (it is expired, and the same key would return it).
+	if n := b.CheckoutKeysBurned + found + 1; n > 1 {
+		in.IdempotencyKey = "checkout-" + id + "-" + strconv.Itoa(n)
 	}
+	sctx, scancel := context.WithTimeout(ctx, sessionTimeout)
+	sess, err := pay.CreateSession(sctx, in)
+	scancel()
 	if err != nil {
 		logErrorKind(ctx, "checkout session failed", err)
-		if payments.DefiniteFailure(err) {
+		switch {
+		case payments.DefiniteFailure(err):
 			failed()
+		case payments.ServerError(err):
+			// The create may have made a session. The next request lists the booking's sessions before it uses another
+			// key, so this one is only marked used.
+			burnCheckoutKey(ctx, store, id, b.CheckoutKeysBurned+1)
 		}
 		unavailable(w, http.StatusBadGateway)
 		return
@@ -543,6 +557,129 @@ func startCheckout(ctx context.Context, w http.ResponseWriter, cfg config.Config
 		status = http.StatusOK
 	}
 	checkoutResponse(w, status, id, sess.URL)
+}
+
+// burnCheckoutKey records that the booking's n-th idempotency key answered 5xx. A failure to record is only logged:
+// the next request would send the same key again and get the same answer, so it cannot create a second session.
+func burnCheckoutKey(ctx context.Context, store bookings.Store, id string, n int) {
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lookupTimeout)
+	defer cancel()
+	if err := store.SetPayment(sctx, id, bookings.PaymentFields{CheckoutKeysBurned: n}); err != nil {
+		logErrorKind(ctx, "checkout key burn save failed", err)
+	}
+}
+
+// reconcileCheckout lists the Stripe sessions made for the booking since its first attempt and settles what it finds:
+//   - a complete one: adopted, and the app's confirmation page is returned;
+//   - open ones: the one the booking has saved (else the oldest) is kept and returned, and every other open session is
+//     expired so that at most one is ever payable;
+//   - none, or only expired ones: not done, and found is how many, so the caller picks a key none of them used.
+//
+// A failed list, save or expiry answers a retryable 503 and leaves the booking pending (done is true): a session may
+// exist that this request cannot see, so no new key may be used.
+func reconcileCheckout(ctx context.Context, w http.ResponseWriter, pay payments.Checkout, store bookings.Store, b bookings.Booking) (found int, done bool) {
+	created, err := time.Parse(time.RFC3339, b.CreatedAt)
+	if err != nil {
+		logOperationError(ctx, "payment.checkout", "reconcile", "booking creation time missing", err)
+		unavailable(w, http.StatusServiceUnavailable)
+		return 0, true
+	}
+	lctx, cancel := context.WithTimeout(ctx, sessionTimeout)
+	all, err := pay.ListSessions(lctx, created.Add(-sessionListSlack))
+	cancel()
+	if err != nil {
+		logOperationError(ctx, "payment.checkout", "reconcile", "checkout session list failed", err)
+		unavailable(w, http.StatusServiceUnavailable)
+		return 0, true
+	}
+	var open []payments.Session
+	var complete *payments.Session
+	for i, s := range all {
+		if s.BookingID != b.ID {
+			continue
+		}
+		found++
+		switch s.Status {
+		case payments.SessionComplete:
+			complete = &all[i]
+		case payments.SessionOpen:
+			open = append(open, s)
+		}
+	}
+	if complete == nil && len(open) == 0 {
+		return found, false
+	}
+	var keep payments.Session
+	if complete == nil {
+		keep = keeperSession(open, b.SessionID)
+	}
+	// The kept session becomes the booking's active one before any other is expired, so the expiry events of the rest
+	// are known orphans.
+	sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), lookupTimeout)
+	var serr error
+	switch {
+	case complete != nil:
+		serr = store.SetSession(sctx, b.ID, complete.ID, "")
+	case keep.ID != b.SessionID || (keep.URL != "" && keep.URL != b.CheckoutURL):
+		serr = store.SetSession(sctx, b.ID, keep.ID, keep.URL)
+	}
+	scancel()
+	if serr != nil {
+		logOperationError(ctx, "payment.checkout", "reconcile", "reconciled session save failed", serr)
+		if complete == nil && b.SessionID != "" && b.SessionID != keep.ID {
+			// The booking would stay pointed at another session, whose expiry would release the hold under the one the
+			// customer is paying.
+			storeUnavailable(w, "booking_unavailable")
+			return found, true
+		}
+	}
+	for _, s := range open {
+		if s.ID == keep.ID {
+			continue
+		}
+		xctx, xcancel := context.WithTimeout(ctx, sessionTimeout)
+		xerr := pay.ExpireSession(xctx, s.ID)
+		xcancel()
+		if xerr != nil {
+			logOperationError(ctx, "payment.checkout", "expire_extra", "extra checkout session expire failed", xerr)
+			unavailable(w, http.StatusServiceUnavailable)
+			return found, true
+		}
+		RequestLogger(ctx).WarnContext(ctx, "extra checkout session expired", "event", "payment.checkout", "operation", "expire_extra", "outcome", "expired")
+	}
+	if complete != nil {
+		checkoutResponse(w, http.StatusOK, b.ID, confirmationURL(b.CheckoutBase, b.ID, "success"))
+		return found, true
+	}
+	url := keep.URL
+	if url == "" {
+		rctx, rcancel := context.WithTimeout(ctx, sessionTimeout)
+		cur, rerr := pay.RetrieveSession(rctx, keep.ID)
+		rcancel()
+		if rerr != nil || cur.URL == "" {
+			logErrorKind(ctx, "checkout session read failed", cmp.Or(rerr, errors.New("session has no url")))
+			unavailable(w, http.StatusBadGateway)
+			return found, true
+		}
+		url = cur.URL
+	}
+	checkoutResponse(w, http.StatusOK, b.ID, url)
+	return found, true
+}
+
+// keeperSession picks the open session to keep: the booking's saved one, else the oldest (the first the customer could
+// have been sent to).
+func keeperSession(open []payments.Session, saved string) payments.Session {
+	keep := open[0]
+	for _, s := range open {
+		if saved != "" && s.ID == saved {
+			return s
+		}
+		if s.Created.Before(keep.Created) {
+			keep = s
+		}
+	}
+	return keep
 }
 
 // confirmationURL is the app's own page for a booking: the return page Checkout sends the customer back to.
@@ -690,6 +827,12 @@ func existingBooking(parent context.Context, w http.ResponseWriter, pay payments
 			logOperation(ctx, "booking.transition", "mark_failed", "marked_failed")
 			return owner, nil, false
 		default:
+			// Open: make sure it is the booking's only open session (an older rotation may have left extras), and
+			// adopt a complete one the retrieve did not show.
+			cur.ID = owner
+			if _, settled := reconcileCheckout(parent, w, pay, store, cur); settled {
+				return "", nil, true
+			}
 			url := sess.URL
 			if url == "" {
 				url = cur.CheckoutURL

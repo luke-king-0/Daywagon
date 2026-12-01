@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 )
 
 // DevFake is a Checkout for testing end-to-end on dev before Stripe keys are configured.
@@ -236,6 +237,9 @@ func (d *DevFake) CreateSession(_ context.Context, in SessionInput) (Session, er
 func (d *DevFake) RetrieveSession(_ context.Context, sessionID string) (Session, error) {
 	return Session{ID: sessionID, Status: SessionComplete, PaymentStatus: "paid"}, nil
 }
+
+// ListSessions reports no open sessions: a dev session is complete the moment it is made.
+func (d *DevFake) ListSessions(_ context.Context, _ time.Time) ([]Session, error) { return nil, nil }
 
 // Parse always fails closed with ErrInvalidSignature so forged webhook requests are rejected with 400.
 func (d *DevFake) Parse(_ []byte, _ string) (Event, error) {

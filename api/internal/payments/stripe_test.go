@@ -85,6 +85,8 @@ func TestCreateSessionPaymentMode(t *testing.T) {
 		"success_url":                            "https://rb.test/?booking=b0b1&status=success",
 		"cancel_url":                             "https://rb.test/?booking=b0b1&status=cancel",
 		"metadata[bookingId]":                    "b0b1",
+		"metadata[purpose]":                      "deposit",
+		"client_reference_id":                    "b0b1",
 		"line_items[0][quantity]":                "1",
 		"line_items[0][price_data][currency]":    "usd",
 		"line_items[0][price_data][unit_amount]": "2500",
@@ -280,5 +282,75 @@ func TestRetrieveSession(t *testing.T) {
 func TestServerError(t *testing.T) {
 	if !ServerError(fmt.Errorf("wrap: %w", &stripe.Error{HTTPStatusCode: 500})) || ServerError(&stripe.Error{HTTPStatusCode: 400}) || ServerError(errors.New("timeout")) {
 		t.Error("ServerError misclassifies")
+	}
+}
+
+// ListSessions asks for sessions created since the bound, follows every page, and reads the booking from
+// client_reference_id, or from the bookingId metadata of a session made before the reference was sent.
+func TestListSessionsPagesAndMapsBookings(t *testing.T) {
+	var queries []url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.Query())
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("starting_after") == "" {
+			_, _ = fmt.Fprint(w, `{"object":"list","has_more":true,"url":"/v1/checkout/sessions","data":[
+				{"id":"cs_1","object":"checkout.session","status":"open","url":"https://c.test/1","client_reference_id":"b1","mode":"payment","created":1900000100}]}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"object":"list","has_more":false,"url":"/v1/checkout/sessions","data":[
+			{"id":"cs_2","object":"checkout.session","status":"complete","payment_status":"paid","payment_intent":"pi_2","metadata":{"bookingId":"b2"},"mode":"payment","created":1900000200}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	s := NewStripe(testSecretKey, testWebhookSecret, WithBaseURL(srv.URL))
+
+	got, err := s.ListSessions(context.Background(), time.Unix(1_900_000_000, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(queries) != 2 || queries[0].Get("created[gte]") != "1900000000" || queries[1].Get("starting_after") != "cs_1" {
+		t.Fatalf("queries = %v", queries)
+	}
+	if len(got) != 2 || got[0].ID != "cs_1" || got[0].BookingID != "b1" || got[0].Status != SessionOpen || got[0].URL != "https://c.test/1" ||
+		got[1].BookingID != "b2" || got[1].Status != SessionComplete || got[1].PaymentIntentID != "pi_2" || got[1].Created.Unix() != 1900000200 {
+		t.Fatalf("sessions = %+v", got)
+	}
+
+	// A failed page is an error, never a short list.
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }))
+	t.Cleanup(bad.Close)
+	s = NewStripe(testSecretKey, testWebhookSecret, WithBaseURL(bad.URL))
+	if got, err := s.ListSessions(context.Background(), time.Now()); err == nil || got != nil {
+		t.Errorf("ListSessions on a 500 = %v, %v", got, err)
+	}
+}
+
+// The fake models a create whose reply is lost: the session exists, ListSessions shows it, and a rotated key makes a
+// different session.
+func TestFakeLostCreateReplyIsListed(t *testing.T) {
+	f := &Fake{LoseCreateReply: true}
+	ctx := context.Background()
+	start := time.Now().Add(-time.Minute)
+	if _, err := f.CreateSession(ctx, SessionInput{BookingID: "b1", Mode: ModePayment}); err == nil {
+		t.Fatal("want the lost reply")
+	}
+	got, err := f.ListSessions(ctx, start)
+	if err != nil || len(got) != 1 || got[0].BookingID != "b1" || got[0].Status != SessionOpen {
+		t.Fatalf("listed = %+v, %v", got, err)
+	}
+	f.LoseCreateReply = false
+	again, err := f.CreateSession(ctx, SessionInput{BookingID: "b1", Mode: ModePayment})
+	if err != nil || again.ID != got[0].ID {
+		t.Fatalf("same key = %+v, %v; want the session already made", again, err)
+	}
+	other, _ := f.CreateSession(ctx, SessionInput{BookingID: "b1", Mode: ModePayment, IdempotencyKey: "checkout-b1-2"})
+	if other.ID == again.ID || len(f.OpenSessions("b1")) != 2 {
+		t.Fatalf("rotated key = %+v, open %v", other, f.OpenSessions("b1"))
+	}
+	if err := f.ExpireSession(ctx, again.ID); err != nil || len(f.OpenSessions("b1")) != 1 {
+		t.Fatalf("expire: %v, open %v", err, f.OpenSessions("b1"))
+	}
+	f.ListErr = errors.New("down")
+	if _, err := f.ListSessions(ctx, start); err == nil {
+		t.Error("ListErr not returned")
 	}
 }

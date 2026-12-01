@@ -189,10 +189,10 @@ func TestBookingLostStripeReplyIsRecoveredByTheRetry(t *testing.T) {
 	if n := e.pay.SessionsCreated(); n != 1 {
 		t.Errorf("sessions created = %d, want 1", n)
 	}
+	// The retry listed the booking's sessions, found the one whose reply was lost, and adopted it. It created nothing.
 	ins := e.pay.Inputs()
-	if len(ins) != 2 || ins[1].BookingID != id || ins[1].IdempotencyKey != ins[0].IdempotencyKey || !ins[1].ExpiresAt.Equal(ins[0].ExpiresAt) ||
-		ins[1].SuccessURL != ins[0].SuccessURL || ins[1].CancelURL != ins[0].CancelURL || ins[1].AmountCents != ins[0].AmountCents || ins[1].Email != ins[0].Email {
-		t.Errorf("retry sent different inputs: %+v", ins)
+	if len(ins) != 1 || ins[0].BookingID != id || len(e.pay.OpenSessions(id)) != 1 {
+		t.Errorf("retry created another session: %+v, open %v", ins, e.pay.OpenSessions(id))
 	}
 	b := e.booking(t, id)
 	if b.CheckoutURL != got.CheckoutURL || b.SessionID != "cs_fake_"+id {

@@ -410,7 +410,7 @@ func TestWebhookCreatesManageTokenOnEveryConfirmPath(t *testing.T) {
 	t.Run("a booking that never completes gets none", func(t *testing.T) {
 		e := newWebhookEnv()
 		id, _ := e.book(t, "near")
-		e.event("evt_x", payments.EventExpired, id)
+		e.expiredEvent(t, "evt_x", id)
 		e.hook("{}")
 		if _, _, err := e.bookings.ManageToken(ctx, id); err == nil {
 			t.Error("an expired booking has a token")
