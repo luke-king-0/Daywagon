@@ -117,6 +117,10 @@ type Booking struct {
 	// TermsVersion is the draft of the rental terms the customer agreed to, and AgreedAt (RFC 3339, UTC) is when.
 	TermsVersion string
 	AgreedAt     string
+	// SMSUpdates records explicit opt-in to booking confirmations and day-before reminders, separate from terms.
+	SMSUpdates        bool
+	SMSConsentAt      string
+	SMSConsentVersion string
 	// Source is the sanitized UTM and referrer host of the visit that led here. It may be empty.
 	Source attribution.Source
 	// SubmissionID and Fingerprint identify the customer attempt that created the booking: the client's per-attempt id
@@ -127,6 +131,7 @@ type Booking struct {
 	Fingerprint       string
 	CheckoutExpiresAt string
 	CheckoutBase      string
+	CheckoutReturnKey string // Separate secret for the post-Checkout receipt; never part of a manage link.
 	// CheckoutKeysBurned counts the idempotency keys Stripe answered 5xx under. The next session key is
 	// "checkout-<id>" plus a suffix of burned keys + sessions found + 1 (no suffix for 1).
 	CheckoutKeysBurned int
@@ -368,6 +373,8 @@ type Store interface {
 	// has none or it expired. It exists only so the public booking status (within ManagePublicWindow of issue) and the
 	// admin booking detail can show the link.
 	ManageToken(ctx context.Context, id string) (string, time.Time, error)
+	// ListByPhone returns recent bookings whose contact phone matches phoneHash (from HashPhone), newest first.
+	ListByPhone(ctx context.Context, phoneHash string) ([]Booking, error)
 	// Schedule lists the schedule items whose date is from..to inclusive, in any order.
 	Schedule(ctx context.Context, from, to calendar.Date) ([]ScheduleItem, error)
 	// PendingMoney lists bookings with unsettled payments, oldest check first, reading up to pageSize per query.

@@ -3,10 +3,13 @@ package bookings
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
@@ -120,4 +123,45 @@ func (a *AWS) ManageToken(ctx context.Context, id string) (string, time.Time, er
 		return "", time.Time{}, ErrNotFound
 	}
 	return b.manageToken, b.ManageIssuedAt, nil
+}
+
+const (
+	phoneIndex     = "by-phone"
+	phoneLookupMax = 20
+)
+
+// ListByPhone queries the by-phone GSI for recent bookings matching phoneHash, newest first.
+func (a *AWS) ListByPhone(ctx context.Context, phoneHash string) ([]Booking, error) {
+	if phoneHash == "" {
+		return nil, nil
+	}
+	limit := int32(phoneLookupMax)
+	forward := false
+	res, err := a.c.Query(ctx, &dynamodb.QueryInput{
+		TableName:                 &a.table,
+		IndexName:                 ptr(phoneIndex),
+		KeyConditionExpression:    ptr("phoneHash = :ph"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":ph": str(phoneHash)},
+		ScanIndexForward:          &forward,
+		Limit:                     &limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Booking, 0, len(res.Items))
+	for _, it := range res.Items {
+		// The index is keys-only and eventually consistent. Confirm the current phone on the booking
+		// before returning any reservation to the SMS service.
+		b, err := a.Get(ctx, strAttr(it, "bookingId"))
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if subtle.ConstantTimeCompare([]byte(HashPhone(b.Contact.Phone)), []byte(phoneHash)) == 1 {
+			out = append(out, b)
+		}
+	}
+	return out, nil
 }

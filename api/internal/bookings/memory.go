@@ -339,6 +339,31 @@ func (m *Memory) ManageToken(_ context.Context, id string) (string, time.Time, e
 	return b.manageToken, b.ManageIssuedAt, nil
 }
 
+// ListByPhone implements Store, returning matching bookings newest first.
+func (m *Memory) ListByPhone(_ context.Context, phoneHash string) ([]Booking, error) {
+	if phoneHash == "" {
+		return nil, nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Booking
+	for _, b := range m.bookings {
+		if HashPhone(b.Contact.Phone) == phoneHash {
+			out = append(out, b)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt != out[j].CreatedAt {
+			return out[i].CreatedAt > out[j].CreatedAt
+		}
+		return out[i].ID > out[j].ID
+	})
+	if len(out) > phoneLookupMax {
+		out = out[:phoneLookupMax]
+	}
+	return out, nil
+}
+
 // Reschedule implements Store. With a stock store the hold moves through its own commit, and the booking and stops
 // change in the callback it runs under the stock lock, so both land or neither does.
 func (m *Memory) Reschedule(ctx context.Context, id string, r Reschedule) error {

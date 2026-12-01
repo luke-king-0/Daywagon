@@ -647,6 +647,28 @@ func (f *fakeDDB) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*d
 		in.KeyConditionExpression, in.FilterExpression, in.ProjectionExpression); err != nil {
 		return nil, err
 	}
+	if in.IndexName != nil && *in.IndexName == "by-phone" {
+		var rows []map[string]types.AttributeValue
+		for _, row := range f.items {
+			if evalCondition(row, *in.KeyConditionExpression, in.ExpressionAttributeNames, in.ExpressionAttributeValues) {
+				rows = append(rows, row)
+			}
+		}
+		sort.Slice(rows, func(i, j int) bool {
+			ci, cj := strAttr(rows[i], "createdAt"), strAttr(rows[j], "createdAt")
+			if ci != cj {
+				if in.ScanIndexForward != nil && !*in.ScanIndexForward {
+					return ci > cj
+				}
+				return ci < cj
+			}
+			return strAttr(rows[i], "bookingId") > strAttr(rows[j], "bookingId")
+		})
+		if in.Limit != nil && len(rows) > int(*in.Limit) {
+			rows = rows[:*in.Limit]
+		}
+		return &dynamodb.QueryOutput{Items: rows}, nil
+	}
 	if in.IndexName != nil && *in.IndexName == "pending-money" {
 		order := func(row map[string]types.AttributeValue) string {
 			return strAttr(row, "moneyCheckedAt") + "#" + strAttr(row, "bookingId")
