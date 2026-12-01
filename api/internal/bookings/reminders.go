@@ -37,17 +37,21 @@ func (a *AWS) FlagHandoffReminder(ctx context.Context, before Booking) (bool, er
 	if before.Revision == 0 {
 		rev = "(attribute_not_exists(#rev) OR #rev = :rev)"
 	}
-	_, err := a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName: &a.table, Key: key(before.ID),
-		UpdateExpression:         ptr("SET handoffReminder = :open"),
-		ConditionExpression:      ptr("#s = :confirmed AND " + rev + " AND attribute_not_exists(handoffReminder)"),
-		ExpressionAttributeNames: map[string]string{"#s": "status", "#rev": "revision"},
-		ExpressionAttributeValues: map[string]types.AttributeValue{
-			":open": str("open"), ":confirmed": str(StatusConfirmed), ":rev": num(int64(before.Revision)),
-		},
+	marker := StopKey{handoffReminderPartition, before.ID}.attrs()
+	marker["reminderRevision"] = num(int64(before.Revision))
+	err := a.transact(ctx, []types.TransactWriteItem{
+		{Update: &types.Update{
+			TableName: &a.table, Key: key(before.ID),
+			UpdateExpression:         ptr("SET handoffReminder = :open"),
+			ConditionExpression:      ptr("#s = :confirmed AND " + rev + " AND attribute_not_exists(handoffReminder)"),
+			ExpressionAttributeNames: map[string]string{"#s": "status", "#rev": "revision"},
+			ExpressionAttributeValues: map[string]types.AttributeValue{
+				":open": str("open"), ":confirmed": str(StatusConfirmed), ":rev": num(int64(before.Revision)),
+			},
+		}},
+		{Put: &types.Put{TableName: &a.scheduleTable, Item: marker}},
 	})
-	var conflict *types.ConditionalCheckFailedException
-	if errors.As(err, &conflict) {
+	if cancelled(err) && !onlyConflicts(err) {
 		return false, nil
 	}
 	return err == nil, err
@@ -69,12 +73,15 @@ func (m *Memory) HandoffReminders(ctx context.Context) ([]Booking, error) {
 	return open, nil
 }
 
+// Non-date partition: the availability and schedule readers only query YYYY-MM.
+const handoffReminderPartition = "owner-handoff-reminders"
+
 // HandoffReminders implements Store.
 func (a *AWS) HandoffReminders(ctx context.Context) ([]Booking, error) {
 	query := &dynamodb.QueryInput{
-		TableName: &a.table, IndexName: ptr("handoff-reminders"),
-		KeyConditionExpression: ptr("handoffReminder = :open"), ProjectionExpression: ptr("bookingId"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{":open": str("open")},
+		TableName: &a.scheduleTable, ConsistentRead: ptr(true),
+		KeyConditionExpression: ptr("serviceMonth = :partition"), ProjectionExpression: ptr("stopId, reminderRevision"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":partition": str(handoffReminderPartition)},
 	}
 	var open []Booking
 	for {
@@ -83,16 +90,15 @@ func (a *AWS) HandoffReminders(ctx context.Context) ([]Booking, error) {
 			return nil, err
 		}
 		for _, row := range page.Items {
-			// The index is eventually consistent. Don't return a resolved or moved stop.
-			b, err := a.Get(ctx, strAttr(row, "bookingId"))
-			if errors.Is(err, ErrNotFound) {
-				continue
-			}
-			if err != nil {
+			id := strAttr(row, "stopId")
+			b, err := a.Get(ctx, id)
+			if err != nil && !errors.Is(err, ErrNotFound) {
 				return nil, err
 			}
-			if b.Status == StatusConfirmed && b.HandoffReminder {
+			if err == nil && b.Status == StatusConfirmed && b.HandoffReminder {
 				open = append(open, b)
+			} else {
+				a.pruneHandoffReminder(ctx, id, row["reminderRevision"])
 			}
 		}
 		if len(page.LastEvaluatedKey) == 0 {
@@ -100,4 +106,19 @@ func (a *AWS) HandoffReminders(ctx context.Context) ([]Booking, error) {
 		}
 		query.ExclusiveStartKey = page.LastEvaluatedKey
 	}
+}
+
+// Booking transitions clear the authoritative flag in their existing write; pruning
+// an obsolete lookup row here avoids an extra item in a full stock reschedule transaction.
+func (a *AWS) pruneHandoffReminder(ctx context.Context, id string, revision types.AttributeValue) {
+	if revision == nil || id == "" {
+		return
+	}
+	// A moved outbound stop may have opened a newer reminder since we read it.
+	// Pruning is best effort. A failed delete never makes a closed task visible.
+	_ = a.transact(ctx, []types.TransactWriteItem{{Delete: &types.Delete{
+		TableName: &a.scheduleTable, Key: StopKey{handoffReminderPartition, id}.attrs(),
+		ConditionExpression:       ptr("reminderRevision = :rev"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":rev": revision},
+	}}})
 }

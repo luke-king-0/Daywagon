@@ -31,8 +31,8 @@ func (j *Job) sendOwnerSummary(ctx context.Context, date calendar.Date, candidat
 		if before.Status != bookings.StatusConfirmed && !outstandingBalance(before) {
 			continue
 		}
-		// Check post-sweep state. Newly opened reminders can take a moment to
-		// appear in the index, and a retried charge may already have paid.
+		// Check post-sweep state. A handoff may have been recorded while
+		// the sweep was running, or the retried balance may already be paid.
 		b, err := j.Store.Get(ctx, before.ID)
 		if errors.Is(err, bookings.ErrNotFound) {
 			delete(handoffs, before.ID)

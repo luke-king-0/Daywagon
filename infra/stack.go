@@ -490,9 +490,8 @@ var tableSpecs = []tableSpec{
 	// bookings: bookings are never deleted. The money queue is queried on its index.
 	{name: "bookings", pk: "bookingId", pitr: true, gsis: []gsiSpec{
 		{name: "pending-money", pk: "moneyQueue", sk: "moneyCheckedAt"},
-		{name: "handoff-reminders", pk: "handoffReminder"},
 	}, actions: []string{"GetItem", "PutItem", "UpdateItem", "ConditionCheckItem", "Query"}},
-	// schedule: stop rows (transaction Put and Delete), availability counters (Get, transaction Update/ConditionCheck, Query), day/window blocks (Get, Update, Delete) and the month Query.
+	// schedule: stop and handoff-reminder rows (transaction Put and Delete), availability counters (Get, transaction Update/ConditionCheck, Query), day/window blocks (Get, Update, Delete) and the month Query.
 	{name: "schedule", pk: "serviceMonth", sk: "stopId", pitr: true, actions: []string{"GetItem", "PutItem", "UpdateItem", "DeleteItem", "ConditionCheckItem", "Query"}},
 	{name: "admin", pk: "kind", sk: "id", ttl: "deleteAfter", pitr: true, actions: []string{"GetItem", "PutItem", "UpdateItem", "DeleteItem", "Query"}},
 	// webhooks: event markers and the dev fake intents; rows expire by TTL.

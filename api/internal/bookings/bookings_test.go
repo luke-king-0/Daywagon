@@ -647,14 +647,15 @@ func (f *fakeDDB) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*d
 		in.KeyConditionExpression, in.FilterExpression, in.ProjectionExpression); err != nil {
 		return nil, err
 	}
-	if in.IndexName != nil && *in.IndexName == "handoff-reminders" {
+	if strAttr(in.ExpressionAttributeValues, ":partition") == handoffReminderPartition {
 		var rows []map[string]types.AttributeValue
-		for _, row := range f.items {
-			if evalCondition(row, *in.KeyConditionExpression, in.ExpressionAttributeNames, in.ExpressionAttributeValues) {
-				rows = append(rows, map[string]types.AttributeValue{"bookingId": row["bookingId"]})
+		for k, row := range f.items {
+			if strings.HasPrefix(k, "schedule|") && evalCondition(row, *in.KeyConditionExpression, in.ExpressionAttributeNames, in.ExpressionAttributeValues) {
+				rows = append(rows, row)
 			}
 		}
-		return &dynamodb.QueryOutput{Items: rows}, nil
+		page, next := f.page(rows, in.ExclusiveStartKey)
+		return &dynamodb.QueryOutput{Items: page, LastEvaluatedKey: next}, nil
 	}
 	if in.IndexName != nil && *in.IndexName == "pending-money" {
 		order := func(row map[string]types.AttributeValue) string {

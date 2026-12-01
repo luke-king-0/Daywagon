@@ -113,6 +113,7 @@ func (j *Job) run(ctx context.Context, scheduled time.Time) (Summary, error) {
 	}
 	candidates, truncated, storeErr := j.candidates(ctx, start, at)
 	sum.Truncated = truncated
+	discoveryComplete := storeErr == nil && truncated == 0
 	if storeErr != nil {
 		sum.Errors++
 		log.ErrorContext(ctx, "balance candidates unavailable", "event", "balance.run", "outcome", "failed", "kind", errorKind(storeErr))
@@ -125,11 +126,13 @@ func (j *Job) run(ctx context.Context, scheduled time.Time) (Summary, error) {
 		}
 		if time.Since(start) >= startWorkBudget || ctx.Err() != nil {
 			sum.Truncated++
+			discoveryComplete = false
 			continue
 		}
 		opened, err := j.Store.FlagHandoffReminder(ctx, b)
 		if err != nil {
 			sum.Errors++
+			discoveryComplete = false
 			log.ErrorContext(ctx, "owner handoff reminder failed", "event", "balance.run", "kind", errorKind(err))
 		} else if opened {
 			sum.Reminders++
@@ -198,7 +201,11 @@ func (j *Job) run(ctx context.Context, scheduled time.Time) (Summary, error) {
 	}
 	var ownerErr error
 	if sendOwner {
-		ownerErr = j.sendOwnerSummary(ctx, today, candidates)
+		if discoveryComplete {
+			ownerErr = j.sendOwnerSummary(ctx, today, candidates)
+		} else {
+			ownerErr = errors.New("owner summary discovery incomplete")
+		}
 		if ownerErr != nil {
 			sum.Errors++
 			log.ErrorContext(ctx, "owner reminder summary failed", "event", "balance.run", "kind", errorKind(ownerErr))

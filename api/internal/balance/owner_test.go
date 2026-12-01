@@ -2,6 +2,7 @@ package balance
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -38,8 +39,9 @@ func TestScheduledSweepSummarizesPersistedHandoffsAndRemainingBalances(t *testin
 	if opened, err := e.store.FlagHandoffReminder(ctx, e.get(t, old)); err != nil || !opened {
 		t.Fatalf("old reminder open = %v, %v", opened, err)
 	}
+	prepaidMiss := e.confirmed(t, "2026-11-09", func(b *bookings.Booking) { b.Quote.DepositCents = b.Quote.TotalCents })
 	paid := e.delivered(t, "2026-12-04", func(b *bookings.Booking) { b.StripeCustomerID = "cus_paid" })
-	declined := e.delivered(t, "2026-12-05", func(b *bookings.Booking) { b.StripeCustomerID = "cus_declined" })
+	declined := e.delivered(t, "2026-10-05", func(b *bookings.Booking) { b.StripeCustomerID = "cus_declined" })
 	short := e.confirmed(t, "2026-12-06", func(b *bookings.Booking) {
 		b.Product = pricing.Party
 		b.Items = map[string]int{"chairs": 20}
@@ -58,13 +60,13 @@ func TestScheduledSweepSummarizesPersistedHandoffsAndRemainingBalances(t *testin
 	}
 	e.pay.QueueIntentOutcomes("", payments.FakeDecline)
 	sum, err := e.job.RunScheduled(ctx, scheduled)
-	if err != nil || sum.Errors != 0 || sum.Reminders != 1 || sum.Paid != 1 || sum.Declined != 1 {
+	if err != nil || sum.Errors != 0 || sum.Reminders != 2 || sum.Paid != 1 || sum.Declined != 1 {
 		t.Fatalf("sweep = %+v, %v", sum, err)
 	}
-	if want := (ownerRecorder{{"2026-12-07", 2, 2}}); !reflect.DeepEqual(sent, want) {
+	if want := (ownerRecorder{{"2026-12-07", 3, 2}}); !reflect.DeepEqual(sent, want) {
 		t.Fatalf("summary = %+v, want %+v", sent, want)
 	}
-	if e.get(t, late).HandoffReminder || !e.get(t, unmarked).HandoffReminder ||
+	if e.get(t, late).HandoffReminder || !e.get(t, unmarked).HandoffReminder || !e.get(t, prepaidMiss).HandoffReminder ||
 		e.get(t, unmarked).BalancePaymentIntentID != "" || len(e.pay.Confirmations()) != 2 {
 		t.Fatal("an unmarked or not-yet-due booking triggered collection")
 	}
@@ -125,5 +127,53 @@ func TestOwnerPublishFailureSurfacesToLambdaWithoutUndoingReminder(t *testing.T)
 	}
 	if e.pay.CreatedCharges() != 0 {
 		t.Fatal("unmarked booking was charged")
+	}
+}
+
+type partialPendingMoney struct {
+	bookings.Store
+}
+
+func (p partialPendingMoney) PendingMoney(context.Context, int32) ([]string, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func TestIncompleteDiscoveryDoesNotClaimDigestAndReturnsForRetry(t *testing.T) {
+	e := newEnv()
+	ctx := quietContext()
+	var sent ownerRecorder
+	e.job.Owner = &sent
+	e.job.Now = fixed("2026-12-07", 21)
+	e.job.Store = partialPendingMoney{e.store}
+	id := e.confirmed(t, yesterday, nil)
+	sum, err := e.job.RunScheduled(ctx, e.job.Now())
+	if err == nil || sum.Errors == 0 || !e.get(t, id).HandoffReminder || len(sent) != 0 {
+		t.Fatalf("partial discovery = %+v, reminders sent = %v, err = %v", sum, sent, err)
+	}
+	e.job.Store = e.store
+	if _, err := e.job.RunScheduled(ctx, e.job.Now()); err != nil || !reflect.DeepEqual(sent, ownerRecorder{{"2026-12-07", 1, 0}}) {
+		t.Fatalf("retry = %v, %v", sent, err)
+	}
+}
+
+type failedReminderStore struct {
+	bookings.Store
+}
+
+func (f failedReminderStore) FlagHandoffReminder(context.Context, bookings.Booking) (bool, error) {
+	return false, errors.New("failed reminder write")
+}
+
+func TestFailedReminderWriteDoesNotClaimDigest(t *testing.T) {
+	e := newEnv()
+	ctx := quietContext()
+	var sent ownerRecorder
+	e.job.Owner = &sent
+	e.job.Now = fixed("2026-12-07", 21)
+	e.job.Store = failedReminderStore{e.store}
+	e.confirmed(t, yesterday, nil)
+	sum, err := e.job.RunScheduled(ctx, e.job.Now())
+	if err == nil || sum.Errors == 0 || len(sent) != 0 {
+		t.Fatalf("failed reminder = %+v, reminders sent = %v, err = %v", sum, sent, err)
 	}
 }
