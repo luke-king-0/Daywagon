@@ -524,6 +524,8 @@ function Detail(props: {
 }) {
   const { b } = props;
   const q = b.quote;
+  const depositPaid = b.depositPaid || Boolean(b.depositPaidAt);
+  const hasSavedCard = b.hasSavedCard ?? b.cardSaved;
   return (
     <>
       <p>
@@ -612,12 +614,16 @@ function Detail(props: {
           </Row>
           <Row label="Deposit">
             {formatMoney(b.depositCents)}
-            {b.hasSession ? ' (checkout started)' : ''}
+            {depositPaid
+              ? ' (paid)'
+              : b.hasSession && !hasSavedCard
+                ? ' (checkout started)'
+                : ''}
           </Row>
           <Row label="Due later">{formatMoney(b.dueLaterCents)}</Row>
-          <Row label="Card saved">{b.cardSaved ? 'Yes' : 'No'}</Row>
+          <Row label="Card saved">{hasSavedCard ? 'Yes' : 'No'}</Row>
           <Row label="Deposit paid">
-            {b.depositPaid ? formatWhen(b.depositPaidAt) : 'Not paid'}
+            {depositPaid ? formatWhen(b.depositPaidAt) : 'Not paid'}
           </Row>
           {(b.refunded || b.refundFailed) && (
             <Row label="Refunded">

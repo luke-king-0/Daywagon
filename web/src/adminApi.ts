@@ -133,6 +133,7 @@ export interface BookingDetail {
   depositCents: number;
   dueLaterCents: number;
   cardSaved: boolean;
+  hasSavedCard?: boolean;
   hasSession: boolean;
   createdAt: string;
   // countsOut, countsReturned and missingItems are set once the kit is collected.

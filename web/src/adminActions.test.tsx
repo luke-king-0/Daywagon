@@ -940,6 +940,54 @@ describe('history and payment fields', () => {
     expect(screen.getByText('Refunded')).toBeTruthy();
   });
 
+  it('shows paid deposit and Card saved Yes on a paid payment-mode booking', async () => {
+    openBooking({
+      ...BOOKING,
+      cardSaved: false,
+      hasSavedCard: true,
+      hasSession: true,
+      depositPaid: true,
+      depositPaidAt: '2026-12-01T15:09:00Z',
+      balance: {
+        ...BOOKING.balance,
+        status: 'paid',
+        attempts: 1,
+        canCharge: false,
+      },
+    });
+    expect(await screen.findByText('$25.00 (paid)')).toBeTruthy();
+    expect(screen.queryByText(/checkout started/)).toBeNull();
+    const cardRow = screen.getByText('Card saved').closest('.admin-kv')!;
+    expect(within(cardRow as HTMLElement).getByText('Yes')).toBeTruthy();
+    // Paid balance does not show automatic attempt counters.
+    expect(screen.queryByText(/automatic/)).toBeNull();
+  });
+
+  it('shows checkout started and Card saved No on an unpaid checkout session', async () => {
+    openBooking({
+      ...BOOKING,
+      status: 'pending_payment',
+      cardSaved: false,
+      hasSavedCard: false,
+      hasSession: true,
+      depositPaid: false,
+      depositPaidAt: undefined,
+      balance: {
+        ...BOOKING.balance,
+        status: 'action_required',
+        attempts: 1,
+        errorKind: 'authentication_required',
+        canCharge: false,
+      },
+    });
+    expect(await screen.findByText('$25.00 (checkout started)')).toBeTruthy();
+    const cardRow = screen.getByText('Card saved').closest('.admin-kv')!;
+    expect(within(cardRow as HTMLElement).getByText('No')).toBeTruthy();
+    expect(
+      screen.getByText(/Text the customer their manage link/),
+    ).toBeTruthy();
+  });
+
   it('labels the payment history entries', () => {
     expect(historyText({ at: '', action: 'paid', details: {} })).toBe(
       'Deposit paid',
