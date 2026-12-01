@@ -23,6 +23,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/routes"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
@@ -366,6 +367,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		ctx, cancel = context.WithTimeout(r.Context(), lookupTimeout)
 		id, err := store.Create(ctx, b, replaces)
 		cancel()
+		reqlog.SetBookingID(r.Context(), id)
 		if errors.Is(err, bookings.ErrHoldClaimed) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_mismatch"})
 			return
@@ -497,6 +499,7 @@ func existingBooking(parent context.Context, w http.ResponseWriter, store bookin
 	}
 	var cur bookings.Booking
 	if err == nil {
+		reqlog.SetBookingID(ctx, owner)
 		cur, err = store.Get(ctx, owner)
 	}
 	if errors.Is(err, bookings.ErrNotFound) {
@@ -620,6 +623,7 @@ func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			unavailable(w, http.StatusServiceUnavailable)
 			return
 		}
+		reqlog.SetBookingID(r.Context(), id)
 		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
 		defer cancel()
 		b, err := store.Get(ctx, id)

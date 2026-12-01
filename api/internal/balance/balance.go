@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"slices"
 	"time"
@@ -247,8 +246,21 @@ func errorKind(err error) string {
 	if errors.As(err, &se) {
 		return "stripe_error"
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, ErrProviderUnavailable):
+		return "provider_unavailable"
+	case errors.Is(err, errRefundUnconfirmed):
+		return "refund_unconfirmed"
+	case errors.Is(err, errIntentMismatch):
+		return "intent_mismatch"
+	case errors.Is(err, payments.ErrCardDeclined):
+		return "card_declined"
+	case errors.Is(err, payments.ErrAuthenticationRequired):
+		return "authentication_required"
 	}
-	return fmt.Sprintf("%T", err)
+	return reqlog.TypeName(err)
 }
