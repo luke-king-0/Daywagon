@@ -395,10 +395,13 @@ describe('dashboard', () => {
     open('#/admin');
     await screen.findByRole('heading', { name: 'Next 14 days' });
     const rows = await screen.findAllByRole('link', {
-      name: /Saturday|Sunday|Monday|Tuesday|Wednesday|Thursday|Friday/,
+      name: /^(Sat|Sun|Mon|Tue|Wed|Thu|Fri) /,
     });
     expect(rows).toHaveLength(14);
-    expect(calls.some((c) => c.key === 'GET /api/admin/upcoming?days=14')).toBe(
+    for (const row of rows) {
+      expect(row.getAttribute('aria-label')).toBeNull();
+    }
+    expect(calls.some((c) => c.key === 'GET /api/admin/upcoming?days=60')).toBe(
       true,
     );
     const first = rows[0];
@@ -434,6 +437,63 @@ describe('dashboard', () => {
     expect(
       await screen.findByRole('button', { name: 'Sign in with passkey' }),
     ).toBeTruthy();
+  });
+
+  it('shows booked days beyond 14 days in the 60-day horizon and jumps to any date', async () => {
+    const sixty = Array.from({ length: 60 }, (_, i) => {
+      const d = new Date(Date.UTC(2026, 11, 5 + i)).toISOString().slice(0, 10);
+      return {
+        date: d,
+        dropoff: 0,
+        handoffPickup: 0,
+        pickup: 0,
+        selfReturn: 0,
+        total: 0,
+        needsAttention: 0,
+      };
+    });
+    // Day 25 (2026-12-30) and Day 55 (2027-01-29) have bookings beyond the 14-day window.
+    sixty[25] = { ...sixty[25], dropoff: 1, total: 1 };
+    sixty[55] = { ...sixty[55], handoffPickup: 1, total: 1 };
+    stub(
+      signedIn({
+        'GET /api/admin/upcoming': json({
+          from: sixty[0].date,
+          to: sixty[59].date,
+          days: sixty,
+        }),
+        'GET /api/admin/blocks': json({
+          from: sixty[0].date,
+          to: '2027-03-04',
+          blocks: [{ date: sixty[25].date, reason: 'Away', createdAt: '' }],
+        }),
+        'GET /api/admin/day': json({ date: '2027-01-20', stops: [] }),
+      }),
+    );
+    open('#/admin');
+    const summary = await screen.findByRole('link', {
+      name: /2 booked days after day 14 — next: Wed Dec 30/,
+    });
+    expect(summary.getAttribute('href')).toBe('#/admin/day/2026-12-30');
+    const later = screen.getByRole('region', {
+      name: 'Later bookings (days 15–60)',
+    });
+    const laterLinks = within(later).getAllByRole('link');
+    expect(laterLinks).toHaveLength(2);
+    expect(laterLinks[0].getAttribute('href')).toBe('#/admin/day/2026-12-30');
+    expect(within(laterLinks[0]).getByText('Blocked')).toBeTruthy();
+    expect(laterLinks[1].getAttribute('href')).toBe('#/admin/day/2027-01-29');
+
+    // Jump to any date using the date picker.
+    const jump = screen.getByLabelText('Jump to date') as HTMLInputElement;
+    const openBtn = screen.getByRole('button', {
+      name: 'Open day',
+    }) as HTMLButtonElement;
+    expect(openBtn.disabled).toBe(true);
+    fireEvent.input(jump, { target: { value: '2027-01-20' } });
+    expect(openBtn.disabled).toBe(false);
+    fireEvent.click(openBtn);
+    expect(location.hash).toBe('#/admin/day/2027-01-20');
   });
 });
 
@@ -779,6 +839,37 @@ describe('devices', () => {
     expect(
       await screen.findByRole('button', { name: 'Sign in with passkey' }),
     ).toBeTruthy();
+  });
+
+  it('marks the current device and warns before signing out on removal', async () => {
+    const calls = stub(
+      signedIn({
+        'GET /api/admin/devices': json({
+          devices: [
+            { ...device('d1'), current: true },
+            { ...device('d2'), current: false },
+          ],
+        }),
+        'DELETE /api/admin/devices/d1': json({ status: 'removed' }),
+      }),
+    );
+    open('#/admin/devices');
+    expect(await screen.findByText('This phone')).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Remove phone 1 (this phone)' }),
+    );
+    expect(screen.getByText('Remove Phone 1 (this phone)?')).toBeTruthy();
+    expect(screen.getByText(/Removing it will sign you out/)).toBeTruthy();
+    expect(calls.some((c) => c.key.startsWith('DELETE'))).toBe(false);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Yes, remove and sign out' }),
+    );
+    expect(
+      await screen.findByRole('button', { name: 'Sign in with passkey' }),
+    ).toBeTruthy();
+    expect(calls.some((c) => c.key === 'DELETE /api/admin/devices/d1')).toBe(
+      true,
+    );
   });
 });
 

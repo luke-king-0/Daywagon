@@ -483,6 +483,14 @@ func deviceID(credID string) string {
 	return hex.EncodeToString(h[:8])
 }
 
+// DeviceID is the opaque device id of the passkey this session signed in with, or "" for a recovery session.
+func (s Session) DeviceID() string {
+	if s.CredID == "" {
+		return ""
+	}
+	return deviceID(s.CredID)
+}
+
 // Devices lists the credentials, oldest first.
 func (s *Service) Devices(ctx context.Context) ([]Device, error) {
 	creds, err := s.store.Credentials(ctx)

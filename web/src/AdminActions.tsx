@@ -32,11 +32,13 @@ export interface Notice {
 
 // Runs one admin action: a 401 ends the session, other failures become an error notice, and a success
 // becomes the notice built from the reply. onDone runs after a success, a 409, no reply, or a 503
-// hold_unavailable/booking_unavailable.
+// hold_unavailable/booking_unavailable. A transient "Refreshing…" notice clears once onDone finishes.
 export function useAction(
   onExpired: () => void,
-  onDone: () => void,
-  setNotice: (n: Notice | null) => void,
+  onDone: () => void | Promise<void>,
+  setNotice: (
+    n: Notice | null | ((cur: Notice | null) => Notice | null),
+  ) => void,
 ) {
   const [busy, setBusy] = useState(false);
   async function run(
@@ -48,7 +50,7 @@ export function useAction(
     try {
       const res = await call();
       setNotice({ kind: 'ok', text: message(res) });
-      onDone();
+      void onDone();
     } catch (e) {
       if (e instanceof AdminError && e.status === 401) onExpired();
       else {
@@ -59,13 +61,21 @@ export function useAction(
           (e.status === 503 &&
             (e.code === 'hold_unavailable' ||
               e.code === 'booking_unavailable'));
-        setNotice({
+        const notice: Notice = {
           kind: 'error',
           text: known
             ? actionError(e)
             : 'No reply. The action may have gone through. Refreshing…',
-        });
-        if (maybeDone || (known && e.status === 409)) onDone();
+        };
+        setNotice(notice);
+        if (maybeDone || (known && e.status === 409)) {
+          const done = onDone();
+          if (!known) {
+            void Promise.resolve(done).then(() =>
+              setNotice((cur) => (cur === notice ? null : cur)),
+            );
+          }
+        }
       }
     } finally {
       setBusy(false);

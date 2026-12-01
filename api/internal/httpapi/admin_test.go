@@ -377,7 +377,7 @@ func TestAdminEnrolAndLoginEndToEnd(t *testing.T) {
 	}
 	// Sign-in recorded the sign count and last-used time.
 	devs := decode(t, e.do(adminReq{method: http.MethodGet, path: "/devices", cookie: lc.Value}))["devices"].([]any)
-	if d := devs[0].(map[string]any); d["lastUsedAt"] == nil || d["createdAt"] == nil || len(d) != 3 {
+	if d := devs[0].(map[string]any); d["lastUsedAt"] == nil || d["createdAt"] == nil || d["current"] != true || len(d) != 4 {
 		t.Errorf("device = %v", d)
 	}
 }
@@ -870,6 +870,17 @@ func TestAdminRemovingDeviceEndsItsSessions(t *testing.T) {
 	recoveryCookie := sessionCookie(t, rw).Value
 
 	devs := decode(t, e.do(adminReq{method: http.MethodGet, path: "/devices", cookie: secondCookie}))["devices"].([]any)
+	if devs[0].(map[string]any)["current"] != false || devs[1].(map[string]any)["current"] != true {
+		t.Errorf("secondCookie current flags = %+v", devs)
+	}
+	firstDevs := decode(t, e.do(adminReq{method: http.MethodGet, path: "/devices", cookie: firstLogin}))["devices"].([]any)
+	if firstDevs[0].(map[string]any)["current"] != true || firstDevs[1].(map[string]any)["current"] != false {
+		t.Errorf("firstLogin current flags = %+v", firstDevs)
+	}
+	recDevs := decode(t, e.do(adminReq{method: http.MethodGet, path: "/devices", cookie: recoveryCookie}))["devices"].([]any)
+	if recDevs[0].(map[string]any)["current"] != false || recDevs[1].(map[string]any)["current"] != false {
+		t.Errorf("recoveryCookie current flags = %+v", recDevs)
+	}
 	firstID := devs[0].(map[string]any)["id"].(string) // oldest
 	wantStatus(t, e.do(adminReq{method: http.MethodDelete, path: "/devices/" + firstID, cookie: secondCookie}), http.StatusOK, "")
 

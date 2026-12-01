@@ -326,6 +326,9 @@ type bookingDetailJSON struct {
 	DepositCents       int64            `json:"depositCents"`
 	DueLaterCents      int64            `json:"dueLaterCents"`
 	CardSaved          bool             `json:"cardSaved"`
+	// HasSavedCard is true when a reusable customer and payment method are stored (payment or setup mode),
+	// or when setup-mode checkout marked CardSaved.
+	HasSavedCard bool `json:"hasSavedCard"`
 	// HasSession is whether a Checkout session exists. The session id itself is never returned.
 	HasSession bool   `json:"hasSession"`
 	CreatedAt  string `json:"createdAt"`
@@ -420,7 +423,8 @@ func adminBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 				DepositCents: q.DepositCents, DueLaterCents: q.DueLaterCents, NeedsReview: q.NeedsReview, PricingVersion: q.PricingVersion,
 			},
 			DepositCents: q.DepositCents, DueLaterCents: q.DueLaterCents, CardSaved: b.CardSaved,
-			HasSession: b.SessionID != "", CreatedAt: b.CreatedAt,
+			HasSavedCard: b.CardSaved || (b.StripeCustomerID != "" && b.PaymentMethodID != ""),
+			HasSession:   b.SessionID != "", CreatedAt: b.CreatedAt,
 		}
 		out.CountsOut, out.CountsReturned, out.MissingItems = b.CountsOut, b.CountsReturned, b.MissingItems
 		out.DepositPaid, out.DepositPaidAt = b.DepositPaymentIntentID != "", b.DepositPaidAt

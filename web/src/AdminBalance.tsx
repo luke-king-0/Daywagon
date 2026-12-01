@@ -45,42 +45,49 @@ export function parseDollars(text: string): number | null {
 
 function BalanceStatusRows({ bal }: { bal: BalanceInfo }) {
   return (
-    <dl>
-      <div class="admin-row">
-        <dt>Balance</dt>
-        <dd>{formatMoney(bal.cents)}</dd>
-      </div>
-      <div class="admin-row">
-        <dt>Status</dt>
-        <dd>{balanceLabel(bal.status)}</dd>
-      </div>
-      {bal.attempts > 0 && (
+    <>
+      <dl>
         <div class="admin-row">
-          <dt>Attempts</dt>
-          <dd>
-            {bal.attempts} of {bal.maxAttempts} automatic
-          </dd>
+          <dt>Balance</dt>
+          <dd>{formatMoney(bal.cents)}</dd>
         </div>
-      )}
-      {bal.errorKind && bal.status !== 'paid' && (
         <div class="admin-row">
-          <dt>Last error</dt>
-          <dd>{bal.errorKind.replace(/_/g, ' ')}</dd>
+          <dt>Status</dt>
+          <dd>{balanceLabel(bal.status)}</dd>
         </div>
+        {bal.attempts > 0 && bal.status !== 'paid' && (
+          <div class="admin-row">
+            <dt>Attempts</dt>
+            <dd>
+              {bal.attempts} of {bal.maxAttempts} automatic
+            </dd>
+          </div>
+        )}
+        {bal.errorKind && bal.status !== 'paid' && (
+          <div class="admin-row">
+            <dt>Last error</dt>
+            <dd>{bal.errorKind.replace(/_/g, ' ')}</dd>
+          </div>
+        )}
+        {(bal.refunded || bal.refundStatus) && (
+          <div class="admin-row">
+            <dt>Balance refund</dt>
+            <dd>
+              {bal.refunded
+                ? 'Refunded'
+                : bal.refundStatus === 'failed'
+                  ? 'Failed'
+                  : 'Pending'}
+            </dd>
+          </div>
+        )}
+      </dl>
+      {bal.status === 'action_required' && (
+        <p class="due">
+          Text the customer their manage link below so they can pay the balance.
+        </p>
       )}
-      {(bal.refunded || bal.refundStatus) && (
-        <div class="admin-row">
-          <dt>Balance refund</dt>
-          <dd>
-            {bal.refunded
-              ? 'Refunded'
-              : bal.refundStatus === 'failed'
-                ? 'Failed'
-                : 'Pending'}
-          </dd>
-        </div>
-      )}
-    </dl>
+    </>
   );
 }
 
