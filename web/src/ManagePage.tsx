@@ -783,6 +783,11 @@ function loadFailure(err: unknown): Load {
   return { kind: 'failed' };
 }
 
+const changedMessage = (b: ManageBooking) =>
+  b.status === 'cancelled'
+    ? 'This booking has been cancelled, so nothing more can be changed.'
+    : 'Your booking changed since this page loaded. Check the details below.';
+
 export function ManagePage({ token }: { token: string }) {
   const [load, setLoad] = useState<Load>({ kind: 'loading' });
   const [mode, setMode] = useState<'view' | 'change' | 'cancel'>('view');
@@ -796,33 +801,60 @@ export function ManagePage({ token }: { token: string }) {
     },
     [],
   );
+  // Counts every read and every direct write of the booking. A read lands only if no later one started or wrote since,
+  // so a slow older answer never replaces a newer one.
+  const latest = useRef(0);
+  // The read a visibility change started, while it is still out: coming back to the tab again shares it.
+  const showRead = useRef<Promise<unknown> | null>(null);
 
-  // Reads the booking again and shows it. Returns it, or undefined when the read failed.
+  // Reads the booking again and shows it, unless a newer read or write superseded this one. Returns the booking as read,
+  // or undefined when the read failed.
   const refresh = async (
     signal?: AbortSignal,
   ): Promise<ManageBooking | undefined> => {
+    const mine = ++latest.current;
+    const current = () =>
+      alive.current && !signal?.aborted && latest.current === mine;
     try {
       const b = await getManage(token, signal);
-      if (alive.current && !signal?.aborted) setLoad({ kind: 'ok', b });
+      if (current()) setLoad({ kind: 'ok', b });
       return b;
     } catch (err) {
-      if (alive.current && !signal?.aborted) setLoad(loadFailure(err));
+      if (current()) setLoad(loadFailure(err));
       return undefined;
     }
+  };
+  // Shows a booking the page already holds (the answer of an action), and supersedes any read still out.
+  const show = (b: ManageBooking) => {
+    latest.current++;
+    setLoad({ kind: 'ok', b });
   };
   useEffect(() => {
     const ctrl = new AbortController();
     void refresh(ctrl.signal);
     return () => ctrl.abort();
   }, [token]);
-  // A tab left open goes stale: coming back to it reads the booking again.
+  // A tab left open goes stale: coming back to it reads the booking again, once however fast the tab is switched.
   useEffect(() => {
     const onShow = () => {
-      if (document.visibilityState === 'visible') void refresh();
+      if (document.visibilityState !== 'visible' || showRead.current) return;
+      const read = refresh().finally(() => {
+        if (showRead.current === read) showRead.current = null;
+      });
+      showRead.current = read;
     };
     document.addEventListener('visibilitychange', onShow);
     return () => document.removeEventListener('visibilitychange', onShow);
   }, [token]);
+  // The booking as last read no longer allows the open form: close it and say why.
+  useEffect(() => {
+    if (load.kind !== 'ok' || mode === 'view') return;
+    const b = load.b;
+    if (mode === 'change' ? b.canReschedule : b.canCancel) return;
+    setMode('view');
+    setDone('');
+    setProblem(changedMessage(b));
+  }, [load, mode]);
   // Opens change or cancel only if the booking, read just now, still allows it.
   const openAction = async (next: 'change' | 'cancel') => {
     setProblem('');
@@ -831,12 +863,7 @@ export function ManagePage({ token }: { token: string }) {
     if (!alive.current || !fresh) return;
     const ok = next === 'change' ? fresh.canReschedule : fresh.canCancel;
     if (ok) setMode(next);
-    else
-      setProblem(
-        fresh.status === 'cancelled'
-          ? 'This booking has been cancelled, so nothing more can be changed.'
-          : 'Your booking changed since this page loaded. Check the details below.',
-      );
+    else setProblem(changedMessage(fresh));
   };
 
   const fail = (err: unknown, cancelling: boolean) => {
@@ -930,7 +957,7 @@ export function ManagePage({ token }: { token: string }) {
             setMode('view');
             setProblem('');
             setDone('Done. Your booking has moved to the new dates.');
-            setLoad({ kind: 'ok', b: next });
+            show(next);
             void refresh();
           }}
           onFail={(err) => fail(err, false)}

@@ -633,6 +633,103 @@ describe('stale tabs', () => {
     expect(screen.queryByRole('button', { name: 'Cancel booking' })).toBeNull();
   });
 
+  // A GET whose answers are held until the test sends them, in any order.
+  function heldReads() {
+    const pending: ((r: Response) => void)[] = [];
+    let reads = 0;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url === '/api/events')
+        return Promise.resolve(new Response(null, { status: 204 }));
+      if (url === MANAGE && (init?.method ?? 'GET') === 'GET') {
+        reads++;
+        if (reads === 1) return Promise.resolve(json(view()));
+        return new Promise<Response>((r) => pending.push(r));
+      }
+      return Promise.resolve(json({ error: 'not_found' }, 404));
+    });
+    return { pending, reads: () => reads };
+  }
+  const gone = () =>
+    view({ status: 'cancelled', canCancel: false, canReschedule: false });
+
+  it('closes an open cancel form when the refreshed booking was cancelled', async () => {
+    const { pending } = heldReads();
+    open();
+    await screen.findByText('Hi Dana');
+    // The form opens from a fresh read.
+    click('Cancel booking');
+    await waitFor(() => expect(pending).toHaveLength(1));
+    pending[0]!(json(view()));
+    await screen.findByRole('button', { name: 'Yes, cancel my booking' });
+    // The tab comes back and the read shows it was cancelled meanwhile.
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => expect(pending).toHaveLength(2));
+    pending[1]!(json(gone()));
+    await screen.findByText('Cancelled');
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: 'Yes, cancel my booking' }),
+      ).toBeNull(),
+    );
+    expect(
+      screen.getByText(/This booking has been cancelled, so nothing more/),
+    ).toBeTruthy();
+  });
+
+  it('closes an open change form the refreshed booking disallows', async () => {
+    const { pending } = heldReads();
+    open();
+    await screen.findByText('Hi Dana');
+    click('Change dates');
+    await waitFor(() => expect(pending).toHaveLength(1));
+    pending[0]!(json(view()));
+    await screen.findByRole('heading', { name: 'Change dates' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => expect(pending).toHaveLength(2));
+    pending[1]!(json(view({ canReschedule: false, reschedulesLeft: 0 })));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('heading', { name: 'Change dates' }),
+      ).toBeNull(),
+    );
+    expect(
+      screen.getByText(/Your booking changed since this page loaded/),
+    ).toBeTruthy();
+  });
+
+  it('starts one read for rapid tab switches', async () => {
+    const { pending, reads } = heldReads();
+    open();
+    await screen.findByText('Hi Dana');
+    for (let i = 0; i < 4; i++)
+      document.dispatchEvent(new Event('visibilitychange'));
+    expect(reads()).toBe(2);
+    pending[0]!(json(view()));
+    await waitFor(() => expect(pending).toHaveLength(1));
+    // The first read is done, so the next switch reads again.
+    await new Promise((r) => setTimeout(r, 0));
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => expect(reads()).toBe(3));
+  });
+
+  it('ignores an older read that answers after a newer one', async () => {
+    const { pending } = heldReads();
+    open();
+    await screen.findByText('Hi Dana');
+    // A tab-switch read goes out, then a Cancel booking click makes a newer read.
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => expect(pending).toHaveLength(1));
+    click('Cancel booking');
+    await waitFor(() => expect(pending).toHaveLength(2));
+    // The newer read answers first: cancelled. The older one, still showing it confirmed, lands last and must not win.
+    pending[1]!(json(gone()));
+    await screen.findByText('Cancelled');
+    pending[0]!(json(view()));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByText('Cancelled')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Cancel booking' })).toBeNull();
+  });
+
   it('checks the booking before opening Change dates and does not open it when it is gone', async () => {
     let n = 0;
     stub({
