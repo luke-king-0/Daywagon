@@ -1333,6 +1333,27 @@ describe('party rentals', () => {
     expect(screen.queryByText(/Return by Mon Dec 21/)).toBeNull();
   });
 
+  it('shows On hold pending review and hides payment prompts on an unsettled short delivery', async () => {
+    stub({
+      [`GET ${MANAGE}`]: json(
+        partyView({
+          status: 'delivered',
+          balanceStatus: 'held',
+          balanceCents: 0,
+          dueLaterCents: 0,
+          canPayBalance: false,
+        }),
+      ),
+    });
+    open();
+    await screen.findByText('Your party rental');
+    expect(screen.getByText('On hold pending review')).toBeTruthy();
+    expect(screen.getByText(/remaining balance is on hold/)).toBeTruthy();
+    expect(screen.queryByText(/Balance due on/)).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Pay balance/ })).toBeNull();
+  });
+
   it('shows Nothing due when a short-delivery party balance has been settled', async () => {
     stub({
       [`GET ${MANAGE}`]: json(

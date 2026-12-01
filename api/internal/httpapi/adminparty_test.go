@@ -346,8 +346,8 @@ func TestManageShortDeliveryHidesPinnedBalanceAndBlockWarnsOnPartyReturn(t *test
 	e.h.ServeHTTP(viewRes, viewReq)
 	wantStatus(t, viewRes, http.StatusOK, "")
 	viewBody := decode(t, viewRes)
-	if viewBody["canPayBalance"] != false {
-		t.Fatalf("manage view canPayBalance = %v, want false after short delivery", viewBody["canPayBalance"])
+	if viewBody["canPayBalance"] != false || viewBody["balanceStatus"] != "held" || viewBody["balanceCents"] != float64(0) || viewBody["dueLaterCents"] != float64(0) {
+		t.Fatalf("manage view on unsettled short delivery = %v, want balanceStatus=held cents=0 canPayBalance=false", viewBody)
 	}
 
 	payReq := httptest.NewRequest(http.MethodPost, "/api/manage/"+token+"/pay-balance", nil)

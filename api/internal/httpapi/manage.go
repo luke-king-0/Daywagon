@@ -101,8 +101,8 @@ type manageViewJSON struct {
 	CancelRefundCents int64        `json:"cancelRefundCents"`
 	CancelPolicyText  string       `json:"cancelPolicyText"`
 	// BalanceCents is the part of the total not covered by the deposit. BalanceStatus is where it stands (none, due,
-	// charging, paid, failed or action_required), empty until the booking is confirmed. CanPayBalance is true when the
-	// customer may pay it now from the manage page.
+	// charging, paid, failed, action_required, or held while a short delivery awaits balance adjustment), empty until
+	// the booking is confirmed. CanPayBalance is true when the customer may pay it now from the manage page.
 	BalanceCents  int64  `json:"balanceCents"`
 	BalanceStatus string `json:"balanceStatus"`
 	CanPayBalance bool   `json:"canPayBalance"`
@@ -271,7 +271,10 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 	out.BalanceCents = bookings.BalanceCents(b.Quote)
 	if bookings.BalanceChargeable(b.Status) {
 		out.BalanceStatus = bookings.EffectiveBalanceStatus(b)
-		if out.BalanceStatus == bookings.BalanceNone {
+		if b.IsShortDelivery() && out.BalanceStatus != bookings.BalancePaid && out.BalanceStatus != bookings.BalanceNone {
+			out.BalanceStatus = "held"
+		}
+		if out.BalanceStatus == bookings.BalanceNone || out.BalanceStatus == "held" {
 			out.BalanceCents = 0
 			out.DueLaterCents = 0
 		}

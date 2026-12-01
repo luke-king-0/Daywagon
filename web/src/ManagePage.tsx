@@ -395,6 +395,7 @@ function Money({
     b.dueLaterCents > 0 &&
     b.balanceStatus !== 'paid' &&
     b.balanceStatus !== 'none' &&
+    b.balanceStatus !== 'held' &&
     !needsYou &&
     !b.canPayBalance;
   return (
@@ -409,6 +410,8 @@ function Money({
             <Row label="Balance paid">{formatMoney(b.balanceCents)}</Row>
           ) : b.balanceStatus === 'none' ? (
             <Row label="Balance">Nothing due</Row>
+          ) : b.balanceStatus === 'held' ? (
+            <Row label="Balance">On hold pending review</Row>
           ) : (
             <Row label={needsYou ? 'Balance' : `Balance due on ${day}`}>
               {formatMoney(b.dueLaterCents)}
@@ -416,6 +419,12 @@ function Money({
           ))}
       </dl>
       {b.refund && <RefundLine refund={b.refund} deposit={b.depositCents} />}
+      {b.balanceStatus === 'held' && (
+        <p>
+          Fewer items were delivered than ordered, so your remaining balance is
+          on hold while we adjust it. You don't need to pay anything right now.
+        </p>
+      )}
       {collecting && (
         <p>
           {balanceChargeText(b.dueLaterCents, b.selfPickup)}, to the card you
