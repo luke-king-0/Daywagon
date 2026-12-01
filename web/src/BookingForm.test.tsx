@@ -395,6 +395,28 @@ describe('booking form', () => {
     expect(releaseCalls(f)).toHaveLength(0);
   });
 
+  it('has a honeypot that is out of the tab order and hidden from assistive tech', async () => {
+    stub();
+    await openForm();
+    const input = screen.getByLabelText('Leave this empty');
+    expect(input.getAttribute('name')).toBe('rb_extra');
+    expect(input.getAttribute('tabindex')).toBe('-1');
+    expect(input.getAttribute('autocomplete')).toBe('off');
+    expect(input.closest('[aria-hidden="true"]')).toBeTruthy();
+  });
+
+  it('sends the honeypot only when something is typed in it', async () => {
+    stubLocation();
+    pinClock();
+    const f = stub();
+    await openForm();
+    fill();
+    type('Leave this empty', 'spam.example');
+    pay();
+    await waitFor(() => expect(bookingBodies(f)).toHaveLength(1));
+    expect(bookingBodies(f)[0].website).toBe('spam.example');
+  });
+
   it('omits pickup and notes on self-return', async () => {
     stubLocation();
     const f = stub();

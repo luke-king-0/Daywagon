@@ -128,3 +128,31 @@ func TestWaitlistFailureDoesNotLogPersonalData(t *testing.T) {
 		}
 	}
 }
+
+func TestWaitlistHoneypot(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	m := waitlist.NewMemory()
+	normal := postWaitlist(m, `{"email":"real@example.com","product":"seating"}`)
+	bot := postWaitlist(m, `{"email":"bot@example.com","product":"seating","website":"spam.example"}`)
+	if bot.Code != normal.Code || bot.Body.String() != normal.Body.String() {
+		t.Errorf("bot got %d %s, real got %d %s", bot.Code, bot.Body, normal.Code, normal.Body)
+	}
+	if got := m.Entries(); len(got) != 1 || got[0].Email != "real@example.com" {
+		t.Errorf("entries = %+v", got)
+	}
+	log := buf.String()
+	if !strings.Contains(log, "bot.honeypot") || !strings.Contains(log, "/api/waitlist") {
+		t.Errorf("log = %q", log)
+	}
+	for _, s := range []string{"bot@example.com", "spam.example"} {
+		if strings.Contains(log, s) {
+			t.Errorf("log leaks %q: %s", s, log)
+		}
+	}
+	if w := postWaitlist(m, `{"email":"a@b.co","product":"seating","webSite":"x","phone":"1"}`); w.Code != http.StatusBadRequest || errCode(t, w) != "invalid_json" {
+		t.Errorf("unknown field: %d %s", w.Code, w.Body)
+	}
+}

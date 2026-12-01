@@ -1,4 +1,5 @@
 import { useState } from 'preact/hooks';
+import { Honeypot } from './Honeypot';
 import { joinWaitlist, RequestError, type WaitlistRequest } from './api';
 import { validEmail } from './BookingForm';
 
@@ -17,6 +18,7 @@ export function SeatingWaitlist() {
   const [email, setEmail] = useState('');
   const [month, setMonth] = useState('');
   const [guests, setGuests] = useState('');
+  const [website, setWebsite] = useState('');
   const [state, setState] = useState<State>('idle');
 
   const submit = async (e: Event) => {
@@ -35,6 +37,7 @@ export function SeatingWaitlist() {
     }
     if (month) req.eventMonth = month;
     if (g) req.guests = n;
+    if (website) req.website = website;
     setState('sending');
     try {
       await joinWaitlist(req);
@@ -94,6 +97,7 @@ export function SeatingWaitlist() {
                 onInput={(e) => setGuests(e.currentTarget.value)}
               />
             </div>
+            <Honeypot id="seat-website" value={website} onInput={setWebsite} />
             <div role="alert">
               {MESSAGES[state] && <p class="error-box">{MESSAGES[state]}</p>}
             </div>

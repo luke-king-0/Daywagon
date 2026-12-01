@@ -1196,3 +1196,38 @@ func (f *failConfirmOnly) SetStatus(ctx context.Context, id, from, to string) er
 	}
 	return f.Store.SetStatus(ctx, id, from, to)
 }
+
+func TestBookingHoneypot(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	e := newBookingEnv()
+	holdID, _ := e.hold(t)
+	for _, website := range []string{"example.com", "  x  "} {
+		w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, `,"website":"`+website+`"`))
+		if w.Code != http.StatusBadRequest || errCode(t, w) != "invalid_request" {
+			t.Fatalf("status %d body %s", w.Code, w.Body)
+		}
+	}
+	if len(e.pay.Inputs()) != 0 || len(e.places.storageCalls) != 0 {
+		t.Error("a honeypot request reached payments or places")
+	}
+	if _, err := e.bookings.HoldOwner(context.Background(), holdID); !errors.Is(err, bookings.ErrNotFound) {
+		t.Errorf("hold claimed, err %v", err)
+	}
+	log := buf.String()
+	if !strings.Contains(log, "bot.honeypot") || !strings.Contains(log, "/api/bookings") {
+		t.Errorf("log = %q", log)
+	}
+	for _, s := range []string{"example.com", "pat@example.com", "Pat Doe", "5550100", holdID} {
+		if strings.Contains(log, s) {
+			t.Errorf("log leaks %q: %s", s, log)
+		}
+	}
+	// A blank value counts as empty and the booking goes through as before.
+	w := e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, `,"website":"  "`))
+	if w.Code != http.StatusCreated {
+		t.Errorf("blank honeypot status %d body %s", w.Code, w.Body)
+	}
+}
