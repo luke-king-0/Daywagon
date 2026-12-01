@@ -18,7 +18,8 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
-// flakyStock fails the first ShortenTo or ReleaseConfirmed call, then works.
+// flakyStock fails the first ShortenTo or ReleaseConfirmed call, then works. A non-nil freeErr fails every ShortenTo, and
+// ReleaseConfirmedForBooking follows failRelease like ReleaseConfirmed.
 type flakyStock struct {
 	stock.Store
 	failFree, failRelease bool
@@ -771,5 +772,19 @@ func TestBlocksReadFailureFailsClosed(t *testing.T) {
 	wantStatus(t, w, http.StatusServiceUnavailable, "hold_unavailable")
 	if used, _ := st.Used(context.Background(), sat, sat.AddDays(9)); len(used) != 0 {
 		t.Errorf("stock written on block read failure: %v", used)
+	}
+}
+
+// A conflicted write is a failure the owner can retry, never a silent 200.
+func TestAdminActionWriteConflictIsNotSuccess(t *testing.T) {
+	e := newOpsEnv(t)
+	id, _ := e.seedOps(t, today().AddDays(3), today().AddDays(10), bookings.StatusConfirmed)
+	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, e.flaky, nil, applyConflict{Store: e.store}, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	w := e.act(id, "delivered", nil)
+	if w.Code != http.StatusServiceUnavailable && w.Code != http.StatusConflict {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body)
+	}
+	if got := e.booking(t, id).Status; got != bookings.StatusConfirmed {
+		t.Errorf("status = %q", got)
 	}
 }

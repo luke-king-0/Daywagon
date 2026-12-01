@@ -1020,3 +1020,44 @@ func TestWebhookSecondPaymentIsRefunded(t *testing.T) {
 		t.Errorf("booking = %+v", b)
 	}
 }
+
+// A write that stays conflicted after the store's retries must not be acknowledged: Stripe redelivers the event, and the
+// event is not marked handled.
+func TestWebhookWriteConflictIsRetried(t *testing.T) {
+	t.Run("set status", func(t *testing.T) {
+		e := newWebhookEnv()
+		id, _ := e.book(t, "near")
+		e.event("evt_1", payments.EventCompleted, id)
+		fb := &failBookings{Store: e.bookings, setStatusErr: bookings.ErrWriteConflict}
+		e.bookings = fb
+		if w := e.hook("{}"); w.Code < 500 {
+			t.Fatalf("status = %d, want a 5xx so Stripe retries", w.Code)
+		}
+		if has, _ := fb.HasEvent(context.Background(), "evt_1"); has {
+			t.Error("a conflicted event was marked")
+		}
+		fb.setStatusErr = nil
+		if w := e.hook("{}"); w.Code != http.StatusOK || e.booking(t, id).Status != bookings.StatusConfirmed {
+			t.Fatalf("retry = %d, status %q", w.Code, e.booking(t, id).Status)
+		}
+	})
+	t.Run("apply", func(t *testing.T) {
+		e := newWebhookEnv()
+		id := e.awaitingBooking(t)
+		e.bookings = &applyConflict{Store: e.bookings}
+		e.event("evt_paid", payments.EventCompleted, id)
+		e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = "payment", "pi_conflict"
+		if w := e.hook("{}"); w.Code < 500 {
+			t.Fatalf("status = %d, want a 5xx so Stripe retries", w.Code)
+		}
+		if got := e.booking(t, id).Status; got != bookings.StatusAwaitingPayment {
+			t.Errorf("status = %q", got)
+		}
+	})
+}
+
+type applyConflict struct{ bookings.Store }
+
+func (applyConflict) Apply(context.Context, string, bookings.Transition) error {
+	return bookings.ErrWriteConflict
+}

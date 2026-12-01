@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/aws/smithy-go"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
@@ -989,4 +990,185 @@ func TestAWSMarkCardSavedStatusMoved(t *testing.T) {
 	if len(f.txs) != 1 {
 		t.Errorf("transactions = %d", len(f.txs))
 	}
+}
+
+// getErrStock fails Get like a stock read that times out, leaving BuildReschedule working.
+type getErrStock struct {
+	*fakeStock
+	err error
+}
+
+func (s getErrStock) Get(context.Context, string) (stock.Info, error) { return stock.Info{}, s.err }
+
+func rescheduleReq(t *testing.T, a *AWS, id string) Reschedule {
+	t.Helper()
+	b, err := a.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := TripDates{DropoffDate: "2026-12-12", DropoffWindow: "sat-pm", PickupDate: "2026-12-19", PickupWindow: "sat-am"}
+	return Reschedule{From: DatesOf(b.Trip), To: to, Entry: HistoryEntry{Action: "moved"}, Days: calendar.HeldDays(to.DropoffDate, to.PickupDate, 1)}
+}
+
+func clientAPIErr(code string) error {
+	return &smithy.GenericAPIError{Code: code, Message: code, Fault: smithy.FaultClient}
+}
+
+// A lost response whose booking read shows nothing applied is still a success when the hold carries the operation id; an
+// unreadable hold is an error that keeps the transport failure.
+func TestAWSRescheduleReconcileFromHold(t *testing.T) {
+	const holdID = "a0000000000000000000000000000031"
+	setup := func(t *testing.T) (*AWS, string) {
+		f, a, id := confirmedAWS(t, holdID)
+		a.randRead = func(b []byte) (int, error) {
+			for i := range b {
+				b[i] = 0xab
+			}
+			return len(b), nil
+		}
+		op, err := newID(a.randRead)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.beforeTx = func(f *fakeDDB) { f.items["holds|"+holdID]["operationId"] = str(op) }
+		f.txErrs = []error{io.ErrUnexpectedEOF, io.ErrUnexpectedEOF}
+		return a, id
+	}
+	t.Run("hold has the operation", func(t *testing.T) {
+		a, id := setup(t)
+		if err := a.Reschedule(ctx, id, rescheduleReq(t, a, id)); err != nil {
+			t.Fatalf("Reschedule = %v, want nil", err)
+		}
+	})
+	t.Run("hold read fails", func(t *testing.T) {
+		a, id := setup(t)
+		boom := errors.New("stock down")
+		a.stock = getErrStock{a.stock.(*fakeStock), boom}
+		err := a.Reschedule(ctx, id, rescheduleReq(t, a, id))
+		if !errors.Is(err, io.ErrUnexpectedEOF) || !errors.Is(err, boom) {
+			t.Fatalf("Reschedule = %v, want both errors joined", err)
+		}
+	})
+}
+
+func TestAWSRescheduleSendFailures(t *testing.T) {
+	t.Run("no stock", func(t *testing.T) {
+		f, a, id := confirmedAWS(t, "a0000000000000000000000000000032")
+		r := rescheduleReq(t, a, id)
+		a.stock = nil
+		if err := a.Reschedule(ctx, id, r); err == nil {
+			t.Fatal("Reschedule without stock succeeded")
+		}
+		if len(f.txs) != 0 {
+			t.Errorf("txs = %d, want 0", len(f.txs))
+		}
+	})
+	t.Run("client error is not replayed", func(t *testing.T) {
+		f, a, id := confirmedAWS(t, "a0000000000000000000000000000033")
+		bad := clientAPIErr("ValidationException")
+		f.txErrs = []error{bad}
+		if err := a.Reschedule(ctx, id, rescheduleReq(t, a, id)); !errors.Is(err, bad) {
+			t.Fatalf("Reschedule = %v, want %v", err, bad)
+		}
+		if len(f.txs) != 1 {
+			t.Errorf("txs = %d, want 1", len(f.txs))
+		}
+	})
+	t.Run("cancelled after the write landed", func(t *testing.T) {
+		f, a, id := confirmedAWS(t, "a0000000000000000000000000000034")
+		r := rescheduleReq(t, a, id)
+		cctx, cancel := context.WithCancel(ctx)
+		f.beforeTx = func(*fakeDDB) { cancel() }
+		f.afterTxErrs = []error{context.Canceled}
+		if err := a.Reschedule(cctx, id, r); err != nil {
+			t.Fatalf("Reschedule = %v, want nil after reconcile", err)
+		}
+		if len(f.txs) != 1 {
+			t.Errorf("txs = %d, want 1 (no replay after cancel)", len(f.txs))
+		}
+		if got, _ := a.Get(ctx, id); DatesOf(got.Trip) != r.To {
+			t.Errorf("trip = %+v", got.Trip)
+		}
+	})
+}
+
+// Throttling is replayed with the same token, since the SDK's own retries are off.
+func TestAWSThrottleReplaysWithTheSameToken(t *testing.T) {
+	for _, code := range []string{"ThrottlingException", "ProvisionedThroughputExceededException", "RequestLimitExceeded"} {
+		t.Run("reschedule "+code, func(t *testing.T) {
+			f, a, id := confirmedAWS(t, "a0000000000000000000000000000035")
+			f.txErrs = []error{clientAPIErr(code)}
+			if err := a.Reschedule(ctx, id, rescheduleReq(t, a, id)); err != nil {
+				t.Fatalf("Reschedule = %v", err)
+			}
+			if len(f.txs) != 2 || *f.txs[0].ClientRequestToken != *f.txs[1].ClientRequestToken {
+				t.Fatalf("txs = %d, want 2 with one token", len(f.txs))
+			}
+		})
+	}
+	t.Run("create", func(t *testing.T) {
+		f := &fakeDDB{}
+		a := newPlainAWS(f)
+		b := sample()
+		f.seedHold(b.HoldID, stock.StatusPending, time.Now().Add(time.Hour), b.Trip)
+		f.txErrs = []error{clientAPIErr("ThrottlingException")}
+		id, err := a.Create(ctx, b, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(f.txs) != 2 || *f.txs[0].ClientRequestToken != id || *f.txs[1].ClientRequestToken != id {
+			t.Fatalf("txs = %d, want 2 with the operation id as token", len(f.txs))
+		}
+	})
+	t.Run("bounded", func(t *testing.T) {
+		f, a, id := confirmedAWS(t, "a0000000000000000000000000000036")
+		for range 10 {
+			f.txErrs = append(f.txErrs, clientAPIErr("ThrottlingException"))
+		}
+		if err := a.Reschedule(ctx, id, rescheduleReq(t, a, id)); err == nil || len(f.txs) != maxReplays+1 {
+			t.Fatalf("err = %v after %d sends", err, len(f.txs))
+		}
+	})
+}
+
+// A hold row that vanished fails the move with stock.ErrNotFound and leaves the trip alone, in both stores.
+func TestStoreRescheduleMissingHold(t *testing.T) {
+	now := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
+	for _, kind := range []string{"memory", "aws"} {
+		t.Run(kind, func(t *testing.T) {
+			var s Store
+			var id string
+			if kind == "memory" {
+				sm := stock.NewMemoryWithClock(stock.DefaultConfig().Limits, func() time.Time { return now })
+				m := NewMemoryWithStock(sm)
+				m.SetNow(func() time.Time { return now })
+				s = m
+				b := sample()
+				b.HoldID = "a00000000000000000000000000000ff" // the stock never held it
+				id = "b00000000000000000000000000000ff"
+				m.put(Booking{}, withIDStatus(b, id, StatusConfirmed))
+			} else {
+				f, a, aid := confirmedAWS(t, "a0000000000000000000000000000037")
+				delete(f.items, "holds|a0000000000000000000000000000037")
+				s, id = a, aid
+			}
+			before, err := s.Get(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			to := TripDates{DropoffDate: "2026-12-12", DropoffWindow: "sat-pm", PickupDate: "2026-12-19", PickupWindow: "sat-am"}
+			err = s.Reschedule(ctx, id, Reschedule{From: DatesOf(before.Trip), To: to, Entry: HistoryEntry{Action: "moved"}, Days: calendar.HeldDays(to.DropoffDate, to.PickupDate, 1)})
+			if !errors.Is(err, stock.ErrNotFound) {
+				t.Fatalf("Reschedule = %v, want stock.ErrNotFound", err)
+			}
+			if got, _ := s.Get(ctx, id); got.Trip != before.Trip {
+				t.Errorf("trip = %+v, want %+v", got.Trip, before.Trip)
+			}
+		})
+	}
+}
+
+func withIDStatus(b Booking, id, status string) Booking {
+	b.ID, b.Status = id, status
+	return b
 }

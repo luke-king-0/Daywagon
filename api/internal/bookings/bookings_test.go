@@ -1717,3 +1717,51 @@ func confirmedBookings(t *testing.T, f *fakeDDB, n int) []string {
 	}
 	return ids
 }
+
+// Create classifies transaction cancellations: a failed booking Put is the raw cancellation, and a claim that lost a race
+// since Create's read is told apart by re-reading the hold.
+func TestAWSCreateCancellationReasons(t *testing.T) {
+	expires := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC).Add(time.Hour)
+	setup := func(hold string) (*fakeDDB, *AWS, Booking) {
+		f := &fakeDDB{}
+		a := newTestAWS(f)
+		a.randRead = defaultRand
+		b := sample()
+		b.HoldID = hold
+		f.seedHold(hold, stock.StatusPending, expires, b.Trip)
+		return f, a, b
+	}
+	t.Run("booking put failed", func(t *testing.T) {
+		f, a, b := setup("a0000000000000000000000000000041")
+		f.txErrs = []error{ccfAt(0, "ConditionalCheckFailed", "None")}
+		_, err := a.Create(ctx, b, "")
+		var tc *types.TransactionCanceledException
+		if !errors.As(err, &tc) || errors.Is(err, ErrHoldClaimed) || errors.Is(err, ErrHoldNotPending) {
+			t.Fatalf("Create = %v, want the raw TransactionCanceledException", err)
+		}
+	})
+	t.Run("claimed by another booking", func(t *testing.T) {
+		f, a, b := setup("a0000000000000000000000000000042")
+		f.beforeTx = func(f *fakeDDB) { f.items["holds|"+b.HoldID]["bookingId"] = str("other") }
+		if _, err := a.Create(ctx, b, ""); !errors.Is(err, ErrHoldClaimed) {
+			t.Fatalf("Create = %v, want ErrHoldClaimed", err)
+		}
+	})
+	t.Run("released between read and write", func(t *testing.T) {
+		f, a, b := setup("a0000000000000000000000000000043")
+		f.beforeTx = func(f *fakeDDB) { f.items["holds|"+b.HoldID]["status"] = str(stock.StatusReleased) }
+		if _, err := a.Create(ctx, b, ""); !errors.Is(err, ErrHoldNotPending) {
+			t.Fatalf("Create = %v, want ErrHoldNotPending", err)
+		}
+	})
+	t.Run("predecessor no longer failed", func(t *testing.T) {
+		f, a, b := setup("a0000000000000000000000000000044")
+		prev := newBooking(t, a, "a0000000000000000000000000000045", nil)
+		f.items["bookings|"+prev]["status"] = str(StatusFailed)
+		f.items["holds|"+b.HoldID]["bookingId"] = str(prev)
+		f.beforeTx = func(f *fakeDDB) { f.items["bookings|"+prev]["status"] = str(StatusCancelled) }
+		if _, err := a.Create(ctx, b, prev); !errors.Is(err, ErrHoldClaimed) {
+			t.Fatalf("Create = %v, want ErrHoldClaimed", err)
+		}
+	})
+}

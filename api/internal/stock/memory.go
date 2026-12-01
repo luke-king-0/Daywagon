@@ -21,6 +21,12 @@ type Memory struct {
 	db *memoryDB
 }
 
+const (
+	tableInventory    = "inventory"
+	tableReservations = "reservations"
+	tableHolds        = "holds"
+)
+
 type rowKey struct{ table, partition, sort string }
 type memoryDB struct {
 	mu   sync.Mutex
@@ -34,9 +40,9 @@ func NewMemory(limits map[string]int) *Memory { return NewMemoryWithClock(limits
 func NewMemoryWithClock(limits map[string]int, now func() time.Time) *Memory {
 	db := &memoryDB{rows: map[rowKey]item{}}
 	for sku, n := range limits {
-		db.rows[rowKey{"inventory", sku, ""}] = initialRow(sku, n)
+		db.rows[rowKey{tableInventory, sku, ""}] = initialRow(sku, n)
 	}
-	return &Memory{&AWS{db, "inventory", "reservations", "holds", slices.Sorted(maps.Keys(limits)), now}, db}
+	return &Memory{&AWS{c: db, inventory: tableInventory, reservations: tableReservations, holds: tableHolds, skus: slices.Sorted(maps.Keys(limits)), now: now}, db}
 }
 
 // CommitReschedule validates the prepared stock conditions under the stock lock, then calls applyBooking.
@@ -65,7 +71,7 @@ func (m *Memory) ClaimForBooking(ctx context.Context, holdID, predecessor, booki
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	k := rowKey{"holds", holdID, ""}
+	k := rowKey{tableHolds, holdID, ""}
 	h := m.db.rows[k]
 	if h == nil {
 		return ErrNotPending
@@ -86,7 +92,7 @@ func (m *Memory) ClaimForBooking(ctx context.Context, holdID, predecessor, booki
 }
 
 func memKey(table string, v item) rowKey {
-	if table == "holds" {
+	if table == tableHolds {
 		return rowKey{table, field(v, "holdId"), ""}
 	}
 	return rowKey{table, field(v, "itemId"), field(v, "reservationId")}
@@ -123,8 +129,14 @@ func (d *memoryDB) Query(ctx context.Context, in *dynamodb.QueryInput, _ ...func
 		slices.SortFunc(out.Items, func(a, b item) int {
 			return strings.Compare(field(a, "expiresAt")+field(a, "holdId"), field(b, "expiresAt")+field(b, "holdId"))
 		})
+		if start := field(in.ExclusiveStartKey, "holdId"); start != "" {
+			after := field(in.ExclusiveStartKey, "expiresAt") + start
+			out.Items = slices.DeleteFunc(out.Items, func(r item) bool { return field(r, "expiresAt")+field(r, "holdId") <= after })
+		}
 		if in.Limit != nil && len(out.Items) > int(*in.Limit) {
 			out.Items = out.Items[:*in.Limit]
+			last := out.Items[len(out.Items)-1]
+			out.LastEvaluatedKey = item{"holdId": last["holdId"], "pendingQueue": last["pendingQueue"], "expiresAt": last["expiresAt"]}
 		}
 	}
 	return out, ctx.Err()
@@ -252,6 +264,7 @@ func (d *memoryDB) transact(ctx context.Context, items writes, apply func() erro
 	}
 	return nil
 }
+
 func (d *memoryDB) TransactWriteItems(ctx context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
 	return &dynamodb.TransactWriteItemsOutput{}, d.transact(ctx, in.TransactItems, nil)
 }

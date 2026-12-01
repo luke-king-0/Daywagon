@@ -23,7 +23,7 @@ const (
 
 // NewAccountStack builds ReadyBorrow-account: a $5/month cost budget with email alerts and an
 // automatic deny policy attached to the CDK bootstrap roles once actual spend reaches $10 (D14).
-// It is account-wide and independent of stage.
+// It is account-wide: one per account, deployed to the account STAGE selects (dev is Sandbox, prod is Prod).
 func NewAccountStack(scope constructs.Construct, p AccountStackProps) awscdk.Stack {
 	stack := awscdk.NewStack(scope, jsii.String("ReadyBorrow-account"), &awscdk.StackProps{Env: p.Env})
 

@@ -46,6 +46,21 @@ func TestAvailability(t *testing.T) {
 	}
 }
 
+func TestAvailabilityRejectsUnknownSKUAndOverLimitDays(t *testing.T) {
+	limits := map[string]int{BigTotes: 5}
+	days := []calendar.Date{"2026-12-05", "2026-12-06"}
+	for d, ok := range Availability(nil, limits, Need{"unknown": 1}, days) {
+		if ok {
+			t.Errorf("%s: unknown SKU fit", d)
+		}
+	}
+	used := map[calendar.Date]map[string]int{"2026-12-06": {BigTotes: 7}}
+	got := Availability(used, limits, Need{BigTotes: 1}, days)
+	if !got["2026-12-05"] || got["2026-12-06"] {
+		t.Errorf("over-limit day: %v", got)
+	}
+}
+
 var days3 = []calendar.Date{"2026-12-05", "2026-12-06", "2026-12-07"}
 
 func req(need Need, exp time.Time) HoldReq { return HoldReq{Days: days3, Need: need, ExpiresAt: exp} }

@@ -679,3 +679,39 @@ func viewerRequestFns(behaviour map[string]any) []string {
 	}
 	return out
 }
+
+// siteStack builds the site stack with the given Env, for the account and region it resolves to.
+func siteStack(t *testing.T, env *awscdk.Environment) awscdk.Stack {
+	t.Helper()
+	apiDir, webDir := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(apiDir, "bootstrap"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(webDir, "index.html"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return NewSiteStack(awscdk.NewApp(nil), StackProps{Stage: "dev", Env: env, APIAssetPath: apiDir, WebAssetPath: webDir})
+}
+
+func TestStackEnv(t *testing.T) {
+	env := &awscdk.Environment{Account: jsii.String("707729288322"), Region: jsii.String("us-east-2")}
+	for name, stack := range map[string]awscdk.Stack{
+		"site":    siteStack(t, env),
+		"account": NewAccountStack(awscdk.NewApp(nil), AccountStackProps{AlertEmail: testAlertEmail, Env: env}),
+	} {
+		if got := *stack.Account(); got != "707729288322" {
+			t.Errorf("%s account = %q", name, got)
+		}
+		if got := *stack.Region(); got != "us-east-2" {
+			t.Errorf("%s region = %q", name, got)
+		}
+	}
+	for name, stack := range map[string]awscdk.Stack{
+		"site":    siteStack(t, nil),
+		"account": NewAccountStack(awscdk.NewApp(nil), AccountStackProps{AlertEmail: testAlertEmail}),
+	} {
+		if !*awscdk.Token_IsUnresolved(stack.Account()) || !*awscdk.Token_IsUnresolved(stack.Region()) {
+			t.Errorf("%s without Env resolved to %q in %q", name, *stack.Account(), *stack.Region())
+		}
+	}
+}

@@ -37,7 +37,7 @@ type AWS struct {
 
 // NewAWS wires the stock store to its three named tables.
 func NewAWS(c *dynamodb.Client, inventory, reservations, holds string) *AWS {
-	return &AWS{c, inventory, reservations, holds, slices.Clone(Types), time.Now}
+	return &AWS{c: c, inventory: inventory, reservations: reservations, holds: holds, skus: slices.Clone(Types), now: time.Now}
 }
 
 func id() string { var b [16]byte; _, _ = rand.Read(b[:]); return hex.EncodeToString(b[:]) }
@@ -101,6 +101,14 @@ type mutation struct {
 	committed func(context.Context) (bool, error)
 }
 
+const (
+	maxRunPasses = 6
+	// tokenWindow is how long DynamoDB honours a ClientRequestToken for an identical replay.
+	tokenWindow = 10 * time.Minute
+	// maxThrottleReplays bounds same-token resends of a throttled transaction.
+	maxThrottleReplays = 3
+)
+
 func cancelled(err error) bool {
 	var e *types.TransactionCanceledException
 	if !errors.As(err, &e) {
@@ -113,7 +121,7 @@ func cancelled(err error) bool {
 		}
 		switch *r.Code {
 		case "None":
-		case "TransactionConflict", "ConditionalCheckFailed":
+		case "TransactionConflict", "ConditionalCheckFailed", "ThrottlingError":
 			retry = true
 		default:
 			return false
@@ -128,6 +136,19 @@ func ambiguous(err error) bool {
 		return api.ErrorFault() == smithy.FaultServer || api.ErrorCode() == "TransactionInProgressException"
 	}
 	return !errors.Is(err, context.Canceled)
+}
+
+// throttled is a rejection before the write was attempted, so the same token is safe to resend.
+func throttled(err error) bool {
+	var api smithy.APIError
+	if !errors.As(err, &api) {
+		return false
+	}
+	switch api.ErrorCode() {
+	case "ThrottlingException", "ProvisionedThroughputExceededException", "RequestLimitExceeded":
+		return true
+	}
+	return false
 }
 
 func retryDelay(ctx context.Context, i int) error {
@@ -145,12 +166,12 @@ func retryDelay(ctx context.Context, i int) error {
 
 // run rebuilds on a known CAS cancellation. A lost response can replay only the identical payload/token.
 func (a *AWS) run(ctx context.Context, build func() (mutation, error)) (bool, error) {
-	for i := 0; i < 6; i++ {
+	for i := 0; i < maxRunPasses; i++ {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
 		m, err := build()
-		if errors.Is(err, ErrConflict) && i < 5 {
+		if errors.Is(err, ErrConflict) && i < maxRunPasses-1 {
 			if err := retryDelay(ctx, i); err != nil {
 				return false, err
 			}
@@ -163,7 +184,7 @@ func (a *AWS) run(ctx context.Context, build func() (mutation, error)) (bool, er
 		input := &dynamodb.TransactWriteItemsInput{TransactItems: m.items, ClientRequestToken: ptr(id())}
 		for send := 0; ; send++ {
 			now := a.now()
-			if (!m.deadline.IsZero() && !now.Before(m.deadline)) || !now.Before(started.Add(10*time.Minute)) {
+			if (!m.deadline.IsZero() && !now.Before(m.deadline)) || !now.Before(started.Add(tokenWindow)) {
 				if send == 0 {
 					return false, ErrNotPending
 				}
@@ -174,6 +195,15 @@ func (a *AWS) run(ctx context.Context, build func() (mutation, error)) (bool, er
 			if err == nil {
 				return true, nil
 			}
+			if throttled(err) {
+				if send >= maxThrottleReplays {
+					break
+				}
+				if delayErr := retryDelay(ctx, send); delayErr != nil {
+					return false, delayErr
+				}
+				continue
+			}
 			if cancelled(err) || !ambiguous(err) {
 				break
 			}
@@ -182,15 +212,16 @@ func (a *AWS) run(ctx context.Context, build func() (mutation, error)) (bool, er
 			}
 		}
 		if cancelled(err) {
-			if i < 5 {
+			if i < maxRunPasses-1 {
 				if err := retryDelay(ctx, i); err != nil {
 					return false, err
 				}
 			}
 			continue
 		}
-		if ambiguous(err) && m.committed != nil {
-			// A cancelled transport may have delivered the write. Give the strong read its own bounded context.
+		if (ambiguous(err) || errors.Is(err, context.Canceled)) && m.committed != nil {
+			// A cancelled transport may have delivered the write, so skip replay but still reconcile. Give the
+			// strong read its own bounded context.
 			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 			ok, readErr := m.committed(readCtx)
 			cancel()
@@ -218,7 +249,11 @@ func (a *AWS) Get(ctx context.Context, id string) (Info, error) {
 	if row == nil {
 		return Info{}, ErrNotFound
 	}
-	return decodeHold(row)
+	h, err := decodeHold(row)
+	if err != nil {
+		return Info{}, fmt.Errorf("stock: malformed hold %s: %w", id, err)
+	}
+	return h, nil
 }
 
 func decodeHold(row item) (Info, error) {
@@ -237,7 +272,7 @@ func decodeHold(row item) (Info, error) {
 	for sku := range lines {
 		q, err := intAttr(lines, sku)
 		if err != nil || q <= 0 {
-			return Info{}, fmt.Errorf("stock: invalid hold quantity")
+			return Info{}, fmt.Errorf("stock: invalid hold quantity for %s", sku)
 		}
 		h.Need[sku] = q
 		if k := field(keys, sku); k != "" {

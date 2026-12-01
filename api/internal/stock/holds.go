@@ -3,6 +3,7 @@ package stock
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -254,37 +255,54 @@ func (a *AWS) BuildReschedule(ctx context.Context, holdID, bookingID, operationI
 	return m.items, err
 }
 
-// Sweep releases up to limit (max 25) pending holds that expired by cutoff.
+const (
+	maxSweep = 25
+	// maxSweepScan bounds rows read per call so persistently failing rows cannot make a sweep unbounded.
+	maxSweepScan = 4 * maxSweep
+)
+
+// Sweep releases up to limit (max 25) pending holds that expired by cutoff. Rows that fail do not use the
+// limit, so they cannot hide later expired holds; the scan itself is capped.
 func (a *AWS) Sweep(ctx context.Context, cutoff time.Time, limit int) (int, error) {
-	if limit <= 0 || limit > 25 {
-		limit = 25
+	if limit <= 0 || limit > maxSweep {
+		limit = maxSweep
 	}
-	out, err := a.c.Query(ctx, &dynamodb.QueryInput{TableName: &a.holds, IndexName: ptr("pending-by-expiry"), Limit: ptr(int32(limit)), KeyConditionExpression: ptr("pendingQueue = :queue AND expiresAt <= :cutoff"), ExpressionAttributeValues: item{":queue": str(StatusPending), ":cutoff": str(expiry(cutoff))}})
-	if err != nil {
-		return 0, err
-	}
-	released := 0
+	released, attempted, scanned := 0, 0, 0
 	var failures []error
-	for _, row := range out.Items {
-		observed, err := time.Parse(time.RFC3339Nano, field(row, "expiresAt"))
+	var start item
+	for attempted < limit && scanned < maxSweepScan {
+		out, err := a.c.Query(ctx, &dynamodb.QueryInput{TableName: &a.holds, IndexName: ptr("pending-by-expiry"), Limit: ptr(int32(limit - attempted)), ExclusiveStartKey: start, KeyConditionExpression: ptr("pendingQueue = :queue AND expiresAt <= :cutoff"), ExpressionAttributeValues: item{":queue": str(StatusPending), ":cutoff": str(expiry(cutoff))}})
 		if err != nil {
-			failures = append(failures, err)
-			continue
+			return released, errors.Join(append(failures, err)...)
 		}
-		op := id()
-		changed, err := a.run(ctx, func() (mutation, error) {
-			return a.buildChange(ctx, field(row, "holdId"), op, change{status: "sweep", observed: observed, cutoff: cutoff})
-		})
-		if err != nil {
-			failures = append(failures, err)
-			if ctx.Err() != nil {
-				break
+		for _, row := range out.Items {
+			scanned++
+			hid := field(row, "holdId")
+			observed, err := time.Parse(time.RFC3339Nano, field(row, "expiresAt"))
+			if err != nil {
+				failures = append(failures, fmt.Errorf("stock: sweep hold %s: %w", hid, err))
+				continue
 			}
-			continue
+			op := id()
+			changed, err := a.run(ctx, func() (mutation, error) {
+				return a.buildChange(ctx, hid, op, change{status: "sweep", observed: observed, cutoff: cutoff})
+			})
+			if err != nil {
+				failures = append(failures, fmt.Errorf("stock: sweep hold %s: %w", hid, err))
+				if ctx.Err() != nil {
+					return released, errors.Join(failures...)
+				}
+				continue
+			}
+			attempted++
+			if changed {
+				released++
+			}
 		}
-		if changed {
-			released++
+		if len(out.LastEvaluatedKey) == 0 {
+			break
 		}
+		start = out.LastEvaluatedKey
 	}
 	return released, errors.Join(failures...)
 }

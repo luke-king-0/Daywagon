@@ -219,15 +219,24 @@ func (a *AWS) sendClaim(ctx context.Context, id string, deadline time.Time, item
 		return err
 	}
 	err := send()
+	for r, amb := 0, 0; err != nil; r++ {
+		if r >= maxReplays || (!throttled(err) && (!ambiguous(err) || amb >= 1)) {
+			break
+		}
+		if ctx.Err() != nil || !a.now().Before(deadline) || !a.now().Before(started.Add(transactionTokenWindow)) {
+			break
+		}
+		if throttled(err) {
+			if a.pause(ctx, r+1) != nil {
+				break
+			}
+		} else {
+			amb++
+		}
+		err = send()
+	}
 	if err == nil {
 		return nil
-	}
-	now := a.now()
-	if ambiguous(err) && ctx.Err() == nil && now.Before(deadline) && now.Before(started.Add(transactionTokenWindow)) {
-		err = send()
-		if err == nil {
-			return nil
-		}
 	}
 	if !ambiguous(err) && !errors.Is(err, context.Canceled) {
 		return err
@@ -846,7 +855,7 @@ func (a *AWS) send(ctx context.Context, id, op string, target TripDates, items [
 	}
 	started := a.now()
 	input := &dynamodb.TransactWriteItemsInput{TransactItems: items, ClientRequestToken: &token}
-	for send := 0; ; send++ {
+	for send, amb := 0, 0; ; send++ {
 		if send > 0 && (!a.now().Before(started.Add(transactionTokenWindow)) || ctx.Err() != nil) {
 			break // the token may no longer dedupe: reconcile instead of replaying it
 		}
@@ -858,12 +867,23 @@ func (a *AWS) send(ctx context.Context, id, op string, target TripDates, items [
 		if cancelled(err) {
 			return false, nil
 		}
-		if !ambiguous(err) {
+		switch {
+		case errors.Is(err, context.Canceled):
+			// The write may have landed before the caller gave up: skip the replay, reconcile below.
+		case throttled(err):
+			if send >= maxReplays || a.pause(ctx, send+1) != nil {
+				return false, err
+			}
+			continue
+		case ambiguous(err):
+			if amb++; amb > 1 {
+				break
+			}
+			continue
+		default:
 			return false, err
 		}
-		if send >= 1 {
-			break
-		}
+		break
 	}
 	// A transport error may have delivered the write. The strong reads get their own bounded context.
 	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
@@ -906,6 +926,22 @@ func cancelled(err error) bool {
 		}
 	}
 	return retry
+}
+
+// maxReplays bounds same-token replays of one transaction after throttling or an ambiguous answer.
+const maxReplays = 3
+
+// throttled is true for a throttling answer: the SDK's own retries are off, and the write was not applied.
+func throttled(err error) bool {
+	var api smithy.APIError
+	if !errors.As(err, &api) {
+		return false
+	}
+	switch api.ErrorCode() {
+	case "ThrottlingException", "ProvisionedThroughputExceededException", "RequestLimitExceeded":
+		return true
+	}
+	return false
 }
 
 // ambiguous is true when the outcome is unknown: a server fault, an in-progress token, or a transport error.

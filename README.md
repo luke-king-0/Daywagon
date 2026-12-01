@@ -210,7 +210,7 @@ Request-path code never logs an `err` key; the operator CLIs in `api/cmd` are te
 | `notification.skipped` | The confirmation email was not sent. |
 | `origin.secret_unavailable` | The origin-verify secret could not be read or is unusable. |
 | `startup.*` | Lambda or server start: `listening`, `server_failed`, `aws_config_failed`, `table_unset`, `admin_disabled`, `payments_disabled`, `fake_payments`, `self_pickup_disabled`, `invalid_hub_coord`, `timezone_unavailable`. |
-| `cli.*` | `cli.qr_failed` and `cli.seed_failed`, from the operator tools (terminal only). |
+| `cli.*` | `cli.qr_failed`, `cli.seed_failed` and `cli.seed_complete`, from the operator tools (terminal only). |
 
 ### Account budget and deployment lock
 

@@ -36,6 +36,7 @@ func (i intercept) TransactWriteItems(c context.Context, in *dynamodb.TransactWr
 	}
 	return i.client.TransactWriteItems(c, in, o...)
 }
+
 func (i intercept) Query(c context.Context, in *dynamodb.QueryInput, o ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
 	if i.query != nil {
 		return i.query(c, in, o...)
@@ -48,6 +49,7 @@ var clockBase = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 func testStock(limits Need) *Memory {
 	return NewMemoryWithClock(limits, func() time.Time { return clockBase })
 }
+
 func mustHold(t *testing.T, m *Memory, need Need, days ...calendar.Date) string {
 	t.Helper()
 	hid, err := m.Hold(ctx, HoldReq{Days: days, Need: need, ExpiresAt: m.now().Add(time.Hour)})
@@ -56,12 +58,14 @@ func mustHold(t *testing.T, m *Memory, need Need, days ...calendar.Date) string 
 	}
 	return hid
 }
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
 	}
 }
+
 func noop() error { return nil }
 
 func TestBarrierLastUnit(t *testing.T) {
@@ -576,6 +580,7 @@ func (s seedFake) PutItem(_ context.Context, in *dynamodb.PutItemInput, _ ...fun
 	s.rows[sku] = in.Item
 	return &dynamodb.PutItemOutput{}, nil
 }
+
 func TestSeedCreatesOnlyMissingRows(t *testing.T) {
 	cfg := DefaultConfig()
 	db := seedFake{map[string]item{}}

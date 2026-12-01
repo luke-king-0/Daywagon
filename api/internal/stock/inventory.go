@@ -120,6 +120,7 @@ func (a *AWS) inventoryRow(ctx context.Context, sku string) (inventoryRow, error
 		return inventoryRow{}, err
 	}
 	if row == nil {
+		reqlog.Logger(ctx).WarnContext(ctx, "inventory row missing", "event", "stock.inventory_missing", "item_id", sku)
 		return inventoryRow{}, ErrSoldOut
 	}
 	r := inventoryRow{raw: row, alloc: maps.Clone(asMap(row["allocations"]))}

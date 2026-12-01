@@ -288,7 +288,7 @@ func TestAWSCredentialShape(t *testing.T) {
 		t.Fatalf("item = %v", in.Item)
 	}
 	if _, ok := in.Item["deleteAfter"]; ok {
-		t.Error("credential has a ttl")
+		t.Error("credential has deleteAfter")
 	}
 	if got, want := names(in.Item), "aaguid backupEligible backupState createdAt id kind publicKey signCount transports userVerified"; got != want {
 		t.Errorf("credential attributes = %s, want %s", got, want)
@@ -589,7 +589,7 @@ func TestAWSAttempts(t *testing.T) {
 		t.Errorf("attempt item = %v", it)
 	}
 	if nv(it, "deleteAfter") != t0.Add(time.Minute+15*time.Minute).Unix() {
-		t.Errorf("ttl = %d, set by the first failure", nv(it, "deleteAfter"))
+		t.Errorf("deleteAfter = %d, set by the first failure", nv(it, "deleteAfter"))
 	}
 	if n, _ := a.Attempts(ctx, "sc", t0.Add(14*time.Minute)); n != 3 {
 		t.Errorf("attempts = %d", n)
@@ -597,12 +597,12 @@ func TestAWSAttempts(t *testing.T) {
 	if n, _ := a.Attempts(ctx, "sc", t0.Add(17*time.Minute)); n != 0 {
 		t.Errorf("expired attempts = %d", n)
 	}
-	// A leftover item past its ttl restarts at one.
+	// A leftover item past its deleteAfter restarts at one.
 	if n, err := a.RecordFailure(ctx, "sc", t0.Add(20*time.Minute), 15*time.Minute); err != nil || n != 1 {
 		t.Fatalf("restart = %d %v", n, err)
 	}
 	if nv(f.items["login-attempts|sc"], "deleteAfter") != t0.Add(35*time.Minute).Unix() {
-		t.Error("restart ttl")
+		t.Error("restart deleteAfter")
 	}
 	if err := a.ClearAttempts(ctx, "sc"); err != nil {
 		t.Fatal(err)
