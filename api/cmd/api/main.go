@@ -106,18 +106,9 @@ func newAPI(cfg config.Config, standalone bool) (http.Handler, *balance.Job) {
 	routeProvider := routes.NewCached(routes.NewAWS(georoutes.NewFromConfig(awsCfg)), routeCacheTTL, routeCacheMax)
 	keys := mapkey.NewAWS(location.NewFromConfig(awsCfg))
 	pay := newPayments(ctx, cfg, loader)
-	if _, stripeActive := pay.(*payments.Stripe); stripeActive && cfg.StripePublishableKey == "" && cfg.StripePublishableParam != "" {
-		key, err := loader.Get(ctx, cfg.StripePublishableParam)
-		if err != nil {
-			slog.Warn("stripe publishable key unavailable", "event", "startup.balance_form_disabled", "kind", errorKind(err))
-		} else if strings.HasPrefix(strings.TrimSpace(key), "pk_") {
-			cfg.StripePublishableKey = strings.TrimSpace(key)
-		}
-	}
-	if !strings.HasPrefix(cfg.StripePublishableKey, "pk_") {
-		cfg.StripePublishableKey = ""
-	}
-	job := &balance.Job{Store: bookingStore, Pay: pay, Notifier: notify.Noop{}, Cal: calendar.DefaultConfig(), Now: time.Now}
+	cfg.StripePublishableKey = stripePublishableKey(ctx, cfg, pay, loader)
+	job := &balance.Job{Store: bookingStore, Pay: pay, StripeConfigured: cfg.StripeConfigured(),
+		Notifier: notify.Noop{}, Cal: calendar.DefaultConfig(), Now: time.Now}
 	var local []httpapi.RouterOption
 	if standalone {
 		local = append(local, httpapi.WithBalanceJob(job.Run))
@@ -237,7 +228,7 @@ func originGuardAt(ctx context.Context, param string, loader secrets.Loader, int
 // always takes precedence and a load failure fails closed (nil, answering 503). Only when Stripe parameter names
 // are unset, Stage is "dev" or "local", and FakePaymentsEnabled is true does it return payments.NewDevFake().
 func newPayments(ctx context.Context, cfg config.Config, loader secrets.Loader) payments.Checkout {
-	if cfg.StripeSecretParam == "" && cfg.StripeWebhookParam == "" {
+	if !cfg.StripeConfigured() {
 		if cfg.FakePaymentsEnabled && (cfg.Stage == "dev" || cfg.Stage == "local") {
 			slog.Warn("FAKE_PAYMENTS_ENABLED active, using dev fake payments", "event", "startup.fake_payments")
 			return payments.NewDevFake()
@@ -258,6 +249,23 @@ func newPayments(ctx context.Context, cfg config.Config, loader secrets.Loader) 
 		return nil
 	}
 	return payments.NewStripe(secretKey, webhookSecret)
+}
+
+func stripePublishableKey(ctx context.Context, cfg config.Config, pay payments.Checkout, loader secrets.Loader) string {
+	key := strings.TrimSpace(cfg.StripePublishableKey)
+	if _, stripeActive := pay.(*payments.Stripe); stripeActive && key == "" && cfg.StripePublishableParam != "" {
+		var err error
+		key, err = loader.Get(ctx, cfg.StripePublishableParam)
+		if err != nil {
+			slog.Warn("stripe publishable key unavailable", "event", "startup.balance_form_disabled", "kind", errorKind(err))
+			return ""
+		}
+		key = strings.TrimSpace(key)
+	}
+	if strings.HasPrefix(key, "pk_") {
+		return key
+	}
+	return ""
 }
 
 // errorKind names why a call failed without echoing its message: the AWS error code, else the Go type.

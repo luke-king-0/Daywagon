@@ -29,8 +29,8 @@ type Config struct {
 	Region string
 	// Hub is where deliveries start: the Places search bias, the map centre and the quote distance origin.
 	Hub pricing.Point
-	// StripeSecretParam and StripeWebhookParam are SSM parameter names (not secrets) for the Stripe API key and
-	// webhook signing secret. Payments are off unless both are set.
+	// Stripe parameters use /readyborrow/<stage>/stripe/{secret,webhook,publishable}. Real payments require the
+	// secret API key and webhook signing secret. The customer form also needs the publishable key.
 	StripeSecretParam      string
 	StripeWebhookParam     string
 	StripePublishableParam string
@@ -48,6 +48,11 @@ type Config struct {
 	// FakePaymentsEnabled turns on the dev-only fake payment provider when Stripe SSM parameters are unset.
 	// Load forces it false unless Stage is "dev" or "local", so prod can never enable it.
 	FakePaymentsEnabled bool
+}
+
+// StripeConfigured reports whether the deployment expects Stripe payments.
+func (c Config) StripeConfigured() bool {
+	return c.StripeSecretParam != "" || c.StripeWebhookParam != "" || c.StripePublishableParam != ""
 }
 
 // Table returns the full DynamoDB table name for a short name such as "inventory": <TablePrefix>-<name>.

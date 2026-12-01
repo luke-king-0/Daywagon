@@ -17,7 +17,7 @@ infra/node_modules: infra/package-lock.json
 
 # deploy-dev and destroy-dev always target Sandbox.
 STAGE ?= dev
-STRIPE_ENABLED ?= false
+STRIPE_ENABLED ?=
 CDK_REQUIRE_APPROVAL ?= broadening
 DEV_AWS_ACCOUNT := 707729288322
 PROD_AWS_ACCOUNT := 171160171853
@@ -59,7 +59,7 @@ lint-infra:
 
 # Offline: no AWS credentials or lookups needed.
 synth: build infra/node_modules
-	cd infra && npx cdk synth -c stage=$(STAGE) -c stripeEnabled=$(STRIPE_ENABLED) --quiet
+	cd infra && npx cdk synth -c stage=$(STAGE) -c stripeEnabled=$(or $(STRIPE_ENABLED),false) --quiet
 
 check-aws-account:
 	@case "$(STAGE)" in \
@@ -92,13 +92,21 @@ admin-invite: check-aws-account
 # The founder has approved agents to run dev deployments. The secret must exist first so the dynamic reference resolves.
 deploy-dev: build infra/node_modules
 	$(MAKE) origin-secret STAGE=dev
+	@stripe_enabled="$(STRIPE_ENABLED)"; \
+	if test -z "$$stripe_enabled"; then \
+		if aws ssm get-parameter --name /readyborrow/dev/stripe/secret --query Parameter.Name --output text >/dev/null 2>&1; then \
+			stripe_enabled=true; \
+		else \
+			stripe_enabled=false; \
+		fi; \
+	fi; \
 	cd infra && acl="$$(sh web-acl.sh ReadyBorrow-dev)" && origin="$$(sh site-origin.sh ReadyBorrow-dev)" \
-		&& npx cdk deploy ReadyBorrow-dev -c stage=dev -c stripeEnabled=$(STRIPE_ENABLED) -c targetAccount=$(DEV_AWS_ACCOUNT) -c webAclArn="$$acl" -c siteOrigin="$$origin" --require-approval "$(CDK_REQUIRE_APPROVAL)"
+		&& npx cdk deploy ReadyBorrow-dev -c stage=dev -c stripeEnabled="$$stripe_enabled" -c targetAccount=$(DEV_AWS_ACCOUNT) -c webAclArn="$$acl" -c siteOrigin="$$origin" --require-approval "$(CDK_REQUIRE_APPROVAL)"
 
 # Dev teardown requires explicit founder approval.
 destroy-dev: build infra/node_modules
 	$(MAKE) check-aws-account STAGE=dev
-	cd infra && npx cdk destroy ReadyBorrow-dev -c stage=dev -c stripeEnabled=$(STRIPE_ENABLED) -c targetAccount=$(DEV_AWS_ACCOUNT)
+	cd infra && npx cdk destroy ReadyBorrow-dev -c stage=dev -c stripeEnabled=$(or $(STRIPE_ENABLED),false) -c targetAccount=$(DEV_AWS_ACCOUNT)
 
 # Founder-run only. Deploy the budget to the account selected by STAGE.
 deploy-account: check-aws-account build infra/node_modules

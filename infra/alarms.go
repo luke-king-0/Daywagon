@@ -54,7 +54,7 @@ func addAlarms(stack awscdk.Stack, stage string, fn awslambda.Function, api awsa
 				`{ $.level = "ERROR" && $.operation = "sweep_expired" }`), 1},
 		{"BalanceChargeAlarm", "balance-charge-failed", "Balance or extra payment error or reconciliation mismatch in 5 min",
 			logMetric("BalanceChargeFilter", "balance-charge-failed",
-				`{ $.level = "ERROR" && ($.event = "balance.charge" || $.event = "extra.charge" || $.event = "balance.reconcile") }`), 1},
+				`{ $.level = "ERROR" && ($.event = "balance.charge" || $.event = "extra.charge" || $.event = "balance.reconcile" || $.event = "balance.run" || $.event = "balance.skipped") }`), 1},
 	}
 	for _, a := range alarms {
 		alarm := awscloudwatch.NewAlarm(stack, jsii.String(a.id), &awscloudwatch.AlarmProps{

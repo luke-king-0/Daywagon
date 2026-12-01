@@ -648,6 +648,34 @@ func TestOriginVerify(t *testing.T) {
 	}
 }
 
+func TestStripeParameterPathsAndPolicy(t *testing.T) {
+	for _, stage := range []string{"dev", "prod"} {
+		t.Run(stage, func(t *testing.T) {
+			tpl := synthProps(t, StackProps{Stage: stage, StripeEnabled: true})
+			prefix := "/readyborrow/" + stage + "/stripe/"
+			vars := map[string]any{
+				"STRIPE_SECRET_PARAM": prefix + "secret", "STRIPE_WEBHOOK_PARAM": prefix + "webhook",
+				"STRIPE_PUBLISHABLE_PARAM": prefix + "publishable",
+			}
+			tpl.HasResourceProperties(jsii.String("AWS::Lambda::Function"), m(map[string]any{
+				"Environment": map[string]any{"Variables": vars},
+			}))
+			var resources []any
+			for _, key := range []string{"secret", "webhook", "publishable"} {
+				resources = append(resources, map[string]any{"Fn::Join": []any{"", []any{
+					"arn:aws:ssm:", map[string]any{"Ref": "AWS::Region"}, ":", map[string]any{"Ref": "AWS::AccountId"}, ":parameter" + prefix + key,
+				}}})
+			}
+			for _, stmt := range statements(tpl) {
+				if stmt["Action"] == "ssm:GetParameter" && reflect.DeepEqual(stmt["Resource"], resources) {
+					return
+				}
+			}
+			t.Fatal("missing policy for the three Stripe parameters")
+		})
+	}
+}
+
 // The CloudFront Free plan attaches a web ACL and refuses its removal, so a deploy must pass the attached one back.
 func TestWebACL(t *testing.T) {
 	const arn = "arn:aws:wafv2:us-east-1:111122223333:global/webacl/CreatedByCloudFront-test/abc"
@@ -872,7 +900,7 @@ func TestAlarms(t *testing.T) {
 		"FilterPattern": `{ $.level = "ERROR" && $.operation = "sweep_expired" }`,
 	}))
 	tpl.HasResourceProperties(jsii.String("AWS::Logs::MetricFilter"), m(map[string]any{
-		"FilterPattern": `{ $.level = "ERROR" && ($.event = "balance.charge" || $.event = "extra.charge" || $.event = "balance.reconcile") }`,
+		"FilterPattern": `{ $.level = "ERROR" && ($.event = "balance.charge" || $.event = "extra.charge" || $.event = "balance.reconcile" || $.event = "balance.run" || $.event = "balance.skipped") }`,
 		"MetricTransformations": []any{map[string]any{
 			"MetricName": "ReadyBorrow-dev-balance-charge-failed", "MetricNamespace": "ReadyBorrow", "MetricValue": "1",
 		}},

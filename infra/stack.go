@@ -153,9 +153,9 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	}))
 	if p.StripeEnabled {
 		stripeParams := map[string]string{
-			"STRIPE_SECRET_PARAM":      "/stripe-secret-key",
-			"STRIPE_WEBHOOK_PARAM":     "/stripe-webhook-secret",
-			"STRIPE_PUBLISHABLE_PARAM": "/stripe-publishable-key",
+			"STRIPE_SECRET_PARAM":      "/stripe/secret",
+			"STRIPE_WEBHOOK_PARAM":     "/stripe/webhook",
+			"STRIPE_PUBLISHABLE_PARAM": "/stripe/publishable",
 		}
 		var resources []*string
 		for _, env := range []string{"STRIPE_SECRET_PARAM", "STRIPE_WEBHOOK_PARAM", "STRIPE_PUBLISHABLE_PARAM"} {

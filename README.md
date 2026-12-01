@@ -97,6 +97,25 @@ changes, which CloudFormation detects for `{{resolve:ssm:...}}`. Running Lambdas
 start, so requests can get 403 between the CloudFront update and the Lambda refresh. The guard retries loading only
 while the secret is missing, not when the cached value is stale.
 
+### Stripe setup
+
+In the Stripe Dashboard for the account and mode for this stage (test for dev, live for prod), add a webhook endpoint
+at `<SiteUrl>/api/stripe/webhook`. Subscribe to `checkout.session.completed`, `checkout.session.expired`,
+`payment_intent.succeeded`, `payment_intent.payment_failed`, and `payment_intent.canceled`.
+
+In SSM Parameter Store in the stage's AWS account and region, create these parameters with the matching Stripe values.
+Use SecureString with the default SSM key for the secret API key and webhook signing secret. Use String for the
+publishable key.
+
+| SSM parameter | Stripe value |
+| --- | --- |
+| `/readyborrow/<stage>/stripe/secret` | Secret API key (`sk_…`) |
+| `/readyborrow/<stage>/stripe/webhook` | Endpoint signing secret (`whsec_…`) |
+| `/readyborrow/<stage>/stripe/publishable` | Publishable key (`pk_…`) |
+
+Run `make deploy-dev` after saving all three dev parameters. It enables Stripe when the dev secret parameter exists.
+Set `STRIPE_ENABLED=true` or `STRIPE_ENABLED=false` to override detection. Offline synthesis defaults to Stripe off.
+
 ### Admin sign-in (passkeys)
 
 The owner signs in at `/#/admin` with a WebAuthn passkey. The passkey is bound to the site origin, so the Lambda needs
