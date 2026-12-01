@@ -1,4 +1,4 @@
-.PHONY: test lint build dev test-api lint-api build-api dev-api test-web lint-web build-web dev-web test-infra lint-infra synth origin-secret admin-invite backfill-schedule deploy-dev destroy-dev deploy-account
+.PHONY: test lint build dev test-api lint-api build-api dev-api test-web lint-web build-web dev-web test-infra lint-infra synth origin-secret admin-invite deploy-dev destroy-dev deploy-account
 
 test: test-api test-web test-infra
 lint: lint-api lint-web lint-infra
@@ -15,7 +15,7 @@ infra/node_modules: infra/package-lock.json
 	cd infra && npm ci
 	touch infra/node_modules
 
-# Selects the stage for synth, origin-secret, admin-invite and backfill-schedule; deploy-dev/destroy-dev are fixed to dev by name.
+# Selects the stage for synth, origin-secret, and admin-invite; deploy-dev/destroy-dev are fixed to dev by name.
 STAGE ?= dev
 
 test-api:
@@ -71,10 +71,6 @@ origin-secret:
 # code for the phone. Works for any STAGE (stack ReadyBorrow-<stage>). See README.
 admin-invite:
 	@sh infra/admin-invite.sh $(STAGE)
-
-# Founder-run only. Indexes existing bookings into the schedule. A dry run that prints counts; add APPLY=-apply to write.
-backfill-schedule:
-	@sh infra/backfill-schedule.sh $(STAGE) $(APPLY)
 
 # The founder has approved agents to run dev deployments. The secret must exist first so the dynamic reference resolves.
 deploy-dev: build infra/node_modules

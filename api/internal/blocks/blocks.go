@@ -4,6 +4,7 @@ package blocks
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"sync"
 	"time"
@@ -12,9 +13,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/schedule"
 )
-
-const blockPK = "BLOCK"
 
 // Block is one blocked date. Reason is the owner's note and may be empty.
 type Block struct {
@@ -25,7 +25,7 @@ type Block struct {
 
 // Store keeps the blocks. Put and Delete are idempotent.
 type Store interface {
-	// List returns the blocks dated from..to inclusive, oldest first, with one Query.
+	// List returns the blocks dated from..to inclusive, oldest first, across month partitions.
 	List(ctx context.Context, from, to calendar.Date) ([]Block, error)
 	// Put saves the block, or changes the reason of the block already on that date (its CreatedAt is kept), and
 	// returns it with CreatedAt set.
@@ -69,6 +69,9 @@ func (s *Memory) List(_ context.Context, from, to calendar.Date) ([]Block, error
 
 // Put implements Store.
 func (s *Memory) Put(_ context.Context, b Block) (Block, error) {
+	if !b.Date.Valid() {
+		return Block{}, ErrInvalidDate
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if old, ok := s.m[b.Date]; ok {
@@ -94,7 +97,7 @@ type client interface {
 	Query(ctx context.Context, in *dynamodb.QueryInput, optFns ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error)
 }
 
-// AWS is a Store backed by DynamoDB: one item per date at pk=BLOCK, sk=<yyyy-mm-dd>.
+// AWS is a Store backed by DynamoDB: one item per date in its service month.
 type AWS struct {
 	c     client
 	table string
@@ -108,45 +111,43 @@ func newAWS(c client, table string) *AWS { return &AWS{c: c, table: table, now: 
 
 func str(s string) types.AttributeValue { return &types.AttributeValueMemberS{Value: s} }
 
-// List queries the BLOCK partition for the sort-key range, following pagination.
+// List reads the block rows dated from..to from each month partition, following pagination.
 func (a *AWS) List(ctx context.Context, from, to calendar.Date) ([]Block, error) {
 	var out []Block
-	var start map[string]types.AttributeValue
-	for {
-		res, err := a.c.Query(ctx, &dynamodb.QueryInput{
-			TableName:                 &a.table,
-			KeyConditionExpression:    ptr("pk = :pk AND sk BETWEEN :from AND :to"),
-			ExpressionAttributeValues: map[string]types.AttributeValue{":pk": str(blockPK), ":from": str(string(from)), ":to": str(string(to))},
-			ConsistentRead:            ptr(true),
-			ExclusiveStartKey:         start,
-		})
-		if err != nil {
-			return nil, err
-		}
-		for _, it := range res.Items {
-			get := func(k string) string {
-				v, _ := it[k].(*types.AttributeValueMemberS)
-				if v == nil {
-					return ""
-				}
-				return v.Value
+	err := schedule.Read(ctx, a.c, a.table, from, to, true, func(it map[string]types.AttributeValue) {
+		get := func(k string) string {
+			v, _ := it[k].(*types.AttributeValueMemberS)
+			if v == nil {
+				return ""
 			}
-			if d := calendar.Date(get("sk")); d.Valid() {
-				out = append(out, Block{Date: d, Reason: get("reason"), CreatedAt: get("createdAt")})
-			}
+			return v.Value
 		}
-		if len(res.LastEvaluatedKey) == 0 {
-			return out, nil
+		if d := calendar.Date(get("date")); d.Valid() {
+			out = append(out, Block{Date: d, Reason: get("reason"), CreatedAt: get("createdAt")})
 		}
-		start = res.LastEvaluatedKey
+	})
+	if err != nil {
+		return nil, err
 	}
+	return out, nil
+}
+
+// ErrInvalidDate is returned for a block whose date cannot form a key.
+var ErrInvalidDate = errors.New("blocks: invalid date")
+
+// blockKey is the deterministic key of a whole-day block; the caller has checked d.Valid().
+func blockKey(d calendar.Date) map[string]types.AttributeValue {
+	return map[string]types.AttributeValue{"serviceMonth": str(string(d)[:7]), "stopId": str(string(d) + "#block#day")}
 }
 
 // Put creates the block or changes the reason of an existing one, keeping its original createdAt. A single
 // UpdateItem does both, and returns the stored item.
 func (a *AWS) Put(ctx context.Context, b Block) (Block, error) {
-	expr := "SET createdAt = if_not_exists(createdAt, :now), recordType = :t"
-	vals := map[string]types.AttributeValue{":now": str(a.now().UTC().Format(time.RFC3339)), ":t": str("ownerBlock")}
+	if !b.Date.Valid() {
+		return Block{}, ErrInvalidDate
+	}
+	expr := "SET createdAt = if_not_exists(createdAt, :now), #kind = :t, #date = :date, startsAt = :start, endsAt = :end, fullDay = :full"
+	vals := map[string]types.AttributeValue{":now": str(a.now().UTC().Format(time.RFC3339)), ":t": str("block"), ":date": str(string(b.Date)), ":start": str(string(b.Date) + "T00:00"), ":end": str(string(b.Date.AddDays(1)) + "T00:00"), ":full": &types.AttributeValueMemberBOOL{Value: true}}
 	if b.Reason != "" {
 		expr += ", reason = :r"
 		vals[":r"] = str(b.Reason)
@@ -154,11 +155,11 @@ func (a *AWS) Put(ctx context.Context, b Block) (Block, error) {
 		expr += " REMOVE reason"
 	}
 	res, err := a.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName:                 &a.table,
-		Key:                       map[string]types.AttributeValue{"pk": str(blockPK), "sk": str(string(b.Date))},
-		UpdateExpression:          &expr,
-		ExpressionAttributeValues: vals,
-		ReturnValues:              types.ReturnValueAllNew,
+		TableName:                &a.table,
+		Key:                      blockKey(b.Date),
+		UpdateExpression:         &expr,
+		ExpressionAttributeNames: map[string]string{"#kind": "kind", "#date": "date"}, ExpressionAttributeValues: vals,
+		ReturnValues: types.ReturnValueAllNew,
 	})
 	if err != nil {
 		return Block{}, err
@@ -171,11 +172,12 @@ func (a *AWS) Put(ctx context.Context, b Block) (Block, error) {
 
 // Delete removes the item; deleting an absent one succeeds.
 func (a *AWS) Delete(ctx context.Context, date calendar.Date) error {
+	if !date.Valid() {
+		return nil // no block can exist on an invalid date
+	}
 	_, err := a.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{
 		TableName: &a.table,
-		Key:       map[string]types.AttributeValue{"pk": str(blockPK), "sk": str(string(date))},
+		Key:       blockKey(date),
 	})
 	return err
 }
-
-func ptr[T any](v T) *T { return &v }

@@ -70,7 +70,7 @@ func TestWantsToken(t *testing.T) {
 func bothStores() map[string]func() Store {
 	return map[string]func() Store{
 		"memory": func() Store { return NewMemory() },
-		"aws":    func() Store { return newAWS(&fakeDDB{}, "tbl") },
+		"aws":    func() Store { return newAWS(&fakeDDB{}, "tbl", "sched") },
 	}
 }
 
@@ -160,7 +160,7 @@ func mustToken(t *testing.T, s Store, id string) string {
 func TestManageTokenExpiresBothStores(t *testing.T) {
 	m := NewMemory()
 	f := &fakeDDB{}
-	a := newAWS(f, "tbl")
+	a := newAWS(f, "tbl", "sched")
 	for name, s := range map[string]Store{"memory": m, "aws": a} {
 		t.Run(name, func(t *testing.T) {
 			m.SetNow(time.Now)
@@ -236,11 +236,6 @@ func TestAWSManageItemShapes(t *testing.T) {
 			}
 		}
 	}
-	// The backfill's booking scan must not see the token item.
-	res, err := Backfill(ctx, f, "tbl", false)
-	if err != nil || res.Bookings != 1 {
-		t.Errorf("scan counted %+v %v", res, err)
-	}
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
@@ -260,7 +255,7 @@ func TestAWSManageTokenRaceKeepsFirst(t *testing.T) {
 				it["manageTokenHash"] = str("winner")
 			}
 		}
-	}}, "tbl")
+	}}, "tbl", "sched")
 	id := newBooking(t, a, "a0000000000000000000000000000001", nil)
 	armed = true
 	if err := a.SetStatus(ctx, id, StatusPendingPayment, StatusConfirmed); err != nil {
@@ -329,147 +324,6 @@ func TestAWSManageGrantedActions(t *testing.T) {
 	}
 	if len(f.gets) == 0 {
 		t.Error("no reads recorded")
-	}
-}
-
-// clearTokens removes every manage token item and hash, as for bookings made before this feature.
-func clearTokens(f *fakeDDB) {
-	for k, it := range f.items {
-		switch {
-		case strings.HasPrefix(k, "MANAGE#"), strings.HasSuffix(k, "|MANAGETOKEN"):
-			delete(f.items, k)
-		default:
-			delete(it, "manageTokenHash")
-		}
-	}
-}
-
-func TestBackfillManageTokens(t *testing.T) {
-	f := &fakeDDB{}
-	a := newTestAWS(f)
-	a.randRead = defaultRand
-	conf := newBooking(t, a, "a0000000000000000000000000000001", nil)
-	_ = a.SetStatus(ctx, conf, StatusPendingPayment, StatusConfirmed)
-	deliv := newBooking(t, a, "a0000000000000000000000000000002", nil)
-	_ = a.SetStatus(ctx, deliv, StatusPendingPayment, StatusConfirmed)
-	_ = a.Apply(ctx, deliv, Transition{From: StatusConfirmed, To: StatusDelivered, Entry: HistoryEntry{Action: "delivered"}})
-	await := newBooking(t, a, "a0000000000000000000000000000003", func(b *Booking) { b.Status, b.Mode = StatusPendingReview, ModeSetup })
-	_ = a.MarkCardSaved(ctx, await)
-	_ = a.Apply(ctx, await, Transition{From: StatusPendingReview, To: StatusAwaitingPayment, Entry: HistoryEntry{Action: "approved_pay_link"}})
-	rv := newBooking(t, a, "a0000000000000000000000000000004", func(b *Booking) { b.Status, b.Mode = StatusPendingReview, ModeSetup })
-	_ = a.MarkCardSaved(ctx, rv)
-	_ = newBooking(t, a, "a0000000000000000000000000000005", nil)                                                 // pending_payment
-	_ = newBooking(t, a, "a0000000000000000000000000000006", func(b *Booking) { b.Status = StatusPendingReview }) // review, no card
-	cancelled := newBooking(t, a, "a0000000000000000000000000000007", nil)
-	_ = a.SetStatus(ctx, cancelled, StatusPendingPayment, StatusConfirmed)
-	_ = a.Apply(ctx, cancelled, Transition{From: StatusConfirmed, To: StatusCancelled, Entry: HistoryEntry{Action: "cancelled"}})
-	withToken := newBooking(t, a, "a0000000000000000000000000000008", nil)
-	_ = a.SetStatus(ctx, withToken, StatusPendingPayment, StatusConfirmed)
-	keep := mustToken(t, a, withToken)
-	// Strip every token except the one booking that keeps its own.
-	keepHash := HashManageToken(keep)
-	for k, it := range f.items {
-		switch {
-		case strings.HasPrefix(k, "MANAGE#") && k != "MANAGE#"+keepHash+"|MANAGE":
-			delete(f.items, k)
-		case strings.HasSuffix(k, "|MANAGETOKEN") && k != "BOOKING#"+withToken+"|MANAGETOKEN":
-			delete(f.items, k)
-		case strings.HasSuffix(k, "|BOOKING") && k != "BOOKING#"+withToken+"|BOOKING":
-			delete(it, "manageTokenHash")
-		}
-	}
-	before := len(f.items)
-	res, err := Backfill(ctx, f, "tbl", false)
-	if err != nil || res.Tokens != 4 || res.TokensChanged != 0 {
-		t.Fatalf("dry run = %+v %v, want 4 tokens", res, err)
-	}
-	if len(f.items) != before {
-		t.Fatalf("dry run wrote %d items", len(f.items)-before)
-	}
-	res, err = Backfill(ctx, f, "tbl", true)
-	if err != nil || res.Tokens != 4 || res.TokensChanged != 0 {
-		t.Fatalf("apply = %+v %v", res, err)
-	}
-	for _, id := range []string{conf, deliv, await, rv} {
-		tok := mustToken(t, a, id)
-		got, err := a.LookupManage(ctx, HashManageToken(tok))
-		bk, _ := a.Get(ctx, id)
-		if err != nil || got != id || bk.ManageTokenHash != HashManageToken(tok) {
-			t.Errorf("%s: lookup %q %v, hash %q", id, got, err, bk.ManageTokenHash)
-		}
-	}
-	if mustToken(t, a, withToken) != keep {
-		t.Error("the backfill replaced an existing token")
-	}
-	// Bookings that want no token still have none: pending_payment, review with no card, cancelled.
-	n := 0
-	for k := range f.items {
-		if strings.HasSuffix(k, "|MANAGETOKEN") {
-			n++
-		}
-	}
-	if n != 5 {
-		t.Errorf("token items = %d, want 5 (four backfilled and one kept)", n)
-	}
-	// A second apply makes none, and the result carries no token text.
-	res, err = Backfill(ctx, f, "tbl", true)
-	if err != nil || res.Tokens != 0 {
-		t.Fatalf("second apply = %+v %v", res, err)
-	}
-}
-
-// A booking that moved status, or got a token, between the scan and the write is skipped, not overwritten.
-func TestBackfillTokenSkipsChangedBooking(t *testing.T) {
-	f := &fakeDDB{}
-	ids := confirmedBookings(t, f, 2)
-	clearTokens(f)
-	f.afterScan = func(f *fakeDDB) { f.items["BOOKING#"+ids[0]+"|BOOKING"]["status"] = str(StatusNeedsAttention) }
-	res, err := Backfill(ctx, f, "tbl", true)
-	if err != nil || res.Tokens != 1 || res.TokensChanged != 1 {
-		t.Fatalf("result = %+v %v", res, err)
-	}
-	if _, ok := f.items["BOOKING#"+ids[0]+"|MANAGETOKEN"]; ok {
-		t.Error("the changed booking got a token")
-	}
-	// A token created after the scan wins: the backfill's own update fails its condition.
-	f2 := &fakeDDB{}
-	ids2 := confirmedBookings(t, f2, 1)
-	clearTokens(f2)
-	f2.afterScan = func(f *fakeDDB) { f.items["BOOKING#"+ids2[0]+"|BOOKING"]["manageTokenHash"] = str("other") }
-	res, err = Backfill(ctx, f2, "tbl", true)
-	if err != nil || res.Tokens != 0 || res.TokensChanged != 1 {
-		t.Fatalf("result = %+v %v", res, err)
-	}
-	if _, ok := f2.items["BOOKING#"+ids2[0]+"|MANAGETOKEN"]; ok {
-		t.Error("a second token was written")
-	}
-}
-
-// Bookings whose token would already be expired get none, and are counted.
-func TestBackfillSkipsExpiredBookings(t *testing.T) {
-	f := &fakeDDB{}
-	a := newTestAWS(f)
-	a.randRead = defaultRand
-	old := newBooking(t, a, "a0000000000000000000000000000001", func(b *Booking) {
-		b.Trip.DropoffDate, b.Trip.PickupDate = "2026-01-02", "2026-01-09" // expired by 2026-02-09
-	})
-	_ = a.SetStatus(ctx, old, StatusPendingPayment, StatusConfirmed)
-	live := newBooking(t, a, "a0000000000000000000000000000002", func(b *Booking) {
-		b.Trip.DropoffDate, b.Trip.PickupDate = "2099-01-02", "2099-01-09"
-	})
-	_ = a.SetStatus(ctx, live, StatusPendingPayment, StatusConfirmed)
-	clearTokens(f)
-	for _, apply := range []bool{false, true} {
-		res, err := Backfill(ctx, f, "tbl", apply)
-		if err != nil || res.Tokens != 1 || res.TokensExpired != 1 {
-			t.Fatalf("apply=%v result = %+v %v", apply, res, err)
-		}
-	}
-	if _, ok := f.items["BOOKING#"+old+"|MANAGETOKEN"]; ok {
-		t.Error("an expired booking got a token")
-	}
-	if _, issued, err := a.ManageToken(ctx, live); err != nil || issued.Unix() != 0 {
-		t.Errorf("backfilled token issued = %v %v, want the epoch", issued, err)
 	}
 }
 
@@ -744,7 +598,7 @@ func TestPayingTheLinkRefreshesTheManageIssueTime(t *testing.T) {
 			return m, func(now time.Time) { m.SetNow(func() time.Time { return now }) }
 		},
 		"aws": func() (Store, func(time.Time)) {
-			a := newAWS(&fakeDDB{}, "tbl")
+			a := newAWS(&fakeDDB{}, "tbl", "sched")
 			return a, func(now time.Time) { a.now = func() time.Time { return now } }
 		},
 	} {

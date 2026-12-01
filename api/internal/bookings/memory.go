@@ -2,6 +2,7 @@ package bookings
 
 import (
 	"context"
+	"sort"
 	"sync"
 	"time"
 
@@ -192,6 +193,7 @@ func (m *Memory) Schedule(_ context.Context, from, to calendar.Date) ([]Schedule
 			out = append(out, it)
 		}
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PK()+out[i].SK() < out[j].PK()+out[j].SK() })
 	return out, nil
 }
 

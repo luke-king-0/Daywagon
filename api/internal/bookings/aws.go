@@ -38,17 +38,20 @@ type client interface {
 
 // AWS is a Store backed by DynamoDB, one item per booking at pk=BOOKING#<id>, sk=BOOKING.
 type AWS struct {
-	c        client
-	table    string
-	now      func() time.Time
-	randRead func([]byte) (int, error)
+	c             client
+	table         string
+	scheduleTable string
+	now           func() time.Time
+	randRead      func([]byte) (int, error)
 }
 
 // NewAWS wraps a DynamoDB client.
-func NewAWS(c *dynamodb.Client, table string) *AWS { return newAWS(c, table) }
+func NewAWS(c *dynamodb.Client, table, scheduleTable string) *AWS {
+	return newAWS(c, table, scheduleTable)
+}
 
-func newAWS(c client, table string) *AWS {
-	return &AWS{c: c, table: table, now: time.Now, randRead: defaultRand}
+func newAWS(c client, table, scheduleTable string) *AWS {
+	return &AWS{c: c, table: table, scheduleTable: scheduleTable, now: time.Now, randRead: defaultRand}
 }
 
 // Create writes the booking and the hold's claim item (pk=HOLDBOOKING#<holdId>) in one transaction. The claim is
@@ -294,96 +297,6 @@ func wrongStatus(err error) error {
 func (a *AWS) transact(ctx context.Context, items []types.TransactWriteItem) error {
 	_, err := a.c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: items})
 	return err
-}
-
-// scheduleWrites is a Put per stop of b when b's status is indexed (with b.Status and b.CardSaved as given), or a
-// Delete per stop otherwise. A Delete of an absent item succeeds.
-func (a *AWS) scheduleWrites(b Booking) []types.TransactWriteItem {
-	indexed := Indexed(b.Status, b.CardSaved)
-	var out []types.TransactWriteItem
-	for _, st := range Stops(b) {
-		if indexed {
-			out = append(out, types.TransactWriteItem{Put: &types.Put{TableName: &a.table, Item: scheduleAttrs(st)}})
-		} else {
-			out = append(out, types.TransactWriteItem{Delete: &types.Delete{TableName: &a.table, Key: scheduleKey(st)}})
-		}
-	}
-	return out
-}
-
-func scheduleKey(s ScheduleItem) map[string]types.AttributeValue {
-	return map[string]types.AttributeValue{"pk": str(s.PK()), "sk": str(s.SK())}
-}
-
-func scheduleAttrs(s ScheduleItem) map[string]types.AttributeValue {
-	return map[string]types.AttributeValue{
-		"pk": str(s.PK()), "sk": str(s.SK()), "recordType": str("scheduleStop"),
-		// date is the legacy attribute the reader (Schedule) uses and serviceDate is its readable copy; windowId and
-		// serviceWindowId likewise. Neither legacy name is removed or renamed.
-		"date": str(string(s.Date)), "serviceDate": str(string(s.Date)), "leg": str(s.Leg), "kind": str(s.Kind),
-		"windowId": str(s.WindowID), "serviceWindowId": str(s.WindowID), "status": str(s.Status), "bookingId": str(s.BookingID),
-	}
-}
-
-// ScheduleAttrs is the stored shape of a schedule item, shared with the backfill command.
-func ScheduleAttrs(s ScheduleItem) map[string]types.AttributeValue { return scheduleAttrs(s) }
-
-// Schedule queries each month partition the range touches for the items dated from..to. sk starts with the date, so
-// BETWEEN from and to plus "~" (above every character that follows the date) takes whole days. It uses a strongly
-// consistent read and follows pagination.
-func (a *AWS) Schedule(ctx context.Context, from, to calendar.Date) ([]ScheduleItem, error) {
-	if !from.Valid() || !to.Valid() || to < from {
-		return nil, nil
-	}
-	var out []ScheduleItem
-	seen := map[string]bool{}
-	for d := from; d <= to; d = d.AddDays(1) {
-		pk := SchedulePK(d)
-		if seen[pk] {
-			continue
-		}
-		seen[pk] = true
-		var start map[string]types.AttributeValue
-		for {
-			res, err := a.c.Query(ctx, &dynamodb.QueryInput{
-				TableName:              &a.table,
-				KeyConditionExpression: ptr("pk = :pk AND sk BETWEEN :lo AND :hi"),
-				ExpressionAttributeValues: map[string]types.AttributeValue{
-					":pk": str(pk), ":lo": str(string(from)), ":hi": str(string(to) + "~"),
-				},
-				ConsistentRead:    ptr(true),
-				ExclusiveStartKey: start,
-			})
-			if err != nil {
-				return nil, err
-			}
-			for _, it := range res.Items {
-				if si, ok := decodeSchedule(it); ok {
-					out = append(out, si)
-				}
-			}
-			if len(res.LastEvaluatedKey) == 0 {
-				break
-			}
-			start = res.LastEvaluatedKey
-		}
-	}
-	return out, nil
-}
-
-func decodeSchedule(it map[string]types.AttributeValue) (ScheduleItem, bool) {
-	s := func(k string) string {
-		v, _ := it[k].(*types.AttributeValueMemberS)
-		if v == nil {
-			return ""
-		}
-		return v.Value
-	}
-	si := ScheduleItem{
-		Date: calendar.Date(s("date")), Leg: s("leg"), Kind: s("kind"), WindowID: s("windowId"),
-		Status: s("status"), BookingID: s("bookingId"),
-	}
-	return si, si.Date.Valid() && si.BookingID != "" && si.Kind != ""
 }
 
 // Apply is SetStatus plus the history entry, counts and optional payment fields, in one transaction with the schedule
@@ -834,19 +747,7 @@ func (a *AWS) rescheduleOnce(ctx context.Context, id string, r Reschedule) error
 		},
 	}
 	items := []types.TransactWriteItem{{Update: update}}
-	fresh := map[string]bool{}
-	next := Stops(b)
-	for _, st := range next {
-		fresh[st.PK()+"|"+st.SK()] = true
-	}
-	for _, st := range old {
-		if !fresh[st.PK()+"|"+st.SK()] {
-			items = append(items, types.TransactWriteItem{Delete: &types.Delete{TableName: &a.table, Key: scheduleKey(st)}})
-		}
-	}
-	for _, st := range next {
-		items = append(items, types.TransactWriteItem{Put: &types.Put{TableName: &a.table, Item: scheduleAttrs(st)}})
-	}
+	items = append(items, StopWrites(a.scheduleTable, StopKeys(old), ScheduleItems(b))...)
 	// The token items' expiry follows the new pickup date. An item that is gone (expired and swept, or never written for
 	// an old booking) is skipped, so it can never block the move. Each update requires its item to exist, so a stub is
 	// never created; one that vanishes after the read fails that condition and Reschedule reads again once.

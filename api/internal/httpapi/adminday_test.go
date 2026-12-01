@@ -471,3 +471,21 @@ func TestWebhookConfirmFailureWritesNoScheduleItems(t *testing.T) {
 		t.Fatalf("items = %+v", got)
 	}
 }
+
+// Stops that start together sort by kind (dropoff before pickup), whatever order the schedule table returns them in,
+// and the schedule key's own kind order agrees.
+func TestAdminDayKindTieBreakAtSameStart(t *testing.T) {
+	e := newDayEnv(t)
+	pick := e.seed("a0000000000000000000000000000001", bookings.StatusConfirmed, func(b *bookings.Booking) {
+		b.Trip.DropoffDate, b.Trip.DropoffWindow, b.Trip.PickupDate, b.Trip.PickupWindow = "2026-11-28", "sat-am", "2026-12-05", "sat-pm"
+	})
+	drop := e.seed("a0000000000000000000000000000002", bookings.StatusConfirmed, func(b *bookings.Booking) { b.Trip.DropoffWindow = "sat-pm" })
+	got := e.get("/day?date=2026-12-05")["stops"].([]any)
+	if len(got) != 2 {
+		t.Fatalf("stops = %+v", got)
+	}
+	first, second := got[0].(map[string]any), got[1].(map[string]any)
+	if first["bookingId"] != drop || first["kind"] != "dropoff" || second["bookingId"] != pick || second["kind"] != "pickup" {
+		t.Fatalf("order = %+v", got)
+	}
+}
