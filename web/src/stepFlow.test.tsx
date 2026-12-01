@@ -679,14 +679,42 @@ describe('step flow', () => {
     ).toBeTruthy();
   });
 
-  it('falls back to step 1 for ?step without a quote, keeping other parameters', async () => {
+  it('falls back to step 1 for ?step without a quote, keeping other parameters and explaining the restart', async () => {
     window.history.replaceState(null, '', '/?step=details&utm_source=fb');
     stub();
     render(<App />);
     expect(document.getElementById('how-it-works')).toBeTruthy();
     expect(screen.queryByText(/Step \d of 3/)).toBeNull();
+    expect(
+      screen.getByText(/Your quote stays in the tab where you started/),
+    ).toBeTruthy();
     await waitFor(() => expect(step()).toBeNull());
     expect(window.location.search).toBe('?utm_source=fb');
+  });
+
+  it('keeps the quote when ?step=dates is reopened with persisted sessionStorage state', async () => {
+    const first = stub();
+    const view = render(<App />);
+    await toDates();
+    expect(first.calls.filter((c) => c.url === '/api/quote')).toHaveLength(1);
+    view.unmount();
+
+    // Simulate reload / duplicated tab with ?step=dates and the same sessionStorage.
+    window.history.replaceState(null, '', '/?step=dates');
+    const second = stub();
+    render(<App />);
+    expect(await screen.findByText('Step 2 of 3 · Dates')).toBeTruthy();
+    await screen.findByRole('button', { name: /Saturday, December 5$/ });
+    expect(step()).toBe('dates');
+    expect(screen.getByText('$157.00')).toBeTruthy();
+    // No redundant paid /api/quote call on restore.
+    expect(second.calls.filter((c) => c.url === '/api/quote')).toHaveLength(0);
+    // Back returns to step 1 with addresses intact.
+    fireEvent.click(screen.getByRole('button', { name: /Back/ }));
+    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    expect(
+      [...document.querySelectorAll('.addr-value')].map((e) => e.textContent),
+    ).toEqual([PLACES.d1.label, PLACES.p1.label]);
   });
 
   it('returns to the dates with a notice when the booking finds the hold gone', async () => {

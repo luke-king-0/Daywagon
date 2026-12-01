@@ -228,20 +228,106 @@ function ServiceSwitch(props: {
 // A doorstep trip's fee depends on its own address only.
 const spotKey = (a: PickedAddress) => `${a.lat},${a.lng}`;
 
+const QUOTE_STORAGE_KEY = 'rb.quote.v1';
+
+interface SavedQuote {
+  dropoff: PickedAddress | null;
+  pickup: PickedAddress | null;
+  selfReturn: boolean;
+  selfPickupOn: boolean;
+  plan: Plan;
+  addOns: QuoteRequest['addOns'];
+  result: Quote;
+  spots: QuotedSpots | null;
+  pricing: Pricing;
+}
+
+function readSavedQuote(): SavedQuote | null {
+  try {
+    const raw = window.sessionStorage?.getItem(QUOTE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedQuote>;
+    if (
+      !parsed ||
+      !parsed.result ||
+      typeof parsed.result.totalCents !== 'number' ||
+      !Array.isArray(parsed.result.lines) ||
+      (parsed.plan !== '1w' && parsed.plan !== '2w') ||
+      !parsed.addOns
+    ) {
+      return null;
+    }
+    return {
+      dropoff: parsed.dropoff ?? null,
+      pickup: parsed.pickup ?? null,
+      selfReturn: Boolean(parsed.selfReturn),
+      selfPickupOn: Boolean(parsed.selfPickupOn),
+      plan: parsed.plan,
+      addOns: {
+        bigTotes: Number(parsed.addOns.bigTotes) || 0,
+        smallTotes: Number(parsed.addOns.smallTotes) || 0,
+        dollies: Number(parsed.addOns.dollies) || 0,
+      },
+      result: parsed.result,
+      spots: parsed.spots ?? null,
+      pricing: parsed.pricing ?? FALLBACK_PRICING,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedQuote(saved: SavedQuote | null): void {
+  try {
+    if (!saved) window.sessionStorage?.removeItem(QUOTE_STORAGE_KEY);
+    else
+      window.sessionStorage?.setItem(QUOTE_STORAGE_KEY, JSON.stringify(saved));
+  } catch {
+    // private mode or quota errors must not break quoting
+  }
+}
+
+function quoteInputKey(input: {
+  dropoff: PickedAddress | null;
+  pickup: PickedAddress | null;
+  selfReturn: boolean;
+  selfPickup: boolean;
+  plan: Plan;
+  addOns: QuoteRequest['addOns'];
+}): string {
+  const { dropoff, pickup, selfReturn, selfPickup, plan, addOns } = input;
+  return `${selfPickup ? '' : `${dropoff?.lat},${dropoff?.lng}`}|${selfReturn ? '' : `${pickup?.lat},${pickup?.lng}`}|${selfReturn}|${plan}|${addOns.bigTotes},${addOns.smallTotes},${addOns.dollies}${selfPickup ? '|pickup' : ''}`;
+}
+
 export function QuotePage() {
-  const [dropoff, setDropoff] = useState<PickedAddress | null>(null);
-  const [pickup, setPickup] = useState<PickedAddress | null>(null);
-  const [selfReturn, setSelfReturn] = useState(false);
-  const [selfPickupOn, setSelfPickupOn] = useState(false);
-  const [plan, setPlan] = useState<Plan>('1w');
-  const [addOns, setAddOns] = useState({
-    bigTotes: 0,
-    smallTotes: 0,
-    dollies: 0,
+  const [boot] = useState(() => {
+    const urlStep = stepFromUrl();
+    const saved = urlStep !== 'quote' ? readSavedQuote() : null;
+    return { urlStep, saved };
   });
-  const [result, setResult] = useState<Quote | null>(null);
+  const saved = boot.saved;
+
+  const [dropoff, setDropoff] = useState<PickedAddress | null>(
+    saved?.dropoff ?? null,
+  );
+  const [pickup, setPickup] = useState<PickedAddress | null>(
+    saved?.pickup ?? null,
+  );
+  const [selfReturn, setSelfReturn] = useState(saved?.selfReturn ?? false);
+  const [selfPickupOn, setSelfPickupOn] = useState(
+    saved?.selfPickupOn ?? false,
+  );
+  const [plan, setPlan] = useState<Plan>(saved?.plan ?? '1w');
+  const [addOns, setAddOns] = useState(
+    saved?.addOns ?? {
+      bigTotes: 0,
+      smallTotes: 0,
+      dollies: 0,
+    },
+  );
+  const [result, setResult] = useState<Quote | null>(saved?.result ?? null);
   // A quote has landed for these addresses. It survives a failed re-price, so the options stay on screen to retry.
-  const [hadQuote, setHadQuote] = useState(false);
+  const [hadQuote, setHadQuote] = useState(Boolean(saved));
   // The pickup trip's fee from the latest non-self-return quote, tagged with the inputs it was quoted for.
   const [pickupSaving, setPickupSaving] = useState<{
     key: string;
@@ -254,15 +340,36 @@ export function QuotePage() {
     feeCents: number;
     billableMiles: number;
   } | null>(null);
-  const [spots, setSpots] = useState<QuotedSpots | null>(null);
-  const [status, setStatus] = useState<QuoteStatus>('idle');
+  const [spots, setSpots] = useState<QuotedSpots | null>(saved?.spots ?? null);
+  const [status, setStatus] = useState<QuoteStatus>(saved ? 'ready' : 'idle');
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [errorStatus, setErrorStatus] = useState(0);
-  const [pricing, setPricing] = useState<Pricing>(FALLBACK_PRICING);
+  const [pricing, setPricing] = useState<Pricing>(
+    saved?.pricing ?? FALLBACK_PRICING,
+  );
   const [pricingFailed, setPricingFailed] = useState(false);
   const [pricingAttempt, setPricingAttempt] = useState(0);
   const [quoteAttempt, setQuoteAttempt] = useState(0);
-  const [step, setStep] = useState<Step>('quote');
+  const [step, setStep] = useState<Step>(saved ? 'dates' : 'quote');
+  const [restartNotice, setRestartNotice] = useState(
+    boot.urlStep !== 'quote' && !saved
+      ? 'Your quote stays in the tab where you started. Enter your addresses or options below to pick dates here, or return to your original tab.'
+      : '',
+  );
+  // Skip one initial /api/quote call when restoring a persisted quote unchanged.
+  const restoredKey = useRef<string | null>(
+    saved
+      ? quoteInputKey({
+          dropoff: saved.dropoff,
+          pickup: saved.pickup,
+          selfReturn: saved.selfReturn,
+          selfPickup:
+            saved.pricing.selfPickupAvailable === true && saved.selfPickupOn,
+          plan: saved.plan,
+          addOns: saved.addOns,
+        })
+      : null,
+  );
   // The address being edited from its summary row. The field replaces the row until it is confirmed again.
   const [editing, setEditing] = useState<'drop' | 'pickup' | null>(null);
   const savedEdit = useRef<PickedAddress | null>(null);
@@ -302,16 +409,30 @@ export function QuotePage() {
   // While an address is being edited, the previous quote stays until the new address is confirmed.
   const editingRef = useRef(editing);
   editingRef.current = editing;
+  const inputKey = quoteInputKey({
+    dropoff,
+    pickup,
+    selfReturn,
+    selfPickup,
+    plan,
+    addOns: { bigTotes, smallTotes, dollies },
+  });
   useEffect(() => {
     if ((needDrop && !dropoff) || (needPickup && !pickup)) {
       if (!editingRef.current) {
         setResult(null);
         setSpots(null);
         setHadQuote(false);
+        writeSavedQuote(null);
       }
       setStatus('idle');
       return;
     }
+    if (restoredKey.current === inputKey && quoteAttempt === 0) {
+      restoredKey.current = null;
+      return;
+    }
+    restoredKey.current = null;
     const req: QuoteRequest = {
       selfReturn,
       plan,
@@ -369,6 +490,7 @@ export function QuotePage() {
           });
           setErrorCode(null);
           setHadQuote(true);
+          setRestartNotice('');
           setStatus('ready');
         },
         (err) => {
@@ -395,6 +517,34 @@ export function QuotePage() {
     smallTotes,
     dollies,
     quoteAttempt,
+  ]);
+
+  // Persist the active quote in sessionStorage so reloading or duplicating ?step=dates keeps the quote.
+  useEffect(() => {
+    if (!result) return;
+    writeSavedQuote({
+      dropoff,
+      pickup,
+      selfReturn,
+      selfPickupOn,
+      plan,
+      addOns: { bigTotes, smallTotes, dollies },
+      result,
+      spots,
+      pricing,
+    });
+  }, [
+    result,
+    dropoff,
+    pickup,
+    selfReturn,
+    selfPickupOn,
+    plan,
+    bigTotes,
+    smallTotes,
+    dollies,
+    spots,
+    pricing,
   ]);
 
   // The pickup fee comes from distance, so changing the rental length does not invalidate it.
@@ -496,9 +646,14 @@ export function QuotePage() {
   showRef.current = show;
 
   useEffect(() => {
-    // A shared or reloaded ?step= link has no quote behind it.
-    if (stepFromUrl() !== 'quote') {
-      window.history.replaceState(null, '', stepUrl('quote'));
+    // Reconcile the initial ?step= URL with whatever quote state could be restored.
+    const want = stepFromUrl();
+    if (want !== 'quote') {
+      if (!latest.current.result) {
+        window.history.replaceState(null, '', stepUrl('quote'));
+      } else if (want === 'details' && !latest.current.hold) {
+        window.history.replaceState(null, '', stepUrl('dates'));
+      }
     }
     const onPop = () => {
       const { result: r, hold, step: cur } = latest.current;
@@ -679,6 +834,12 @@ export function QuotePage() {
                   <KitIllustration decorative />
                 </div>
               </>
+            )}
+
+            {restartNotice && (
+              <div class="restart-notice" role="status">
+                <p>{restartNotice}</p>
+              </div>
             )}
 
             <section

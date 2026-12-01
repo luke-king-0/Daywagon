@@ -3164,3 +3164,17 @@ label,
   margin: 0;
   flex: 1 1 12rem;
 }
+
+.restart-notice {
+  background: var(--notice-bg);
+  border: 1px solid var(--notice-border);
+  color: var(--notice-fg);
+  border-radius: var(--radius-10);
+  padding: var(--space-10) var(--space-12);
+  font-size: var(--fs-13);
+  line-height: 1.4;
+}
+
+.restart-notice p {
+  margin: 0;
+}
