@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"time"
@@ -38,6 +40,31 @@ func captureRoute(next http.Handler) http.Handler {
 	})
 }
 
+// errorBodyCap bounds how much of a response body logRequests keeps to read the error code from. The API's error
+// bodies are {"error":"<code>"} and well under this; anything longer is not one.
+const errorBodyCap = 512
+
+// headWriter keeps the first errorBodyCap bytes written to it and discards the rest.
+type headWriter struct{ buf bytes.Buffer }
+
+func (h *headWriter) Write(p []byte) (int, error) {
+	if room := errorBodyCap - h.buf.Len(); room > 0 {
+		h.buf.Write(p[:min(room, len(p))])
+	}
+	return len(p), nil
+}
+
+// errorCode returns the "error" field of a {"error":"code"} body, or "" when the body is anything else.
+func (h *headWriter) errorCode() string {
+	var body struct {
+		Error string `json:"error"`
+	}
+	if h.buf.Len() == 0 || h.buf.Len() >= errorBodyCap || json.Unmarshal(h.buf.Bytes(), &body) != nil {
+		return ""
+	}
+	return body.Error
+}
+
 func requestID(ctx context.Context) string {
 	if gateway, ok := core.GetAPIGatewayV2ContextFromContext(ctx); ok && gateway.RequestID != "" {
 		return gateway.RequestID
@@ -63,6 +90,8 @@ func logRequests(next http.Handler) http.Handler {
 		ctx := reqlog.WithLogger(context.WithValue(r.Context(), requestLogKey{}, state), logger)
 		w.Header().Set("X-Request-Id", id)
 		out := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		head := &headWriter{}
+		out.Tee(head)
 		started := time.Now()
 		defer func() {
 			p := recover()
@@ -85,6 +114,11 @@ func logRequests(next http.Handler) http.Handler {
 				level = slog.LevelError
 			case status == 0:
 				status = http.StatusOK
+			}
+			if status >= http.StatusBadRequest {
+				if code := head.errorCode(); code != "" {
+					attrs = append(attrs, slog.String("error_code", code))
+				}
 			}
 			logger.LogAttrs(ctx, level, "HTTP request", append(attrs, slog.Int("status", status))...)
 			if p == http.ErrAbortHandler {

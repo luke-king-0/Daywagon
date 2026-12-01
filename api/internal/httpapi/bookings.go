@@ -23,6 +23,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/routes"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
@@ -263,16 +264,17 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
 		hold, err := holdStore.Get(ctx, req.HoldID)
 		cancel()
-		if errors.Is(err, stock.ErrNotFound) {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_expired"})
-			return
-		}
-		if err != nil {
+		if err != nil && !errors.Is(err, stock.ErrNotFound) {
 			logErrorKind(r.Context(), "hold read failed", err)
 			storeUnavailable(w, "hold_unavailable")
 			return
 		}
-		if hold.Status != stock.StatusPending || !hold.ExpiresAt.After(now) {
+		if err != nil || hold.Status != stock.StatusPending || !hold.ExpiresAt.After(now) {
+			// A retry after the server already created the booking (the first answer was lost) gets that booking back,
+			// as the first success did. Nothing is created, extended or charged again.
+			if replayedBooking(r.Context(), w, store, req.HoldID) {
+				return
+			}
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_expired"})
 			return
 		}
@@ -365,6 +367,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		ctx, cancel = context.WithTimeout(r.Context(), lookupTimeout)
 		id, err := store.Create(ctx, b, replaces)
 		cancel()
+		reqlog.SetBookingID(r.Context(), id)
 		if errors.Is(err, bookings.ErrHoldClaimed) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_mismatch"})
 			return
@@ -496,6 +499,7 @@ func existingBooking(parent context.Context, w http.ResponseWriter, store bookin
 	}
 	var cur bookings.Booking
 	if err == nil {
+		reqlog.SetBookingID(ctx, owner)
 		cur, err = store.Get(ctx, owner)
 	}
 	if errors.Is(err, bookings.ErrNotFound) {
@@ -516,6 +520,37 @@ func existingBooking(parent context.Context, w http.ResponseWriter, store bookin
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_mismatch"})
 	}
 	return "", true
+}
+
+// replayedBooking answers a retried request whose hold is no longer live because its own booking already used it
+// (confirmed on dev, or paid while the first answer was lost). It writes 200 with that booking and its saved page, or
+// 503 on a store failure, and returns true. It returns false when the hold has no live booking: none, failed,
+// cancelled or expired, so the caller reports hold_expired.
+func replayedBooking(parent context.Context, w http.ResponseWriter, store bookings.Store, holdID string) bool {
+	ctx, cancel := context.WithTimeout(parent, lookupTimeout)
+	defer cancel()
+	owner, err := store.HoldOwner(ctx, holdID)
+	var cur bookings.Booking
+	if err == nil {
+		cur, err = store.Get(ctx, owner)
+	}
+	if errors.Is(err, bookings.ErrNotFound) {
+		return false
+	}
+	if err != nil {
+		logErrorKind(ctx, "hold booking read failed", err)
+		storeUnavailable(w, "booking_unavailable")
+		return true
+	}
+	switch cur.Status {
+	case bookings.StatusPendingPayment, bookings.StatusPendingReview, bookings.StatusConfirmed:
+		if cur.CheckoutURL == "" {
+			return false
+		}
+		checkoutResponse(w, http.StatusOK, owner, cur.CheckoutURL)
+		return true
+	}
+	return false
 }
 
 // resolveForStorage looks up a place under the Storage intended use and writes the error response on failure.
@@ -593,6 +628,7 @@ func getBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			unavailable(w, http.StatusServiceUnavailable)
 			return
 		}
+		reqlog.SetBookingID(r.Context(), id)
 		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
 		defer cancel()
 		b, err := store.Get(ctx, id)

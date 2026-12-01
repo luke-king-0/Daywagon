@@ -12,6 +12,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
@@ -92,6 +93,7 @@ func stripeWebhook(pay payments.Checkout, store bookings.Store, holds stock.Stor
 func processEvent(ctx context.Context, ev payments.Event, pay payments.Checkout, store bookings.Store, holds stock.Store, notifier notify.Notifier) error {
 	var b bookings.Booking
 	if bookings.ValidID(ev.BookingID) {
+		reqlog.SetBookingID(ctx, ev.BookingID)
 		var err error
 		b, err = store.Get(ctx, ev.BookingID)
 		if err != nil && !errors.Is(err, bookings.ErrNotFound) {

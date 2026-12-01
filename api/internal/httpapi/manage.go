@@ -14,6 +14,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
 )
 
 // manageNow is the clock manage handlers use for expiry and rate-limit windows; tests replace it.
@@ -209,6 +210,7 @@ func manageBooking(w http.ResponseWriter, r *http.Request, store bookings.Store,
 	if !ok {
 		return miss()
 	}
+	reqlog.SetBookingID(ctx, id)
 	b, err := store.Get(ctx, id)
 	if errors.Is(err, bookings.ErrNotFound) {
 		return miss()

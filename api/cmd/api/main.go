@@ -106,6 +106,12 @@ func newAPI(cfg config.Config, standalone bool) (http.Handler, *balance.Job) {
 	routeProvider := routes.NewCached(routes.NewAWS(georoutes.NewFromConfig(awsCfg)), routeCacheTTL, routeCacheMax)
 	keys := mapkey.NewAWS(location.NewFromConfig(awsCfg))
 	pay := newPayments(ctx, cfg, loader)
+	if fake, ok := pay.(*payments.DevFake); ok {
+		// Lambda containers do not share memory: the fake's balance intents ride in DynamoDB (dev only).
+		if st, ok := bookingStore.(payments.IntentStore); ok {
+			fake.SetStore(st)
+		}
+	}
 	cfg.StripePublishableKey = stripePublishableKey(ctx, cfg, pay, loader)
 	job := &balance.Job{Store: bookingStore, Pay: pay, StripeConfigured: cfg.StripeConfigured(),
 		Notifier: notify.Noop{}, Cal: calendar.DefaultConfig(), Now: time.Now}

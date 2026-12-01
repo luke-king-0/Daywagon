@@ -51,6 +51,26 @@ type StackProps struct {
 	StripeEnabled bool
 }
 
+// notFoundCodeHead and notFoundCodeTail wrap the security headers in the viewer-request function that answers an
+// unknown site path (no extension, not "/") with a generated 404 page. Anything else goes on to S3 untouched.
+const (
+	notFoundCodeHead = `function handler(event) {
+  var uri = event.request.uri;
+  if (uri === '/' || uri.lastIndexOf('.') > uri.lastIndexOf('/')) {
+    return event.request;
+  }
+`
+	notFoundCodeTail = `  h['content-type'] = { value: 'text/html; charset=utf-8' };
+  h['cache-control'] = { value: 'no-cache' };
+  return {
+    statusCode: 404,
+    statusDescription: 'Not Found',
+    headers: h,
+    body: '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Page not found | ReadyBorrow Rentals</title><link rel="icon" href="/favicon.svg"></head><body><main><h1>We couldn\'t find that page</h1><p>The link may be old or mistyped.</p><p><a href="/">Go to ReadyBorrow Rentals</a></p></main></body></html>'
+  };
+}`
+)
+
 // viewerIPFunctionCode is the viewer-request function on /api/*. event.viewer.ip is a bare IPv4 or IPv6 address.
 // Assigning the header replaces any value the client sent.
 const viewerIPFunctionCode = `function handler(event) {
@@ -86,10 +106,9 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	stack := awscdk.NewStack(scope, jsii.String("ReadyBorrow-"+p.Stage), &awscdk.StackProps{Env: p.Env})
 
 	tablePrefix := "readyborrow-" + p.Stage
-	var tableArns []*string
+	tables := map[string]awsdynamodb.Table{}
 	for _, spec := range tableSpecs {
-		t := newTable(stack, tablePrefix, spec, removal, isProd)
-		tableArns = append(tableArns, t.TableArn(), jsii.String(*t.TableArn()+"/index/*"))
+		tables[spec.name] = newTable(stack, tablePrefix, spec, removal, isProd)
 	}
 
 	logGroup := awslogs.NewLogGroup(stack, jsii.String("ApiLogGroup"), &awslogs.LogGroupProps{
@@ -135,17 +154,22 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 		fn.AddEnvironment(jsii.String("SELF_PICKUP_ENABLED"), jsii.String("true"), nil)
 		fn.AddEnvironment(jsii.String("FAKE_PAYMENTS_ENABLED"), jsii.String("true"), nil)
 	}
-	// Not GrantReadWriteData: that also grants Scan, BatchGetItem, BatchWriteItem, DescribeTable and more.
-	// The API uses only these calls; TransactWriteItems is authorised per item action (Put, Update, Delete,
-	// ConditionCheck). The index ARNs cover the holds and bookings work queues.
-	fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
-		Actions: &[]*string{
-			jsii.String("dynamodb:GetItem"), jsii.String("dynamodb:PutItem"), jsii.String("dynamodb:UpdateItem"),
-			jsii.String("dynamodb:DeleteItem"), jsii.String("dynamodb:Query"),
-			jsii.String("dynamodb:ConditionCheckItem"),
-		},
-		Resources: &tableArns,
-	}))
+	// Not GrantReadWriteData: that also grants Scan, BatchGetItem, BatchWriteItem, DescribeTable and more. One
+	// statement per table, each with only the calls the API makes on it (tableSpec.actions). TransactWriteItems is
+	// authorised per item action (Put, Update, Delete, ConditionCheck), so those are counted into the table they hit.
+	// A table's index ARN is added only where it has an index the API queries.
+	for _, spec := range tableSpecs {
+		t := tables[spec.name]
+		resources := []*string{t.TableArn()}
+		if len(spec.gsis) > 0 {
+			resources = append(resources, jsii.String(*t.TableArn()+"/index/*"))
+		}
+		var actions []*string
+		for _, a := range spec.actions {
+			actions = append(actions, jsii.String("dynamodb:"+a))
+		}
+		fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{Actions: &actions, Resources: &resources}))
+	}
 	// A String parameter needs no KMS permission.
 	fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 		Actions:   &[]*string{jsii.String("ssm:GetParameter")},
@@ -232,10 +256,10 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	// The headers are set by a viewer-response CloudFront Function, not a response headers policy: the CloudFront
 	// Free flat-rate plan (founder, 2026-11-29) does not allow custom response headers policies. The CSP is enforced
 	// on every stage, and violations go to /api/csp-report, which logs only the directive and blocked host.
-	headersCode := awscdk.Fn_Join(jsii.String(""), &[]*string{
-		jsii.String(`function handler(event) {
-  var h = event.response.headers;
-  h['strict-transport-security'] = { value: 'max-age=31536000; includeSubDomains' };
+	// headerLines assigns the security headers onto h; the viewer-response function and the generated not-found
+	// response share it, because a response a viewer-request function generates skips the viewer-response one.
+	headerLines := []*string{
+		jsii.String(`  h['strict-transport-security'] = { value: 'max-age=31536000; includeSubDomains' };
   h['x-content-type-options'] = { value: 'nosniff' };
   h['referrer-policy'] = { value: 'strict-origin-when-cross-origin' };
   h['x-frame-options'] = { value: 'DENY' };
@@ -243,18 +267,43 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
   h['content-security-policy'] = { value: "`),
 		csp,
 		jsii.String(`; report-uri /api/csp-report" };
-  return event.response;
-}`),
-	})
+`),
+	}
+	join := func(parts ...[]*string) *string {
+		var all []*string
+		for _, p := range parts {
+			all = append(all, p...)
+		}
+		return awscdk.Fn_Join(jsii.String(""), &all)
+	}
+	headersCode := join(
+		[]*string{jsii.String("function handler(event) {\n  var h = event.response.headers;\n")},
+		headerLines,
+		[]*string{jsii.String("  return event.response;\n}")},
+	)
 	headers := awscloudfront.NewFunction(stack, jsii.String("SecurityHeadersFn"), &awscloudfront.FunctionProps{
 		Code:    awscloudfront.FunctionCode_FromInline(headersCode),
 		Runtime: awscloudfront.FunctionRuntime_JS_2_0(),
 		Comment: jsii.String("Security response headers"),
 	})
-	headerFns := &[]*awscloudfront.FunctionAssociation{{
-		EventType: awscloudfront.FunctionEventType_VIEWER_RESPONSE,
-		Function:  headers,
-	}}
+	// Unknown site paths: the site is one page with hash routes, so every real URL is "/" or a file (it has an
+	// extension). Any other path, such as /terms, gets a friendly 404 page generated here instead of the S3
+	// AccessDenied XML. A CloudFront error-response mapping would also rewrite the API's own 403 and 404, so this
+	// function sits on the default behavior only. The body has no inline style or script: the CSP forbids both.
+	notFoundCode := join(
+		[]*string{jsii.String(notFoundCodeHead + "  var h = {};\n")},
+		headerLines,
+		[]*string{jsii.String(notFoundCodeTail)},
+	)
+	notFound := awscloudfront.NewFunction(stack, jsii.String("SiteNotFoundFn"), &awscloudfront.FunctionProps{
+		Code:    awscloudfront.FunctionCode_FromInline(notFoundCode),
+		Runtime: awscloudfront.FunctionRuntime_JS_2_0(),
+		Comment: jsii.String("Friendly 404 for unknown site paths"),
+	})
+	headerFns := &[]*awscloudfront.FunctionAssociation{
+		{EventType: awscloudfront.FunctionEventType_VIEWER_REQUEST, Function: notFound},
+		{EventType: awscloudfront.FunctionEventType_VIEWER_RESPONSE, Function: headers},
+	}
 
 	// The API's per-visitor limits need the client IP. CloudFront doesn't forward CloudFront-Viewer-Address through
 	// ALL_VIEWER_EXCEPT_HOST_HEADER, but that policy forwards every other viewer header, so a viewer-request function
@@ -269,7 +318,8 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 		{EventType: awscloudfront.FunctionEventType_VIEWER_RESPONSE, Function: headers},
 	}
 
-	// No error-response mapping (no SPA fallback): API 403/404 must reach the client unchanged.
+	// No error-response mapping (no SPA fallback): it would apply to the API behavior too, and API 403/404 must reach
+	// the client unchanged. Unknown site paths are answered by the notFound viewer-request function instead.
 	dist := awscloudfront.NewDistribution(stack, jsii.String("Distribution"), &awscloudfront.DistributionProps{
 		DefaultRootObject: jsii.String("index.html"),
 		WebAclId:          optionalString(p.WebACLArn),
@@ -409,22 +459,33 @@ type tableSpec struct {
 	// pitr turns on point-in-time recovery (every stage; founder OK'd dev backups 2026-12-01).
 	pitr bool
 	gsis []gsiSpec
+	// actions are the DynamoDB actions (without the "dynamodb:" prefix) the API Lambda uses on this table, derived from
+	// the stores in api/internal. A transaction's Put, Update, Delete and ConditionCheck items count as PutItem,
+	// UpdateItem, DeleteItem and ConditionCheckItem. The seed-inventory CLI runs under the operator's own identity.
+	actions []string
 }
 
 // tableSpecs is the 8-table data model (12c DD1). Keys and attributes are plain names, never pk/sk.
 var tableSpecs = []tableSpec{
-	{name: "inventory", pk: "itemId", pitr: true},
-	{name: "reservations", pk: "itemId", sk: "reservationId", pitr: true},
+	// inventory: stock reads the row and updates its allocation; rows are seeded by cmd/seed-inventory, never by the API.
+	{name: "inventory", pk: "itemId", pitr: true, actions: []string{"GetItem", "UpdateItem"}},
+	// reservations: the mirror rows written by stock holds, and queried for usage.
+	{name: "reservations", pk: "itemId", sk: "reservationId", pitr: true, actions: []string{"PutItem", "UpdateItem", "DeleteItem", "Query"}},
+	// holds: stock holds (Put, Update, ConditionCheck, Get), the booking claim (Update) and the expiry sweep (Query on the index). TTL removes rows.
 	{name: "holds", pk: "holdId", ttl: "deleteAfter", pitr: true, gsis: []gsiSpec{
 		{name: "pending-by-expiry", pk: "pendingQueue", sk: "expiresAt"},
-	}},
+	}, actions: []string{"GetItem", "PutItem", "UpdateItem", "ConditionCheckItem", "Query"}},
+	// bookings: bookings are never deleted. The money queue is queried on its index.
 	{name: "bookings", pk: "bookingId", pitr: true, gsis: []gsiSpec{
 		{name: "pending-money", pk: "moneyQueue", sk: "moneyCheckedAt"},
-	}},
-	{name: "schedule", pk: "serviceMonth", sk: "stopId", pitr: true},
-	{name: "admin", pk: "kind", sk: "id", ttl: "deleteAfter", pitr: true},
-	{name: "webhooks", pk: "eventId", ttl: "deleteAfter"},
-	{name: "analytics", pk: "kind", sk: "id", ttl: "deleteAfter"},
+	}, actions: []string{"GetItem", "PutItem", "UpdateItem", "ConditionCheckItem", "Query"}},
+	// schedule: stop rows (transaction Put and Delete), day blocks (Update, Delete) and the month Query.
+	{name: "schedule", pk: "serviceMonth", sk: "stopId", pitr: true, actions: []string{"PutItem", "UpdateItem", "DeleteItem", "Query"}},
+	{name: "admin", pk: "kind", sk: "id", ttl: "deleteAfter", pitr: true, actions: []string{"GetItem", "PutItem", "UpdateItem", "DeleteItem", "Query"}},
+	// webhooks: event markers and the dev fake intents; rows expire by TTL.
+	{name: "webhooks", pk: "eventId", ttl: "deleteAfter", actions: []string{"GetItem", "PutItem"}},
+	// analytics: waitlist and demand puts, funnel counter updates; rows expire by TTL.
+	{name: "analytics", pk: "kind", sk: "id", ttl: "deleteAfter", actions: []string{"PutItem", "UpdateItem"}},
 }
 
 func stringAttr(name string) *awsdynamodb.Attribute {

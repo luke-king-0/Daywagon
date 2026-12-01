@@ -3,13 +3,14 @@ package httpapi
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 
 	"github.com/aws/smithy-go"
 	"github.com/stripe/stripe-go/v87"
 
+	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/routes"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
@@ -42,7 +43,7 @@ func logOperationError(ctx context.Context, event, operation, msg string, err er
 }
 
 func errorAttrs(err error) []slog.Attr {
-	kind := fmt.Sprintf("%T", err)
+	kind := reqlog.TypeName(err)
 	var ae smithy.APIError
 	var se *stripe.Error
 	switch {
@@ -63,6 +64,10 @@ func errorAttrs(err error) []slog.Attr {
 		kind = "route_incomplete"
 	case errors.Is(err, routes.ErrMalformedPosition):
 		kind = "route_malformed"
+	case errors.Is(err, payments.ErrCardDeclined):
+		kind = "card_declined"
+	case errors.Is(err, payments.ErrAuthenticationRequired):
+		kind = "authentication_required"
 	case errors.Is(err, stock.ErrConflict):
 		kind = "hold_conflict"
 	case errors.Is(err, pricing.ErrInvalidPlan):

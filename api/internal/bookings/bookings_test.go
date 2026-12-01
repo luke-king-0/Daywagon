@@ -1114,6 +1114,31 @@ func TestAWSEventShape(t *testing.T) {
 	}
 }
 
+func TestAWSDevIntentsRoundTrip(t *testing.T) {
+	f := &fakeDDB{}
+	a := newTestAWS(f)
+	if got, err := a.LoadDevIntents(ctx, "bk1"); err != nil || got != nil {
+		t.Fatalf("load before save = %q, %v", got, err)
+	}
+	if err := a.SaveDevIntents(ctx, "bk1", []byte(`[{"ID":"pi_fake_bk1_1"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SaveDevIntents(ctx, "bk1", []byte(`[{"ID":"pi_fake_bk1_1"},{"ID":"pi_fake_bk1_2"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.LoadDevIntents(ctx, "bk1")
+	if err != nil || string(got) != `[{"ID":"pi_fake_bk1_1"},{"ID":"pi_fake_bk1_2"}]` {
+		t.Fatalf("load = %q, %v", got, err)
+	}
+	p := f.puts[len(f.puts)-1]
+	if *p.TableName != "webhooks" || strAttr(p.Item, "eventId") != "devfake_intents#bk1" || p.ConditionExpression != nil {
+		t.Errorf("put = %+v", p)
+	}
+	if _, ok := p.Item["deleteAfter"].(*types.AttributeValueMemberN); !ok {
+		t.Error("devfake intents item has no TTL")
+	}
+}
+
 func TestAWSErrors(t *testing.T) {
 	boom := errors.New("boom")
 	a := newPlainAWS(errClient{boom})

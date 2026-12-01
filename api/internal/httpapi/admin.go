@@ -92,7 +92,8 @@ func adminRoutes(svc *admin.Service, cfg config.Config, store bookings.Store, ho
 }
 
 // adminCommon sets no-store, answers 503 without a service, and refuses a state-changing request whose Origin is
-// not the site or whose Content-Type is not application/json (layers behind SameSite=Strict).
+// missing or not the site, or whose Content-Type is not application/json (layers behind SameSite=Strict). Browsers
+// always send Origin on a POST or DELETE, so a request without one is a script, never the admin page.
 func adminCommon(svc *admin.Service) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -102,7 +103,7 @@ func adminCommon(svc *admin.Service) func(http.Handler) http.Handler {
 				return
 			}
 			if r.Method != http.MethodGet && r.Method != http.MethodHead {
-				if o := r.Header.Get("Origin"); o != "" && o != svc.Origin() {
+				if r.Header.Get("Origin") != svc.Origin() {
 					writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
 					return
 				}
