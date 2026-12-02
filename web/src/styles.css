@@ -2782,12 +2782,6 @@ label,
   margin: 0;
 }
 
-.rp-manage-url {
-  font-size: var(--fs-13);
-  word-break: break-all;
-  font-family: ui-monospace, monospace;
-}
-
 .rp-manage-actions {
   display: flex;
   flex-wrap: wrap;
@@ -3445,7 +3439,7 @@ label,
 }
 
 /* Keep the selected day's times directly below one week of dates. */
-@media (min-width: 700px) {
+@media (min-width: 421px) {
   .dp-wkd,
   .dp-wkd + .dp-wkd {
     width: 100%;
@@ -3753,4 +3747,108 @@ label,
 }
 .reservation-access form p {
   margin: 0;
+}
+
+.header-nav .reservation-nav {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--green);
+  font-weight: 700;
+}
+@media (max-width: 520px) {
+  .header-inner,
+  .header-nav {
+    gap: var(--space-8);
+  }
+  .header-nav {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .header-nav nav:has(.nav-extra) {
+    display: none;
+  }
+}
+
+.admin .step-panel.admin-week {
+  width: 100%;
+  max-width: 75rem;
+  min-width: 0;
+}
+.week-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+}
+.week-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.week-table {
+  width: 100%;
+  min-width: 54rem;
+  border-collapse: collapse;
+  table-layout: fixed;
+  background: var(--surface);
+}
+.week-table th,
+.week-table td {
+  padding: var(--space-8);
+  border: 1px solid var(--border);
+  vertical-align: top;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.week-table th {
+  font-size: var(--fs-13);
+  background: var(--bg);
+}
+.week-table th a {
+  color: var(--green);
+}
+.week-table [aria-current='date'] {
+  text-decoration-thickness: 3px;
+}
+.week-event {
+  display: grid;
+  gap: var(--space-4);
+  background: var(--green-tint);
+  border-left: 3px solid var(--green);
+  border-radius: var(--radius-6);
+  padding: var(--space-8);
+  font-size: var(--fs-13);
+  color: var(--fg);
+  text-decoration: none;
+}
+.week-event + .week-event {
+  margin-top: var(--space-6);
+}
+.week-event[data-kind='pickup'],
+.week-event[data-kind='handoff_return'],
+.week-event[data-kind='self_return'] {
+  border-color: var(--fg);
+  background: var(--bg);
+}
+.week-event:hover strong {
+  text-decoration: underline;
+}
+
+.dp-scroll-hint {
+  display: grid;
+  gap: var(--space-4);
+}
+.dp-scroll-hint select {
+  min-height: 44px;
+  max-width: 100%;
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-10);
+  padding: 0 var(--space-8);
+  font: inherit;
+}
+.dp-time-heading {
+  flex-basis: 100%;
+  margin: 0;
+  font-weight: 700;
 }

@@ -1692,7 +1692,7 @@ describe('customer manage link', () => {
 
   it('shows no link card without a managePath', async () => {
     openBooking(BOOKING);
-    await screen.findByRole('heading', { name: 'Trip' });
+    await screen.findByRole('heading', { name: 'Rental dates' });
     expect(
       screen.queryByRole('heading', { name: 'Customer manage link' }),
     ).toBeNull();
@@ -1954,6 +1954,19 @@ describe('party rentals in the admin', () => {
     expect(post(calls, 'settle-balance')).toBeTruthy();
   });
 
+  it('shows a paid deposit and the outstanding rental amount together', async () => {
+    openBooking(BOOKING);
+    for (const [label, amount] of [
+      ['Rental total', '$115.00'],
+      ['Paid toward rental', '$25.00 (deposit)'],
+      ['Remaining rental balance', '$90.00'],
+    ]) {
+      expect(
+        (await screen.findByText(label)).nextElementSibling?.textContent,
+      ).toBe(amount);
+    }
+  });
+
   it('shows zero remaining rental balance after payment', async () => {
     openBooking({
       ...BOOKING,
@@ -1964,7 +1977,7 @@ describe('party rentals in the admin', () => {
     expect(screen.queryByText('Due later')).toBeNull();
   });
 
-  it('offers Adjusted balance and labels Original due later once a short delivery balance is settled', async () => {
+  it('offers Adjusted balance once a short delivery balance is settled', async () => {
     openBooking({
       ...BOOKING,
       status: 'delivered',
@@ -1980,7 +1993,10 @@ describe('party rentals in the admin', () => {
         canSettle: false,
       },
     });
-    expect(await screen.findByText('Original due later')).toBeTruthy();
+    expect(
+      (await screen.findByText('Remaining rental balance')).nextElementSibling
+        ?.textContent,
+    ).toBe('$0.00');
     click(await find('Add an extra charge'));
     expect(
       screen.getByRole('option', { name: 'Adjusted balance' }),

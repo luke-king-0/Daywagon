@@ -248,12 +248,18 @@ export function DayStrip(props: {
   const entries = [...weeks];
   const stripRef = useRef<HTMLDivElement>(null);
   const scrolledToOpen = useRef(false);
+  const [visibleWeek, setVisibleWeek] = useState(0);
   const [canLeft, setCanLeft] = useState(false);
   const [canRight, setCanRight] = useState(entries.length > 1);
 
   const syncScroll = () => {
     const el = stripRef.current;
     if (!el) return;
+    const groups = Array.from(el.children) as HTMLElement[];
+    const week = groups.findIndex(
+      (g) => g.offsetLeft + g.offsetWidth > el.scrollLeft + 2,
+    );
+    if (week >= 0) setVisibleWeek(week);
     const overflow = el.scrollWidth - el.clientWidth;
     setCanLeft(el.scrollLeft > 2);
     setCanRight(overflow > 2 && el.scrollLeft < overflow - 2);
@@ -276,11 +282,12 @@ export function DayStrip(props: {
     return () => window.removeEventListener('resize', syncScroll);
   }, [entries.length]);
 
-  const scrollStrip = (dir: -1 | 1) => {
+  const showWeek = (index: number) => {
     const el = stripRef.current;
     if (!el) return;
-    const step = Math.max(160, Math.round(el.clientWidth * 0.85));
-    const next = Math.max(0, el.scrollLeft + dir * step);
+    const week = el.children[index] as HTMLElement | undefined;
+    if (!week) return;
+    const next = week.offsetLeft;
     if (typeof el.scrollTo === 'function') {
       el.scrollTo({
         left: next,
@@ -299,16 +306,28 @@ export function DayStrip(props: {
     <div class="dp-strip-outer">
       {entries.length > 1 && (
         <div class="dp-strip-nav">
-          <span class="dp-scroll-hint">
-            {hasWeekdays ? 'Choose a week' : 'Choose a weekend'}
-          </span>
+          <label class="dp-scroll-hint">
+            <span>{hasWeekdays ? 'Choose a week' : 'Choose a weekend'}</span>
+            <select
+              value={Math.min(visibleWeek, entries.length - 1)}
+              onChange={(e) => showWeek(Number(e.currentTarget.value))}
+            >
+              {entries.map(([start, opts], i) => (
+                <option key={start} value={i}>
+                  {formatMonthDay(opts[0].day.date)} –{' '}
+                  {formatMonthDay(opts[opts.length - 1].day.date)},{' '}
+                  {start.slice(0, 4)}
+                </option>
+              ))}
+            </select>
+          </label>
           <div class="dp-strip-btns">
             <button
               type="button"
               class="dp-scroll-btn"
               aria-label={`Earlier ${props.label.toLowerCase()}s`}
               disabled={!canLeft}
-              onClick={() => scrollStrip(-1)}
+              onClick={() => showWeek(Math.max(0, visibleWeek - 1))}
             >
               ‹
             </button>
@@ -317,7 +336,9 @@ export function DayStrip(props: {
               class="dp-scroll-btn"
               aria-label={`More ${props.label.toLowerCase()}s`}
               disabled={!canRight}
-              onClick={() => scrollStrip(1)}
+              onClick={() =>
+                showWeek(Math.min(entries.length - 1, visibleWeek + 1))
+              }
             >
               ›
             </button>
@@ -398,6 +419,9 @@ function Windows(props: {
   const { day } = props;
   return (
     <div class="dp-windows" role="group" aria-label={formatLongDay(day.date)}>
+      <p class="dp-time-heading" aria-live="polite">
+        {props.verb} times · {formatLongDay(day.date)}
+      </p>
       {day.windows.map((w) => {
         const disabled = w.available === false;
         const reason = disabled ? windowReasonText(w.reason) : '';

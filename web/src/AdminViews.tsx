@@ -183,6 +183,9 @@ export function AdminHome(props: { onExpired: () => void }) {
   return (
     <div class="step-panel">
       <Title>Next 14 days</Title>
+      <a class="admin-link" href="#/admin/week">
+        Week calendar
+      </a>
       {state.data?.reminders === null && (
         <p class="hint" role="status">
           Couldn't check handoff reminders.{' '}
@@ -632,7 +635,7 @@ function ManageLink(props: { b: BookingDetail; path: string }) {
       <p class="due">
         {settled
           ? `Lets ${first} view their booking details. This booking can no longer be changed or cancelled.`
-          : `Lets ${first} change dates or cancel. Anyone with the link can.`}
+          : `Lets ${first} change dates or cancel. Their booking phone number is verified before access.`}
       </p>
     </section>
   );
@@ -649,6 +652,20 @@ function Detail(props: {
   const { b } = props;
   const q = b.quote;
   const depositPaid = b.depositPaid || Boolean(b.depositPaidAt);
+  const bal = b.balance;
+  const paidCents =
+    (depositPaid && !b.refunded ? b.depositCents : 0) +
+    (bal?.status === 'paid' && !bal.refunded ? bal.cents : 0);
+  const closed = ['cancelled', 'declined', 'expired', 'failed'].includes(
+    b.status,
+  );
+  const rentalSettled = bal?.status === 'paid' || bal?.status === 'none';
+  const remainingCents = closed
+    ? 0
+    : (depositPaid ? 0 : b.depositCents) +
+      (rentalSettled ? 0 : (bal?.cents ?? b.dueLaterCents));
+  const scheduledDays =
+    1 + (Date.parse(b.pickupDate) - Date.parse(b.dropoffDate)) / 86_400_000;
   const hasSavedCard = b.hasSavedCard ?? b.cardSaved;
   return (
     <>
@@ -672,7 +689,58 @@ function Detail(props: {
         </p>
       )}
       <BookingActions b={b} busy={props.busy} run={props.run} />
-      <BalanceCard b={b} busy={props.busy} run={props.run} />
+      <section class="admin-card">
+        <h2 class="admin-window">Balance</h2>
+        <dl>
+          <Row label="Rental total">{formatMoney(q.totalCents)}</Row>
+          <Row label="Paid toward rental">
+            {formatMoney(paidCents)}
+            {depositPaid &&
+            paidCents > 0 &&
+            remainingCents > 0 &&
+            !rentalSettled
+              ? ' (deposit)'
+              : ''}
+          </Row>
+          <Row label="Remaining rental balance">
+            <strong>{formatMoney(remainingCents)}</strong>
+          </Row>
+        </dl>
+        <details>
+          <summary>Rental price and payment details</summary>
+          <ul class="admin-lines">
+            {q.lines.map((l) => (
+              <li key={l.code + l.label}>
+                <span>{l.label}</span>
+                <span>{formatMoney(l.amountCents)}</span>
+              </li>
+            ))}
+          </ul>
+          <dl>
+            <Row label="Subtotal">{formatMoney(q.subtotalCents)}</Row>
+            <Row label="Tax">{formatMoney(q.taxCents)}</Row>
+            <Row label="Deposit">
+              {formatMoney(b.depositCents)}
+              {depositPaid
+                ? ' (paid)'
+                : b.hasSession && !hasSavedCard
+                  ? ' (checkout started)'
+                  : ''}
+            </Row>
+            <Row label="Card saved">{hasSavedCard ? 'Yes' : 'No'}</Row>
+            <Row label="Deposit paid">
+              {depositPaid ? formatWhen(b.depositPaidAt) : 'Not paid'}
+            </Row>
+            {(b.refunded || b.refundFailed) && (
+              <Row label="Refunded">
+                {b.refunded ? formatWhen(b.refundedAt) : 'No'}
+              </Row>
+            )}
+            {b.refundFailed && <Row label="Refund failed">Yes</Row>}
+          </dl>
+        </details>
+        <BalanceCard b={b} busy={props.busy} run={props.run} />
+      </section>
       {b.countsReturned && (
         <section class="admin-card">
           <h2 class="admin-window">Collection</h2>
@@ -698,7 +766,7 @@ function Detail(props: {
         </section>
       )}
       <section class="admin-card">
-        <h2 class="admin-window">Trip</h2>
+        <h2 class="admin-window">Rental dates</h2>
         <dl>
           <Row label="Delivery">
             {formatDay(b.dropoffDate)}, {b.dropoffWindowLabel}
@@ -707,6 +775,10 @@ function Detail(props: {
           <Row label="Collection">
             {formatDay(b.pickupDate)}, {b.pickupWindowLabel}
             {b.selfReturn ? ' (customer returns)' : ''}
+          </Row>
+          <Row label="Scheduled days">
+            {scheduledDays} {scheduledDays === 1 ? 'day' : 'days'} including
+            both handoffs
           </Row>
           <Row label="Plan">{b.plan}</Row>
           {isParty(b.product) ? (
@@ -743,53 +815,6 @@ function Detail(props: {
               )}
             </>
           )}
-        </dl>
-      </section>
-      <section class="admin-card">
-        <h2 class="admin-window">Quote</h2>
-        <ul class="admin-lines">
-          {q.lines.map((l) => (
-            <li key={l.code + l.label}>
-              <span>{l.label}</span>
-              <span>{formatMoney(l.amountCents)}</span>
-            </li>
-          ))}
-        </ul>
-        <dl>
-          <Row label="Subtotal">{formatMoney(q.subtotalCents)}</Row>
-          <Row label="Tax">{formatMoney(q.taxCents)}</Row>
-          <Row label="Total">
-            <strong>{formatMoney(q.totalCents)}</strong>
-          </Row>
-          <Row label="Deposit">
-            {formatMoney(b.depositCents)}
-            {depositPaid
-              ? ' (paid)'
-              : b.hasSession && !hasSavedCard
-                ? ' (checkout started)'
-                : ''}
-          </Row>
-          <Row
-            label={
-              b.balance?.status === 'paid'
-                ? 'Remaining rental balance'
-                : b.balance?.status === 'none' && b.dueLaterCents > 0
-                  ? 'Original due later'
-                  : 'Due later'
-            }
-          >
-            {formatMoney(b.balance?.status === 'paid' ? 0 : b.dueLaterCents)}
-          </Row>
-          <Row label="Card saved">{hasSavedCard ? 'Yes' : 'No'}</Row>
-          <Row label="Deposit paid">
-            {depositPaid ? formatWhen(b.depositPaidAt) : 'Not paid'}
-          </Row>
-          {(b.refunded || b.refundFailed) && (
-            <Row label="Refunded">
-              {b.refunded ? formatWhen(b.refundedAt) : 'No'}
-            </Row>
-          )}
-          {b.refundFailed && <Row label="Refund failed">Yes</Row>}
         </dl>
       </section>
       <History history={b.history ?? []} />

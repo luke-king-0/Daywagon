@@ -246,7 +246,7 @@ describe('return page', () => {
       /normally charged to the card you paid with within one business day after we deliver/,
     );
     expect(text).toMatch(/Wed Dec 2, 9 AM/);
-    expect(text).toMatch(/Keep your manage link/);
+    expect(text).toMatch(/Manage my reservation/);
   });
 
   it('says pick-up day and Picked up for a self-pickup booking, never delivery', async () => {
@@ -540,15 +540,18 @@ describe('return page manage card', () => {
       screen.getByRole('heading', { name: 'Manage your booking' }),
     ).toBeTruthy();
     const url = `${window.location.origin}/?manage=${TOKEN}`;
+    expect(screen.queryByText(url)).toBeNull();
     expect(
-      screen.getByText('Save this link to change dates or cancel later.'),
-    ).toBeTruthy();
-    expect(screen.getByText(url)).toBeTruthy();
+      screen.getByRole('banner').querySelector('a[href="/?page=reservation"]')
+        ?.textContent,
+    ).toBe('Manage my reservation');
     expect(
-      screen.getByRole('link', { name: 'Open' }).getAttribute('href'),
+      screen
+        .getByRole('link', { name: 'Open reservation' })
+        .getAttribute('href'),
     ).toBe(`/?manage=${TOKEN}`);
     expect(screen.getByText(/Keep your sign-in code private/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy link' }));
     await flush();
     expect(writeText).toHaveBeenCalledWith(url);
     // the card does not borrow the admin button styles

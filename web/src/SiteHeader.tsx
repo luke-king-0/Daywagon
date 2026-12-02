@@ -14,6 +14,9 @@ export function SiteHeader({
         </a>
         <div class="header-nav">
           <a href="/?home=1">Home</a>
+          <a class="reservation-nav" href="/?page=reservation">
+            Manage my reservation
+          </a>
           {showSections && (
             <nav class="header-nav" aria-label="Page sections">
               <a class="nav-extra" href="#how-it-works">
