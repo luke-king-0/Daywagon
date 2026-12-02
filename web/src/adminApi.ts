@@ -74,6 +74,7 @@ export type StopKind =
   'dropoff' | 'handoff_pickup' | 'pickup' | 'handoff_return' | 'self_return';
 
 export interface Stop {
+  startMinute?: number;
   bookingId: string;
   revision: number;
   kind: StopKind;

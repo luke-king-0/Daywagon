@@ -53,6 +53,7 @@ func packsOf(b bookings.Booking) itemCountsJSON {
 }
 
 type stopJSON struct {
+	StartMinute   int            `json:"startMinute"`
 	Revision      int            `json:"revision"`
 	BookingID     string         `json:"bookingId"`
 	Kind          string         `json:"kind"`
@@ -172,7 +173,7 @@ func dayStops(ctx context.Context, cal calendar.Config, store bookings.Store, da
 		ws := windowsFor(cal, it.Kind)
 		st := stopJSON{
 			BookingID: it.BookingID, Revision: b.Revision, Kind: it.Kind, WindowID: it.WindowID, WindowLabel: windowLabel(ws, it.WindowID),
-			Status: b.Status, CustomerName: b.Contact.Name, CustomerPhone: b.Contact.Phone, Packs: packsView(b),
+			StartMinute: windowStart(ws, it.WindowID), Status: b.Status, CustomerName: b.Contact.Name, CustomerPhone: b.Contact.Phone, Packs: packsView(b),
 		}
 		if isParty(b) {
 			st.Product, st.Items = productParty, partyItemsOf(b)
@@ -201,7 +202,7 @@ func dayStops(ctx context.Context, cal calendar.Config, store bookings.Store, da
 				st.HandoffLabel = b.Handoff.Label
 			}
 		}
-		rows = append(rows, keyed{start: windowStart(ws, it.WindowID), stop: st})
+		rows = append(rows, keyed{start: st.StartMinute, stop: st})
 	}
 	sort.Slice(rows, func(i, j int) bool {
 		a, b := rows[i], rows[j]

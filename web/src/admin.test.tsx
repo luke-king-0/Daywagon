@@ -28,7 +28,7 @@ vi.mock('./map', () => ({
   },
 }));
 
-type Handler = (body: Record<string, unknown>) => Response;
+type Handler = (body: Record<string, unknown>, url?: URL) => Response;
 const json =
   (body: unknown, status = 200): Handler =>
   () =>
@@ -56,7 +56,7 @@ function stub(routes: Record<string, Handler>) {
         body,
         headers: (init?.headers ?? {}) as Record<string, string>,
       });
-      return (routes[key] ?? json({ error: 'unstubbed' }, 503))(body);
+      return (routes[key] ?? json({ error: 'unstubbed' }, 503))(body, url);
     }),
   );
   return calls;
@@ -726,11 +726,52 @@ describe('booking detail', () => {
     ).toBe('mailto:ann@example.com');
     expect(screen.getAllByRole('link', { name: 'Directions' })).toHaveLength(2);
     expect(screen.getByText('Gate code 1234')).toBeTruthy();
-    expect(screen.getByText('$116.00')).toBeTruthy();
-    expect(screen.getByText('$25.00', { exact: false })).toBeTruthy();
+    expect(
+      screen.getByText('Rental total').nextElementSibling?.textContent,
+    ).toBe('$116.00');
+    expect(
+      screen.getByText('Deposit').nextElementSibling?.textContent,
+    ).toContain('$25.00');
     expect(screen.getByText(/Booked Nov 28, 2026/)).toBeTruthy();
     expect(screen.getByText('Sat Dec 5, Sat 8–11 AM')).toBeTruthy();
   });
+});
+
+it('opens a seven-day owner calendar with booking links in time order and navigates weeks', async () => {
+  let dayReads = 0;
+  stub(
+    signedIn({
+      'GET /api/admin/blocks': json({ blocks: [] }),
+      'GET /api/admin/day': (_, url) => {
+        const date = url!.searchParams.get('date');
+        const stops =
+          dayReads++ === 0
+            ? [
+                {
+                  ...STOPS[0],
+                  startMinute: 1020,
+                  customerName: 'Evening stop',
+                },
+                { ...STOPS[1], startMinute: 480, customerName: 'Morning stop' },
+              ]
+            : [];
+        return json({ date, stops })({});
+      },
+    }),
+  );
+  open('#/admin/week');
+  const morning = await screen.findByRole('link', { name: /Morning stop/ });
+  expect(morning.getAttribute('href')).toBe(
+    `#/admin/booking/${STOPS[1].bookingId}`,
+  );
+  expect(screen.getAllByRole('rowheader').map((th) => th.textContent)).toEqual([
+    '8:00 am',
+    '5:00 pm',
+  ]);
+  expect(screen.getAllByRole('columnheader')).toHaveLength(8);
+  fireEvent.click(screen.getByRole('button', { name: 'Next week' }));
+  await screen.findByText('No stops scheduled this week.');
+  expect(dayReads).toBe(14);
 });
 
 describe('devices', () => {

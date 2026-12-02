@@ -49,10 +49,6 @@ function BalanceStatusRows({ bal }: { bal: BalanceInfo }) {
     <>
       <dl>
         <div class="admin-row">
-          <dt>Balance</dt>
-          <dd>{formatMoney(bal.cents)}</dd>
-        </div>
-        <div class="admin-row">
           <dt>Status</dt>
           <dd>{balanceLabel(bal.status)}</dd>
         </div>
@@ -219,8 +215,7 @@ export function BalanceCard(props: {
   };
 
   return (
-    <section class="admin-card" aria-label="Balance and extra charges">
-      <h2 class="admin-window">Balance</h2>
+    <div aria-label="Balance and extra charges">
       <BalanceStatusRows bal={bal} />
       {b.status === 'confirmed' &&
         bal.status !== 'paid' &&
@@ -418,6 +413,6 @@ export function BalanceCard(props: {
           </ul>
         </>
       )}
-    </section>
+    </div>
   );
 }

@@ -122,8 +122,9 @@ function MoneyCard({ b }: { b: Booking }) {
         </p>
       )}
       <p>
-        We'll email you a confirmation. Keep your manage link: it's how you
-        change or cancel.
+        You can return here anytime through{' '}
+        <a href="/?page=reservation">Manage my reservation</a> using the phone
+        number on your booking.
       </p>
     </section>
   );
@@ -135,18 +136,17 @@ function ManageCard({ path }: { path: string }) {
   return (
     <section class="rp-manage" aria-labelledby="rp-manage-h">
       <h2 id="rp-manage-h">Manage your booking</h2>
-      <p>Save this link to change dates or cancel later.</p>
-      <p class="rp-manage-url">{url}</p>
+
       <div class="rp-manage-actions">
+        <a class="rp-btn rp-btn--primary" href={path}>
+          Open reservation
+        </a>
         <CopyButton
           text={url}
-          label="Copy"
-          buttonClass="rp-btn rp-btn--primary"
+          label="Copy link"
+          buttonClass="rp-btn"
           noteClass="rp-copied"
         />
-        <a class="rp-btn" href={path}>
-          Open
-        </a>
       </div>
       <p class="rp-manage-hint">
         To view or manage your reservation, open your link and verify the phone

@@ -2,12 +2,14 @@ import { useEffect, useState } from 'preact/hooks';
 import { AdminError, adminApi, tokenFromLink } from './adminApi';
 import { RecoveryCodes, Title } from './AdminParts';
 import { AdminBooking, AdminDay, AdminHome } from './AdminViews';
+import { AdminWeek } from './AdminWeek';
 import { AdminBlocks } from './AdminBlocks';
 import { AdminDevices } from './AdminDevices';
 import { createPasskey, getPasskey, PasskeyError } from './webauthn';
 
 type Route =
   | { name: 'home' }
+  | { name: 'week' }
   | { name: 'enrol'; token: string }
   | { name: 'day'; date: string }
   | { name: 'booking'; id: string }
@@ -34,6 +36,7 @@ export function parseRoute(hash: string): Route {
     };
   if (a === 'day' && b) return { name: 'day', date: decode(b) };
   if (a === 'booking' && b) return { name: 'booking', id: decode(b) };
+  if (a === 'week') return { name: 'week' };
   if (a === 'devices') return { name: 'devices' };
   if (a === 'blocks') return { name: 'blocks' };
   return { name: 'home' };
@@ -380,6 +383,8 @@ export function Admin(props: { hash: string }) {
         }}
       />
     );
+  } else if (route.name === 'week') {
+    body = <AdminWeek onExpired={expired} />;
   } else if (route.name === 'day') {
     body = <AdminDay key={route.date} date={route.date} onExpired={expired} />;
   } else if (route.name === 'booking') {
