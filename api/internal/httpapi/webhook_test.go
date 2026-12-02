@@ -15,18 +15,23 @@ import (
 	"github.com/luke-king-0/Daywagon/api/internal/stock"
 )
 
-type recordingNotifier struct{ n int }
-
-func (r *recordingNotifier) BookingConfirmed(context.Context, bookings.Booking) { r.n++ }
-func (r *recordingNotifier) BalanceFailed(context.Context, bookings.Booking)    {}
-
 type webhookEnv struct {
 	*bookingEnv
-	notify *recordingNotifier
+	queue *bookings.Memory
 }
 
 func newWebhookEnv() *webhookEnv {
-	return &webhookEnv{bookingEnv: newBookingEnv(), notify: &recordingNotifier{}}
+	env := newBookingEnv()
+	return &webhookEnv{bookingEnv: env, queue: env.bookings.(*bookings.Memory)}
+}
+
+func pendingConfirmations(t *testing.T, store *bookings.Memory) int {
+	t.Helper()
+	jobs, err := store.DueConfirmations(context.Background(), time.Now().Add(24*time.Hour), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(jobs)
 }
 
 // book makes a booking through the API. dropoff "near" gives payment mode, "far" gives setup mode for review.
@@ -57,7 +62,6 @@ func (e *webhookEnv) hook(body string, hdr ...string) *httptest.ResponseRecorder
 		Stock:    e.stock,
 		Payments: e.pay,
 		Bookings: e.bookings,
-		Notifier: e.notify,
 	}).ServeHTTP(w, r)
 	return w
 }
@@ -105,7 +109,7 @@ func TestLegacyBalanceCheckoutEventsLeaveDepositAndBookingAlone(t *testing.T) {
 		wantStatus(t, e.hook("{}"), http.StatusOK, "")
 		b := e.booking(t, id)
 		if b.Status != bookings.StatusPendingPayment || b.DepositPaymentIntentID != "" || b.BalancePaymentIntentID != "" ||
-			e.holdStatus(t, holdID) != holdStatus || len(e.pay.Refunds()) != 0 || e.notify.n != 0 {
+			e.holdStatus(t, holdID) != holdStatus || len(e.pay.Refunds()) != 0 || pendingConfirmations(t, e.queue) != 0 {
 			t.Fatalf("legacy event %q changed the booking, hold or refunds", typ)
 		}
 	}
@@ -130,8 +134,8 @@ func TestWebhookCompletedPayment(t *testing.T) {
 	if got := e.holdStatus(t, holdID); got != stock.StatusConfirmed {
 		t.Errorf("hold = %q", got)
 	}
-	if e.notify.n != 1 {
-		t.Errorf("notifications = %d", e.notify.n)
+	if pendingConfirmations(t, e.queue) != 1 {
+		t.Errorf("notifications = %d", pendingConfirmations(t, e.queue))
 	}
 	if e.pay.ParseCalls() != 1 {
 		t.Errorf("parse calls = %d", e.pay.ParseCalls())
@@ -181,14 +185,14 @@ func TestWebhookCompletedSetupMode(t *testing.T) {
 		t.Errorf("hold = %q", got)
 	}
 	// The booking still waits for the owner, so the customer is not told it is confirmed.
-	if e.notify.n != 0 {
-		t.Errorf("notifications = %d, want none for a booking in review", e.notify.n)
+	if pendingConfirmations(t, e.queue) != 0 {
+		t.Errorf("notifications = %d, want none for a booking in review", pendingConfirmations(t, e.queue))
 	}
 	// A repeat with a new event id (the retry path) changes nothing.
 	e.event("evt_2", payments.EventCompleted, id)
 	e.hook("{}")
-	if e.notify.n != 0 {
-		t.Errorf("notifications after repeat = %d", e.notify.n)
+	if pendingConfirmations(t, e.queue) != 0 {
+		t.Errorf("notifications after repeat = %d", pendingConfirmations(t, e.queue))
 	}
 }
 
@@ -208,7 +212,7 @@ func TestWebhookCompletedPaymentStatus(t *testing.T) {
 		if got := e.holdStatus(t, holdID); got != stock.StatusPending {
 			t.Errorf("%q: hold = %q, want pending", status, got)
 		}
-		if e.notify.n != 0 {
+		if pendingConfirmations(t, e.queue) != 0 {
 			t.Errorf("%q: notified for an unpaid session", status)
 		}
 	}
@@ -240,8 +244,8 @@ func TestWebhookDuplicateEventIsNoop(t *testing.T) {
 	if got := e.booking(t, id).Status; got != bookings.StatusPendingPayment {
 		t.Errorf("duplicate was processed, status = %q", got)
 	}
-	if e.notify.n != 1 {
-		t.Errorf("notifications = %d", e.notify.n)
+	if pendingConfirmations(t, e.queue) != 1 {
+		t.Errorf("notifications = %d", pendingConfirmations(t, e.queue))
 	}
 }
 
@@ -296,8 +300,8 @@ func TestWebhookCrashMidProcessingIsReprocessed(t *testing.T) {
 	if got := e.booking(t, id).Status; got != bookings.StatusConfirmed {
 		t.Errorf("status after retry = %q, want confirmed", got)
 	}
-	if e.notify.n != 1 {
-		t.Errorf("notifications = %d", e.notify.n)
+	if pendingConfirmations(t, e.queue) != 1 {
+		t.Errorf("notifications = %d", pendingConfirmations(t, e.queue))
 	}
 }
 
@@ -317,8 +321,8 @@ func TestWebhookMarkFailureRetries(t *testing.T) {
 	if got := e.booking(t, id).Status; got != bookings.StatusConfirmed {
 		t.Errorf("status = %q", got)
 	}
-	if e.notify.n != 1 {
-		t.Errorf("notifications = %d, want the repeat to be a no-op", e.notify.n)
+	if pendingConfirmations(t, e.queue) != 1 {
+		t.Errorf("notifications = %d, want the repeat to be a no-op", pendingConfirmations(t, e.queue))
 	}
 }
 
@@ -366,7 +370,7 @@ func TestWebhookSweptHoldNeedsAttention(t *testing.T) {
 	if got := e.booking(t, id).Status; got != bookings.StatusNeedsAttention {
 		t.Errorf("status = %q", got)
 	}
-	if e.notify.n != 0 {
+	if pendingConfirmations(t, e.queue) != 0 {
 		t.Errorf("notified for a booking that needs attention")
 	}
 }
@@ -384,8 +388,8 @@ func TestWebhookExpiredUnsweptHoldNeedsAttention(t *testing.T) {
 	if b := e.booking(t, id); b.Status != bookings.StatusNeedsAttention {
 		t.Errorf("status = %q", b.Status)
 	}
-	if got := e.holdStatus(t, holdID); got != stock.StatusPending || e.notify.n != 0 {
-		t.Errorf("hold = %q, notifications = %d", got, e.notify.n)
+	if got := e.holdStatus(t, holdID); got != stock.StatusPending || pendingConfirmations(t, e.queue) != 0 {
+		t.Errorf("hold = %q, notifications = %d", got, pendingConfirmations(t, e.queue))
 	}
 }
 
@@ -477,7 +481,6 @@ func TestWebhookDoesNotLogPersonalData(t *testing.T) {
 
 	e := newWebhookEnv()
 	id, holdID := e.book(t, "near")
-	e.notify = nil
 	// Use the real no-op notifier, a swept hold, an unknown booking and a failure.
 	h := func(rt http.Handler) string {
 		w := httptest.NewRecorder()
@@ -496,7 +499,7 @@ func TestWebhookDoesNotLogPersonalData(t *testing.T) {
 		Payments: e.pay,
 		Bookings: &failBookings{Store: e.bookings, getErr: errors.New("pat@example.com 1 Near St")},
 	}))
-	// A confirmed booking through the default notifier.
+	// A successful confirmation through the webhook.
 	id2, _ := e.book(t, "near")
 	e.event("evt_4", payments.EventCompleted, id2)
 	confirmedRequest := h(NewRouter(RouterDeps{Config: e.cfg, Stock: e.stock, Payments: e.pay, Bookings: e.bookings}))
@@ -507,7 +510,7 @@ func TestWebhookDoesNotLogPersonalData(t *testing.T) {
 			t.Errorf("log leaks %q:\n%s", secret, log)
 		}
 	}
-	for _, kind := range []string{"booking_confirmed", "hold_not_pending", "unknown_booking"} {
+	for _, kind := range []string{"hold_not_pending", "unknown_booking"} {
 		if !strings.Contains(log, kind) {
 			t.Errorf("log missing kind %q:\n%s", kind, log)
 		}
@@ -531,17 +534,7 @@ func TestWebhookDoesNotLogPersonalData(t *testing.T) {
 			t.Errorf("missing request event %+v", want)
 		}
 	}
-	foundNotify := false
-	for _, record := range records {
-		if record["request_id"] == confirmedRequest && record["msg"] == "notification skipped" &&
-			record["event"] == "notification.skipped" && record["kind"] == "booking_confirmed" {
-			foundNotify = true
-			break
-		}
-	}
-	if !foundNotify {
-		t.Errorf("missing notification.skipped log with request_id %q in %v", confirmedRequest, records)
-	}
+
 }
 
 // moveTo is a beforeSetStatus hook: another delivery gets there first, once.
@@ -584,7 +577,7 @@ func TestWebhookCompletedAfterBookingLeftItsStatus(t *testing.T) {
 		if b.Status != bookings.StatusNeedsAttention || b.CardSaved {
 			t.Errorf("%s: booking = %+v", c.name, b)
 		}
-		if e.notify.n != 0 {
+		if pendingConfirmations(t, e.queue) != 0 {
 			t.Errorf("%s: notified", c.name)
 		}
 		// The hold was confirmed before the status check, so the dates stay taken for the owner to sort out.
@@ -606,8 +599,8 @@ func TestWebhookConcurrentMoveDuringSetStatus(t *testing.T) {
 	if got := e.booking(t, id).Status; got != bookings.StatusConfirmed {
 		t.Errorf("status = %q", got)
 	}
-	if e.notify.n != 0 {
-		t.Errorf("notifications = %d, the winning delivery notifies, not this one", e.notify.n)
+	if pendingConfirmations(t, e.queue) != 0 {
+		t.Errorf("notifications = %d, the winning delivery notifies, not this one", pendingConfirmations(t, e.queue))
 	}
 
 	// It expired instead: paid after expiry.
@@ -621,7 +614,7 @@ func TestWebhookConcurrentMoveDuringSetStatus(t *testing.T) {
 	if got := e.booking(t, id).Status; got != bookings.StatusNeedsAttention {
 		t.Errorf("status = %q", got)
 	}
-	if e.notify.n != 0 {
+	if pendingConfirmations(t, e.queue) != 0 {
 		t.Errorf("notified for a booking that needs attention")
 	}
 }
@@ -780,8 +773,8 @@ func TestWebhookStoresPaymentIds(t *testing.T) {
 	// A new event for the same session (the retry path) changes nothing and notifies once.
 	e.pay.ParseEvent.ID = "evt_2"
 	e.hook("{}")
-	if e.notify.n != 1 || e.booking(t, id).DepositPaymentIntentID != "pi_1" {
-		t.Errorf("notifications = %d, booking = %+v", e.notify.n, e.booking(t, id))
+	if pendingConfirmations(t, e.queue) != 1 || e.booking(t, id).DepositPaymentIntentID != "pi_1" {
+		t.Errorf("notifications = %d, booking = %+v", pendingConfirmations(t, e.queue), e.booking(t, id))
 	}
 }
 
@@ -848,7 +841,7 @@ func TestWebhookConfirmsAnAwaitingPaymentBooking(t *testing.T) {
 	e.event("evt_unpaid", payments.EventCompleted, id)
 	e.pay.ParseEvent.PaymentStatus, e.pay.ParseEvent.Mode = "unpaid", "payment"
 	e.hook("{}")
-	if e.booking(t, id).Status != bookings.StatusAwaitingPayment || e.notify.n != 0 {
+	if e.booking(t, id).Status != bookings.StatusAwaitingPayment || pendingConfirmations(t, e.queue) != 0 {
 		t.Fatal("an unpaid session confirmed the booking")
 	}
 
@@ -861,8 +854,8 @@ func TestWebhookConfirmsAnAwaitingPaymentBooking(t *testing.T) {
 	if b.Status != bookings.StatusConfirmed || b.DepositPaymentIntentID != "pi_paid" || b.StripeCustomerID != "cus_pay" || b.DepositPaidAt == "" || b.PaymentMethodID != "pm_fake_pi_paid" {
 		t.Errorf("booking = %+v", b)
 	}
-	if e.notify.n != 1 || b.History[len(b.History)-1].Action != "paid" {
-		t.Errorf("notifications = %d, history = %+v", e.notify.n, b.History)
+	if pendingConfirmations(t, e.queue) != 1 || b.History[len(b.History)-1].Action != "paid" {
+		t.Errorf("notifications = %d, history = %+v", pendingConfirmations(t, e.queue), b.History)
 	}
 	if items := scheduleFor(t, e.bookings, id); len(items) != 2 || items[0].Status != bookings.StatusConfirmed {
 		t.Errorf("schedule = %+v", items)
@@ -871,8 +864,8 @@ func TestWebhookConfirmsAnAwaitingPaymentBooking(t *testing.T) {
 	e.hook("{}")
 	e.pay.ParseEvent.ID = "evt_paid2"
 	e.hook("{}")
-	if e.notify.n != 1 || len(e.booking(t, id).History) != len(b.History) {
-		t.Errorf("notifications = %d, history = %d", e.notify.n, len(e.booking(t, id).History))
+	if pendingConfirmations(t, e.queue) != 1 || len(e.booking(t, id).History) != len(b.History) {
+		t.Errorf("notifications = %d, history = %d", pendingConfirmations(t, e.queue), len(e.booking(t, id).History))
 	}
 }
 
@@ -894,7 +887,7 @@ func TestWebhookPaymentAfterCancelIsRefunded(t *testing.T) {
 		t.Fatalf("status = %d", w.Code)
 	}
 	b := e.booking(t, id)
-	if b.Status != bookings.StatusCancelled || b.DepositPaymentIntentID != "pi_late" || !b.DepositRefundFailed || e.notify.n != 0 ||
+	if b.Status != bookings.StatusCancelled || b.DepositPaymentIntentID != "pi_late" || !b.DepositRefundFailed || pendingConfirmations(t, e.queue) != 0 ||
 		b.History[len(b.History)-1].Action != "refund_failed" {
 		t.Fatalf("booking = %+v", b)
 	}
@@ -924,7 +917,7 @@ func TestWebhookPaymentAfterCancelIsRefunded(t *testing.T) {
 	if len(rs) != 1 || rs[0].IdempotencyKey != "refund:"+id2+":late" || rs[0].PaymentIntentID != "pi_late" {
 		t.Fatalf("refunds = %+v", rs)
 	}
-	if b.DepositRefundID == "" || b.DepositRefundedAt == "" || b.DepositRefundFailed || b.DepositPaymentIntentID != "pi_late" || b.History[len(b.History)-1].Action != "refunded_late" || e2.notify.n != 0 {
+	if b.DepositRefundID == "" || b.DepositRefundedAt == "" || b.DepositRefundFailed || b.DepositPaymentIntentID != "pi_late" || b.History[len(b.History)-1].Action != "refunded_late" || pendingConfirmations(t, e2.queue) != 0 {
 		t.Errorf("booking = %+v", b)
 	}
 	e2.pay.ParseEvent.ID = "evt_paid2"
@@ -1014,7 +1007,7 @@ func TestWebhookPaidWhileTheOwnerCancelsIsRefunded(t *testing.T) {
 	}
 	b := e.booking(t, id)
 	rs := e.pay.Refunds()
-	if b.Status != bookings.StatusCancelled || b.DepositRefundID == "" || b.DepositPaymentIntentID != "pi_race" || len(rs) != 1 || rs[0].IdempotencyKey != "refund:"+id+":late" || e.notify.n != 0 {
+	if b.Status != bookings.StatusCancelled || b.DepositRefundID == "" || b.DepositPaymentIntentID != "pi_race" || len(rs) != 1 || rs[0].IdempotencyKey != "refund:"+id+":late" || pendingConfirmations(t, e.queue) != 0 {
 		t.Errorf("booking = %+v, refunds %v", b, rs)
 	}
 }

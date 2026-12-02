@@ -19,8 +19,6 @@ type Message struct {
 type Details struct {
 	// SiteURL is the public site, for the cross-sell link, with no trailing slash.
 	SiteURL string
-	// ManageURL is the customer's private manage link. It may be empty, and the line is then left out.
-	ManageURL string
 	// DropoffWindowLabel and PickupWindowLabel are the calendar's labels, such as "Sat 8–11 AM".
 	DropoffWindowLabel string
 	PickupWindowLabel  string
@@ -170,19 +168,4 @@ func CrossSell(b bookings.Booking, siteURL string) string {
 		return "Moving soon? Rent a tote kit, delivered to your door: " + siteURL + "/?rent=moving"
 	}
 	return "Hosting a housewarming or party? Tables and chairs from $2.50: " + siteURL + "/?rent=party"
-}
-
-// BalanceFailedCustomer is the note that asks the customer to pay the balance from their manage link.
-func BalanceFailedCustomer(b bookings.Booking, d Details) Message {
-	what := "your rental"
-	if isParty(b) {
-		what = "your party rental"
-	}
-	body := fmt.Sprintf("Hi %s,\n\nWe couldn't charge the balance for %s to your saved card.", firstName(b), what)
-	if d.ManageURL != "" {
-		body += " Open your sign-in link and verify the phone number on your booking to pay: " + d.ManageURL
-	} else {
-		body += " Please reply to this email and we'll sort it out."
-	}
-	return Message{Subject: "We couldn't charge your balance", Body: body + "\n\nThanks,\nDaywagon\n"}
 }

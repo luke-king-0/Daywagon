@@ -1151,13 +1151,12 @@ func TestCreateBookingBlocksReadFailureFailsClosed(t *testing.T) {
 
 func TestDevFakeBookingEndToEnd(t *testing.T) {
 	ctx := context.Background()
-	setupWith := func(stage string, fakeOn bool, pay payments.Checkout, wrap func(bookings.Store) bookings.Store) (http.Handler, *opsEnv, *recordingNotifier) {
+	setupWith := func(stage string, fakeOn bool, pay payments.Checkout, wrap func(bookings.Store) bookings.Store) (http.Handler, *opsEnv) {
 		ops := newOpsEnv(t)
 		st := bookings.Store(ops.store)
 		if wrap != nil {
 			st = wrap(ops.store)
 		}
-		n := &recordingNotifier{}
 		cfg := config.Config{
 			Stage:               stage,
 			Hub:                 testHub,
@@ -1171,14 +1170,13 @@ func TestDevFakeBookingEndToEnd(t *testing.T) {
 			Stock:    ops.stock,
 			Payments: pay,
 			Bookings: st,
-			Notifier: n,
 			Admin:    ops.svc,
 			Blocks:   ops.blocks,
 		})
 		ops.h = h
-		return h, ops, n
+		return h, ops
 	}
-	setup := func(stage string, fakeOn bool) (http.Handler, *opsEnv, *recordingNotifier) {
+	setup := func(stage string, fakeOn bool) (http.Handler, *opsEnv) {
 		return setupWith(stage, fakeOn, payments.NewDevFake(), nil)
 	}
 
@@ -1198,7 +1196,7 @@ func TestDevFakeBookingEndToEnd(t *testing.T) {
 	}
 
 	t.Run("normal booking confirms immediately and admin can cancel with refund", func(t *testing.T) {
-		h, ops, n := setup("dev", true)
+		h, ops := setup("dev", true)
 		hid := hold(t, h)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, postBooking(bookBody(hid, "near", "near", goodContact, "")))
@@ -1210,8 +1208,8 @@ func TestDevFakeBookingEndToEnd(t *testing.T) {
 		if want := confirmationURL("https://rent.example.test", (&bookingEnv{bookings: ops.store}).booking(t, out.BookingID), "success"); out.CheckoutURL != want {
 			t.Errorf("checkoutUrl = %q, want %q", out.CheckoutURL, want)
 		}
-		if n.n != 1 {
-			t.Errorf("notifications = %d, want 1", n.n)
+		if pendingConfirmations(t, ops.store) != 1 {
+			t.Errorf("notifications = %d, want 1", pendingConfirmations(t, ops.store))
 		}
 		if seen, err := ops.store.HasEvent(ctx, "evt_dev_"+out.BookingID); err != nil || !seen {
 			t.Errorf("HasEvent = %v, %v", seen, err)
@@ -1236,7 +1234,7 @@ func TestDevFakeBookingEndToEnd(t *testing.T) {
 	})
 
 	t.Run("a retry after the booking was created returns it, not hold_expired", func(t *testing.T) {
-		h, ops, n := setup("dev", true)
+		h, ops := setup("dev", true)
 		hid := hold(t, h)
 		body := bookBody(hid, "near", "near", goodContact, "")
 		w := httptest.NewRecorder()
@@ -1255,8 +1253,8 @@ func TestDevFakeBookingEndToEnd(t *testing.T) {
 				t.Fatalf("retry %d = %d %s, want 200 %+v", i, rw.Code, rw.Body, first)
 			}
 		}
-		if n.n != 1 {
-			t.Errorf("notifications = %d, want 1", n.n)
+		if pendingConfirmations(t, ops.store) != 1 {
+			t.Errorf("notifications = %d, want 1", pendingConfirmations(t, ops.store))
 		}
 		if got := scheduleFor(t, ops.store, first.BookingID); len(got) != 2 {
 			t.Errorf("schedule = %+v", got)
@@ -1274,7 +1272,7 @@ func TestDevFakeBookingEndToEnd(t *testing.T) {
 	})
 
 	t.Run("review booking saves card immediately and admin can approve", func(t *testing.T) {
-		h, ops, n := setup("dev", true)
+		h, ops := setup("dev", true)
 		hid := hold(t, h)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, postBooking(bookBody(hid, "far", "near", goodContact, "")))
@@ -1283,8 +1281,8 @@ func TestDevFakeBookingEndToEnd(t *testing.T) {
 		}
 		var out bookingResp
 		_ = json.Unmarshal(w.Body.Bytes(), &out)
-		if n.n != 0 {
-			t.Errorf("review notifications = %d, want 0", n.n)
+		if pendingConfirmations(t, ops.store) != 0 {
+			t.Errorf("review notifications = %d, want 0", pendingConfirmations(t, ops.store))
 		}
 		if seen, err := ops.store.HasEvent(ctx, "evt_dev_"+out.BookingID); err != nil || !seen {
 			t.Errorf("HasEvent = %v, %v", seen, err)
@@ -1305,7 +1303,7 @@ func TestDevFakeBookingEndToEnd(t *testing.T) {
 	})
 
 	t.Run("webhook rejects forged requests under DevFake", func(t *testing.T) {
-		h, _, _ := setup("dev", true)
+		h, _ := setup("dev", true)
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodPost, "/api/stripe/webhook", strings.NewReader(`{"id":"evt_1"}`))
 		r.Header.Set("Stripe-Signature", "t=1,v1=bad")
@@ -1315,7 +1313,7 @@ func TestDevFakeBookingEndToEnd(t *testing.T) {
 
 	t.Run("processEvent failure marks booking failed, frees confirmed hold, and returns 503", func(t *testing.T) {
 		var fb2 *failConfirmOnly
-		h, ops2, _ := setupWith("dev", true, payments.NewDevFake(), func(s bookings.Store) bookings.Store {
+		h, ops2 := setupWith("dev", true, payments.NewDevFake(), func(s bookings.Store) bookings.Store {
 			fb2 = &failConfirmOnly{Store: s}
 			return fb2
 		})
@@ -1345,7 +1343,7 @@ func TestDevFakeBookingEndToEnd(t *testing.T) {
 			{"local confirms", "local", true, payments.NewDevFake(), bookings.StatusConfirmed},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				h, ops, _ := setupWith(tc.stage, tc.fakeOn, tc.pay, nil)
+				h, ops := setupWith(tc.stage, tc.fakeOn, tc.pay, nil)
 				hid := hold(t, h)
 				w := httptest.NewRecorder()
 				h.ServeHTTP(w, postBooking(bookBody(hid, "near", "near", goodContact, "")))

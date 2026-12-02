@@ -10,8 +10,8 @@ import (
 	"github.com/luke-king-0/Daywagon/api/internal/stock"
 )
 
-//nolint:gosec // a fake manage link, not a credential
-var details = Details{SiteURL: "https://daywagon.example", ManageURL: "https://daywagon.example/?manage=link", DropoffWindowLabel: "Fri 5–8 PM", PickupWindowLabel: "Mon 5–8 PM"}
+//nolint:gosec // Fixture contains a public example URL and two handoff windows.
+var details = Details{SiteURL: "https://daywagon.example", DropoffWindowLabel: "Fri 5–8 PM", PickupWindowLabel: "Mon 5–8 PM"}
 
 func party() bookings.Booking {
 	return bookings.Booking{
@@ -76,17 +76,6 @@ func TestPartyItemsLine(t *testing.T) {
 	}
 }
 
-func TestBalanceFailedCustomerWording(t *testing.T) {
-	m := BalanceFailedCustomer(party(), details)
-	if !strings.Contains(m.Body, "party rental") || !strings.Contains(m.Body, "?manage=link") {
-		t.Errorf("body = %q", m.Body)
-	}
-	m = BalanceFailedCustomer(party(), Details{})
-	if !strings.Contains(m.Body, "reply to this email") {
-		t.Errorf("no-link body = %q", m.Body)
-	}
-}
-
 func TestPartySelfPickupConfirmationUsesWillCallCopy(t *testing.T) {
 	b := party()
 	b.SelfPickup = true
@@ -109,14 +98,14 @@ func TestConfirmationShowsBookedAmountsAndSharedLookup(t *testing.T) {
 	b.Quote = pricing.Result{TotalCents: 17827, DepositCents: 2500}
 	b.DepositPaymentIntentID = "pi_test"
 	b.Trip.DropoffWindow = "wkd-1700"
-	d := Details{SiteURL: "https://daywagon.example/", ManageURL: "private-url"}
+	d := Details{SiteURL: "https://daywagon.example/"}
 	m := Confirmation(b, d)
 	for _, want := range []string{"Rental total: $178.27", "Deposit paid: $25.00", "Remaining rental balance: $153.27", "https://daywagon.example/?page=reservation", "5–7 pm"} {
 		if !strings.Contains(m.Body, want) {
 			t.Errorf("missing %q", want)
 		}
 	}
-	if strings.Contains(m.Body, d.ManageURL) {
+	if strings.Contains(m.Body, "?manage=") {
 		t.Fatal("confirmation contains a private URL")
 	}
 	b.Quote.TotalCents = 2500

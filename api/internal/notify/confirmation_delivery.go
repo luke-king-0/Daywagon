@@ -18,13 +18,6 @@ const (
 	confirmationMaxAttempt = 8
 )
 
-// QueuedConfirmations acknowledges the legacy synchronous notification hook without sending
-// again. The booking store has already queued that confirmation in its own transaction.
-type QueuedConfirmations struct{ Noop }
-
-// BookingConfirmed is a no-op when notification delivery belongs to the outbox.
-func (QueuedConfirmations) BookingConfirmed(context.Context, bookings.Booking) {}
-
 type confirmationFailure struct {
 	code      string
 	retryable bool

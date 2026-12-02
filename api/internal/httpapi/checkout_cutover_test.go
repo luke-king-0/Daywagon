@@ -65,7 +65,7 @@ func TestLegacyCheckoutCapacityRefundIsRetriedAndNotScheduled(t *testing.T) {
 	wantStatus(t, e.hook("{}"), http.StatusOK, "")
 	b := e.booking(t, id)
 	stops, err := e.bookings.Schedule(context.Background(), b.Trip.DropoffDate, b.Trip.PickupDate)
-	if b.Status != bookings.StatusFailed || len(stops) != 0 || err != nil || e.notify.n != 0 || e.pay.CreatedRefunds() != 1 || len(e.pay.Refunds()) != 2 {
+	if b.Status != bookings.StatusFailed || len(stops) != 0 || err != nil || pendingConfirmations(t, e.queue) != 0 || e.pay.CreatedRefunds() != 1 || len(e.pay.Refunds()) != 2 {
 		t.Fatalf("unavailable checkout settled incorrectly: %s, stops %v, err %v, refunds %d, calls %d", b.Status, stops, err, e.pay.CreatedRefunds(), len(e.pay.Refunds()))
 	}
 }

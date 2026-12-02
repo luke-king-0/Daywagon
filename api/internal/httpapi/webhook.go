@@ -119,7 +119,7 @@ func processEvent(ctx context.Context, ev payments.Event, pay payments.Checkout,
 	}
 	switch ev.Type {
 	case payments.EventCompleted:
-		return completed(ctx, ev, b, pay, store, holds, notifier)
+		return completed(ctx, ev, b, pay, store, holds)
 	case payments.EventExpired:
 		return expired(ctx, ev, b, store, holds)
 	}
@@ -345,7 +345,7 @@ func applyWebhookTransition(ctx context.Context, store bookings.Store, id string
 
 // confirmAwaiting confirms a booking whose owner-approved pay link was paid. The hold is already confirmed. A setup
 // session's completion, or an unpaid one, never confirms it.
-func confirmAwaiting(ctx context.Context, ev payments.Event, b bookings.Booking, pay payments.Checkout, store bookings.Store, notifier notify.Notifier) error {
+func confirmAwaiting(ctx context.Context, ev payments.Event, b bookings.Booking, pay payments.Checkout, store bookings.Store) error {
 	if ev.Mode == string(payments.ModeSetup) || ev.PaymentStatus != "paid" {
 		RequestLogger(ctx).WarnContext(ctx, "webhook session not paid", "event", "payment.webhook", "operation", "process", "outcome", "payment_not_paid")
 		return nil
@@ -377,15 +377,13 @@ func confirmAwaiting(ctx context.Context, ev payments.Event, b bookings.Booking,
 	if err != nil {
 		return err
 	}
-	b.Status = bookings.StatusConfirmed
 	logOperation(ctx, "booking.transition", "confirm", "confirmed")
-	notifier.BookingConfirmed(ctx, b)
 	return nil
 }
 
-func completed(ctx context.Context, ev payments.Event, b bookings.Booking, pay payments.Checkout, store bookings.Store, holds stock.Store, notifier notify.Notifier) error {
+func completed(ctx context.Context, ev payments.Event, b bookings.Booking, pay payments.Checkout, store bookings.Store, holds stock.Store) error {
 	if b.Status == bookings.StatusAwaitingPayment {
-		return confirmAwaiting(ctx, ev, b, pay, store, notifier)
+		return confirmAwaiting(ctx, ev, b, pay, store)
 	}
 	if lateRefundDue(ev, b) {
 		return refundLatePayment(ctx, ev, b, pay, store)
@@ -470,8 +468,6 @@ func completed(ctx context.Context, ev payments.Event, b bookings.Booking, pay p
 		return err
 	}
 	logOperation(ctx, "booking.transition", "confirm", "confirmed")
-	b.Status = bookings.StatusConfirmed
-	notifier.BookingConfirmed(ctx, b)
 	return nil
 }
 

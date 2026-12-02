@@ -139,7 +139,7 @@ func newAPI(cfg config.Config, standalone bool) (http.Handler, *balance.Job, *no
 	}
 	deps := httpapi.RouterDeps{
 		Config: cfg, Places: provider, Routes: routeProvider, MapKeys: keys, Demand: rec, Stock: holdStore,
-		Payments: pay, Bookings: bookingStore, Notifier: notify.QueuedConfirmations{}, Funnel: counter, Waitlist: waitlistStore,
+		Payments: pay, Bookings: bookingStore, Funnel: counter, Waitlist: waitlistStore,
 		Admin: adminSvc, Blocks: blockStore, SMS: reservationSMS, PrivateFakeSMS: fakeSMS, OriginGuard: verifyOrigin,
 	}
 	if standalone {

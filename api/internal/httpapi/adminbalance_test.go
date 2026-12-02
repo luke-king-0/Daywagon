@@ -28,9 +28,9 @@ func payOpsEnv(t *testing.T) (*opsEnv, *payments.Fake, string) {
 		Stock:    e.flaky,
 		Payments: pay,
 		Bookings: e.store,
-		Notifier: &recordingNotifier{},
-		Admin:    e.svc,
-		Blocks:   e.blocks,
+
+		Admin:  e.svc,
+		Blocks: e.blocks,
 	})
 	id, _ := e.seedOps(t, today().AddDays(1), today().AddDays(8), bookings.StatusConfirmed)
 	if err := e.store.SetPayment(context.Background(), id, bookings.PaymentFields{StripeCustomerID: "cus_1", PaymentMethodID: "pm_1"}); err != nil {
