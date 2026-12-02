@@ -31,3 +31,20 @@ Baseline `983d5bc`. S1–S6 refer to Sol’s numbered findings. N1–N12 refer t
 ## Verification log
 
 Each entry records the individual checklist item, test result, deployed revision, observed behavior and any blocker.
+
+## Before and after scorecard
+
+Baseline is the reviewed main revision `983d5bc`, before the first extraction. This is the lead's evidence-based assessment drawing on two independent reviews. Neither reviewer supplied a numerical grade.
+
+| Dimension | Maximum | Baseline | Evidence |
+| --- | ---: | ---: | --- |
+| Correctness and protection of customer data and money | 25 | 22 | Inventory transactions, payment replay and scoped access have explicit protections. Admin cancellation guidance contradicts party policy. |
+| Tests and confidence in changing behavior | 25 | 21 | API, infra and 572 web tests passed. Existing tests missed the admin cutoff discrepancy. Party retry identity needs targeted verification. |
+| Readability and navigation | 20 | 14 | Domain packages are recognizable. QuotePage combines persistence, interaction and rendering. Router calls require counting positional arguments. |
+| Ease of extending a feature | 20 | 13 | Owner, customer and integration entry points are identifiable. Adding a party SKU requires coordinated edits across pricing, stock and presentation. |
+| Simplicity and consistency | 10 | 7 | Confirmation callback plumbing outlived synchronous delivery. Window eligibility depends on display text. |
+| **Total** | **100** | **77** | |
+
+For both scores, use the same weights. Full credit requires demonstrated behavior and an obvious path for a representative change. Deduct for concrete defects, missing regression protection, or unnecessary work in that dimension. Open hypotheses warrant investigation and do not count as confirmed defects. At closeout, score the final deployed revision before comparing with baseline. Repeat the cancellation, checkout retry and SKU-extension walkthroughs; cite tests, dev checks and outstanding issues for each revised grade. Completed checklist rows alone earn no points.
+
+**Final score:** pending completion and dev verification.
