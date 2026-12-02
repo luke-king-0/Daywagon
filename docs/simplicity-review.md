@@ -16,17 +16,17 @@ Baseline `983d5bc`. S1–S6 refer to Sol’s numbered findings. N1–N12 refer t
 
 - [x] S1/N6 — Share product cancellation policy with email and admin. Verify 48/72-hour wording, history and the refund boundary.
 - [x] S2/N1 — Remove obsolete confirmation callbacks and evaluate the unused balance-failure template separately. Preserve failure diagnostics and verify exactly-once queue insertion on replay.
-- [ ] S3 — Share return-window classification across HTTP and stock while preserving transaction conditions. Test hybrid trips, self-return and blocked windows.
+- [x] S3 — Share return-window classification across HTTP and stock while preserving transaction conditions. Test hybrid trips, self-return and blocked windows.
 - [x] S4/N2 — Use named router dependencies. Verify middleware order, missing providers and configured routes.
 - [x] N5 — Derive noon eligibility from actual window end times. Verify boundary and label independence.
-- [ ] N3 — Resolve the pricing fallback waitlist flash. Check endpoint consumers before retiring signup and preserve existing leads.
-- [ ] N7 — Share SMS error presentation and consent wording where semantics match. Verify both checkout and lookup flows.
-- [ ] N8a — Consolidate submission ID validation. Verify acceptance and rejection at each boundary.
+- [x] N3 — Resolve the pricing fallback waitlist flash. Check endpoint consumers before retiring signup and preserve existing leads.
+- [x] N7 — Share SMS error presentation and consent wording where semantics match. Verify both checkout and lookup flows.
+- [x] N8a — Consolidate submission ID validation. Verify acceptance and rejection at each boundary.
 - [x] N8b — Compare error classification in API startup and balance processing. Preserve log fields and redaction.
-- [ ] N9a — Test client retry identity for party product and quantities, including what changes require a new hold.
-- [ ] S6/N9b — Evaluate Web Crypto with saved attempts, reloads, unavailable crypto, double submits and concurrent edits. Preserve retry identity and privacy.
-- [ ] N4 / Sol plan 7 — Consolidate duplicate SKU definitions and product identifiers in compatible steps. Verify prices, labels, stock, fingerprints, old counts and owner history.
-- [ ] N12 — Evaluate a bounded range query for the owner week. Verify day endpoint compatibility, business dates and partial failures.
+- [x] N9a — Test client retry identity for party product and quantities, including what changes require a new hold.
+- [x] S6/N9b — Evaluate Web Crypto with saved attempts, reloads, unavailable crypto, double submits and concurrent edits. Preserve retry identity and privacy.
+- [x] N4 / Sol plan 7 — Consolidate duplicate SKU definitions and product identifiers in compatible steps. Verify prices, labels, stock, fingerprints, old counts and owner history.
+- [x] N12 — Evaluate a bounded range query for the owner week. Verify day endpoint compatibility, business dates and partial failures.
 
 ## Rollout batches after the address editor
 
@@ -65,7 +65,9 @@ Each entry records the individual checklist item, test result, deployed revision
 
 - N5 · PR #52, code `0afb40c`, deployed main `5dcd511`. Dev health and assets matched. Live weekend availability for delivery and self-pickup returned 720 and 840 minutes for windows ending at noon and 2 pm. The calendar regression covers noon versus 12:01 with identical labels.
 
-### Final combined batch (pending review and dev verification)
+### Final combined batch · PR #53
+
+Neon passed reviewed head `f8f6f68`; CI passed and merged main `b5903b2` had the same tree. Dev health and assets matched. Fake checkout, receipt isolation, private confirmation email, phone lookup and cancellation passed. Browser checks covered pending, failed, enabled and disabled party pricing, catalogue price and SMS consent. Dev denied anonymous owner week access. Signed-in owner week/day parity and partial failure were exercised locally. The independent review ran the API suite and 575 web tests. S6/N9b retains the current implementation for the reasons below.
 
 | Finding | Decision and verification |
 | --- | --- |
@@ -93,6 +95,32 @@ Baseline is the reviewed main revision `983d5bc`, before the first extraction. T
 
 For both scores, use the same weights. Full credit requires demonstrated behavior and an obvious path for a representative change. Deduct for concrete defects, missing regression protection, or unnecessary work in that dimension. Open hypotheses warrant investigation and do not count as confirmed defects. At closeout, score the final deployed revision before comparing with baseline. Repeat the cancellation, checkout retry and SKU-extension walkthroughs; cite tests, dev checks and outstanding issues for each revised grade. Completed checklist rows alone earn no points.
 
-**Final score:** pending completion and dev verification.
+**Final score on deployed main `b5903b2`: 85/100 (+8).** Lead assessment using the original weights and two new independent reviews. Neither reviewer assigned a grade.
 
-At closeout, run fresh independent Sol and Neon passes on the same verified revision using the original simplicity prompt. Withhold the previous reports and score from the briefs. Apply the original rubric before comparing the two revisions.
+| Dimension | Before | After | Evidence and remaining limitations |
+| --- | ---: | ---: | --- |
+| Correctness and protection | 22/25 | 23/25 | Product-specific cancellation deadlines now agree across customer, email and admin surfaces. Receipt and manage money presentation still implement related rules separately. |
+| Test confidence | 21/25 | 23/25 | Party hold quantity mismatch and retry identity are covered. Sol passed the API race suite, 575 web tests and CDK tests. Fake checkout through cancellation passed on dev. Authenticated week parity was checked locally. |
+| Readability and navigation | 14/20 | 16/20 | Named router dependencies and feature folders make entry points easier to find. Shared date selection remains inside storefront checkout. |
+| Ease of extension | 13/20 | 15/20 | Go party keys have a canonical order for pricing and fingerprints. A fourth SKU still requires coordinated edits to browser quote identity, restore and email display. |
+| Simplicity and consistency | 7/10 | 8/10 | Confirmation callback removed and party cutoff uses scheduled time. A log-only notifier and repeated request defaults remain. |
+
+### Consolidated follow-up findings
+
+The original twenty decisions were verified within their recorded scopes. N4 is partially resolved across the whole system; the new catalogue finding below tracks the remaining scope. This is a review list, not an approved implementation queue.
+
+| Priority | Finding | Reviewers | Concrete decision |
+| --- | --- | --- | --- |
+| Fix now | Party catalogue extension | Both | Share ordered metadata across picker, quote key, snapshot restore, display and email where appropriate. Preserve saved fingerprint order. Test adding an item, changing its count, refreshing and rendering its receipt. |
+| Fix now | Customer payment summary | Neon | Test both views with the same booking and share common paid/balance calculations. Keep receipt disclosure rules and manage-only states separate. No incorrect current amount was demonstrated. |
+| Fix now | Balance-failure notifier | Both | Inline the existing structured log at its current trigger. Remove the forwarding layer while preserving diagnostics and the separate owner email digest. |
+| When rental rules change | Request defaults | Sol | Make quote, hold and booking normalize the same rental selection consistently. Preserve endpoint-specific validation order and replay. |
+| When scheduling changes | Shared date chooser and feature imports | Both | Give checkout and manage a shared chooser. Keep acquiring holds in checkout. Move phone and money helpers out of storefront components when touching those callers. |
+| When checkout or manage changes | Large frontend screens | Neon | Split by behavior. Test which input edits should invalidate a quote versus release a hold before combining their keys. Reuse countdown formatting where practical. |
+| When receipt or checkout changes | Go handler file boundaries | Sol | Move receipt reads and checkout reconciliation into named files in the existing HTTP package. Preserve behavior. |
+| When retiring the prelaunch offer | Seating waitlist | Neon | Current pricing makes the form unreachable in normal use. Check direct endpoint consumers and retain prior leads before removing the public route. |
+| Nit | Unused fields, constants and similar DTOs | Neon | Remove unused template overrides and SKU aliases with nearby work. Similar JSON shapes alone do not warrant coupling owner counts to customer add-ons. |
+
+### Follow-up implementation
+
+The three fix-now items are implemented together, pending independent PR review and dev rollout. Party metadata drives customer selection, quote identity, snapshot restoration and receipts, and the Go catalogue supplies email and stock order. A temporary fourth frontend item passed pricing, refresh and receipt checks. The receipt and Manage views share paid amount and short-delivery classification, with parity assertions over the same stored bookings. Balance failures write the existing structured diagnostic directly at the original trigger. The remaining findings have local TODOs at their next edit points.

@@ -3,8 +3,10 @@ import type { PartyItems, PartyPricing } from '../api';
 import { dollars } from './pricing';
 import { Stepper } from './Stepper';
 
-export const PARTY_SKUS = ['chairs', 'tables6', 'coolers'] as const;
-export const EMPTY_PARTY: PartyItems = { chairs: 0, tables6: 0, coolers: 0 };
+import { PARTY_SKUS, PARTY_ROWS, partyEquipment } from '../shared/items';
+export const EMPTY_PARTY: PartyItems = Object.fromEntries(
+  PARTY_SKUS.map((key) => [key, 0]),
+);
 
 // Guest quick picks fill the steppers: one chair per guest, a table per 8 guests plus one for food.
 export const GUEST_PICKS = [16, 24, 40];
@@ -12,9 +14,9 @@ export const GUEST_PICKS = [16, 24, 40];
 export function itemsForGuests(guests: number, cfg: PartyPricing): PartyItems {
   const cap = (sku: string, n: number) => Math.min(n, cfg.items[sku]?.max ?? n);
   return {
+    ...EMPTY_PARTY,
     chairs: cap('chairs', guests),
     tables6: cap('tables6', Math.ceil(guests / 8) + 1),
-    coolers: 0,
   };
 }
 
@@ -29,25 +31,6 @@ export function itemsCents(items: PartyItems, cfg: PartyPricing): number {
 // True when the order has something worth a trip: a chair or a table (a cooler alone is not).
 export const hasPartyBasics = (items: PartyItems) =>
   (items.chairs ?? 0) > 0 || (items.tables6 ?? 0) > 0;
-
-export function partyEquipment(items: PartyItems): string {
-  return PARTY_SKUS.flatMap((sku) => {
-    const count = items[sku] ?? 0;
-    const name =
-      sku === 'chairs'
-        ? 'chair'
-        : sku === 'tables6'
-          ? '6-foot table'
-          : 'cooler';
-    return count > 0 ? [`${count} ${name}${count === 1 ? '' : 's'}`] : [];
-  }).join(', ');
-}
-
-const NOUN: Record<string, (n: number) => string> = {
-  chairs: (n) => (n === 1 ? 'a chair' : `${n} chairs`),
-  tables6: (n) => (n === 1 ? 'a table' : `${n} tables`),
-  coolers: (n) => (n === 1 ? 'a cooler' : `${n} coolers`),
-};
 
 export function PartyPicker(props: {
   cfg: PartyPricing;
@@ -113,7 +96,7 @@ export function PartyPicker(props: {
         </div>
       </div>
       <div class="addons">
-        {PARTY_SKUS.map((sku) => {
+        {PARTY_ROWS.map(({ key: sku, stepperNoun }) => {
           const item = cfg.items[sku];
           if (!item) return null;
           const n = items[sku] ?? 0;
@@ -126,7 +109,7 @@ export function PartyPicker(props: {
                   ? `${dollars(item.priceCents)} each · ice not included`
                   : `${dollars(item.priceCents)} each`
               }
-              noun={NOUN[sku]?.(1) ?? item.label}
+              noun={stepperNoun}
               max={item.max}
               count={n}
               editable

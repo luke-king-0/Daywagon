@@ -899,6 +899,7 @@ export function BookingForm(props: Props) {
   );
 }
 
+// TODO: When changing checkout timing, reuse the date-selection clock and verify expiry during back navigation.
 function CheckoutSummary({
   quote,
   equipment,

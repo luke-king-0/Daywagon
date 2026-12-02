@@ -175,6 +175,21 @@ func manageView(cfg config.Config) http.HandlerFunc {
 	}
 }
 
+// customerPayment summarizes recorded payments before either view applies its disclosure rules.
+func customerPayment(b bookings.Booking) (paid int64, state string) {
+	state = bookings.EffectiveBalanceStatus(b)
+	if b.DepositPaymentIntentID != "" {
+		paid = b.Quote.DepositCents
+	}
+	if state == bookings.BalancePaid {
+		paid += bookings.BalanceCents(b.Quote)
+	}
+	if bookings.BalanceChargeable(b.Status) && b.IsShortDelivery() && state != bookings.BalancePaid && state != bookings.BalanceNone {
+		state = "held"
+	}
+	return paid, state
+}
+
 func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manageViewJSON {
 	cal := calendarFor(cfg)
 	policy := cancelPolicyFor(b)
@@ -205,14 +220,13 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 	if b.Status == bookings.StatusAwaitingPayment && b.PaySessionID != "" {
 		out.DepositPayLink = b.CheckoutURL
 	}
+	paid, state := customerPayment(b)
+	out.PaidCents = paid
 	out.BalanceCents = bookings.BalanceCents(b.Quote)
 	if bookings.BalanceChargeable(b.Status) {
-		out.BalanceStatus = bookings.EffectiveBalanceStatus(b)
-		if b.Status == bookings.StatusConfirmed && out.BalanceStatus != bookings.BalancePaid && out.BalanceStatus != bookings.BalanceNone {
+		out.BalanceStatus = state
+		if b.Status == bookings.StatusConfirmed && out.BalanceStatus != bookings.BalancePaid && out.BalanceStatus != bookings.BalanceNone && state != "held" {
 			out.BalanceStatus = "awaiting_handoff"
-		}
-		if b.IsShortDelivery() && out.BalanceStatus != bookings.BalancePaid && out.BalanceStatus != bookings.BalanceNone {
-			out.BalanceStatus = "held"
 		}
 		if out.BalanceStatus == bookings.BalanceNone || out.BalanceStatus == "held" {
 			out.BalanceCents = 0
@@ -221,12 +235,6 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 		out.CanPayBalance = (cfg.StripePublishableKey != "" || cfg.FakePaymentsEnabled) &&
 			!b.BalanceBlocked() &&
 			b.BalancePaymentIntentID != "" && (out.BalanceStatus == bookings.BalanceFailed || out.BalanceStatus == bookings.BalanceActionRequired)
-	}
-	if out.DepositPaid {
-		out.PaidCents = out.DepositCents
-	}
-	if bookings.EffectiveBalanceStatus(b) == bookings.BalancePaid {
-		out.PaidCents += bookings.BalanceCents(b.Quote)
 	}
 	if b.Status != bookings.StatusCancelled && b.Status != bookings.StatusDeclined &&
 		out.BalanceStatus != bookings.BalanceNone && out.BalanceStatus != "held" {

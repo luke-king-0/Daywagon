@@ -73,6 +73,7 @@ type addOnsJSON struct {
 }
 
 // quote prices a request over road miles and logs a demand entry. A nil recorder skips logging.
+// TODO: When rental defaults change, align quote, hold and booking normalization before updating validation.
 func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req quoteRequest

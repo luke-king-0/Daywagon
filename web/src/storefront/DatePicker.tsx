@@ -671,6 +671,7 @@ interface SelectionInput {
 // The date selection and the hold, owned by the quote page so they outlive the dates step: going back from the
 // booking details keeps the hold, and the sticky bar can act on it. A server-side hold that is dropped is released;
 // one that is simply abandoned expires on the server.
+// TODO: When changing rescheduling, separate shared date choices from storefront hold ownership.
 export function useDateSelection({
   plan,
   planDays,

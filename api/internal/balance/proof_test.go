@@ -160,7 +160,7 @@ func TestMoneyProof(t *testing.T) {
 					continue
 				}
 				e.markDelivered(t, id)
-				_, err := Charge(ctx, store, e.pay, nil, bookings.Booking{ID: id}, MaxAttempts)
+				_, err := Charge(ctx, store, e.pay, bookings.Booking{ID: id}, MaxAttempts)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -186,7 +186,7 @@ func TestMoneyProof(t *testing.T) {
 				delivered := func() {
 					entry := bookings.Transition{From: bookings.StatusConfirmed, To: bookings.StatusDelivered, ExpectedRevision: &original.Revision}
 					if e.store.Apply(ctx, id, entry) == nil {
-						_, _ = Charge(ctx, store, e.pay, nil, original, MaxAttempts)
+						_, _ = Charge(ctx, store, e.pay, original, MaxAttempts)
 					}
 				}
 				customer := func() {
@@ -198,7 +198,7 @@ func TestMoneyProof(t *testing.T) {
 				cancel := func() { _ = cancelBooking(ctx, engine, id) }
 				failedCancel := func() { _ = cancelBooking(ctx, broken, id) }
 				extraSubmit := func() { _, _ = engine.AddExtra(ctx, id, extra) }
-				owner := func() { _, _ = Charge(ctx, store, e.pay, nil, original, 0) }
+				owner := func() { _, _ = Charge(ctx, store, e.pay, original, 0) }
 				ev := payments.Event{
 					ID: "evt_stale_" + id, Type: payments.EventIntentFailed, BookingID: id,
 					Purpose: payments.PurposeBalance, PaymentIntentID: original.BalancePaymentIntentID,
@@ -259,7 +259,7 @@ func TestFailedCancelApplyAllowsOneReplacement(t *testing.T) {
 	e := newEnv()
 	id := e.delivered(t, yesterday, nil)
 	e.pay.QueueIntentOutcomes(payments.FakeDecline)
-	if result, err := Charge(ctx, e.store, e.pay, nil, bookings.Booking{ID: id}, 0); err != nil || result != ResultDeclined {
+	if result, err := Charge(ctx, e.store, e.pay, bookings.Booking{ID: id}, 0); err != nil || result != ResultDeclined {
 		t.Fatalf("first charge: %s, %v", result, err)
 	}
 	before := e.get(t, id)
@@ -269,7 +269,7 @@ func TestFailedCancelApplyAllowsOneReplacement(t *testing.T) {
 	}
 	log := captureLogs(t)
 	ctx = reqlog.WithLogger(ctx, slog.Default())
-	if result, err := Charge(ctx, e.store, e.pay, nil, before, 0); err != nil || result != ResultPaid {
+	if result, err := Charge(ctx, e.store, e.pay, before, 0); err != nil || result != ResultPaid {
 		t.Fatalf("replacement charge: %s, %v", result, err)
 	}
 	after := e.get(t, id)
@@ -307,13 +307,13 @@ func TestSharedIntentSurvivesPayPageRacingSavedCard(t *testing.T) {
 	e := newEnv()
 	id := e.delivered(t, yesterday, nil)
 	e.pay.QueueIntentOutcomes(payments.FakeDecline)
-	if _, err := Charge(ctx, e.store, e.pay, nil, bookings.Booking{ID: id}, 0); err != nil {
+	if _, err := Charge(ctx, e.store, e.pay, bookings.Booking{ID: id}, 0); err != nil {
 		t.Fatal(err)
 	}
 	p := &pausedConfirm{Checkout: e.pay, entered: make(chan struct{}), resume: make(chan struct{})}
 	done := make(chan error, 1)
 	go func() {
-		_, err := Charge(ctx, e.store, p, nil, bookings.Booking{ID: id}, 0)
+		_, err := Charge(ctx, e.store, p, bookings.Booking{ID: id}, 0)
 		done <- err
 	}()
 	<-p.entered
@@ -345,7 +345,7 @@ func TestCancelWhileOffSessionConfirmIsInFlight(t *testing.T) {
 	p := &pausedConfirm{Checkout: e.pay, entered: make(chan struct{}), resume: make(chan struct{})}
 	done := make(chan error, 1)
 	go func() {
-		_, err := Charge(ctx, e.store, p, nil, bookings.Booking{ID: id}, 0)
+		_, err := Charge(ctx, e.store, p, bookings.Booking{ID: id}, 0)
 		done <- err
 	}()
 	<-p.entered
@@ -367,7 +367,7 @@ func TestCancelProcessingPersistsRefundAndFindsItAfterLostResponseAndPruning(t *
 	id := e.delivered(t, yesterday, nil)
 	engine := newEngine(e)
 	e.pay.QueueIntentOutcomes(payments.FakeProcessing)
-	_, err := Charge(ctx, e.store, e.pay, nil, bookings.Booking{ID: id}, 0)
+	_, err := Charge(ctx, e.store, e.pay, bookings.Booking{ID: id}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +427,7 @@ func TestDailyRetryAfterStripePrunesCreateAndConfirmKeys(t *testing.T) {
 	id := e.delivered(t, yesterday, nil)
 	b := e.get(t, id)
 	store := &loseIntentPin{Store: e.store, lose: true}
-	if res, _ := Charge(ctx, store, e.pay, nil, b, MaxAttempts); res != ResultAmbiguous {
+	if res, _ := Charge(ctx, store, e.pay, b, MaxAttempts); res != ResultAmbiguous {
 		t.Fatalf("lost pin returned %s", res)
 	}
 	intents, err := e.pay.ListIntents(ctx, b.StripeCustomerID)
@@ -437,7 +437,7 @@ func TestDailyRetryAfterStripePrunesCreateAndConfirmKeys(t *testing.T) {
 	e.pay.Advance(25 * time.Hour)
 	e.pay.QueueIntentOutcomes(payments.FakeLostResponse)
 	p := &losePaidRead{Checkout: e.pay, lose: true}
-	if _, err := Charge(ctx, store, p, nil, b, MaxAttempts); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := Charge(ctx, store, p, b, MaxAttempts); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("reconciliation unexpectedly got through: %v", err)
 	}
 	e.pay.Advance(25 * time.Hour)
@@ -471,11 +471,11 @@ func TestAnIntentCreatedAfterTheKeyExpiresCannotReplaceThePin(t *testing.T) {
 	p := pausedList{Checkout: e.pay, entered: make(chan struct{}), resume: make(chan struct{})}
 	done := make(chan error, 1)
 	go func() {
-		_, err := Charge(ctx, e.store, p, nil, b, MaxAttempts)
+		_, err := Charge(ctx, e.store, p, b, MaxAttempts)
 		done <- err
 	}()
 	<-p.entered
-	_, err := Charge(ctx, e.store, e.pay, nil, b, MaxAttempts)
+	_, err := Charge(ctx, e.store, e.pay, b, MaxAttempts)
 	e.pay.Advance(25 * time.Hour)
 	close(p.resume)
 	if err != nil {

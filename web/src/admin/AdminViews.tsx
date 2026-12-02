@@ -25,6 +25,7 @@ import {
   countsText,
   deliveredItemsOf,
   itemsOf,
+  PARTY_SKUS,
   isParty,
   rowsFor,
 } from '../shared/items';
@@ -573,7 +574,7 @@ export function historyText(h: HistoryEntry): string {
   if (d.refunded !== undefined) parts.push(dollars(d.refunded));
   if (d.counts)
     parts.push(
-      `${countsText(d.counts, 'chairs' in d.counts ? 'party' : undefined)} ${h.action === 'delivered' ? 'left' : 'back'}`,
+      `${countsText(d.counts, PARTY_SKUS.some((key) => Object.hasOwn(d.counts!, key)) ? 'party' : undefined)} ${h.action === 'delivered' ? 'left' : 'back'}`,
     );
   if (d.refund !== undefined)
     parts.push(d.refund ? 'deposit refunded' : 'deposit kept');

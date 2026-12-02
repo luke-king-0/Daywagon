@@ -35,9 +35,10 @@ export const TOTE_ROWS: CountRow[] = [
   },
 ];
 
-export const PARTY_ROWS: CountRow[] = [
+export const PARTY_ROWS = [
   {
     key: 'chairs',
+    stepperNoun: 'a chair',
     label: 'Chairs',
     noun: 'chairs',
     one: 'chair',
@@ -45,6 +46,7 @@ export const PARTY_ROWS: CountRow[] = [
   },
   {
     key: 'tables6',
+    stepperNoun: 'a table',
     label: '6 ft tables',
     noun: '6 ft tables',
     one: '6 ft table',
@@ -52,12 +54,23 @@ export const PARTY_ROWS: CountRow[] = [
   },
   {
     key: 'coolers',
+    stepperNoun: 'a cooler',
     label: 'Coolers',
     noun: 'coolers',
     one: 'cooler',
     many: 'coolers',
   },
 ];
+
+export const PARTY_SKUS = PARTY_ROWS.map((row) => row.key);
+
+export function partyEquipment(items: ItemCountMap): string {
+  return PARTY_ROWS.filter((row) => (items[row.key] ?? 0) > 0)
+    .map(
+      (row) => `${items[row.key]} ${items[row.key] === 1 ? row.one : row.many}`,
+    )
+    .join(', ');
+}
 
 export const isParty = (product?: string) => product === 'party';
 

@@ -120,7 +120,15 @@ func (r bookingRequest) fingerprint(c bookings.Contact, plan string) string {
 		c.Name, c.Phone, strings.ToLower(c.Email), c.Notes, r.TermsVersion,
 	}
 	if r.Product == pricing.Party {
-		for _, k := range pricing.PartySKUs() {
+		// These three positional fields are part of existing persisted fingerprints.
+		// Append future SKU keys and counts only for nonzero selections.
+		for i, k := range pricing.PartySKUs() {
+			if i >= 3 {
+				if r.Items[k] == 0 {
+					continue
+				}
+				fields = append(fields, k)
+			}
 			fields = append(fields, strconv.Itoa(r.Items[k]))
 		}
 	}
@@ -521,6 +529,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 // Stripe sessions the booking made (reconcileCheckout) and adopts a complete one, returns the one open one (expiring
 // any extra), and only when every session found is expired, or none exists and the list itself succeeded, creates with
 // the next key. A 5xx burns its key (CheckoutKeysBurned), so that next key is not the one that answered 5xx.
+// TODO: When changing checkout reconciliation, separate session handling and receipt reads into named files.
 func startCheckout(ctx context.Context, w http.ResponseWriter, cfg config.Config, pay payments.Checkout, store bookings.Store, holdStore stock.Store, b bookings.Booking, replay bool) {
 	id := b.ID
 	// failed marks the booking dead when a later step fails. The hold is left to expire.
@@ -785,7 +794,7 @@ func confirmDevFake(ctx context.Context, w http.ResponseWriter, pay payments.Che
 	}
 	wctx, wcancel := context.WithTimeout(context.WithoutCancel(ctx), webhookTimeout)
 	defer wcancel()
-	if err := processEvent(wctx, ev, pay, store, holdStore, nil); err != nil {
+	if err := processEvent(wctx, ev, pay, store, holdStore); err != nil {
 		logErrorKind(wctx, "dev fake booking confirm failed", err)
 		failed()
 		if rerr := holdStore.ReleaseConfirmedForBooking(wctx, holdID, id); errors.Is(rerr, stock.ErrNotConfirmed) {
@@ -1162,22 +1171,12 @@ func getBooking(cfg config.Config, store bookings.Store, sessions *sms.Service) 
 				out.CollectionSlot = receiptWindow(cal, b.Trip.PickupDate, b.Trip.PickupWindow, b.SelfReturn)
 			}
 		}
-		paid := int64(0)
-		if b.DepositPaymentIntentID != "" {
-			paid = out.DepositCents
-		}
-		balanceState := bookings.EffectiveBalanceStatus(b)
-		if balanceState == bookings.BalancePaid {
-			paid += out.BalanceCents
-		}
+		paid, balanceState := customerPayment(b)
 		if bookings.BalanceChargeable(b.Status) || paid > 0 {
 			out.PaidCents = &paid
 		}
 		if bookings.BalanceChargeable(b.Status) {
 			out.BalanceStatus = balanceState
-			if b.IsShortDelivery() && balanceState != bookings.BalancePaid && balanceState != bookings.BalanceNone {
-				out.BalanceStatus = "held"
-			}
 		}
 		if b.Status == bookings.StatusCancelled || balanceState == bookings.BalanceNone ||
 			balanceState == bookings.BalancePaid || out.BalanceStatus == "held" {

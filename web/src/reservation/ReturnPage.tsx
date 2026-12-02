@@ -2,7 +2,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { ApiError, getBooking, openReceipt, track, type Booking } from '../api';
 import { countsText } from '../shared/items';
-import { partyEquipment } from '../storefront/PartyPicker';
+import { partyEquipment } from '../shared/items';
 import { formatDay, formatDeadline, shortLabel } from '../shared/dates';
 import { formatMoney } from '../shared/money';
 import { SiteHeader } from '../shared/SiteHeader';

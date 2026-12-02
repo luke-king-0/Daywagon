@@ -22,7 +22,7 @@ import {
 import { CalendarDownload } from './CalendarDownload';
 import '../shared/checkoutReceipt.css';
 import { countsText } from '../shared/items';
-import { partyEquipment } from '../storefront/PartyPicker';
+import { partyEquipment } from '../shared/items';
 import {
   addDays,
   formatDay,
@@ -587,6 +587,7 @@ function tripText(
 }
 
 // The date step: the customer calendar, then one request to move the booking.
+// TODO: When changing rescheduling, move this flow and its state into a reservation-local module.
 function Reschedule(props: {
   token: string;
   b: ManageBooking;

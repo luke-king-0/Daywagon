@@ -10,7 +10,6 @@ import (
 
 	"github.com/luke-king-0/Daywagon/api/internal/balance"
 	"github.com/luke-king-0/Daywagon/api/internal/bookings"
-	"github.com/luke-king-0/Daywagon/api/internal/notify"
 	"github.com/luke-king-0/Daywagon/api/internal/payments"
 )
 
@@ -21,7 +20,7 @@ const (
 
 // adminChargeBalance lets the owner attempt the pinned intent past the automatic cap.
 // It also returns the current provider state when a customer or Stripe is completing the payment.
-func adminChargeBalance(store bookings.Store, pay payments.Checkout, notifier notify.Notifier) http.HandlerFunc {
+func adminChargeBalance(store bookings.Store, pay payments.Checkout) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), moneyTimeout)
 		defer cancel()
@@ -37,7 +36,7 @@ func adminChargeBalance(store bookings.Store, pay payments.Checkout, notifier no
 			unavailable(w, http.StatusServiceUnavailable)
 			return
 		}
-		res, err := balance.Charge(ctx, store, pay, notifier, b, 0)
+		res, err := balance.Charge(ctx, store, pay, b, 0)
 		if err != nil {
 			logOperationError(ctx, "balance.charge", "settle", "balance charge could not be reconciled", err)
 			storeUnavailable(w, "booking_unavailable")

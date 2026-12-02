@@ -129,7 +129,7 @@ func newAPI(cfg config.Config, standalone bool) (http.Handler, *balance.Job, *no
 	}
 
 	job := &balance.Job{Store: bookingStore, Pay: pay, StripeConfigured: cfg.StripeConfigured(),
-		Notifier: notify.Noop{}, Cal: calendar.DefaultConfig(), Now: time.Now}
+		Cal: calendar.DefaultConfig(), Now: time.Now}
 	if bookingStore != nil && cfg.OwnerReminderTopicARN != "" {
 		job.Owner = notify.NewSNSOwner(notify.NewDynamoOwnerClaims(dynamodb.NewFromConfig(awsCfg), cfg.Table("admin")),
 			sns.NewFromConfig(awsCfg), cfg.OwnerReminderTopicARN, cfg.AdminOrigin)

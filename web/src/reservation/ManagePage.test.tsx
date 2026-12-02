@@ -1430,9 +1430,7 @@ describe('party rentals', () => {
     stub({ [`GET ${MANAGE}`]: json(partyView()) });
     open();
     await screen.findByText('Your party rental');
-    expect(
-      screen.getByText('24 chairs, 4 6-foot tables, 1 cooler'),
-    ).toBeTruthy();
+    expect(screen.getByText('24 chairs, 4 6 ft tables, 1 cooler')).toBeTruthy();
     expect(screen.getByText('Party address')).toBeTruthy();
     expect(screen.getByText('125 Main St, Batavia, OH')).toBeTruthy();
     expect(screen.queryByText('Collection address')).toBeNull();

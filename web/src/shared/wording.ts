@@ -1,3 +1,4 @@
+import { PARTY_SKUS } from './items';
 // One source for the words that differ between a doorstep booking (we deliver) and a self-pickup one (the customer
 // collects the kit). A self-pickup booking never says "delivery".
 import type { QuoteLine } from '../api';
@@ -16,7 +17,7 @@ export const balanceTiming = (selfPickup?: boolean) =>
     ? 'within one business day after you pick up your equipment'
     : 'within one business day after we deliver';
 
-const PARTY_LINE_CODES = new Set(['chairs', 'tables6', 'coolers']);
+const PARTY_LINE_CODES = new Set(PARTY_SKUS);
 
 // Whether a quote's lines are for a self-pickup trip: moving quotes include a self_pickup credit line, while party
 // self-pickup quotes include party SKU lines without a party_delivery line.

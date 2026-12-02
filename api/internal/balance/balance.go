@@ -56,7 +56,6 @@ type Job struct {
 	Store            bookings.Store
 	Pay              payments.Checkout
 	StripeConfigured bool
-	Notifier         notify.Notifier
 	Owner            notify.OwnerSummary
 	Cal              calendar.Config
 	Now              func() time.Time
@@ -144,7 +143,7 @@ func (j *Job) run(ctx context.Context, scheduled time.Time) (Summary, error) {
 		moneyCtx, cancelMoney = context.WithDeadline(ctx, start.Add(runBudget-ownerBudget))
 		defer cancelMoney()
 	}
-	engine := Engine{Store: j.Store, Pay: j.Pay, Notifier: j.Notifier}
+	engine := Engine{Store: j.Store, Pay: j.Pay}
 	for _, b := range candidates {
 		if j.Pay == nil || !needsMoneyWork(b) {
 			continue

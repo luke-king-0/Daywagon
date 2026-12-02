@@ -11,7 +11,6 @@ import (
 
 	"github.com/luke-king-0/Daywagon/api/internal/balance"
 	"github.com/luke-king-0/Daywagon/api/internal/bookings"
-	"github.com/luke-king-0/Daywagon/api/internal/notify"
 	"github.com/luke-king-0/Daywagon/api/internal/payments"
 	"github.com/luke-king-0/Daywagon/api/internal/reqlog"
 	"github.com/luke-king-0/Daywagon/api/internal/stock"
@@ -32,7 +31,7 @@ const (
 // repeat: ConfirmForBooking and ReleaseForBooking require the matching hold owner, and SetStatus requires the
 // expected booking status. completed handles awaiting_payment and late or duplicate payments before returning on
 // confirmed, settled, or card-saved bookings.
-func stripeWebhook(pay payments.Checkout, store bookings.Store, holds stock.Store, notifier notify.Notifier) http.HandlerFunc {
+func stripeWebhook(pay payments.Checkout, store bookings.Store, holds stock.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if pay == nil || store == nil || holds == nil {
 			unavailable(w, http.StatusServiceUnavailable)
@@ -75,7 +74,7 @@ func stripeWebhook(pay payments.Checkout, store bookings.Store, holds stock.Stor
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		if err := processEvent(ctx, ev, pay, store, holds, notifier); err != nil {
+		if err := processEvent(ctx, ev, pay, store, holds); err != nil {
 			logOperationError(ctx, "payment.webhook", "process", "webhook processing failed", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "webhook_failed"})
 			return
@@ -91,7 +90,7 @@ func stripeWebhook(pay payments.Checkout, store bookings.Store, holds stock.Stor
 	}
 }
 
-func processEvent(ctx context.Context, ev payments.Event, pay payments.Checkout, store bookings.Store, holds stock.Store, notifier notify.Notifier) error {
+func processEvent(ctx context.Context, ev payments.Event, pay payments.Checkout, store bookings.Store, holds stock.Store) error {
 	var b bookings.Booking
 	if bookings.ValidID(ev.BookingID) {
 		reqlog.SetBookingID(ctx, ev.BookingID)
@@ -111,7 +110,7 @@ func processEvent(ctx context.Context, ev payments.Event, pay payments.Checkout,
 	}
 	switch ev.Type {
 	case payments.EventIntentSucceeded, payments.EventIntentFailed, payments.EventIntentCanceled:
-		return (balance.Engine{Store: store, Pay: pay, Notifier: notifier}).Webhook(ctx, ev)
+		return (balance.Engine{Store: store, Pay: pay}).Webhook(ctx, ev)
 	}
 	if ev.Purpose == payments.PurposeBalance {
 		// Legacy balance Checkout events must never enter deposit processing.

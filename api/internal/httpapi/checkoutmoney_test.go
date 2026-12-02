@@ -183,7 +183,7 @@ func TestCheckoutTwoCompletionsRaceOneDepositOneRefund(t *testing.T) {
 			return
 		}
 		raced = true
-		if err := processEvent(context.Background(), evB, e.pay, store, e.stock, nil); err != nil {
+		if err := processEvent(context.Background(), evB, e.pay, store, e.stock); err != nil {
 			t.Error(err)
 		}
 	}}

@@ -62,6 +62,7 @@ func honeypotFilled(ctx context.Context, website, route string) bool {
 }
 
 // joinWaitlist saves a sign-up. It never logs the email or notes.
+// TODO: Retire the prelaunch signup after checking direct API consumers and retention of existing leads.
 func joinWaitlist(store waitlist.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req waitlistRequest
