@@ -1,18 +1,41 @@
 import { useState } from 'preact/hooks';
-import { adminApi } from './adminApi';
+import { adminApi, type Stop } from './adminApi';
 import { Title, LoadState, useAdminData } from './AdminParts';
 import { KIND_LABEL } from './AdminViews';
-import { addDays, formatDay, todayInNewYork, weekStart } from './dates';
+import {
+  addDays,
+  chipParts,
+  formatLongDay,
+  todayInNewYork,
+  weekStart,
+} from './dates';
 
-function timeLabel(minute: number) {
-  if (minute >= 1440) return 'Other times';
-  const hour = Math.floor(minute / 60);
-  return `${hour % 12 || 12}:${String(minute % 60).padStart(2, '0')} ${hour >= 12 ? 'pm' : 'am'}`;
+function hourLabel(hour: number) {
+  return hour === 12 ? 'Noon' : `${hour % 12 || 12} ${hour < 12 ? 'am' : 'pm'}`;
+}
+
+function stopEnd(stop: Stop) {
+  const start = stop.startMinute ?? 1440;
+  return stop.endMinute && stop.endMinute > start ? stop.endMinute : start + 60;
+}
+
+function EventLink({ stop }: { stop: Stop }) {
+  return (
+    <a
+      class="week-event"
+      data-kind={stop.kind}
+      href={`#/admin/booking/${stop.bookingId}`}
+    >
+      <strong>{stop.customerName}</strong>
+      <span>{KIND_LABEL[stop.kind] ?? stop.kind}</span>
+      <span>{stop.windowLabel}</span>
+    </a>
+  );
 }
 
 export function AdminWeek({ onExpired }: { onExpired: () => void }) {
   const today = todayInNewYork();
-  const current = weekStart(today);
+  const current = addDays(weekStart(addDays(today, 1)), -1);
   const [start, setStart] = useState(current);
   const end = addDays(start, 6);
   const state = useAdminData(
@@ -23,19 +46,32 @@ export function AdminWeek({ onExpired }: { onExpired: () => void }) {
         ),
         adminApi.blocks(start, end),
       ]);
-      const times = [
-        ...new Set(
-          days.flatMap((day) =>
-            day.stops.map((stop) => stop.startMinute ?? 1440),
-          ),
-        ),
-      ].sort((a, b) => a - b);
-      return { days, times, blocks: blocked.blocks };
+      const timed = days
+        .flatMap((d) => d.stops)
+        .filter((s) => (s.startMinute ?? 1440) < 1440);
+      const first = Math.floor(
+        Math.min(420, ...timed.map((s) => s.startMinute!)) / 60,
+      );
+      const last = Math.ceil(
+        Math.min(1440, Math.max(1260, ...timed.map(stopEnd))) / 60,
+      );
+      return {
+        days,
+        blocks: blocked.blocks,
+        first,
+        hours: Array.from({ length: last - first }, (_, i) => first + i),
+      };
     },
     [start],
     onExpired,
   );
   const data = state.data;
+  const month = new Intl.DateTimeFormat('en-US', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+  const monthTitle = month.format(new Date(addDays(start, 3) + 'T12:00:00Z'));
   return (
     <div class="step-panel admin-week">
       <a class="step-back" href="#/admin">
@@ -43,97 +79,111 @@ export function AdminWeek({ onExpired }: { onExpired: () => void }) {
       </a>
       <Title>Week calendar</Title>
       <div class="week-toolbar">
-        <button class="admin-btn" onClick={() => setStart(addDays(start, -7))}>
-          Previous week
-        </button>
-        <button
-          class="admin-btn"
-          disabled={start === current}
-          onClick={() => setStart(current)}
-        >
-          This week
-        </button>
-        <button class="admin-btn" onClick={() => setStart(addDays(start, 7))}>
-          Next week
-        </button>
+        <h2 aria-live="polite">{monthTitle}</h2>
+        <div class="week-nav">
+          <button
+            class="admin-btn"
+            aria-label="Previous week"
+            onClick={() => setStart(addDays(start, -7))}
+          >
+            ‹
+          </button>
+          <button
+            class="admin-btn"
+            disabled={start === current}
+            onClick={() => setStart(current)}
+          >
+            This week
+          </button>
+          <button
+            class="admin-btn"
+            aria-label="Next week"
+            onClick={() => setStart(addDays(start, 7))}
+          >
+            ›
+          </button>
+        </div>
       </div>
-      <h2 class="admin-window" aria-live="polite">
-        {formatDay(start)} – {formatDay(end)}, {end.slice(0, 4)}
-      </h2>
       <LoadState state={state}>
         {data && (
-          <>
-            <div
-              class="week-scroll"
-              role="region"
-              aria-label="Weekly schedule"
-              tabIndex={0}
-            >
-              <table class="week-table">
-                <thead>
-                  <tr>
-                    <th scope="col">Eastern time</th>
-                    {data.days.map((day) => (
-                      <th key={day.date} scope="col">
-                        <a
-                          href={`#/admin/day/${day.date}`}
-                          aria-current={day.date === today ? 'date' : undefined}
-                        >
-                          {formatDay(day.date)}
-                        </a>
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.blocks.length > 0 && (
-                    <tr>
-                      <th scope="row">Blocked</th>
-                      {data.days.map((day) => (
-                        <td key={day.date}>
-                          {data.blocks
-                            .filter((b) => b.date === day.date)
-                            .map((b) => (
-                              <div key={b.windowId || 'all'}>
-                                {b.windowLabel || b.windowId || 'All day'}
-                              </div>
-                            ))}
-                        </td>
+          <div
+            class="week-scroll"
+            role="region"
+            aria-label="Weekly schedule in Eastern time"
+            tabIndex={0}
+          >
+            <div class="week-sheet" style={{ '--hours': data.hours.length }}>
+              <div class="week-head">
+                <span class="week-zone">ET</span>
+                {data.days.map((day) => {
+                  const p = chipParts(day.date);
+                  return (
+                    <a
+                      key={day.date}
+                      href={`#/admin/day/${day.date}`}
+                      aria-label={formatLongDay(day.date)}
+                      aria-current={day.date === today ? 'date' : undefined}
+                    >
+                      <span>{p.weekday}</span> <b>{p.day}</b>
+                    </a>
+                  );
+                })}
+              </div>
+              <div class="week-band">
+                <span>All-day / blocks</span>
+                {data.days.map((day) => (
+                  <div key={day.date}>
+                    {data.blocks
+                      .filter((b) => b.date === day.date)
+                      .map((b) => (
+                        <div class="week-block" key={b.windowId || 'all'}>
+                          Blocked · {b.windowLabel || b.windowId || 'All day'}
+                        </div>
                       ))}
-                    </tr>
-                  )}
-                  {data.times.map((time) => (
-                    <tr key={time}>
-                      <th scope="row">{timeLabel(time)}</th>
-                      {data.days.map((day) => (
-                        <td key={day.date}>
-                          {day.stops
-                            .filter((s) => (s.startMinute ?? 1440) === time)
-                            .map((s) => (
-                              <a
-                                class="week-event"
-                                data-kind={s.kind}
-                                key={s.bookingId + s.kind}
-                                href={`#/admin/booking/${s.bookingId}`}
-                              >
-                                <strong>{KIND_LABEL[s.kind] ?? s.kind}</strong>
-                                <span>{s.windowLabel}</span>
-                                <span>{s.customerName}</span>
-                              </a>
-                            ))}
-                        </td>
+                    {day.stops
+                      .filter((s) => (s.startMinute ?? 1440) >= 1440)
+                      .map((s) => (
+                        <EventLink key={s.bookingId + s.kind} stop={s} />
                       ))}
-                    </tr>
+                  </div>
+                ))}
+              </div>
+              <div class="week-body">
+                <div class="week-ruler">
+                  {data.hours.map((h) => (
+                    <span key={h}>{hourLabel(h)}</span>
                   ))}
-                  {data.times.length === 0 && (
-                    <tr>
-                      <td colSpan={8}>No stops scheduled this week.</td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
+                </div>
+                {data.days.map((day) => (
+                  <div
+                    class="week-column"
+                    key={day.date}
+                    aria-label={formatLongDay(day.date)}
+                  >
+                    {day.stops
+                      .filter((s) => (s.startMinute ?? 1440) < 1440)
+                      .map((stop) => {
+                        const offset =
+                          (stop.startMinute! - data.first * 60) / 5;
+                        const endOffset =
+                          (Math.min(1440, stopEnd(stop)) - data.first * 60) / 5;
+                        return (
+                          <div
+                            key={stop.bookingId + stop.kind}
+                            class="week-slot"
+                            style={{
+                              gridRow: `${Math.floor(offset) + 1} / ${Math.ceil(endOffset) + 1}`,
+                            }}
+                          >
+                            <EventLink stop={stop} />
+                          </div>
+                        );
+                      })}
+                  </div>
+                ))}
+              </div>
             </div>
-          </>
+          </div>
         )}
       </LoadState>
     </div>

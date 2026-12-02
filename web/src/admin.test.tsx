@@ -764,13 +764,20 @@ it('opens a seven-day owner calendar with booking links in time order and naviga
   expect(morning.getAttribute('href')).toBe(
     `#/admin/booking/${STOPS[1].bookingId}`,
   );
-  expect(screen.getAllByRole('rowheader').map((th) => th.textContent)).toEqual([
-    '8:00 am',
-    '5:00 pm',
-  ]);
-  expect(screen.getAllByRole('columnheader')).toHaveLength(8);
+  const morningSlot = morning.closest('.week-slot') as HTMLElement;
+  const eveningSlot = screen
+    .getByRole('link', { name: /Evening stop/ })
+    .closest('.week-slot') as HTMLElement;
+  expect(parseInt(morningSlot.style.gridRow)).toBeLessThan(
+    parseInt(eveningSlot.style.gridRow),
+  );
+  expect(screen.getByText('Noon')).toBeTruthy();
+  expect(document.querySelectorAll('.week-column')).toHaveLength(7);
   fireEvent.click(screen.getByRole('button', { name: 'Next week' }));
-  await screen.findByText('No stops scheduled this week.');
+  await waitFor(() =>
+    expect(document.querySelectorAll('.week-column')).toHaveLength(7),
+  );
+  expect(screen.queryByRole('link', { name: /Morning stop/ })).toBeNull();
   expect(dayReads).toBe(14);
 });
 

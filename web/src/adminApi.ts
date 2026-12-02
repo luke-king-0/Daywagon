@@ -75,6 +75,7 @@ export type StopKind =
 
 export interface Stop {
   startMinute?: number;
+  endMinute?: number;
   bookingId: string;
   revision: number;
   kind: StopKind;
