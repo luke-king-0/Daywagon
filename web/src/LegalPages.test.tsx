@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/preact';
 import { App } from './App';
 import { resetTracking } from './api';
-import { TERMS_VERSION } from './pricing';
+import { TERMS_VERSION } from './storefront/pricing';
 import { resetSource } from './source';
 
-vi.mock('./map', () => ({
+vi.mock('./shared/map', () => ({
   createMap: () => ({ setTrips() {}, fitToContent() {}, destroy() {} }),
 }));
 

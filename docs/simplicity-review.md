@@ -1,13 +1,13 @@
 # Simplicity review checklist
 
-Baseline `983d5bc`. S1–S6 refer to Sol’s numbered findings. N1–N12 refer to Neon’s. An empty box means open, including work in progress. Check a code change only after recording its commit, tests, temporary-dev revision and flow result. Record any rejected proposal with its evidence separately. Deploy and verify each piece before starting the next.
+Baseline `983d5bc`. S1–S6 refer to Sol’s numbered findings. N1–N12 refer to Neon’s. An empty box means open, including work in progress. Check a code change only after recording its commit, tests, temporary-dev revision and flow result. Record any rejected proposal with its evidence separately. Related findings can share one PR and one dev deployment. Verify each finding against its own acceptance criteria before closing it, then start the next batch.
 
 ## Storefront first
 
 - [x] S5/N10a — Extract quote snapshot persistence. Verify a restored quote and expiry, product selection and prices.
 - [x] S5/N10b — Compute the restored quote key once. Verify refresh/back navigation and stale results.
 - [x] S5/N10c — Extract moving controls, retaining keyboard navigation, focus and quote orchestration.
-- [ ] N10d — Consolidate the three address slots and isolate quote fetching where useful. Verify independent pickup, collection, party address and stale responses.
+- [x] N10d — Consolidate the three address slots and isolate quote fetching where useful. Verify independent pickup, collection, party address and stale responses.
 - [ ] N11a — Group the frontend by feature in incremental moves. Put shared item presentation in a neutral home. Verify customer, manage and owner entry points after each move.
 - [ ] N11b — Give feature CSS clear owners. Check load order and responsive layouts before and after each move.
 - [ ] S/N architecture drafts — Publish the extension recipes in ARCHITECTURE.md using the verified final paths.
@@ -28,6 +28,20 @@ Baseline `983d5bc`. S1–S6 refer to Sol’s numbered findings. N1–N12 refer t
 - [ ] N4 / Sol plan 7 — Consolidate duplicate SKU definitions and product identifiers in compatible steps. Verify prices, labels, stock, fingerprints, old counts and owner history.
 - [ ] N12 — Evaluate a bounded range query for the owner week. Verify day endpoint compatibility, business dates and partial failures.
 
+## Rollout batches after the address editor
+
+| Batch | Findings | Verification focus |
+| --- | --- | --- |
+| Frontend layout and navigation guide | N11a, N11b, architecture drafts | Check imports, responsive styles and customer, manage and owner entry points against the documented paths. |
+| Cancellation policy | S1/N6 | Verify the customer, email and owner views at the same refund boundary. |
+| Confirmation and API wiring | S2/N1, S4/N2, N8b | Remove the obsolete callback before migrating dependencies. Exercise confirmation replay, missing providers and balance diagnostics. |
+| Availability | S3, N5 | Exercise the same return windows through selection, preflight and stock checks, including noon and blocked windows. |
+| Party storefront and inventory | N3, N4 | Verify pricing load/failure, party selection through checkout, existing item identifiers and historical owner counts. |
+| Verification and checkout retry | N7, N8a, N9a, S6/N9b | Verify both OTP flows and repeat submissions across reloads. Retain compatible behavior for saved attempts. |
+| Owner week | N12 | Verify day/week parity and failure behavior. |
+
+These are proposed batches. Keep a finding open or split a batch if it needs a separate deployment to isolate a regression.
+
 ## Verification log
 
 Each entry records the individual checklist item, test result, deployed revision, observed behavior and any blocker.
@@ -37,6 +51,8 @@ Each entry records the individual checklist item, test result, deployed revision
 - S5/N10b · PR #45, code `035fb04`, deployed main `69fdb55`. Tests, lint, build and CI passed. Dev health and linked assets matched. Browser smoke restored the same total and timestamp with zero repeat quote requests, and discarded the 31-minute-old snapshot.
 
 - S5/N10c · PR #46, code `6135d96`, deployed main `c8b19b4`. Local tests, lint, build and CI passed. Dev health and assets matched. A browser verified arrow-key selection and focus, three-bedroom preset quantities, manual override clearing the preset, and a refreshed server quote reflecting the new counts.
+
+- N10d · PR #47, code `af0f62d`, deployed main `2e6be89`. Local tests, lint, build and CI passed. Dev health and assets matched. Browser verified separate drafts across product switches, selected both moving addresses, and cancelled a delivery edit without losing either selection. Retained quote fetching beside its state in QuotePage: it coordinates the active input key, result, persisted quote and stale-response cleanup; splitting that effect alone would require passing those dependencies back and forth.
 
 ## Before and after scorecard
 

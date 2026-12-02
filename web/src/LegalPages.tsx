@@ -1,6 +1,6 @@
 import type { ComponentChildren } from 'preact';
-import { TERMS_VERSION } from './pricing';
-import { SupportContact } from './SupportContact';
+import { TERMS_VERSION } from './storefront/pricing';
+import { SupportContact } from './shared/SupportContact';
 
 const UPDATED = '2026-12-01';
 const TBC = '[FOUNDER TO CONFIRM]';

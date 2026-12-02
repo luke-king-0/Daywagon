@@ -11,7 +11,7 @@ import { App } from './App';
 
 import type { Quote } from './api';
 
-vi.mock('./map', () => ({
+vi.mock('./shared/map', () => ({
   createMap: () => ({ setTrips() {}, fitToContent() {}, destroy() {} }),
 }));
 

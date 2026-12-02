@@ -1,0 +1,198 @@
+/* Manage booking page */
+
+.reservation-access input[type='tel'],
+.reservation-access input[type='text'] {
+  width: 100%;
+  min-height: 44px;
+  padding: var(--space-8) var(--space-12);
+  border: 1px solid var(--gray-500);
+  border-radius: var(--radius-7);
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+}
+
+.reservation-access a {
+  color: var(--green);
+}
+
+.mp {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  max-width: 560px;
+  padding-top: var(--space-20);
+}
+
+.mp h1 {
+  margin: 0;
+  font-family: var(--display);
+  font-weight: 800;
+  font-size: var(--fs-28);
+}
+
+.mp-hi,
+.mp-status {
+  margin: 0;
+  font-size: var(--fs-16);
+}
+
+.mp-done {
+  margin: 0;
+  padding: var(--space-10) var(--space-12);
+  background: var(--green-tint);
+  border: 1px solid var(--green);
+  border-radius: var(--radius-10);
+  font-size: var(--fs-15);
+}
+
+.mp-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  padding: var(--space-16);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-16);
+  box-shadow: var(--shadow-card);
+}
+
+.mp-card h2 {
+  margin: 0;
+  font-family: var(--display);
+  font-weight: 800;
+  font-size: var(--fs-18);
+}
+
+.mp-card p,
+.mp-card dl {
+  margin: 0;
+}
+
+.mp-kv {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-12);
+  padding: var(--space-6) 0;
+  border-bottom: 1px solid var(--hairline);
+  font-size: var(--fs-15);
+}
+
+.mp-kv:last-child {
+  border-bottom: 0;
+}
+
+.mp-kv dt {
+  color: var(--muted);
+}
+
+.mp-kv dd {
+  margin: 0;
+  font-weight: 600;
+  text-align: right;
+}
+
+.mp-note,
+.mp-policy {
+  color: var(--muted);
+  font-size: var(--fs-15);
+}
+
+.mp-dates {
+  box-shadow: none;
+  padding: 0;
+  border: 0;
+}
+
+.mp-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.mp-btn {
+  min-height: 48px;
+  padding: 0 var(--space-16);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-12);
+  background: var(--surface);
+  color: var(--fg);
+  font-weight: 600;
+  font-size: var(--fs-16);
+}
+
+.mp-btn--danger {
+  border-color: var(--orange-text);
+  color: var(--orange-text);
+}
+
+.mp-outcome {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  font-size: var(--fs-15);
+}
+
+.mp-outcome p {
+  margin: 0;
+}
+
+/* Return page: the manage link card */
+.rp-manage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  margin: 0 0 var(--space-12);
+  padding: var(--space-12);
+  background: var(--green-tint);
+  border-radius: var(--radius-12);
+}
+
+.rp-card .rp-manage h2 {
+  margin: 0;
+  font-family: var(--display);
+  font-weight: 800;
+  font-size: var(--fs-18);
+}
+
+.rp-card .rp-manage p {
+  margin: 0;
+}
+
+.rp-manage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-12);
+}
+
+.rp-manage-hint {
+  font-size: var(--fs-13);
+  color: var(--muted);
+}
+
+.rp-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 var(--space-16);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-12);
+  background: var(--surface);
+  color: var(--fg);
+  font-weight: 600;
+  font-size: var(--fs-15);
+  text-decoration: none;
+}
+
+.rp-btn--primary {
+  background: var(--green);
+  border-color: var(--green);
+  color: var(--white);
+}
+
+.rp-copied {
+  font-size: var(--fs-15);
+  color: var(--green);
+  font-weight: 600;
+}

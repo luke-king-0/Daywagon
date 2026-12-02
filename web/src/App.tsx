@@ -1,16 +1,19 @@
-import { ReservationHelp, ReservationLookup } from './ReservationAccess';
+import {
+  ReservationHelp,
+  ReservationLookup,
+} from './reservation/ReservationAccess';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { track } from './api';
-import { restoreBalanceManage } from './balancePayment';
+import { restoreBalanceManage } from './reservation/balancePayment';
 import { PrivacyPage, TermsPage } from './LegalPages';
-import { QuotePage } from './QuotePage';
-import { SiteFooter } from './SiteFooter';
+import { QuotePage } from './storefront/QuotePage';
+import { SiteFooter } from './shared/SiteFooter';
 import { captureSource } from './source';
 
-const loadAdmin = () => import('./Admin');
-const loadManage = () => import('./ManagePage');
-const loadReturn = () => import('./ReturnPage');
+const loadAdmin = () => import('./admin/Admin');
+const loadManage = () => import('./reservation/ManagePage');
+const loadReturn = () => import('./reservation/ReturnPage');
 
 // Loads a rarely used view's chunk on first render, so the customer quote bundle carries no admin, manage or return
 // code. A chunk that has already arrived renders at once.

@@ -1,0 +1,1133 @@
+/* Tablet (700px and up). Phone rules above are untouched: everything below lives inside min-width queries. */
+/* Tablet and up */
+@media (min-width: 700px) {
+  .quote-flow {
+    max-width: 40rem;
+  }
+
+  /* Steps: a centred, comfortable column. */
+  .step-panel {
+    max-width: 44rem;
+    gap: var(--space-16);
+    padding-top: var(--space-24);
+  }
+
+  .step-title {
+    font-size: var(--fs-28);
+  }
+
+  .dates {
+    padding: var(--space-24);
+  }
+
+  /* The bar is a contained card under the content, not a full-width phone bar. */
+  .page.has-bar,
+  .sticky-bar ~ .site-footer {
+    padding-bottom: var(--space-24);
+  }
+
+  .sticky-bar {
+    position: sticky;
+    left: auto;
+    right: auto;
+    bottom: var(--space-16);
+    width: min(44rem, calc(100% - 4rem));
+    margin: var(--space-16) auto 0;
+    padding: var(--space-12) var(--space-16);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-16);
+  }
+
+  .sticky-bar .cta {
+    flex: 1 1 0;
+  }
+
+  main.page:has(.quote-flow) ~ .sticky-bar {
+    width: min(40rem, calc(100% - 4rem));
+  }
+
+  /* Return, manage and legal pages: readable line lengths. */
+  .rp-card {
+    max-width: 36rem;
+    padding: var(--space-24);
+  }
+
+  .mp {
+    max-width: 40rem;
+    padding-top: var(--space-32);
+  }
+
+  .legal {
+    max-width: 42rem;
+    padding-top: var(--space-16);
+  }
+
+  .seating {
+    max-width: 40rem;
+    padding: var(--space-24);
+  }
+
+  .owner {
+    max-width: 40rem;
+  }
+
+  /* Admin: centred, wider than the phone column. */
+  .admin .step-panel {
+    max-width: 44rem;
+  }
+}
+
+/* Desktop (1024px and up) */
+@media (min-width: 1024px) {
+  .header-inner,
+  .page,
+  .landing,
+  .footer-inner {
+    max-width: var(--page-max-wide);
+  }
+
+  /* Reading pages keep their narrow measure on desktop (same specificity as .page, so they must come after it). */
+  .page.legal {
+    max-width: 42rem;
+  }
+
+  .page.mp {
+    max-width: 40rem;
+  }
+
+  .step-title {
+    font-size: var(--fs-28);
+  }
+
+  .hero h1 {
+    font-size: var(--fs-52);
+  }
+
+  .quote-flow:has(.hero-art) {
+    display: grid;
+    grid-template-columns: minmax(24rem, 28rem) minmax(0, 1fr);
+    column-gap: var(--space-32);
+    max-width: none;
+  }
+
+  .quote-flow:has(.hero-art) > :not(.hero-art) {
+    grid-column: 1;
+  }
+
+  .hero-art {
+    display: grid;
+    place-items: center;
+    grid-column: 2;
+    grid-row: 1 / span 3;
+    margin-top: var(--space-20);
+    padding: var(--space-24);
+  }
+
+  .landing {
+    padding-bottom: var(--space-64);
+  }
+
+  .land-section {
+    margin-top: var(--space-64);
+  }
+
+  .steps {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .step {
+    flex-direction: column;
+  }
+
+  .step:not(:last-child)::before {
+    inset-block: 15px auto;
+    inset-inline: 38px calc(6px - var(--timeline-gap));
+    border-inline-start: 0;
+    border-block-start: 2px dashed var(--field-border);
+  }
+
+  /* Quote with a map: form and price on the left, a tall sticky map on the right. The price block and its parts
+     are laid out as grid items of .quote-flow (display: contents), so the map can sit in the second column. */
+  .quote-flow:has(.route-map) {
+    display: grid;
+    grid-template-columns: minmax(24rem, 28rem) minmax(0, 1fr);
+    column-gap: var(--space-32);
+    row-gap: 0;
+    align-content: start;
+    align-items: start;
+    max-width: none;
+    padding-top: var(--space-16);
+    min-height: calc(100vh - 6rem);
+  }
+
+  .quote-flow:has(.route-map) .price-section,
+  .quote-flow:has(.route-map) .price-section .quote {
+    display: contents;
+  }
+
+  .quote-flow:has(.route-map) > :not(.price-section),
+  .quote-flow:has(.route-map) .price-section > :not(.quote),
+  .quote-flow:has(.route-map) .price-section .quote > :not(.route-map) {
+    grid-column: 1;
+    margin-bottom: var(--space-16);
+  }
+
+  /* The wrapper is as tall as the map, so sticky stops at the end of the quote instead of letting the map hang over
+     the landing sections below. */
+  .quote-flow:has(.route-map) .route-map {
+    grid-column: 2;
+    grid-row: 1 / span 20;
+    align-self: start;
+    position: sticky;
+    top: var(--space-16);
+    display: block;
+    height: calc(100vh - 7rem);
+    min-height: 28rem;
+    max-height: 60rem;
+  }
+
+  .quote-flow:has(.route-map) .map-toggle {
+    display: none;
+  }
+
+  .quote-flow:has(.route-map) .map-box,
+  .quote-flow:has(.route-map) .map-box--expanded {
+    aspect-ratio: auto;
+    height: calc(100vh - 7rem);
+    min-height: 28rem;
+    max-height: 60rem;
+  }
+
+  /* The bar stays inside the left column. */
+  main.page:has(.quote-flow .route-map) ~ .sticky-bar {
+    width: 28rem;
+    max-width: calc(100% - 4rem);
+    margin-left: max(
+      var(--space-32),
+      calc((100% - var(--page-max-wide)) / 2 + var(--space-32))
+    );
+    margin-right: auto;
+  }
+
+  .faq {
+    gap: var(--space-16);
+  }
+
+  /* Admin day: stops on the left, the map on the right. */
+  .admin .step-panel:has(.route-map) {
+    display: grid;
+    grid-template-columns: minmax(0, 28rem) minmax(0, 1fr);
+    column-gap: var(--space-32);
+    row-gap: 0;
+    align-content: start;
+    align-items: start;
+    max-width: 80rem;
+    min-height: calc(100vh - 6rem);
+  }
+
+  .admin .step-panel:has(.route-map) > :not(.route-map) {
+    grid-column: 1;
+    margin-bottom: var(--space-16);
+  }
+
+  .admin .step-panel:has(.route-map) > .route-map {
+    grid-column: 2;
+    grid-row: 1 / span 20;
+    position: sticky;
+    top: var(--space-16);
+    display: block;
+    height: 0;
+  }
+
+  .admin .step-panel:has(.route-map) .map-box {
+    aspect-ratio: auto;
+    height: calc(100vh - 7rem);
+    min-height: 28rem;
+    max-height: 60rem;
+  }
+
+  /* Admin dashboard: two columns of days. */
+  .admin .step-panel:has(.admin-row) {
+    max-width: 56rem;
+  }
+
+  .admin-list:has(.admin-row) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-12);
+  }
+
+  /* Admin booking: cards flow in two columns, the heading and notices span both. */
+  .admin .step-panel:has(.admin-history) {
+    display: block;
+    max-width: 64rem;
+    column-count: 2;
+    column-gap: var(--space-24);
+  }
+
+  .admin .step-panel:has(.admin-history) > * {
+    break-inside: avoid;
+    margin-bottom: var(--space-16);
+  }
+
+  .admin .step-panel:has(.admin-history) > .step-nav,
+  .admin .step-panel:has(.admin-history) > .step-title,
+  .admin .step-panel:has(.admin-history) > .step-title + div {
+    column-span: all;
+  }
+}
+
+/* 18b-W3 */
+.addr-cancel {
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 var(--space-8);
+  border: 0;
+  background: none;
+  color: var(--green);
+  font-size: var(--fs-15);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hint-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4) var(--space-10);
+}
+
+.hint-row .hint {
+  flex: 1 1 auto;
+}
+
+.hint-action {
+  flex: none;
+  min-height: 44px;
+  padding: 0 var(--space-8);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-8);
+  background: var(--surface);
+  color: var(--green);
+  font-size: var(--fs-13);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.error-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-8);
+}
+
+.pricing-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8) var(--space-12);
+  background: var(--notice-bg);
+  border: 1px solid var(--notice-border);
+  color: var(--notice-fg);
+  border-radius: var(--radius-10);
+  padding: var(--space-10) var(--space-12);
+  font-size: var(--fs-13);
+  line-height: 1.4;
+}
+
+.pricing-error p {
+  margin: 0;
+  flex: 1 1 12rem;
+}
+
+.restart-notice {
+  background: var(--notice-bg);
+  border: 1px solid var(--notice-border);
+  color: var(--notice-fg);
+  border-radius: var(--radius-10);
+  padding: var(--space-10) var(--space-12);
+  font-size: var(--fs-13);
+  line-height: 1.4;
+}
+
+.restart-notice p {
+  margin: 0;
+}
+
+.step-band {
+  width: 100%;
+}
+
+.customer-shell:has(.sticky-bar) .site-footer {
+  padding-bottom: calc(96px + env(safe-area-inset-bottom));
+}
+
+@media (min-width: 700px) {
+  .customer-shell:has(.sticky-bar) .site-footer {
+    padding-bottom: var(--space-24);
+  }
+
+  .page.has-bar.quote-step {
+    padding-bottom: var(--space-16);
+  }
+
+  /* On tablet and desktop quote screens, dock the summary bar inside .step-band so it never floats over controls or landing sections. */
+  .step-band:has(.quote-step) > .sticky-bar {
+    position: static;
+    width: min(40rem, calc(100% - 4rem));
+    margin: 0 auto var(--space-24);
+  }
+}
+
+@media (min-width: 1024px) {
+  /* Keep the quote column pinned to the left grid edge in every state so toggling both self-service switches never jumps horizontally. */
+  .quote-flow {
+    max-width: 28rem;
+    margin: 0;
+  }
+
+  .quote-flow:has(.price-section) {
+    display: grid;
+    grid-template-columns: minmax(24rem, 28rem) minmax(0, 1fr);
+    column-gap: var(--space-32);
+    row-gap: 0;
+    align-content: start;
+    align-items: start;
+    max-width: none;
+    padding-top: var(--space-16);
+  }
+
+  .quote-flow:has(.price-section) .price-section,
+  .quote-flow:has(.price-section) .price-section .quote {
+    display: contents;
+  }
+
+  .quote-flow:has(.price-section) > :not(.price-section),
+  .quote-flow:has(.price-section) .price-section > :not(.quote),
+  .quote-flow:has(.price-section) .price-section .quote > :not(.route-map) {
+    grid-column: 1;
+    margin-bottom: var(--space-16);
+  }
+
+  .step-band:has(.quote-step) > .sticky-bar {
+    position: static;
+    width: 28rem;
+    max-width: calc(100% - 4rem);
+    margin: 0 auto var(--space-24)
+      max(
+        var(--space-32),
+        calc((100% - var(--page-max-wide)) / 2 + var(--space-32))
+      );
+  }
+}
+
+/* Phone landscape / short viewports: keep a phone-friendly layout where the action bar never covers the date picker or map. */
+@media (max-height: 500px) {
+  .sticky-bar,
+  .step-band:has(.quote-step) > .sticky-bar {
+    position: static;
+    left: auto;
+    right: auto;
+    bottom: auto;
+    margin: var(--space-16) auto var(--space-16);
+    box-shadow: none;
+  }
+
+  .page.has-bar,
+  .customer-shell:has(.sticky-bar) .site-footer {
+    padding-bottom: var(--space-24);
+  }
+
+  .step-panel {
+    padding-top: var(--space-12);
+    gap: var(--space-8);
+  }
+
+  .dates {
+    padding: var(--space-16);
+  }
+
+  .dp-strip {
+    display: flex;
+    gap: var(--space-16);
+    overflow-x: auto;
+    padding-bottom: var(--space-8);
+  }
+
+  .dp-wkd,
+  .dp-wkd + .dp-wkd {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .dp-wkd + .dp-wkd {
+    padding-left: var(--space-16);
+    border-left: 1px solid var(--hairline);
+  }
+
+  .dp-chips {
+    flex-wrap: nowrap;
+  }
+
+  .dp-chips .dp-chip {
+    flex: none;
+  }
+
+  .map-box {
+    aspect-ratio: auto;
+    height: clamp(180px, 55svh, 280px);
+  }
+
+  .map-box--expanded {
+    aspect-ratio: auto;
+    height: clamp(220px, 70svh, 340px);
+  }
+}
+
+/* Map review pills: distinct amber badge keeping its stop colour cue */
+.map-pill--review {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  background: var(--notice-bg);
+  color: var(--notice-fg);
+  border: 2px solid var(--notice-border);
+}
+
+.map-pill--review::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-circle);
+  flex: none;
+}
+
+.map-pill--review.map-pill--drop {
+  border-color: var(--drop);
+}
+
+.map-pill--review.map-pill--drop::before {
+  background: var(--drop);
+}
+
+.map-pill--review.map-pill--pickup {
+  border-color: var(--pickup);
+}
+
+.map-pill--review.map-pill--pickup::before {
+  background: var(--pickup);
+}
+
+/* Date strip scroll affordance & edge fades on horizontal strips */
+.dp-strip-outer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.dp-strip-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.dp-scroll-hint {
+  font-size: var(--fs-13);
+  font-weight: 600;
+  color: var(--subtle);
+}
+
+.dp-strip-btns {
+  display: flex;
+  gap: var(--space-6);
+}
+
+.dp-scroll-btn {
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-10);
+  background: var(--surface);
+  color: var(--fg);
+  font-size: var(--fs-22);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dp-scroll-btn:disabled {
+  color: var(--gray-500);
+  background: var(--hairline);
+  cursor: default;
+}
+
+.dp-strip-wrap {
+  position: relative;
+}
+
+.dp-strip-wrap[data-can-left='true']::before,
+.dp-strip-wrap[data-can-right='true']::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: var(--space-8);
+  width: 28px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.dp-strip-wrap[data-can-left='true']::before {
+  left: 0;
+  background: linear-gradient(to right, var(--surface), transparent);
+}
+
+.dp-strip-wrap[data-can-right='true']::after {
+  right: 0;
+  background: linear-gradient(to left, var(--surface), transparent);
+}
+
+/* On narrow phones (<= 420px), snap one full weekend per page so weekend headings and chips never clip mid-word. */
+@media (max-width: 420px) {
+  .dp-strip {
+    scroll-snap-type: x mandatory;
+    gap: var(--space-12);
+  }
+
+  .dp-wkd,
+  .dp-wkd + .dp-wkd {
+    min-width: 100%;
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .dp-wkd--week {
+    width: 100%;
+  }
+
+  .dp-wkd--week .dp-chips {
+    flex-wrap: wrap;
+  }
+
+  .dp-chips .dp-chip {
+    flex: 1 1 0;
+  }
+}
+
+/* Keep the selected day's times directly below one week of dates. */
+@media (min-width: 421px) {
+  .dp-wkd,
+  .dp-wkd + .dp-wkd {
+    width: 100%;
+    padding: var(--space-8);
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-12);
+    box-sizing: border-box;
+  }
+  .dp-wkd .dp-chips {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 3.5rem), 1fr));
+  }
+  .dp-wkd .dp-chip {
+    min-width: 0;
+  }
+}
+
+.dp-windows .dp-win {
+  min-height: 48px;
+  min-width: 6rem;
+  cursor: pointer;
+}
+
+/* E3: tap targets >= 44px, scrollable keyboard suggestions, expanded map clearance, tablet alignment & desktop landing polish */
+/* .map-box scoping beats MapLibre's lazy-loaded stylesheet (.maplibregl-ctrl-group button { width: 29px; height: 29px }). */
+.map-box .maplibregl-ctrl-group button {
+  width: 44px;
+  height: 44px;
+}
+
+.footer-links a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: var(--space-8) var(--space-4);
+}
+
+.suggestions {
+  max-height: min(14rem, 42vh);
+  max-height: min(14rem, 42dvh);
+  overflow-y: auto;
+  margin-top: var(--space-4);
+}
+
+.faq {
+  max-width: 46rem;
+}
+
+@media (max-width: 1023px) {
+  .map-box--expanded {
+    max-height: min(62svh, 420px);
+  }
+}
+
+@media (min-width: 700px) and (max-width: 1023px) {
+  .quote-flow {
+    margin: 0;
+  }
+
+  .step-band:has(.quote-step) > .sticky-bar {
+    margin-left: var(--space-16);
+    margin-right: auto;
+  }
+}
+
+@media (min-width: 900px) {
+  .included {
+    align-items: start;
+  }
+}
+
+@media (min-width: 900px) and (max-width: 1023px) {
+  .step-band:has(.quote-step) > .sticky-bar {
+    margin-left: var(--space-32);
+  }
+}
+
+@media (min-width: 1024px) {
+  /* Show only one kit illustration on desktop when the hero illustration is visible. */
+  .customer-shell:has(.hero-art) .included .kit-art {
+    display: none;
+  }
+
+  .customer-shell:has(.hero-art) .included {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hero-art {
+    align-self: start;
+    max-height: 28rem;
+  }
+}
+
+/* 18b-W4 */
+.admin-jump {
+  gap: var(--space-8);
+}
+
+.admin-jump-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  align-items: stretch;
+}
+
+.admin-jump-row input[type='date'] {
+  flex: 1 1 10rem;
+  min-width: 0;
+  min-height: 44px;
+}
+
+.admin-later-summary {
+  margin: 0;
+  padding: var(--space-10) var(--space-14);
+  background: var(--green-tint);
+  border-radius: var(--radius-12);
+  font-size: var(--fs-15);
+  font-weight: 600;
+}
+
+.admin-later-summary a {
+  display: inline-block;
+  min-height: 44px;
+  line-height: 44px;
+  color: var(--green);
+}
+
+.admin-later {
+  margin-top: var(--space-8);
+}
+
+.admin-day-block {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.admin-day-block a {
+  color: inherit;
+  font-weight: 600;
+}
+
+/* 18b-W2 */
+.rp-money {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  margin: 0 0 var(--space-12);
+  padding: var(--space-12);
+  background: var(--green-tint);
+  border-radius: var(--radius-12);
+}
+
+.rp-card .rp-money h2 {
+  margin: 0;
+  font-family: var(--display);
+  font-weight: 800;
+  font-size: var(--fs-18);
+}
+
+.rp-card .rp-money p {
+  margin: 0;
+}
+
+.rp-money-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin: 0;
+}
+
+.rp-money-list > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-12);
+}
+
+.rp-money-list dt {
+  color: var(--muted);
+}
+
+.rp-money-list dd {
+  margin: 0;
+  font-weight: 700;
+}
+
+.mp-refund {
+  margin: 0;
+  padding: var(--space-10) var(--space-12);
+  background: var(--green-tint);
+  border-radius: var(--radius-10);
+}
+
+/* What are you renting? switch and the party picker */
+.rent-segmented button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 56px;
+  padding: var(--space-6);
+}
+
+.rent-sub {
+  font-size: var(--fs-13);
+  font-weight: 400;
+}
+
+.party-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.guest-picks {
+  display: flex;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+}
+
+.guest-pick {
+  min-width: 64px;
+  min-height: 44px;
+  padding: 0 var(--space-14);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--fg);
+  font-size: var(--fs-15);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.guest-pick.on {
+  background: var(--green-tint);
+  color: var(--green);
+  box-shadow: inset 0 0 0 2px var(--green);
+}
+
+.party-help {
+  margin: 0;
+  font-size: var(--fs-13);
+  color: var(--muted);
+}
+
+.dp-day-h {
+  margin: var(--space-8) 0 var(--space-4);
+  font-size: var(--fs-13);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.bf-field select {
+  width: 100%;
+  min-height: 44px;
+  font: inherit;
+}
+
+/* 19-C4: the cross-sell line on the booking confirmation */
+.rp-cross {
+  margin: 0 0 var(--space-12);
+  color: var(--muted);
+}
+
+.stepper .count-input {
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-6);
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  appearance: textfield;
+}
+
+.count-input::-webkit-inner-spin-button,
+.count-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.rp-cross .rp-link {
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  min-height: 44px;
+}
+
+.reservation-access form,
+.reservation-access .verify-actions {
+  display: flex;
+  gap: var(--space-12);
+}
+.reservation-access form {
+  flex-direction: column;
+}
+.reservation-access .verify-actions {
+  flex-wrap: wrap;
+}
+.reservation-access form p {
+  margin: 0;
+}
+
+.header-nav .reservation-nav {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--green);
+  font-weight: 700;
+}
+@media (max-width: 520px) {
+  .header-inner,
+  .header-nav {
+    gap: var(--space-8);
+  }
+  .header-nav {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .header-nav nav:has(.nav-extra) {
+    display: none;
+  }
+}
+
+.admin .step-panel.admin-week {
+  width: 100%;
+  max-width: 75rem;
+  min-width: 0;
+}
+
+.week-toolbar,
+.week-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+.week-toolbar {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.week-toolbar h2 {
+  font-size: clamp(1.15rem, 3vw, 1.75rem);
+  margin: 0;
+}
+.week-nav .admin-btn {
+  min-width: 44px;
+}
+.week-scroll {
+  max-height: 72vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-12);
+  background: var(--surface);
+}
+.week-sheet {
+  --hour-height: 64px;
+  --rail: 4.25rem;
+  min-width: 58rem;
+}
+.week-head,
+.week-band,
+.week-body {
+  display: grid;
+  grid-template-columns: var(--rail) repeat(7, minmax(0, 1fr));
+}
+.week-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.week-head a {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 48px;
+  text-decoration: none;
+  color: var(--fg);
+}
+.week-head a:hover {
+  text-decoration: underline;
+}
+.week-head b {
+  display: grid;
+  place-items: center;
+  min-width: 1.8rem;
+  height: 1.8rem;
+}
+.week-head [aria-current='date'] b {
+  border-radius: 50%;
+  background: var(--green);
+  color: white;
+}
+.week-band {
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-13);
+}
+.week-band > * {
+  padding: var(--space-6);
+  border-right: 1px solid var(--hairline);
+}
+.week-block {
+  background: var(--bg);
+  padding: 0.2rem 0.4rem;
+  border-radius: var(--radius-6);
+}
+.week-zone,
+.week-band > span,
+.week-ruler {
+  position: sticky;
+  left: 0;
+  background: var(--surface);
+  z-index: 1;
+  color: var(--subtle);
+  font-size: var(--fs-13);
+}
+.week-zone {
+  align-content: center;
+  text-align: center;
+}
+.week-ruler span {
+  display: block;
+  height: var(--hour-height);
+  text-align: right;
+  padding: 4px 8px;
+  box-sizing: border-box;
+}
+.week-column {
+  display: grid;
+  grid-template-rows: repeat(calc(var(--hours) * 12), 1fr);
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column dense;
+  height: calc(var(--hours) * var(--hour-height));
+  border-left: 1px solid var(--hairline);
+  background: repeating-linear-gradient(
+    to bottom,
+    var(--hairline) 0 1px,
+    transparent 1px var(--hour-height)
+  );
+}
+.week-slot {
+  min-width: 0;
+  min-height: 0;
+  padding: 2px;
+}
+.week-event {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: auto;
+  gap: 3px;
+  background: var(--green-tint);
+  border-left: 3px solid var(--green);
+  border-radius: var(--radius-6);
+  padding: var(--space-6);
+  font-size: var(--fs-13);
+  line-height: 1.25;
+  color: var(--fg);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.week-event[data-kind='pickup'],
+.week-event[data-kind='handoff_return'],
+.week-event[data-kind='self_return'] {
+  background: #eaf0fa;
+  border-color: #446795;
+}
+.week-event:hover strong {
+  text-decoration: underline;
+}
+.balance-controls {
+  display: grid;
+  gap: var(--space-16);
+}
+.balance-controls .admin-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--space-12);
+}
+.balance-controls .admin-actions > button {
+  min-height: 48px;
+  padding: var(--space-10) var(--space-16);
+  line-height: 1.35;
+  width: 100%;
+}
+.balance-controls .admin-actions:empty {
+  display: none;
+}
+.dp-scroll-hint {
+  display: grid;
+  gap: var(--space-4);
+}
+.dp-scroll-hint select {
+  min-height: 44px;
+  max-width: 100%;
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-10);
+  padding: 0 var(--space-8);
+  font: inherit;
+}
+.dp-time-heading {
+  flex-basis: 100%;
+  margin: 0;
+  font-weight: 700;
+}
