@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/Daywagon/api/internal/calendar"
 )
 
 func nyTime(t *testing.T, s string) time.Time {

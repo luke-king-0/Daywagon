@@ -6,7 +6,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/georoutes"
 	"github.com/aws/aws-sdk-go-v2/service/georoutes/types"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
+	"github.com/luke-king-0/Daywagon/api/internal/pricing"
 )
 
 // simplifyTolerance is about 33 m in degrees: invisible on the map, much smaller payloads.

@@ -12,14 +12,14 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/blocks"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/sms"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
+	"github.com/luke-king-0/Daywagon/api/internal/admin"
+	"github.com/luke-king-0/Daywagon/api/internal/blocks"
+	"github.com/luke-king-0/Daywagon/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/config"
+	"github.com/luke-king-0/Daywagon/api/internal/notify"
+	"github.com/luke-king-0/Daywagon/api/internal/payments"
+	"github.com/luke-king-0/Daywagon/api/internal/sms"
+	"github.com/luke-king-0/Daywagon/api/internal/stock"
 )
 
 const (

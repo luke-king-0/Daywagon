@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
+	"github.com/luke-king-0/Daywagon/api/internal/calendar"
+	"github.com/luke-king-0/Daywagon/api/internal/pricing"
+	"github.com/luke-king-0/Daywagon/api/internal/stock"
 )
 
 func TestPartyBookingItemDecodeAndStops(t *testing.T) {

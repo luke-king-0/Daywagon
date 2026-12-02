@@ -14,7 +14,7 @@ import (
 
 const (
 	currency      = "usd"
-	productName   = "ReadyBorrow deposit"
+	productName   = "Daywagon deposit"
 	metaBookingID = "bookingId"
 	metaPurpose   = "purpose"
 	httpTimeout   = 10 * time.Second

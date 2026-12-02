@@ -15,8 +15,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/smithy-go"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
+	"github.com/luke-king-0/Daywagon/api/internal/calendar"
+	"github.com/luke-king-0/Daywagon/api/internal/reqlog"
 )
 
 func canceledTx(code string) error {

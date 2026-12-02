@@ -408,7 +408,7 @@ export function smsLink(phone: string, body: string): string {
 function PayLink(props: { b: BookingDetail; link: string }) {
   const { b, link } = props;
   const first = b.contact.name.split(' ')[0] || 'there';
-  const msg = `Hi ${first}, verify your phone to pay your ${dollars(b.depositCents)} ReadyBorrow deposit: ${link}`;
+  const msg = `Hi ${first}, verify your phone to pay your ${dollars(b.depositCents)} Daywagon deposit: ${link}`;
   return (
     <div class="admin-confirm">
       <p>

@@ -10,7 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
+	"github.com/luke-king-0/Daywagon/api/internal/places"
 )
 
 const (

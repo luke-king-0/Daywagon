@@ -6,11 +6,11 @@ export function SiteHeader({
   return (
     <header class="site-header">
       <div class="header-inner">
-        <a class="brand" href="/?home=1" aria-label="ReadyBorrow home">
+        <a class="brand" href="/?home=1" aria-label="Daywagon home">
           <span class="logo" aria-hidden="true">
             <img src="/favicon.svg" alt="" width="22" height="22" />
           </span>
-          <span class="brand-name">ReadyBorrow</span>
+          <span class="brand-name">Daywagon</span>
         </a>
         <div class="header-nav">
           <a href="/?home=1">Home</a>

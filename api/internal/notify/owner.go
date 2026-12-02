@@ -12,7 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sns"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/Daywagon/api/internal/calendar"
 )
 
 var (
@@ -75,7 +75,7 @@ func (s snsOwner) Send(ctx context.Context, date calendar.Date, handoffs, balanc
 		return s.retryable(ctx, date, token, err)
 	}
 	_, err = s.client.Publish(ctx, &sns.PublishInput{
-		TopicArn: aws.String(s.topic), Subject: aws.String("ReadyBorrow owner reminder · " + date.String()),
+		TopicArn: aws.String(s.topic), Subject: aws.String("Daywagon owner reminder · " + date.String()),
 		Message: aws.String(body),
 	}, func(o *sns.Options) { o.Retryer = aws.NopRetryer{} })
 	if snsRejected(err) {

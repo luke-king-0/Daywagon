@@ -10,7 +10,7 @@ function LegalPage(props: { title: string; children: ComponentChildren }) {
       <header class="site-header">
         <div class="header-inner">
           <a class="brand-name" href="/">
-            ReadyBorrow
+            Daywagon
           </a>
         </div>
       </header>
@@ -25,7 +25,7 @@ function LegalPage(props: { title: string; children: ComponentChildren }) {
         </p>
         {props.children}
         <p>
-          <a href="/">Back to ReadyBorrow</a>
+          <a href="/">Back to Daywagon</a>
         </p>
       </main>
     </>
@@ -119,7 +119,7 @@ export function TermsPage({ version }: { version: string | null }) {
             availability. Inside 48 hours the deposit is kept.
           </li>
           <li>
-            If ReadyBorrow can&apos;t serve your booking, your full deposit is
+            If Daywagon can&apos;t serve your booking, your full deposit is
             refunded.
           </li>
           <li>
@@ -235,7 +235,7 @@ export function PrivacyPage() {
           to send a one-time verification text. Message and data rates may
           apply. We use AWS to deliver and validate the code. We do not use
           these texts for booking updates or marketing.{' '}
-          <a href="/?page=reservation-help">Contact ReadyBorrow</a> if you need
+          <a href="/?page=reservation-help">Contact Daywagon</a> if you need
           help.
         </p>
       </Section>

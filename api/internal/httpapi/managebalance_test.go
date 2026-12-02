@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/balance"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
+	"github.com/luke-king-0/Daywagon/api/internal/balance"
+	"github.com/luke-king-0/Daywagon/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/config"
+	"github.com/luke-king-0/Daywagon/api/internal/payments"
 )
 
 type balanceManageEnv struct {

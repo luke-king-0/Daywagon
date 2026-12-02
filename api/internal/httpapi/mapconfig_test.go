@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
+	"github.com/luke-king-0/Daywagon/api/internal/config"
+	"github.com/luke-king-0/Daywagon/api/internal/pricing"
 )
 
 type fakeKeys struct {

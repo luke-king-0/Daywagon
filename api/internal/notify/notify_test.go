@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
+	"github.com/luke-king-0/Daywagon/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/reqlog"
 )
 
 func TestNoopLogsKindOnly(t *testing.T) {

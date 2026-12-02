@@ -1,6 +1,8 @@
-# ReadyBorrow Rentals
+# Daywagon Rentals
 
-ReadyBorrow is a moving box rental site for Amelia and Batavia, Ohio. The site quotes a rental, takes a
+Daywagon was previously called ReadyBorrow. Existing AWS stacks, tables, parameter paths and alarm names retain their original identifiers. The site stack tags supported resources with `Project=Daywagon`. Local AWS profiles with the `daywagon-` prefix use the same accounts as their original `readyborrow-` aliases.
+
+Daywagon is a moving box and party rental site for Amelia and Batavia, Ohio. The site quotes a rental, takes a
 card-backed booking with delivery and collection windows, lets customers manage a booking from an emailed link, and
 has a passkey-protected admin for the day's route, approvals, refunds and date blocks. It runs on CloudFront, S3,
 API Gateway, Lambda and DynamoDB.
@@ -67,18 +69,18 @@ smoke_tools="$(mktemp -d)"
 npm install --prefix "$smoke_tools" playwright-core
 export PLAYWRIGHT_BROWSERS_PATH="$smoke_tools/browsers"
 node "$smoke_tools/node_modules/playwright-core/cli.js" install chromium --only-shell
-NODE_PATH="$smoke_tools/node_modules" node web/scripts/check-mobile-quote.mjs /tmp/readyborrow-mobile
+NODE_PATH="$smoke_tools/node_modules" node web/scripts/check-mobile-quote.mjs /tmp/daywagon-mobile
 ```
 
 The script saves screenshots in the supplied directory. It serves the local build and mocks the quote API,
 map and font requests in the browser. Set `CHROMIUM_PATH` when using an existing headless Chromium executable.
-After a dev deployment, set `READYBORROW_PREVIEW_URL` to its HTTPS URL to check the deployed static assets
+After a dev deployment, set `DAYWAGON_PREVIEW_URL` to its HTTPS URL to check the deployed static assets
 with the same mocked requests.
 
 ## Deploy dev
 
-1. Sign in to ReadyBorrow Sandbox (`707729288322`) as a non-root administrator. For IAM Identity Center, run
-   `aws sso login --profile readyborrow-sandbox` and set `AWS_PROFILE=readyborrow-sandbox` in your shell.
+1. Sign in to the Daywagon Sandbox account (`707729288322`) as a non-root administrator. For IAM Identity Center, run
+   `aws sso login --profile daywagon-sandbox` and set `AWS_PROFILE=daywagon-sandbox` in your shell.
    Set the active profile's deployment region to `us-east-2`. The Make targets that write to AWS check the
    active account. `STAGE=prod` requires the Prod account (`171160171853`).
 2. From a fresh checkout, run `make synth STAGE=dev` to build the app and install the local CDK CLI. For a new

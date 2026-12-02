@@ -403,7 +403,7 @@ export function Admin(props: { hash: string }) {
       <header class="site-header admin-header no-print">
         <div class="header-inner">
           <a class="brand-name" href="#/admin">
-            ReadyBorrow admin
+            Daywagon admin
           </a>
           {signedIn && (
             <button type="button" class="admin-btn" onClick={signOut}>

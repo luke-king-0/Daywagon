@@ -1,4 +1,4 @@
-// Command infra is the CDK app for ReadyBorrow.
+// Command infra is the CDK app for Daywagon.
 package main
 
 import (

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/bookings"
 )
 
 // Service binds managed verification to the requesting browser and requested reservation or directory.

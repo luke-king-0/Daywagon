@@ -14,7 +14,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
+	"github.com/luke-king-0/Daywagon/api/internal/reqlog"
 )
 
 // Service runs the sign-in logic over a Store. Callers log the kind of any error it returns; it logs only failures it
@@ -36,7 +36,7 @@ func NewService(store Store, origin string, now func() time.Time) (*Service, err
 	origin = u.Scheme + "://" + u.Host
 	wa, err := webauthn.New(&webauthn.Config{
 		RPID:          u.Hostname(),
-		RPDisplayName: "ReadyBorrow admin",
+		RPDisplayName: "Daywagon admin",
 		RPOrigins:     []string{origin},
 	})
 	if err != nil {
@@ -58,7 +58,7 @@ var ownerHandle = func() []byte { h := sha256.Sum256([]byte("readyborrow-admin-o
 
 func (owner) WebAuthnID() []byte                           { return ownerHandle }
 func (owner) WebAuthnName() string                         { return "owner" }
-func (owner) WebAuthnDisplayName() string                  { return "ReadyBorrow owner" }
+func (owner) WebAuthnDisplayName() string                  { return "Daywagon owner" }
 func (o owner) WebAuthnCredentials() []webauthn.Credential { return o.creds }
 
 func (c Credential) toWebAuthn() (webauthn.Credential, error) {

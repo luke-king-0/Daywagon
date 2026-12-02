@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
+	"github.com/luke-king-0/Daywagon/api/internal/pricing"
 )
 
 // Default hub is Amelia, OH, a placeholder until the real hub is chosen.

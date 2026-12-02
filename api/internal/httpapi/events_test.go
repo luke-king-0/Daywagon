@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/funnel"
+	"github.com/luke-king-0/Daywagon/api/internal/config"
+	"github.com/luke-king-0/Daywagon/api/internal/funnel"
 )
 
 func postEvent(c funnel.Counter, body string) *httptest.ResponseRecorder {

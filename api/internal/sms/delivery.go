@@ -38,7 +38,7 @@ func NewNotify(client NotifyClient, configuration, policy string) (*Notify, erro
 
 func noRetry(o *endusermessaging.Options) { o.Retryer = aws.NopRetryer{} }
 
-// Start asks AWS to generate and send one code. No code or custom message body comes back to ReadyBorrow.
+// Start asks AWS to generate and send one code. No code or custom message body comes back to Daywagon.
 func (n *Notify) Start(ctx context.Context, to, reference string) error {
 	out, err := n.client.SendNotifyCodeVerification(ctx, &endusermessaging.SendNotifyCodeVerificationInput{
 		Channel:                 types.NotifyChannelText,

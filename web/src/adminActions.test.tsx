@@ -1677,7 +1677,7 @@ describe('customer manage link', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Copy link' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(url()));
     expect(smsOf()).toBe(
-      `sms:5135550101?&body=${encodeURIComponent(`Here's your ReadyBorrow booking link: ${url()}`)}`,
+      `sms:5135550101?&body=${encodeURIComponent(`Here's your Daywagon booking link: ${url()}`)}`,
     );
   });
 

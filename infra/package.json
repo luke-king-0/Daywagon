@@ -1,7 +1,7 @@
 {
-  "name": "readyborrow-infra",
+  "name": "daywagon-infra",
   "private": true,
-  "description": "CDK CLI for the ReadyBorrow infra (Go app in this directory)",
+  "description": "CDK CLI for the Daywagon infra (Go app in this directory)",
   "devDependencies": {
     "aws-cdk": "^2.1149.0"
   }

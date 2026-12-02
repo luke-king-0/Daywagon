@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const preview = process.env.READYBORROW_PREVIEW_URL;
+const preview =
+  process.env.DAYWAGON_PREVIEW_URL ?? process.env.READYBORROW_PREVIEW_URL;
 const previewURL = preview ? new URL(preview) : null;
 if (
   previewURL &&
@@ -14,12 +15,12 @@ if (
     previewURL.password)
 ) {
   throw new Error(
-    'READYBORROW_PREVIEW_URL must be an HTTPS site URL without credentials.',
+    'DAYWAGON_PREVIEW_URL must be an HTTPS site URL without credentials.',
   );
 }
-const origin = previewURL?.origin ?? 'http://readyborrow.test';
+const origin = previewURL?.origin ?? 'http://daywagon.test';
 const dist = fileURLToPath(new URL('../dist', import.meta.url));
-const output = resolve(process.argv[2] ?? join(tmpdir(), 'readyborrow-mobile'));
+const output = resolve(process.argv[2] ?? join(tmpdir(), 'daywagon-mobile'));
 const hub = { lat: 39.028, lng: -84.218 };
 const drop = {
   placeId: 'drop',

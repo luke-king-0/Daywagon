@@ -68,7 +68,7 @@ const STATUS_TEXT: Record<string, string> = {
   pending_review: "We're reviewing your trip. We'll confirm within a day.",
   needs_attention: "We'll be in touch about your dates.",
   delivered: 'Delivered', // self-pickup bookings say handed over instead: see statusWords
-  collected: 'All done. Thanks for renting with ReadyBorrow.',
+  collected: 'All done. Thanks for renting with Daywagon.',
   cancelled: 'Cancelled',
   declined: "We couldn't take this trip.",
 };

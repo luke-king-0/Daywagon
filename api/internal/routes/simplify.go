@@ -3,7 +3,7 @@ package routes
 import (
 	"math"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
+	"github.com/luke-king-0/Daywagon/api/internal/pricing"
 )
 
 // simplify applies Douglas-Peucker in degrees and always keeps both endpoints.

@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/mapkey"
+	"github.com/luke-king-0/Daywagon/api/internal/config"
+	"github.com/luke-king-0/Daywagon/api/internal/mapkey"
 )
 
 // mapConfig serves the public quote page's map settings in every stage.

@@ -4,7 +4,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/bookings"
 )
 
 // Party rentals are counted per item at delivery and again at collection. The item keys are the stock SKUs.

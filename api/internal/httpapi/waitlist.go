@@ -8,7 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/waitlist"
+	"github.com/luke-king-0/Daywagon/api/internal/waitlist"
 )
 
 const (

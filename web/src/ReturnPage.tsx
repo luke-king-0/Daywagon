@@ -207,7 +207,7 @@ function CrossSell({ b }: { b: Booking }) {
 function Home() {
   return (
     <a class="rp-link" href="/">
-      Back to ReadyBorrow
+      Back to Daywagon
     </a>
   );
 }
@@ -451,7 +451,7 @@ function BookingView({ b }: { b: Booking }) {
           <p>
             {b.status === 'delivered'
               ? handedOverWord(b.selfPickup)
-              : 'All done. Thanks for renting with ReadyBorrow.'}
+              : 'All done. Thanks for renting with Daywagon.'}
           </p>
           <Trip b={b} />
           <Home />

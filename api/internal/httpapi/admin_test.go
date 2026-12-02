@@ -23,8 +23,8 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/Daywagon/api/internal/admin"
+	"github.com/luke-king-0/Daywagon/api/internal/config"
 )
 
 const adminTestOrigin = "https://admin.example.test"

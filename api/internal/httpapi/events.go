@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/funnel"
+	"github.com/luke-king-0/Daywagon/api/internal/funnel"
 )
 
 const maxEventBody = 1 << 10

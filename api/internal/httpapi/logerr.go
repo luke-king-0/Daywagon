@@ -8,11 +8,11 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/stripe/stripe-go/v87"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/routes"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
+	"github.com/luke-king-0/Daywagon/api/internal/payments"
+	"github.com/luke-king-0/Daywagon/api/internal/pricing"
+	"github.com/luke-king-0/Daywagon/api/internal/reqlog"
+	"github.com/luke-king-0/Daywagon/api/internal/routes"
+	"github.com/luke-king-0/Daywagon/api/internal/stock"
 )
 
 // logErrorKind logs the error kind only: SDK and pricing errors can echo addresses, place IDs or coordinates. A

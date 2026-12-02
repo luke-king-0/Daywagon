@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
+	"github.com/luke-king-0/Daywagon/api/internal/pricing"
 )
 
 var defaultHub = pricing.Point{Lat: 39.028, Lng: -84.218}

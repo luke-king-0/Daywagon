@@ -1,4 +1,4 @@
-module github.com/luke-king-0/ReadyBorrow/api
+module github.com/luke-king-0/Daywagon/api
 
 go 1.27.4
 
