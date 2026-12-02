@@ -46,7 +46,6 @@ type Config struct {
 	// todo: the Clermont County combined rate is unconfirmed; confirm before slice 08 go-live.
 	TaxRateBasisPoints int64
 	BigTotes           AddOnPack
-	SmallTotes         AddOnPack
 	Dollies            AddOnPack
 	// Plans maps plan code to its price and display name; presence makes the plan valid.
 	Plans   map[string]PlanOption
@@ -76,8 +75,8 @@ func DefaultConfig() Config {
 		MaxServiceMiles:         100,
 		TaxRateBasisPoints:      675,
 		BigTotes:                AddOnPack{Qty: 5, PriceCents: 2000, Max: 10},
-		SmallTotes:              AddOnPack{Qty: 5, PriceCents: 1500, Max: 10},
-		Dollies:                 AddOnPack{Qty: 1, PriceCents: 1000, Max: 10},
+
+		Dollies: AddOnPack{Qty: 1, PriceCents: 1000, Max: 10},
 		Plans: map[string]PlanOption{
 			"4d": {ExtraCents: -3000, Name: "4-day rental", Why: "4-day rental"},
 			"1w": {ExtraCents: 0, Name: "1-week rental"},
@@ -166,7 +165,7 @@ func Quote(cfg Config, in Input) (Result, error) {
 			baseWhy = "The full kit, ready for you to pick up" // nobody delivers it
 		}
 		res = Result{
-			Lines:          []Line{{Code: "base", Label: "Starter kit (20 big + 5 small totes, dolly)", AmountCents: cfg.BaseCents, Why: baseWhy}},
+			Lines:          []Line{{Code: "base", Label: "Starter kit (25 large 27-gallon totes, dolly)", AmountCents: cfg.BaseCents, Why: baseWhy}},
 			Trips:          []Trip{},
 			DepositCents:   cfg.DepositCents,
 			PricingVersion: cfg.Version,
@@ -179,7 +178,6 @@ func Quote(cfg Config, in Input) (Result, error) {
 			res.Lines = append(res.Lines, Line{Code: "plan_" + in.Plan, Label: plan.Name, AmountCents: plan.ExtraCents, Why: why})
 		}
 		res.Lines = appendPack(res.Lines, "big_totes", "big tote", "big totes", in.AddOns.BigTotePacks, cfg.BigTotes)
-		res.Lines = appendPack(res.Lines, "small_totes", "small tote", "small totes", in.AddOns.SmallTotePacks, cfg.SmallTotes)
 		res.Lines = appendPack(res.Lines, "dollies", "dolly", "dollies", in.AddOns.DollyPacks, cfg.Dollies)
 
 	}
@@ -239,7 +237,7 @@ func Validate(cfg Config, planCode string, a AddOns) error {
 	if _, ok := cfg.Plans[planCode]; !ok {
 		return ErrInvalidPlan
 	}
-	if !packOK(a.BigTotePacks, cfg.BigTotes) || !packOK(a.SmallTotePacks, cfg.SmallTotes) || !packOK(a.DollyPacks, cfg.Dollies) {
+	if !packOK(a.BigTotePacks, cfg.BigTotes) || a.SmallTotePacks != 0 || !packOK(a.DollyPacks, cfg.Dollies) {
 		return ErrInvalidAddOns
 	}
 	return nil

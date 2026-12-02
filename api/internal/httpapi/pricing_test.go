@@ -31,8 +31,8 @@ func TestPricingEndpoint(t *testing.T) {
 		got.Plans[2] != (planJSON{"2w", "2-week rental", 4000, 14}) {
 		t.Fatalf("plans = %+v", got.Plans)
 	}
-	want := []addOnJSON{{"bigTotes", 5, 2000, 10}, {"smallTotes", 5, 1500, 10}, {"dollies", 1, 1000, 10}}
-	if len(got.AddOns) != 3 || got.AddOns[0] != want[0] || got.AddOns[1] != want[1] || got.AddOns[2] != want[2] {
+	want := []addOnJSON{{"bigTotes", 5, 2000, 10}, {"dollies", 1, 1000, 10}}
+	if len(got.AddOns) != 2 || got.AddOns[0] != want[0] || got.AddOns[1] != want[1] {
 		t.Fatalf("addOns = %+v", got.AddOns)
 	}
 }

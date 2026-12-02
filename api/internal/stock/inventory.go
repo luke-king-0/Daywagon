@@ -274,7 +274,7 @@ type SeedClient interface {
 }
 
 func initialRow(sku string, owned int) item {
-	names := map[string]string{BigTotes: "Big totes", SmallTotes: "Small totes", Dollies: "Dollies"}
+	names := map[string]string{BigTotes: "Big totes", Dollies: "Dollies"}
 	product := "moving-kit"
 	name := names[sku]
 	if item, ok := pricing.DefaultConfig().Party.Items[sku]; ok {

@@ -7,11 +7,11 @@ type HomeSize = { label: string } & Preset;
 // Presets fill the add-on pack counts, not an alternate kit or an extra fee.
 export const HOME_SIZE_PRESETS: HomeSize[] = [
   { label: 'Studio–2 bedrooms', bigTotes: 0, smallTotes: 0, dollies: 0 },
-  { label: '3 bedrooms', bigTotes: 2, smallTotes: 1, dollies: 0 },
-  { label: '4+ bedrooms', bigTotes: 4, smallTotes: 2, dollies: 1 },
+  { label: '3 bedrooms', bigTotes: 2, smallTotes: 0, dollies: 0 },
+  { label: '4+ bedrooms', bigTotes: 4, smallTotes: 0, dollies: 1 },
 ];
 
-const BASE_COUNTS: Preset = { bigTotes: 20, smallTotes: 5, dollies: 1 };
+const BASE_COUNTS: Preset = { bigTotes: 25, smallTotes: 0, dollies: 1 };
 
 export function movingEquipmentCount(
   key: keyof Preset,
@@ -26,7 +26,7 @@ export function movingEquipment(addOns: Preset, pricing: Pricing): string {
   const count = (key: keyof Preset) =>
     movingEquipmentCount(key, addOns, pricing);
   const dollies = count('dollies');
-  return `${count('bigTotes')} big totes, ${count('smallTotes')} small totes, ${dollies} ${dollies === 1 ? 'dolly' : 'dollies'}`;
+  return `${count('bigTotes')} large totes, ${dollies} ${dollies === 1 ? 'dolly' : 'dollies'}`;
 }
 
 export function movingExtrasCents(addOns: Preset, pricing: Pricing): number {

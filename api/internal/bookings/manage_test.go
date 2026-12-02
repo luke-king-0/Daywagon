@@ -350,7 +350,7 @@ func TestStoreReschedule(t *testing.T) {
 				var err error
 				holdID, err = sm.Hold(ctx, stock.HoldReq{
 					Days: calendar.HeldDays(b.Trip.DropoffDate, b.Trip.PickupDate, 1),
-					Need: stock.Need{stock.BigTotes: 20, stock.SmallTotes: 5, stock.Dollies: 1}, ExpiresAt: now.Add(time.Hour), Trip: b.Trip,
+					Need: stock.Need{stock.BigTotes: 20, stock.Dollies: 1}, ExpiresAt: now.Add(time.Hour), Trip: b.Trip,
 				})
 				if err != nil {
 					t.Fatal(err)

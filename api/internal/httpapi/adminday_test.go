@@ -237,9 +237,9 @@ func TestAdminDayOrderAndStopFields(t *testing.T) {
 	if addr["label"] != "1 Main St" || addr["lat"] != 39.03 || addr["lng"] != -84.22 {
 		t.Errorf("address = %+v", addr)
 	}
-	// 1 kit (20 big, 5 small, 1 dolly) plus one big-tote pack and one dolly pack.
+	// 1 kit (25 large, 1 dolly) plus one big-tote pack and one dolly pack.
 	packs := s["packs"].(map[string]any)
-	if packs["bigTotes"].(float64) <= 20 || packs["smallTotes"] != float64(5) || packs["dollies"].(float64) <= 1 {
+	if packs["bigTotes"] != float64(30) || packs["smallTotes"] != float64(0) || packs["dollies"].(float64) <= 1 {
 		t.Errorf("packs = %+v", packs)
 	}
 	h := d1[1]

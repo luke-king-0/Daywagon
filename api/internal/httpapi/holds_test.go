@@ -185,7 +185,7 @@ func TestAvailabilityAddOnsRaiseNeed(t *testing.T) {
 	mem := newMem()
 	// 6 in use: the kit (20) fits in the 24 free, but kit plus 1 pack (25) does not.
 	if _, err := mem.Hold(context.Background(), stock.HoldReq{
-		Days: []calendar.Date{d}, Need: stock.Need{stock.BigTotes: 6}, ExpiresAt: time.Now().Add(time.Hour),
+		Days: []calendar.Date{d}, Need: stock.Need{stock.BigTotes: 5}, ExpiresAt: time.Now().Add(time.Hour),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestHoldCreated(t *testing.T) {
 	}
 	used, _ := mem.Used(context.Background(), sat, sat.AddDays(3))
 	for _, day := range []calendar.Date{sat, sat.AddDays(1), sat.AddDays(2)} {
-		if used[day][stock.BigTotes] != 20 || used[day][stock.SmallTotes] != 5 || used[day][stock.Dollies] != 1 {
+		if used[day][stock.BigTotes] != 25 || used[day][stock.SmallTotes] != 0 || used[day][stock.Dollies] != 1 {
 			t.Errorf("used on %s = %v, want the kit", day, used[day])
 		}
 	}
@@ -261,7 +261,7 @@ func TestHoldAddOnsRaiseCounters(t *testing.T) {
 		t.Fatalf("status = %d, body %s", w.Code, w.Body)
 	}
 	used, _ := mem.Used(context.Background(), sat, sat)
-	if used[sat][stock.BigTotes] != 25 {
+	if used[sat][stock.BigTotes] != 30 {
 		t.Errorf("big totes = %d, want 25", used[sat][stock.BigTotes])
 	}
 }
@@ -316,7 +316,7 @@ func TestHoldSoldOut(t *testing.T) {
 		t.Errorf("second hold: %d %s, want 409 sold_out", w.Code, w.Body)
 	}
 	used, _ := mem.Used(context.Background(), sat, sat)
-	if used[sat][stock.BigTotes] != 20 {
+	if used[sat][stock.BigTotes] != 25 {
 		t.Errorf("a refused hold must not move counters: %v", used[sat])
 	}
 }
@@ -344,7 +344,7 @@ func TestExpiredHoldIsSweptOnNextRequest(t *testing.T) {
 		t.Fatalf("hold after expiry: %d %s, want 201 (swept)", w.Code, w.Body)
 	}
 	used, _ := mem.Used(context.Background(), sat, sat)
-	if used[sat][stock.BigTotes] != 20 {
+	if used[sat][stock.BigTotes] != 25 {
 		t.Errorf("big totes = %d, want 20: the expired 30 should be freed", used[sat][stock.BigTotes])
 	}
 
@@ -491,7 +491,7 @@ func TestHoldTwoWeekPlan(t *testing.T) {
 	}
 	used, _ := mem.Used(context.Background(), sat, pick.AddDays(2))
 	for _, day := range calendar.HeldDays(sat, pick, 1) {
-		if used[day][stock.BigTotes] != 20 {
+		if used[day][stock.BigTotes] != 25 {
 			t.Errorf("used on %s = %v, want the kit", day, used[day])
 		}
 	}

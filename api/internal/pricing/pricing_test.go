@@ -172,7 +172,7 @@ func TestSelfReturn(t *testing.T) {
 func TestPlanAndAddOns(t *testing.T) {
 	in := base(0, mi(0))
 	in.Plan = "2w"
-	in.AddOns = AddOns{BigTotePacks: 2, SmallTotePacks: 1, DollyPacks: 3}
+	in.AddOns = AddOns{BigTotePacks: 2, DollyPacks: 3}
 	r, err := Quote(DefaultConfig(), in)
 	if err != nil {
 		t.Fatal(err)
@@ -181,14 +181,13 @@ func TestPlanAndAddOns(t *testing.T) {
 		{Code: "base", AmountCents: 13900},
 		{Code: "plan_2w", AmountCents: 4000},
 		{Code: "big_totes", AmountCents: 4000},
-		{Code: "small_totes", AmountCents: 1500},
 		{Code: "dollies", AmountCents: 3000},
 	}
 	if len(r.Lines) != len(want) {
 		t.Fatalf("lines: %+v", r.Lines)
 	}
-	labels := []string{"Starter kit (20 big + 5 small totes, dolly)", "2-week rental", "+10 big totes", "+5 small totes", "+3 dollies"}
-	whys := []string{"Includes delivery within the free miles", "One extra week", "2 packs of 5", "1 pack of 5", "Extra dollies"}
+	labels := []string{"Starter kit (25 large 27-gallon totes, dolly)", "2-week rental", "+10 big totes", "+3 dollies"}
+	whys := []string{"Includes delivery within the free miles", "One extra week", "2 packs of 5", "Extra dollies"}
 	for i := range labels {
 		if r.Lines[i].Label != labels[i] || r.Lines[i].Why != whys[i] {
 			t.Fatalf("line %d text: %q / %q", i, r.Lines[i].Label, r.Lines[i].Why)
@@ -199,7 +198,7 @@ func TestPlanAndAddOns(t *testing.T) {
 			t.Fatalf("line %d: %+v, want %+v", i, r.Lines[i], w)
 		}
 	}
-	if r.SubtotalCents != 26400 {
+	if r.SubtotalCents != 24900 {
 		t.Fatalf("subtotal %d", r.SubtotalCents)
 	}
 }
@@ -224,7 +223,7 @@ func TestValidation(t *testing.T) {
 		{"empty plan", func(i *Input) { i.Plan = "" }, ErrInvalidPlan},
 		{"negative packs", func(i *Input) { i.AddOns.BigTotePacks = -1 }, ErrInvalidAddOns},
 		{"too many big", func(i *Input) { i.AddOns.BigTotePacks = 11 }, ErrInvalidAddOns},
-		{"too many small", func(i *Input) { i.AddOns.SmallTotePacks = 11 }, ErrInvalidAddOns},
+		{"small totes unavailable", func(i *Input) { i.AddOns.SmallTotePacks = 1 }, ErrInvalidAddOns},
 		{"too many dollies", func(i *Input) { i.AddOns.DollyPacks = 11 }, ErrInvalidAddOns},
 		{"missing pickup", func(i *Input) { i.PickupMiles = nil }, ErrPickupRequired},
 	}
@@ -285,7 +284,7 @@ func TestTotalBelowDeposit(t *testing.T) {
 
 func TestDeterministic(t *testing.T) {
 	in := base(14.5, mi(21.2))
-	in.AddOns = AddOns{1, 2, 3}
+	in.AddOns = AddOns{1, 0, 3}
 	a, err1 := Quote(DefaultConfig(), in)
 	b, err2 := Quote(DefaultConfig(), in)
 	if err1 != nil || err2 != nil || !reflect.DeepEqual(a, b) {

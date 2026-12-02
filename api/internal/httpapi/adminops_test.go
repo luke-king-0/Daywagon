@@ -232,7 +232,7 @@ func TestCollectedEarlyFreesLaterDaysButKeepsTheBufferDay(t *testing.T) {
 
 	// 1 pack each: 20+packQty big out. Return one big tote fewer.
 	big := need[stock.BigTotes] - 1
-	w := e.act(id, "collected", map[string]int{"bigTotes": big, "smallTotes": need[stock.SmallTotes], "dollies": need[stock.Dollies]})
+	w := e.act(id, "collected", map[string]int{"bigTotes": big, "dollies": need[stock.Dollies]})
 	wantStatus(t, w, http.StatusOK, "")
 	got := decode(t, w)
 	if got["status"] != "collected" || got["missingItems"] != true ||
@@ -310,7 +310,7 @@ func TestCollectedAllReturnedIsNotMissing(t *testing.T) {
 	id, _ := e.seedOps(t, today().AddDays(-2), today().AddDays(5), bookings.StatusDelivered)
 	need := opsNeed()
 	// Extra returned (more than went out) is not missing.
-	w := e.act(id, "collected", map[string]int{"bigTotes": need[stock.BigTotes] + 3, "smallTotes": need[stock.SmallTotes], "dollies": need[stock.Dollies]})
+	w := e.act(id, "collected", map[string]int{"bigTotes": need[stock.BigTotes] + 3, "dollies": need[stock.Dollies]})
 	wantStatus(t, w, http.StatusOK, "")
 	if decode(t, w)["missingItems"] != false || e.booking(t, id).MissingItems {
 		t.Errorf("flagged missing: %v", decode(t, w))
@@ -327,7 +327,7 @@ func TestCollectedAfterThePlannedPickupFreesNothingExtra(t *testing.T) {
 	id, _ := e.seedOps(t, drop, pick, bookings.StatusDelivered)
 	before := e.used(t, drop, pick.AddDays(1))
 	need := opsNeed()
-	wantStatus(t, e.act(id, "collected", map[string]int{"bigTotes": need[stock.BigTotes], "smallTotes": need[stock.SmallTotes], "dollies": need[stock.Dollies]}), http.StatusOK, "")
+	wantStatus(t, e.act(id, "collected", map[string]int{"bigTotes": need[stock.BigTotes], "dollies": need[stock.Dollies]}), http.StatusOK, "")
 	if after := e.used(t, drop, pick.AddDays(1)); !sameUsed(before, after) {
 		t.Errorf("late collection changed stock: %v -> %v", before, after)
 	}
@@ -338,7 +338,7 @@ func TestCollectedStockFailureLeavesDeliveredAndRetryWorks(t *testing.T) {
 	drop, pick := today().AddDays(-2), today().AddDays(5)
 	id, _ := e.seedOps(t, drop, pick, bookings.StatusDelivered)
 	need := opsNeed()
-	body := map[string]int{"bigTotes": need[stock.BigTotes], "smallTotes": need[stock.SmallTotes], "dollies": need[stock.Dollies]}
+	body := map[string]int{"bigTotes": need[stock.BigTotes], "dollies": need[stock.Dollies]}
 	e.flaky.failFree = true
 	wantStatus(t, e.act(id, "collected", body), http.StatusServiceUnavailable, "hold_unavailable")
 	if e.booking(t, id).Status != bookings.StatusDelivered {
@@ -739,7 +739,7 @@ func TestReblockKeepsCreatedAtAndChangesTheReason(t *testing.T) {
 
 func TestCollectedAllowsMissingOrReleasedHold(t *testing.T) {
 	need := opsNeed()
-	body := map[string]int{"bigTotes": need[stock.BigTotes], "smallTotes": need[stock.SmallTotes], "dollies": need[stock.Dollies]}
+	body := map[string]int{"bigTotes": need[stock.BigTotes], "dollies": need[stock.Dollies]}
 
 	t.Run("missing hold", func(t *testing.T) {
 		e := newOpsEnv(t)

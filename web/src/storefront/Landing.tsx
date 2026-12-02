@@ -68,7 +68,7 @@ function steps(p: Pricing): { title: string; text: string }[] {
     },
     {
       title: 'We deliver the kit',
-      text: 'The base kit has 20 big 27-gallon totes with lids, 5 smaller totes for heavy items, and a dolly.',
+      text: 'The base kit has 25 large 27-gallon totes with lids, and a dolly.',
     },
     {
       title: 'We collect them',
@@ -96,7 +96,7 @@ function faqs(p: Pricing): { q: string; a: string }[] {
 
     {
       q: 'How many totes do I need?',
-      a: 'Most 1–2 bedroom moves fit the starter kit (20 big totes, 5 small and a dolly). Pick your home size to pre-fill extras or add packs of 5 anytime.',
+      a: 'Most 1–2 bedroom moves fit the starter kit (25 large totes and a dolly). Pick your home size to pre-fill extras or add packs of 5 anytime.',
     },
     {
       q: `What if I'm more than ${p.reviewRoadMiles} road miles away?`,

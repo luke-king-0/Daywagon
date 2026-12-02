@@ -213,8 +213,8 @@ func (b Booking) IsShortDelivery() bool {
 type Counts map[string]int
 
 // ToteCounts is the three tote counts as a Counts.
-func ToteCounts(bigTotes, smallTotes, dollies int) Counts {
-	return Counts{"bigTotes": bigTotes, "smallTotes": smallTotes, "dollies": dollies}
+func ToteCounts(bigTotes, dollies int) Counts {
+	return Counts{"bigTotes": bigTotes, "dollies": dollies}
 }
 
 // Short reports whether any count in out is above the same count in c.

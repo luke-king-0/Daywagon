@@ -157,7 +157,7 @@ func TestAdminCollectedLogsStockHoldFailure(t *testing.T) {
 	id, _ := e.seedOps(t, today().AddDays(-2), today().AddDays(5), bookings.StatusDelivered)
 	e.flaky.failFree = true
 	need := opsNeed()
-	body := map[string]int{"bigTotes": need[stock.BigTotes], "smallTotes": need[stock.SmallTotes], "dollies": need[stock.Dollies]}
+	body := map[string]int{"bigTotes": need[stock.BigTotes], "dollies": need[stock.Dollies]}
 
 	w := e.act(id, "collected", body)
 	wantStatus(t, w, http.StatusServiceUnavailable, "hold_unavailable")
@@ -173,7 +173,7 @@ func TestAdminCollectedLogsStockHoldReleased(t *testing.T) {
 	id, _ := e.seedOps(t, today().AddDays(-2), today().AddDays(5), bookings.StatusDelivered)
 	buf := requestLogBuffer(t)
 	need := opsNeed()
-	body := map[string]int{"bigTotes": need[stock.BigTotes], "smallTotes": need[stock.SmallTotes], "dollies": need[stock.Dollies]}
+	body := map[string]int{"bigTotes": need[stock.BigTotes], "dollies": need[stock.Dollies]}
 
 	w := e.act(id, "collected", body)
 	wantStatus(t, w, http.StatusOK, "")
@@ -198,7 +198,7 @@ func TestAdminCollectedLogsMissingAndUnconfirmedHold(t *testing.T) {
 			buf := requestLogBuffer(t)
 			e.flaky.freeErr = tc.err
 			need := opsNeed()
-			body := map[string]int{"bigTotes": need[stock.BigTotes], "smallTotes": need[stock.SmallTotes], "dollies": need[stock.Dollies]}
+			body := map[string]int{"bigTotes": need[stock.BigTotes], "dollies": need[stock.Dollies]}
 
 			w := e.act(id, "collected", body)
 			wantStatus(t, w, http.StatusOK, "")

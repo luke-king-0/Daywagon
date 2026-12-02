@@ -16,11 +16,11 @@ var ctx = context.Background()
 
 func TestNeedFor(t *testing.T) {
 	cfg, pc := DefaultConfig(), pricing.DefaultConfig()
-	if got := NeedFor(cfg, pc, pricing.AddOns{}); got[BigTotes] != 20 || got[SmallTotes] != 5 || got[Dollies] != 1 {
+	if got := NeedFor(cfg, pc, pricing.AddOns{}); got[BigTotes] != 25 || got[SmallTotes] != 0 || got[Dollies] != 1 {
 		t.Errorf("kit = %v", got)
 	}
 	got := NeedFor(cfg, pc, pricing.AddOns{BigTotePacks: 2, SmallTotePacks: 1, DollyPacks: 1})
-	if got[BigTotes] != 30 || got[SmallTotes] != 10 || got[Dollies] != 2 {
+	if got[BigTotes] != 35 || got[SmallTotes] != 0 || got[Dollies] != 2 {
 		t.Errorf("with packs = %v", got)
 	}
 }
@@ -28,11 +28,11 @@ func TestNeedFor(t *testing.T) {
 func TestAvailability(t *testing.T) {
 	limits := DefaultConfig().Limits
 	used := map[calendar.Date]map[string]int{
-		"2026-12-05": {BigTotes: 10, SmallTotes: 5, Dollies: 1},
+		"2026-12-05": {BigTotes: 10, Dollies: 1},
 		"2026-12-06": {BigTotes: 11},
 		"2026-12-07": {Dollies: 2},
 	}
-	need := Need{BigTotes: 20, SmallTotes: 5, Dollies: 1}
+	need := Need{BigTotes: 20, Dollies: 1}
 	got := Availability(used, limits, need, []calendar.Date{"2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"})
 	want := map[calendar.Date]bool{"2026-12-05": true, "2026-12-06": false, "2026-12-07": false, "2026-12-08": true}
 	for d, w := range want {
@@ -69,7 +69,7 @@ func TestMemoryHoldReleaseConfirm(t *testing.T) {
 	m := NewMemory(DefaultConfig().Limits)
 	exp := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	m.now = func() time.Time { return exp.Add(-time.Minute) }
-	kit := Need{BigTotes: 20, SmallTotes: 5, Dollies: 1}
+	kit := Need{BigTotes: 20, Dollies: 1}
 
 	id, err := m.Hold(ctx, req(kit, exp))
 	if err != nil {
@@ -84,7 +84,7 @@ func TestMemoryHoldReleaseConfirm(t *testing.T) {
 		t.Fatalf("second hold err = %v", err)
 	}
 	used, _ = m.Used(ctx, "2026-12-05", "2026-12-07")
-	if used["2026-12-05"][SmallTotes] != 5 {
+	if used["2026-12-05"][BigTotes] != 20 {
 		t.Fatalf("partial effect: %v", used)
 	}
 	// A hold that fits on only some days is all or nothing.
