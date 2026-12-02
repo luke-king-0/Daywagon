@@ -237,7 +237,7 @@ describe('party rentals', () => {
     ).not.toHaveProperty('coolers');
 
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Pick your party date' }),
+      await screen.findByRole('button', { name: /Check dates for/ }),
     );
     await screen.findByText('1. Party day');
     const order = screen.getByRole('region', { name: 'Your rental' });

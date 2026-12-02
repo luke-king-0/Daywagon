@@ -1,3 +1,4 @@
+import { PARTY_ROWS, TOTE_ROWS } from '../shared/items';
 import {
   useEffect,
   useLayoutEffect,
@@ -46,6 +47,7 @@ const noPickups = (selfPickup?: boolean) =>
 const LOAD_FAILED =
   "We couldn't load open dates right now. Try again in a moment.";
 
+type AdjustParty = (limits: Record<string, number>) => void;
 export interface Choice {
   date: string;
   windowId: string;
@@ -78,7 +80,22 @@ export function pickupOptions(
     const day = byDate.get(addDays(drop, k));
     if (!day || day.windows.length === 0) continue;
     const windowOpen = selfReturn || hasOpenWindow(day);
-    out.push({ day, enabled: fitsSoFar && day.pickupFits && windowOpen });
+    const enabled = fitsSoFar && day.pickupFits && windowOpen;
+    if (!enabled && windowOpen && !day.blocked) {
+      const limits = { ...day.pickupShortages };
+      for (let i = 0; i < k; i++) {
+        for (const [sku, count] of Object.entries(
+          byDate.get(addDays(drop, i))?.shortages ?? {},
+        )) {
+          limits[sku] = Math.min(limits[sku] ?? count, count);
+        }
+      }
+      if (Object.keys(limits).length) {
+        out.push({ day: { ...day, shortages: limits }, enabled });
+        continue;
+      }
+    }
+    out.push({ day, enabled });
   }
   return out;
 }
@@ -246,6 +263,7 @@ const nextMonth = (month: string) => monthStart(addDays(month, 32));
 
 // Keep date arithmetic on calendar dates so DST and the browser's time zone cannot shift a cell.
 export function DayCalendar(props: {
+  adjustParty?: AdjustParty;
   label: string;
   options: DayOption[];
   selected: string | null;
@@ -254,6 +272,7 @@ export function DayCalendar(props: {
   onSelect: (date: string) => void;
 }) {
   const { options, selected, suggested } = props;
+  const [inspect, setInspect] = useState('');
   const first = options[0]?.day.date ?? todayInNewYork();
   const last = options.at(-1)?.day.date ?? first;
   const firstMonth = monthStart(first);
@@ -282,6 +301,22 @@ export function DayCalendar(props: {
     dates.push(date);
   }
 
+  const detail = inspect.startsWith(month.slice(0, 7))
+    ? optionsByDate.get(inspect)
+    : undefined;
+  const limits =
+    detail && !detail.enabled && !detail.day.blocked
+      ? detail.day.shortages
+      : undefined;
+  const shortageCopy =
+    limits &&
+    [...PARTY_ROWS, ...TOTE_ROWS]
+      .filter(({ key }) => key in limits)
+      .map(
+        ({ key, one, many }) =>
+          `${limits[key]} ${limits[key] === 1 ? one : many}`,
+      )
+      .join(', ');
   const shortcut = suggested ?? options.find((o) => o.enabled)?.day.date;
   const daysRef = useRef<HTMLDivElement>(null);
   const focusDay = useRef<string | null>(null);
@@ -388,9 +423,16 @@ export function DayCalendar(props: {
               data-date={date}
               data-suggested={suggested === date || undefined}
               class="dc-day"
-              disabled={!option.enabled}
+              disabled={
+                !option.enabled && (!option.day.shortages || option.day.blocked)
+              }
               aria-pressed={on}
-              onClick={() => props.onSelect(date)}
+              onClick={() => {
+                if (option.enabled) {
+                  setInspect('');
+                  props.onSelect(date);
+                } else setInspect(date);
+              }}
               onKeyDown={(e) => {
                 if (moveFocus(date, e.key)) e.preventDefault();
               }}
@@ -402,13 +444,33 @@ export function DayCalendar(props: {
               </span>
               {reason && (
                 <span class="dc-reason" aria-hidden="true">
-                  {reason === 'Unavailable' ? 'Closed' : reason}
+                  {option.day.shortages && !option.day.blocked
+                    ? 'Low stock'
+                    : reason === 'Unavailable'
+                      ? 'Closed'
+                      : reason}
                 </span>
               )}
             </button>
           );
         })}
       </div>
+      {limits && (
+        <div role="status" class="dp-note">
+          Available{' '}
+          {props.label.toLowerCase().includes('collection') ||
+          props.label.toLowerCase().includes('return')
+            ? 'for a rental ending'
+            : 'on'}{' '}
+          {formatLongDay(inspect)}: {shortageCopy}. Choose another day
+          {props.adjustParty ? ' or adjust your equipment.' : '.'}
+          {props.adjustParty && (
+            <button type="button" onClick={() => props.adjustParty?.(limits)}>
+              Use {shortageCopy}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -1125,7 +1187,13 @@ export type PartyDayChoicesSel = Pick<
 >;
 
 // Party step 2: the party day, then a delivery window and a collection window around it.
-export function PartyDayChoices({ sel }: { sel: PartyDayChoicesSel }) {
+export function PartyDayChoices({
+  sel,
+  adjustParty,
+}: {
+  sel: PartyDayChoicesSel;
+  adjustParty?: AdjustParty;
+}) {
   const { partyDate, drop, pick, selfPickup, selfReturn } = sel;
   const stop = selfPickup ? 'Pick-up' : 'Delivery';
   return (
@@ -1144,6 +1212,7 @@ export function PartyDayChoices({ sel }: { sel: PartyDayChoicesSel }) {
       ) : (
         <DayCalendar
           label="Party day"
+          adjustParty={adjustParty}
           options={sel.partyDayOptions}
           selected={partyDate}
           onSelect={sel.choosePartyDate}
@@ -1214,7 +1283,13 @@ export function PartyDayChoices({ sel }: { sel: PartyDayChoicesSel }) {
 }
 
 // Step 2: customer calendars or the held trip. The hold itself is made by the step's action in the sticky bar.
-export function DatePicker({ sel }: { sel: DateSelection }) {
+export function DatePicker({
+  sel,
+  adjustParty,
+}: {
+  sel: DateSelection;
+  adjustParty?: AdjustParty;
+}) {
   const { days, hold, status, loadFailed } = sel;
   return (
     <section
@@ -1245,7 +1320,7 @@ export function DatePicker({ sel }: { sel: DateSelection }) {
       {days !== null && !hold && (
         <div class="dc-choices" inert={sel.holding}>
           {sel.isParty ? (
-            <PartyDayChoices sel={sel} />
+            <PartyDayChoices sel={sel} adjustParty={adjustParty} />
           ) : (
             <DayChoices sel={sel} />
           )}

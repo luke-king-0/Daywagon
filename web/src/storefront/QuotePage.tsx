@@ -1,4 +1,4 @@
-import { PARTY_SKUS, partyEquipment } from '../shared/items';
+import { PARTY_SKUS, partyEquipment, rowsFor } from '../shared/items';
 import { flushSync } from 'preact/compat';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import {
@@ -30,7 +30,11 @@ import {
 import { formatMoney } from '../shared/money';
 import { prefersReducedMotion } from '../shared/motion';
 import { dollars, FALLBACK_PRICING, planDurationText } from './pricing';
-import { movingEquipment, movingExtrasCents } from './HomeSizeHelper';
+import {
+  movingEquipmentCount,
+  movingEquipment,
+  movingExtrasCents,
+} from './HomeSizeHelper';
 import {
   EMPTY_PARTY,
   hasPartyBasics,
@@ -702,7 +706,30 @@ export function QuotePage() {
 
   // The step's action needs complete addresses and a settled price, not one being edited or re-priced.
   const currentResult = result && resultKey === inputKey && status === 'ready';
-  const canPickDates = ready && editing === null && Boolean(currentResult);
+  const requested = party
+    ? partyItems
+    : Object.fromEntries(
+        pricing.addOns.map(({ key }) => [
+          key,
+          movingEquipmentCount(key, addOns, pricing),
+        ]),
+      );
+  const over = rowsFor(party ? 'party' : 'moving').filter(
+    ({ key }) =>
+      pricingLoaded &&
+      pricing.owned?.[key] !== undefined &&
+      requested[key] > pricing.owned[key],
+  );
+  const supplyHint = over
+    .map(({ key, one, many }) => {
+      const n = pricing.owned![key];
+      if (!party && addOns[key as keyof typeof addOns] === 0)
+        return 'There isn’t enough equipment for a moving kit right now.';
+      return `We have ${n} ${n === 1 ? one : many} total. Choose a smaller order.`;
+    })
+    .join(' ');
+  const canPickDates =
+    !supplyHint && ready && editing === null && Boolean(currentResult);
   const requoting =
     ready && editing === null && status !== 'error' && !currentResult;
   const missingAddress = party
@@ -713,7 +740,8 @@ export function QuotePage() {
         ? 'your delivery address'
         : 'your collection address';
   const datesHelp =
-    party && !pricingSettled
+    supplyHint ||
+    (party && !pricingSettled
       ? 'Loading party prices…'
       : editing !== null
         ? 'Choose or cancel the address change to continue.'
@@ -725,7 +753,7 @@ export function QuotePage() {
             ? `Add ${missingAddress} to see your total.`
             : status === 'error'
               ? 'A current price is needed to pick dates.'
-              : 'Updating your price…';
+              : 'Updating your price…');
   const openDates = () => {
     if (!canPickDates || pendingStep.current?.target === 'dates') return;
     track('dates_opened', party ? 'party' : undefined);
@@ -912,6 +940,11 @@ export function QuotePage() {
                     }}
                   />
                 ) : null}
+                {supplyHint && (
+                  <p role="status" class="party-help">
+                    {supplyHint}
+                  </p>
+                )}
                 <section
                   class="addresses storefront-panel"
                   aria-labelledby="addresses-title"
@@ -1102,6 +1135,11 @@ export function QuotePage() {
                       />
                     </div>
                     <Cta
+                      equipment={
+                        party && hasPartyBasics(partyItems)
+                          ? partyEquipment(partyItems)
+                          : undefined
+                      }
                       needsReview={Boolean(displayResult?.needsReview)}
                       bothSelf={selfPickup && selfReturn}
                       party={party}
@@ -1225,7 +1263,13 @@ export function QuotePage() {
                       ))}
                     </dl>
                   </section>
-                  <DatePicker sel={selection} />
+                  <DatePicker
+                    sel={selection}
+                    adjustParty={(limits) => {
+                      setPartyItems((cur) => ({ ...cur, ...limits }));
+                      show('quote', 'replace');
+                    }}
+                  />
                 </>
               )}
             </div>
