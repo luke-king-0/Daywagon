@@ -25,8 +25,8 @@ const (
 
 type reservationKey struct{}
 
-func reservationRoutes(r chi.Router, cfg config.Config, svc *sms.Service) {
-	h := reservationAPI{cfg: cfg, sms: svc}
+func reservationRoutes(r chi.Router, cfg config.Config, svc *sms.Service, simulated bool) {
+	h := reservationAPI{cfg: cfg, sms: svc, simulated: simulated}
 	r.With(h.noStore).Post("/reservations/send-code", h.send)
 	r.With(h.noStore).Post("/reservations/verify-code", h.verify)
 	r.With(h.noStore).Get("/reservations/results", h.directory)
@@ -38,8 +38,9 @@ func reservationRoutes(r chi.Router, cfg config.Config, svc *sms.Service) {
 }
 
 type reservationAPI struct {
-	cfg config.Config
-	sms *sms.Service
+	simulated bool
+	cfg       config.Config
+	sms       *sms.Service
 }
 
 func (h reservationAPI) noStore(next http.Handler) http.Handler {
@@ -102,6 +103,7 @@ func (h reservationAPI) send(w http.ResponseWriter, r *http.Request) {
 			h.setCookie(w, reservationPath(token), reservationBrowserCookie, out.BrowserSecret, int(sms.ChallengeTTL/time.Second))
 		}
 		writeJSON(w, http.StatusAccepted, map[string]any{
+			"simulated":   h.simulated,
 			"challengeId": out.ChallengeID, "expiresIn": int(out.ExpiresIn / time.Second), "resendAfter": int(out.ResendAfter / time.Second),
 		})
 	}

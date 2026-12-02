@@ -71,7 +71,7 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		if pay == nil {
 			manageCfg.StripePublishableKey = ""
 		}
-		reservationRoutes(r, cfg, o.sms)
+		reservationRoutes(r, cfg, o.sms, o.devSMS != nil)
 		r.Group(func(r chi.Router) {
 			r.Use((reservationAPI{cfg: cfg, sms: o.sms}).requireSession)
 			r.Get("/manage/{token}", manageView(manageCfg))

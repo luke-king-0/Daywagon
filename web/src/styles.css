@@ -1185,6 +1185,7 @@ label,
 }
 
 .dp-strip {
+  position: relative;
   display: flex;
   gap: var(--space-16);
   overflow-x: auto;
@@ -2847,33 +2848,6 @@ label,
     padding: var(--space-24);
   }
 
-  /* The weekend strip wraps into a grid instead of scrolling sideways. A column fits three 64px chips with the
-     card's padding, so neighbouring cards never overlap. */
-  .dp-strip {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
-    gap: var(--space-12);
-    overflow: visible;
-    padding-bottom: 0;
-  }
-
-  .dp-wkd,
-  .dp-wkd + .dp-wkd {
-    padding: var(--space-12);
-    border: 1px solid var(--hairline);
-    border-left: 1px solid var(--hairline);
-    border-radius: var(--radius-12);
-  }
-
-  /* A week with more open days than fit in a card wraps instead of spilling into the next card. */
-  .dp-chips {
-    flex-wrap: wrap;
-  }
-
-  .dp-chips .dp-chip {
-    flex: 1;
-  }
-
   /* The bar is a contained card under the content, not a full-width phone bar. */
   .page.has-bar,
   .sticky-bar ~ .site-footer {
@@ -3470,16 +3444,29 @@ label,
   }
 }
 
-/* On tablet/desktop grid (except short landscape viewports), all weekends wrap so the horizontal nav isn't needed. */
-@media (min-width: 700px) and (min-height: 501px) {
-  .dp-strip-nav {
-    display: none;
+/* Keep the selected day's times directly below one week of dates. */
+@media (min-width: 700px) {
+  .dp-wkd,
+  .dp-wkd + .dp-wkd {
+    width: 100%;
+    padding: var(--space-8);
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-12);
+    box-sizing: border-box;
   }
+  .dp-wkd .dp-chips {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 3.5rem), 1fr));
+  }
+  .dp-wkd .dp-chip {
+    min-width: 0;
+  }
+}
 
-  .dp-strip-wrap::before,
-  .dp-strip-wrap::after {
-    display: none;
-  }
+.dp-windows .dp-win {
+  min-height: 48px;
+  min-width: 6rem;
+  cursor: pointer;
 }
 
 /* E3: tap targets >= 44px, scrollable keyboard suggestions, expanded map clearance, tablet alignment & desktop landing polish */
@@ -3738,4 +3725,32 @@ label,
   font: inherit;
   text-align: center;
   appearance: textfield;
+}
+
+.count-input::-webkit-inner-spin-button,
+.count-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.rp-cross .rp-link {
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  min-height: 44px;
+}
+
+.reservation-access form,
+.reservation-access .verify-actions {
+  display: flex;
+  gap: var(--space-12);
+}
+.reservation-access form {
+  flex-direction: column;
+}
+.reservation-access .verify-actions {
+  flex-wrap: wrap;
+}
+.reservation-access form p {
+  margin: 0;
 }

@@ -121,7 +121,7 @@ func TestReservationDirectoryDoesNotConfirmMatchAndOutboxIsPrivate(t *testing.T)
 	wantStatus(t, matched, http.StatusAccepted, "")
 	wantStatus(t, unknown, http.StatusAccepted, "")
 	known, decoy := decode(t, matched), decode(t, unknown)
-	if len(known) != len(decoy) || known["expiresIn"] != decoy["expiresIn"] || known["resendAfter"] != decoy["resendAfter"] ||
+	if known["simulated"] != true || decoy["simulated"] != true || len(known) != len(decoy) || known["expiresIn"] != decoy["expiresIn"] || known["resendAfter"] != decoy["resendAfter"] ||
 		len(known["challengeId"].(string)) != len(decoy["challengeId"].(string)) {
 		t.Fatal("lookup exposed whether a number matched")
 	}
