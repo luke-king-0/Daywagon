@@ -245,7 +245,7 @@ describe('return page', () => {
     expect(
       screen.queryByRole('heading', { name: 'Your party rental' }),
     ).toBeNull();
-    expect(screen.getByText(/Tables and chairs from \$2\.50/)).toBeTruthy();
+    expect(screen.getByText(/Rent tables and chairs/)).toBeTruthy();
     expect(
       screen
         .getByRole('link', { name: 'See party rentals' })

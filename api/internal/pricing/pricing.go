@@ -83,7 +83,7 @@ func DefaultConfig() Config {
 			"1w": {ExtraCents: 0, Name: "1-week rental"},
 			"2w": {ExtraCents: 4000, Name: "2-week rental", Why: "One extra week"},
 		},
-		Version:      "2026-12-01.2",
+		Version:      "2026-12-02.1",
 		TermsVersion: "2026-12-02.preview.1",
 	}
 }

@@ -8,15 +8,15 @@ export const EMPTY_PARTY: PartyItems = Object.fromEntries(
   PARTY_SKUS.map((key) => [key, 0]),
 );
 
-// Guest quick picks fill the steppers: one chair per guest, a table per 8 guests plus one for food.
-export const GUEST_PICKS = [16, 24, 40];
+// Guest quick picks fill the steppers: one chair per guest, a table per 6 guests plus one for food.
+export const GUEST_PICKS = [16];
 
 export function itemsForGuests(guests: number, cfg: PartyPricing): PartyItems {
   const cap = (sku: string, n: number) => Math.min(n, cfg.items[sku]?.max ?? n);
   return {
     ...EMPTY_PARTY,
     chairs: cap('chairs', guests),
-    tables6: cap('tables6', Math.ceil(guests / 8) + 1),
+    tables6: cap('tables6', Math.ceil(guests / 6) + 1),
   };
 }
 
@@ -36,15 +36,16 @@ export function PartyPicker(props: {
   cfg: PartyPricing;
   items: PartyItems;
   onChange: (items: PartyItems) => void;
-  // Pick-up and return skips the delivery minimum.
   selfService: boolean;
   selfServiceAvailable?: boolean;
 }) {
   const { cfg, items } = props;
   const chairRef = useRef<HTMLInputElement>(null);
   const total = itemsCents(items, cfg);
-  const short =
-    !props.selfService && hasPartyBasics(items) && total < cfg.minOrderCents;
+  const minimum = props.selfService
+    ? cfg.pickupMinimumCents
+    : cfg.minOrderCents;
+  const short = hasPartyBasics(items) && total < minimum;
   const matchedPreset = GUEST_PICKS.find((g) => {
     const p = itemsForGuests(g, cfg);
     return (
@@ -130,7 +131,7 @@ export function PartyPicker(props: {
       </div>
       <p class="storefront-hint">
         {props.selfService
-          ? 'No minimum for pick-up and return.'
+          ? `${dollars(minimum)} equipment minimum for pick-up and return.`
           : `${dollars(cfg.minOrderCents)} equipment minimum for delivery.`}
       </p>
       {!hasPartyBasics(items) && (items.coolers ?? 0) > 0 && (
@@ -141,8 +142,11 @@ export function PartyPicker(props: {
       )}
       {short && (
         <p class="party-help" role="status">
-          Add {dollars(cfg.minOrderCents - total)} more for delivery
-          {props.selfServiceAvailable
+          Add {dollars(minimum - total)} more for{' '}
+          {props.selfService ? 'pickup' : 'delivery'}
+          {!props.selfService &&
+          props.selfServiceAvailable &&
+          total >= cfg.pickupMinimumCents
             ? ', or pick up and return it yourself'
             : ''}
           .

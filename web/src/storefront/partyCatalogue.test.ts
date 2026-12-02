@@ -13,6 +13,7 @@ it('carries every catalogue item through the quote, reload and receipt', () => {
       items: { [row.key]: { label: row.label, max: 3, priceCents: 350 } },
       deliveryCents: 0,
       minOrderCents: 0,
+      pickupMinimumCents: 3500,
     };
     expect(itemsCents(items, pricing)).toBe(700);
     sessionStorage.setItem(

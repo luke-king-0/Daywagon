@@ -361,7 +361,8 @@ export function QuotePage() {
     !party ||
     (partyCfg !== undefined &&
       hasPartyBasics(partyItems) &&
-      (selfPickup || partyAmount >= partyCfg.minOrderCents));
+      partyAmount >=
+        (selfPickup ? partyCfg.pickupMinimumCents : partyCfg.minOrderCents));
   // While an address is being edited, the previous quote stays until the new address is confirmed.
   const editingRef = useRef(editing);
   editingRef.current = editing;
@@ -719,7 +720,7 @@ export function QuotePage() {
         : !partyOk
           ? !hasPartyBasics(partyItems)
             ? 'Add chairs or tables to get started.'
-            : 'Meet the equipment minimum to book delivery.'
+            : 'Meet the equipment minimum to choose dates.'
           : !ready
             ? `Add ${missingAddress} to see your total.`
             : status === 'error'
@@ -799,7 +800,7 @@ export function QuotePage() {
         if (!selfPickup && editing === 'drop') setEditing(null);
         setPartySelf(!partySelf);
       }}
-      sub={`Pick up and return at ${pricing.handoffLabel ?? 'our spot'}. No delivery fees or minimum order.`}
+      sub={`Pick up and return at ${pricing.handoffLabel ?? 'our spot'}. No delivery fee.`}
     />
   ) : null;
 
@@ -865,7 +866,10 @@ export function QuotePage() {
                     ? 'Rent for your move or party'
                     : 'Reusable moving tote rentals'}
                 </h1>
-                <p>Local equipment rental with delivery and collection.</p>
+                <p>
+                  Check available dates and see your price online. No phone call
+                  needed.
+                </p>
               </header>
               {partyOffered && partyCfg && (
                 <RentSwitch

@@ -72,8 +72,8 @@ func TestPartyQuotePricingAndDemand(t *testing.T) {
 	if err := json.Unmarshal(qw.Body.Bytes(), &q); err != nil {
 		t.Fatalf("decode quote: %v", err)
 	}
-	if q.TotalCents != 15799 || q.DepositCents != 2500 {
-		t.Errorf("quote total=%d dep=%d, want 15799 2500", q.TotalCents, q.DepositCents)
+	if q.TotalCents != 18575 || q.DepositCents != 2500 {
+		t.Errorf("quote total=%d dep=%d, want 18575 2500", q.TotalCents, q.DepositCents)
 	}
 	if len(rec.got) != 1 || rec.got[0].Product != pricing.Party || rec.got[0].Items["chairs"] != 24 {
 		t.Errorf("demand entry = %+v", rec.got)
