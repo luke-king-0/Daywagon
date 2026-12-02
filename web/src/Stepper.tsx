@@ -51,7 +51,11 @@ export function Stepper(props: {
                 return;
               }
               const parsed = Number.parseInt(raw, 10);
-              if (Number.isFinite(parsed)) onChange(clamp(parsed));
+              if (Number.isFinite(parsed)) {
+                const next = clamp(parsed);
+                e.currentTarget.value = String(next);
+                onChange(next);
+              }
             }}
           />
         ) : (

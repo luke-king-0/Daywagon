@@ -1271,14 +1271,11 @@ export function QuotePage() {
                           quote={result}
                           reviewMiles={pricing.reviewRoadMiles}
                         />
-                        {/* Only doorstep legs are drawn: with both stops self-service there is nothing to map. */}
-                        {result.trips.length > 0 && (
-                          <RouteMap
-                            quote={result}
-                            spots={spots}
-                            freeMiles={pricing.freeRoadMiles}
-                          />
-                        )}
+                        <RouteMap
+                          quote={result}
+                          spots={spots}
+                          freeMiles={pricing.freeRoadMiles}
+                        />
                         <PriceLines quote={result} pricing={pricing} />
                       </div>
                     ) : status === 'error' ? (

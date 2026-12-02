@@ -92,7 +92,9 @@ function stub(available: boolean) {
           }),
         );
       if (url === '/api/map-config')
-        return Promise.resolve(new Response('{}', { status: 503 }));
+        return Promise.resolve(
+          json({ hub: { lat: 39, lng: -84 }, styleUrl: '/style' }),
+        );
       if (url.startsWith('/api/places/suggest')) {
         const q = new URL(url, 'http://x').searchParams.get('q') ?? '';
         const id = q.startsWith('pick') ? 'p1' : 'd1';
@@ -274,7 +276,28 @@ describe('self-pickup on the quote screen', () => {
     ).toBeTruthy();
   });
 
-  it('quotes with no addresses when both stops are self-service, and draws no map', async () => {
+  it('keeps the same map when alternating doorstep and self-service trips', async () => {
+    stub(true);
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    await screen.findByRole('button', { name: 'Expand map' });
+    const canvas = document.querySelector('.map-canvas');
+    for (let i = 0; i < 2; i++) {
+      fireEvent.click(screen.getByRole('switch', PICKUP_SWITCH));
+      fireEvent.click(screen.getByRole('switch', RETURN_SWITCH));
+      await screen.findByText('You return it to our spot');
+      expect(document.querySelector('.map-canvas')).toBe(canvas);
+      fireEvent.click(screen.getByRole('switch', RETURN_SWITCH));
+      fireEvent.click(screen.getByRole('switch', PICKUP_SWITCH));
+      await waitFor(() =>
+        expect(screen.queryByText('You return it to our spot')).toBeNull(),
+      );
+      expect(document.querySelector('.map-canvas')).toBe(canvas);
+    }
+  });
+
+  it('quotes with no addresses when both stops are self-service, and shows the service area', async () => {
     const { quotes } = stub(true);
     render(<App />);
     fireEvent.click(await screen.findByRole('switch', PICKUP_SWITCH));
@@ -289,7 +312,9 @@ describe('self-pickup on the quote screen', () => {
     expect(quotes[0]).not.toHaveProperty('pickup');
     expect(screen.getByText('You pick it up at our spot')).toBeTruthy();
     expect(screen.getByText('You return it to our spot')).toBeTruthy();
-    expect(document.querySelector('.route-map')).toBeNull();
+    expect(
+      await screen.findByRole('button', { name: 'Expand map' }),
+    ).toBeTruthy();
     // nothing is delivered, so the button does not say delivery
     expect(
       screen.getByRole('button', { name: 'Pick your dates' }),

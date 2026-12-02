@@ -766,8 +766,10 @@ label,
   cursor: default;
 }
 
-.count {
-  min-width: 24px;
+.stepper .count {
+  box-sizing: border-box;
+  width: 3ch;
+  min-width: 3ch;
   text-align: center;
   font-weight: 700;
   font-size: var(--fs-16);
@@ -3709,15 +3711,13 @@ label,
 }
 
 .stepper .count-input {
-  width: 3.2em;
   min-height: 44px;
-  padding: 0 var(--space-4);
-  border: 1px solid var(--border);
+  padding: 0;
+  border: 0;
   border-radius: var(--radius-6);
-  background: var(--surface);
+  background: transparent;
   color: inherit;
-  font: inherit;
-  text-align: center;
+  font-family: inherit;
   appearance: textfield;
 }
 
