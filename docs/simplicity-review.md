@@ -5,7 +5,7 @@ Baseline `983d5bc`. S1–S6 refer to Sol’s numbered findings. N1–N12 refer t
 ## Storefront first
 
 - [x] S5/N10a — Extract quote snapshot persistence. Verify a restored quote and expiry, product selection and prices.
-- [ ] S5/N10b — Compute the restored quote key once. Verify refresh/back navigation and stale results.
+- [x] S5/N10b — Compute the restored quote key once. Verify refresh/back navigation and stale results.
 - [ ] S5/N10c — Extract moving controls, retaining keyboard navigation, focus and quote orchestration.
 - [ ] N10d — Consolidate the three address slots and isolate quote fetching where useful. Verify independent pickup, collection, party address and stale responses.
 - [ ] N11a — Group the frontend by feature in incremental moves. Put shared item presentation in a neutral home. Verify customer, manage and owner entry points after each move.
@@ -33,6 +33,8 @@ Baseline `983d5bc`. S1–S6 refer to Sol’s numbered findings. N1–N12 refer t
 Each entry records the individual checklist item, test result, deployed revision, observed behavior and any blocker.
 
 - S5/N10a · PR #44, code `1f3a601`, deployed main `9007f29`. Local test/lint/build and CI passed. Dev health and homepage assets matched. Browser smoke restored a moving quote at its original price and timestamp, then rejected and removed the same snapshot aged to 31 minutes.
+
+- S5/N10b · PR #45, code `035fb04`, deployed main `69fdb55`. Tests, lint, build and CI passed. Dev health and linked assets matched. Browser smoke restored the same total and timestamp with zero repeat quote requests, and discarded the 31-minute-old snapshot.
 
 ## Before and after scorecard
 
