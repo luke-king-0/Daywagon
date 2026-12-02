@@ -52,6 +52,7 @@ const READY: Draft = {
     notes: '',
   },
   agreedVersion: TERMS_VERSION,
+  verifiedPhone: { holdId: 'h1', phone: '5135550142' },
 };
 
 function Form() {

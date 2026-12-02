@@ -472,7 +472,7 @@ describe('return page', () => {
     },
   );
 
-  it('after a cancelled pay link, offers the link while payment is awaited', async () => {
+  it('after a cancelled pay link, directs to shared lookup instead of exposing any private managePath', async () => {
     visit('?booking=b1&status=cancel', [
       () =>
         json(
@@ -489,9 +489,11 @@ describe('return page', () => {
     ).toBeTruthy();
     expect(
       screen
-        .getByRole('link', { name: 'Back to your reservation' })
+        .getByRole('link', { name: 'Sign in to pay the deposit' })
         .getAttribute('href'),
-    ).toBe('/?manage=sample');
+    ).toBe('/?page=reservation');
+    expect(document.querySelector('a[href*="manage="]')).toBeNull();
+    expect(screen.queryByText(/manage=sample/)).toBeNull();
   });
 
   it('directs an unpaid customer without a manage link to lookup', async () => {
@@ -525,12 +527,7 @@ describe('return page', () => {
 describe('return page manage card', () => {
   const TOKEN = 'tok_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG';
 
-  it('shows the absolute link with Copy and Open', async () => {
-    const writeText = vi.fn(() => Promise.resolve());
-    Object.defineProperty(navigator, 'clipboard', {
-      value: { writeText },
-      configurable: true,
-    });
+  it('points confirmed receipts to shared /?page=reservation without private link, copy, or open controls', async () => {
     vi.useFakeTimers();
     visit('?booking=b1&status=success', [
       () => json(booking({ managePath: `/?manage=${TOKEN}` })),
@@ -539,31 +536,58 @@ describe('return page manage card', () => {
     expect(
       screen.getByRole('heading', { name: 'Manage your booking' }),
     ).toBeTruthy();
-    const url = `${window.location.origin}/?manage=${TOKEN}`;
-    expect(screen.queryByText(url)).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Open reservation' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Copy link' })).toBeNull();
+    expect(document.querySelector('a[href*="manage="]')).toBeNull();
+    expect(document.body.textContent).not.toContain(TOKEN);
+    const manageSection = document.querySelector('.rp-manage')!;
+    const cta = manageSection.querySelector('a[href="/?page=reservation"]');
+    expect(cta?.textContent).toBe('Manage my reservation');
+    expect(manageSection.textContent).toMatch(/Your booking is confirmed/);
+    expect(manageSection.textContent).toMatch(
+      /enter the phone number on your booking/i,
+    );
+    expect(manageSection.textContent).toMatch(/Keep your sign-in code private/);
+    expect(
+      manageSection.querySelector('a[href="/?page=reservation-help"]'),
+    ).toBeTruthy();
     expect(
       screen.getByRole('banner').querySelector('a[href="/?page=reservation"]')
         ?.textContent,
     ).toBe('Manage my reservation');
-    expect(
-      screen
-        .getByRole('link', { name: 'Open reservation' })
-        .getAttribute('href'),
-    ).toBe(`/?manage=${TOKEN}`);
-    expect(screen.getByText(/Keep your sign-in code private/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Copy link' }));
-    await flush();
-    expect(writeText).toHaveBeenCalledWith(url);
     // the card does not borrow the admin button styles
     expect(document.querySelector('.rp-manage .admin-btn')).toBeNull();
   });
 
-  it('shows no card without a managePath', async () => {
+  it('distinguishes pending review from confirmation and points to shared /?page=reservation without private links', async () => {
     vi.useFakeTimers();
-    visit('?booking=b1&status=success', [() => json(booking())]);
+    visit('?booking=b1&status=success', [
+      () =>
+        json(
+          booking({
+            status: 'pending_review',
+            managePath: `/?manage=${TOKEN}`,
+          }),
+        ),
+    ]);
     await flush();
-    expect(screen.getByText('Booking confirmed')).toBeTruthy();
-    expect(screen.queryByText('Manage your booking')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Card saved' })).toBeTruthy();
+    expect(screen.queryByText('Booking confirmed')).toBeNull();
+    expect(document.querySelector('.rp-success')).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Open reservation' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Copy link' })).toBeNull();
+    expect(document.querySelector('a[href*="manage="]')).toBeNull();
+    expect(document.body.textContent).not.toContain(TOKEN);
+    const manageSection = document.querySelector('.rp-manage')!;
+    expect(
+      manageSection.querySelector('a[href="/?page=reservation"]')?.textContent,
+    ).toBe('Manage my reservation');
+    expect(manageSection.textContent).toMatch(
+      /pending review and isn't confirmed yet/i,
+    );
+    expect(manageSection.textContent).toMatch(
+      /enter the phone number on your booking/i,
+    );
   });
 
   it('shows will-call handoff wording and return window for a self-pickup party booking', async () => {

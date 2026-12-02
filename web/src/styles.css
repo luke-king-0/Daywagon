@@ -1989,6 +1989,50 @@ label,
   color: var(--orange-text);
 }
 
+.bf-verify {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  padding: var(--space-12);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-12);
+  background: var(--surface);
+}
+
+.bf-verify p {
+  margin: 0;
+}
+
+.bf-verify-note,
+.bf-verify-status {
+  font-size: var(--fs-15);
+  color: var(--fg);
+}
+
+.bf-verify-consent {
+  font-size: var(--fs-13);
+  color: var(--muted);
+}
+
+.bf-verify-consent a {
+  color: var(--green);
+}
+
+.bf-verify-done {
+  padding: var(--space-10) var(--space-12);
+  background: var(--green-tint);
+  border: 1px solid var(--green);
+  border-radius: var(--radius-10);
+  font-size: var(--fs-15);
+  font-weight: 600;
+}
+
+.bf-verify .verify-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-12);
+}
+
 .bf-checkout-note {
   margin: 0;
   font-size: var(--fs-15);

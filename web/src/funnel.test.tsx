@@ -88,6 +88,12 @@ function stub(opts: { failEvents?: boolean } = {}) {
       );
     if (url.startsWith('/api/holds/'))
       return Promise.resolve(new Response(null, { status: 204 }));
+    if (url.startsWith('/api/bookings/holds/') && url.endsWith('/send-code'))
+      return Promise.resolve(
+        json({ challengeId: 'ch-1', expiresIn: 600, resendAfter: 30 }, 202),
+      );
+    if (url.startsWith('/api/bookings/holds/') && url.endsWith('/verify-code'))
+      return Promise.resolve(new Response(null, { status: 204 }));
     if (url === '/api/bookings')
       return Promise.resolve(
         json({ bookingId: 'b1', checkoutUrl: 'https://pay.example/s' }, 201),
@@ -136,7 +142,7 @@ async function reachForm() {
   await screen.findByRole('form', { name: 'Booking details' });
 }
 
-function pay() {
+async function pay() {
   const form = within(screen.getByRole('form', { name: 'Booking details' }));
   fireEvent.input(form.getByLabelText('Full name'), {
     target: { value: 'Pat Lee' },
@@ -148,6 +154,11 @@ function pay() {
     target: { value: 'pat@example.com' },
   });
   fireEvent.click(form.getByLabelText('I agree to the rental terms'));
+  fireEvent.click(form.getByRole('button', { name: 'Text me a code' }));
+  const code = await form.findByLabelText('One-time code');
+  fireEvent.input(code, { target: { value: '123456' } });
+  fireEvent.click(form.getByRole('button', { name: 'Verify code' }));
+  await form.findByText('Phone number verified for this hold.');
   fireEvent.click(screen.getByRole('button', { name: /Pay \$25 deposit/ }));
 }
 
@@ -171,7 +182,7 @@ describe('funnel events', () => {
     const { calls } = stub();
     render(<App />);
     await reachForm();
-    pay();
+    await pay();
     await waitFor(() => expect(assign).toHaveBeenCalled());
     expect(names(calls)).toEqual([
       'page_view',
@@ -210,7 +221,7 @@ describe('funnel events', () => {
     const { f, calls } = stub({ failEvents: true });
     render(<App />);
     await reachForm();
-    pay();
+    await pay();
     await waitFor(() =>
       expect(assign).toHaveBeenCalledWith('https://pay.example/s'),
     );
@@ -237,7 +248,7 @@ describe('source forwarding', () => {
     const { calls } = stub();
     render(<App />);
     await reachForm();
-    pay();
+    await pay();
     await waitFor(() => expect(assign).toHaveBeenCalled());
     const source = {
       utmSource: 'fb',
@@ -259,7 +270,7 @@ describe('source forwarding', () => {
     const { calls } = stub();
     render(<App />);
     await reachForm();
-    pay();
+    await pay();
     await waitFor(() => expect(assign).toHaveBeenCalled());
     expect(calls.find((c) => c.url === '/api/quote')?.body).not.toHaveProperty(
       'source',

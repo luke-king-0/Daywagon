@@ -3,7 +3,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import {
   createBooking,
   RequestError,
+  sendBookingHoldCode,
   track,
+  verifyBookingHoldCode,
   type BookingRequest,
   type Quote,
 } from './api';
@@ -11,6 +13,7 @@ import { Honeypot } from './Honeypot';
 import { formatMoney } from './money';
 import { dollars, TERMS_VERSION } from './pricing';
 import { SITE_CONTENT } from './siteContent';
+import { SMSPolicyLinks } from './SMSPolicyLinks';
 import { clearSubmission, submissionIdFor } from './submission';
 import { balanceTiming, quoteIsSelfPickup } from './wording';
 
@@ -30,6 +33,7 @@ const DEFINITE = new Set([
   'invalid_hold',
   'invalid_location',
   'invalid_submission',
+  'verification_required',
 ]);
 const HOLD_LOST = new Set([
   'hold_expired',
@@ -58,6 +62,30 @@ const TERMS_CHANGED =
   'Our rental terms have changed. Reload this page and review the current terms before booking.';
 const TERMS_REQUIRED = 'Tick the box to agree to the rental terms.';
 const CONTACT_REJECTED = 'Check your name, phone and email, then try again.';
+const VERIFY_REQUIRED = 'Verify your mobile phone number before continuing.';
+const VERIFY_CODE_REQUIRED =
+  'Enter and verify the one-time code we texted you before continuing.';
+const VERIFY_EXPIRED =
+  'Phone verification expired. Request a new code to continue.';
+const VERIFY_ORIGINAL_PHONE =
+  'Verify the mobile phone number from your original attempt to retry it.';
+const CODE_EMPTY = 'Enter the one-time code we texted you.';
+
+function bookingSmsError(err: unknown): string {
+  if (err instanceof RequestError) {
+    switch (err.code) {
+      case 'invalid_phone':
+        return 'Enter a 10-digit US phone number.';
+      case 'invalid_code':
+        return 'That code didn’t work or has expired. Check it or request a new code.';
+      case 'resend_too_soon':
+        return 'Wait a moment before asking for another code.';
+      case 'too_many_attempts':
+        return 'Too many attempts. Wait a few minutes and try again.';
+    }
+  }
+  return 'Text messaging is unavailable right now. Try again later or contact us for help.';
+}
 
 export interface Contact {
   name: string;
@@ -76,10 +104,16 @@ export interface PartyDetails {
 export const LEAVE_SPOTS = ['Driveway', 'Garage', 'Backyard gate', 'Porch'];
 const MAX_START = 20;
 
+export interface VerifiedPhone {
+  holdId: string;
+  phone: string;
+}
+
 export interface Draft {
   contact: Contact;
   agreedVersion: string | null;
   party?: PartyDetails;
+  verifiedPhone?: VerifiedPhone | null;
 }
 
 const EMPTY_PARTY_DETAILS: PartyDetails = {
@@ -98,6 +132,7 @@ export function partyNotes(d: PartyDetails, notes: string): string {
 export const EMPTY_DRAFT: Draft = {
   contact: { name: '', phone: '', email: '', notes: '' },
   agreedVersion: null,
+  verifiedPhone: null,
 };
 
 export type Errors = Partial<Record<keyof Contact, string>>;
@@ -110,6 +145,13 @@ export function validEmail(raw: string): boolean {
   return EMAIL_RE.test(email) && email.length <= MAX_EMAIL;
 }
 
+// Strips formatting and an optional leading US country code "1", returning 10 digits or null.
+export function normalizePhone(raw: string): string | null {
+  const digits = raw.replace(/\D/g, '');
+  if (!/^1?\d{10}$/.test(digits)) return null;
+  return digits.length === 11 ? digits.slice(1) : digits;
+}
+
 // Mirrors the API's validContact: name 1-80 characters, 10 US digits with an optional leading 1, a plausible email,
 // notes up to 500 characters.
 export function validate(c: Contact, maxNotes = MAX_NOTES): Errors {
@@ -118,8 +160,7 @@ export function validate(c: Contact, maxNotes = MAX_NOTES): Errors {
   if (name.length < 1) errors.name = 'Enter your name.';
   else if ([...name].length > MAX_NAME)
     errors.name = `Use ${MAX_NAME} characters or fewer.`;
-  const digits = c.phone.replace(/\D/g, '');
-  if (!/^1?\d{10}$/.test(digits))
+  if (!normalizePhone(c.phone))
     errors.phone = 'Enter a 10-digit US phone number.';
   if (!validEmail(c.email)) errors.email = 'Enter a valid email address.';
   if ([...c.notes.trim()].length > maxNotes)
@@ -220,19 +261,40 @@ function Field(props: {
   );
 }
 
+interface VerifyChallenge {
+  holdId: string;
+  phone: string;
+  challengeId: string;
+  simulated: boolean;
+}
+
 export function BookingForm(props: Props) {
   const { quote } = props;
-  const { contact: c, agreedVersion } = props.draft;
+  const { contact: c, agreedVersion, verifiedPhone } = props.draft;
   const setC = (f: (cur: Contact) => Contact) =>
     props.onDraft((d) => ({ ...d, contact: f(d.contact) }));
   const setAgreedVersion = (v: string | null) =>
     props.onDraft((d) => ({ ...d, agreedVersion: v }));
+  const setVerifiedPhone = (v: VerifiedPhone | null) =>
+    props.onDraft((d) => ({ ...d, verifiedPhone: v }));
   const [shown, setShown] = useState(false);
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState('');
   const [termsRejected, setTermsRejected] = useState(false);
   const [tickError, setTickError] = useState(false);
   const [website, setWebsite] = useState('');
+  const [challenge, setChallenge] = useState<VerifyChallenge | null>(null);
+  const [code, setCode] = useState('');
+  const [verifyAction, setVerifyAction] = useState<
+    'idle' | 'sending' | 'verifying'
+  >('idle');
+  const [verifyError, setVerifyError] = useState('');
+  const [resendAt, setResendAt] = useState(0);
+  // Bumped whenever the hold or normalized phone changes, or a new verification request starts, so stale responses drop.
+  const verifySeq = useRef(0);
+  const codeInput = useRef<HTMLInputElement>(null);
+  const sendCodeBtn = useRef<HTMLButtonElement>(null);
+  const focusSendCode = useRef(false);
   // The first attempt that got no clear answer, kept in memory only (never in storage) so it can be retried unchanged.
   const original = useRef<{ body: AttemptBody; id: string } | null>(null);
   const [hasOriginal, setHasOriginal] = useState(false);
@@ -268,6 +330,25 @@ export function BookingForm(props: Props) {
     props.party ? MAX_NOTES - PARTY_NOTES_ROOM : MAX_NOTES,
   );
   const visible: Errors = shown ? errors : {};
+  const holdId = props.request.holdId;
+  const normalizedPhone = normalizePhone(c.phone);
+  const verifiedMatches = (targetHoldId: string, rawPhone: string): boolean => {
+    const norm = normalizePhone(rawPhone);
+    return Boolean(
+      norm &&
+      verifiedPhone &&
+      verifiedPhone.holdId === targetHoldId &&
+      verifiedPhone.phone === norm,
+    );
+  };
+  const phoneVerified = verifiedMatches(holdId, c.phone);
+  const activeChallenge =
+    challenge &&
+    challenge.holdId === holdId &&
+    challenge.phone === normalizedPhone
+      ? challenge
+      : null;
+  const verifyBusy = verifyAction !== 'idle';
   const termsUnavailable =
     termsRejected || props.termsVersion !== TERMS_VERSION;
   const agreed = !termsUnavailable && agreedVersion === TERMS_VERSION;
@@ -280,6 +361,36 @@ export function BookingForm(props: Props) {
     () => onSubmitState({ disabled, sending }),
     [disabled, sending, onSubmitState],
   );
+  // Editing to a different normalized phone or moving to a new hold clears any pending challenge and drops in-flight replies.
+  useEffect(() => {
+    verifySeq.current++;
+    setVerifyAction('idle');
+    setVerifyError('');
+    setChallenge((cur) =>
+      cur && cur.holdId === holdId && cur.phone === normalizedPhone
+        ? cur
+        : null,
+    );
+    setCode('');
+    setResendAt(0);
+  }, [holdId, normalizedPhone]);
+  useLayoutEffect(() => {
+    if (!activeChallenge) return;
+    codeInput.current?.focus();
+  }, [activeChallenge?.challengeId]);
+  useLayoutEffect(() => {
+    if (!focusSendCode.current || phoneVerified) return;
+    focusSendCode.current = false;
+    sendCodeBtn.current?.focus();
+  }, [phoneVerified, verifyError]);
+  useEffect(() => {
+    if (resendAt === 0) return;
+    const timer = setTimeout(
+      () => setResendAt(0),
+      Math.max(0, resendAt - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [resendAt]);
 
   const set = (k: keyof Contact) => (e: Event) => {
     const value = (e.currentTarget as HTMLInputElement | HTMLTextAreaElement)
@@ -290,6 +401,115 @@ export function BookingForm(props: Props) {
     'aria-invalid': visible[k] ? true : undefined,
     'aria-describedby': visible[k] ? `bf-${k}-err` : undefined,
   });
+
+  const focusVerification = () => {
+    if (activeChallenge) {
+      codeInput.current?.focus();
+    } else if (sendCodeBtn.current) {
+      sendCodeBtn.current.focus();
+    } else {
+      focusSendCode.current = true;
+    }
+  };
+
+  const handleHoldLost = (errCode: string): boolean => {
+    if (!HOLD_LOST.has(errCode)) return false;
+    // The attempt is over: the next one starts with a new id.
+    original.current = null;
+    setHasOriginal(false);
+    clearSubmission();
+    setVerifiedPhone(null);
+    if (errCode === 'hold_expired') props.onHoldLost(HOLD_EXPIRED);
+    else if (errCode === 'hold_mismatch') props.onHoldLost(HOLD_MISMATCH);
+    else if (errCode === 'hold_in_use') props.onHoldLost(HOLD_IN_USE);
+    else if (errCode === 'date_blocked') props.onHoldLost(DATE_BLOCKED);
+    return true;
+  };
+
+  const sendCode = async () => {
+    if (verifyBusy || sending || termsUnavailable || !stillOnForm()) return;
+    if (!normalizedPhone) {
+      setShown(true);
+      setVerifyError('');
+      document.getElementById('bf-phone')?.focus();
+      return;
+    }
+    if (resendAt > Date.now()) return;
+    const seq = ++verifySeq.current;
+    const targetHold = holdId;
+    const targetPhone = normalizedPhone;
+    setVerifyAction('sending');
+    setVerifyError('');
+    setFailure('');
+    try {
+      const next = await sendBookingHoldCode(targetHold, targetPhone);
+      if (!stillOnForm() || seq !== verifySeq.current) return;
+      setChallenge({
+        holdId: targetHold,
+        phone: targetPhone,
+        challengeId: next.challengeId,
+        simulated: next.simulated === true,
+      });
+      setCode('');
+      setResendAt(
+        next.resendAfter > 0 ? Date.now() + next.resendAfter * 1000 : 0,
+      );
+      setVerifyAction('idle');
+    } catch (err) {
+      if (!stillOnForm() || seq !== verifySeq.current) return;
+      setVerifyAction('idle');
+      const errCode = err instanceof RequestError ? err.code : '';
+      if (handleHoldLost(errCode)) return;
+      setVerifyError(bookingSmsError(err));
+    }
+  };
+
+  const verifyCode = async () => {
+    if (
+      verifyBusy ||
+      sending ||
+      termsUnavailable ||
+      !stillOnForm() ||
+      !activeChallenge
+    )
+      return;
+    const trimmed = code.trim();
+    if (!trimmed) {
+      setVerifyError(CODE_EMPTY);
+      codeInput.current?.focus();
+      return;
+    }
+    const seq = ++verifySeq.current;
+    const {
+      holdId: targetHold,
+      phone: targetPhone,
+      challengeId,
+    } = activeChallenge;
+    setVerifyAction('verifying');
+    setVerifyError('');
+    setFailure('');
+    try {
+      await verifyBookingHoldCode(
+        targetHold,
+        targetPhone,
+        challengeId,
+        trimmed,
+      );
+      if (!stillOnForm() || seq !== verifySeq.current) return;
+      setChallenge(null);
+      setCode('');
+      setResendAt(0);
+      setVerifyAction('idle');
+      setVerifiedPhone({ holdId: targetHold, phone: targetPhone });
+    } catch (err) {
+      if (!stillOnForm() || seq !== verifySeq.current) return;
+      setVerifyAction('idle');
+      const errCode = err instanceof RequestError ? err.code : '';
+      if (handleHoldLost(errCode)) return;
+      setVerifyError(bookingSmsError(err));
+      codeInput.current?.focus();
+    }
+  };
 
   const submit = async (e: Event) => {
     e.preventDefault();
@@ -303,6 +523,12 @@ export function BookingForm(props: Props) {
       document.getElementById(first ? `bf-${first}` : 'bf-terms')?.focus();
       return;
     }
+    if (!phoneVerified) {
+      setVerifyError(activeChallenge ? VERIFY_CODE_REQUIRED : VERIFY_REQUIRED);
+      focusVerification();
+      return;
+    }
+    setVerifyError('');
     const notes = c.notes.trim();
     const body = {
       ...props.request,
@@ -342,15 +568,15 @@ export function BookingForm(props: Props) {
     } catch (err) {
       if (!stillOnForm()) return;
       setSending(false);
-      const code = err instanceof RequestError ? err.code : '';
+      const errCode = err instanceof RequestError ? err.code : '';
       // An answer that does not say the booking was refused may hide one that was made. Keep the first such attempt,
       // so it can be sent again as it was, even after the customer edits their details.
-      if (!DEFINITE.has(code) && !original.current) {
+      if (!DEFINITE.has(errCode) && !original.current) {
         original.current = { body, id };
         setHasOriginal(true);
       }
       if (
-        code === 'hold_in_use' &&
+        errCode === 'hold_in_use' &&
         original.current &&
         original.current.id !== id
       ) {
@@ -358,21 +584,26 @@ export function BookingForm(props: Props) {
         setFailure(ORIGINAL_OPEN);
         return;
       }
-      if (HOLD_LOST.has(code)) {
-        // The attempt is over: the next one starts with a new id.
-        original.current = null;
-        setHasOriginal(false);
-        clearSubmission();
-      }
-      if (code === 'hold_expired') props.onHoldLost(HOLD_EXPIRED);
-      else if (code === 'hold_mismatch') props.onHoldLost(HOLD_MISMATCH);
-      else if (code === 'hold_in_use') props.onHoldLost(HOLD_IN_USE);
-      else if (code === 'date_blocked') props.onHoldLost(DATE_BLOCKED);
-      else if (code === 'terms_changed') {
+      if (handleHoldLost(errCode)) return;
+      if (
+        err instanceof RequestError &&
+        err.status === 401 &&
+        errCode === 'verification_required'
+      ) {
+        verifySeq.current++;
+        setChallenge(null);
+        setCode('');
+        setResendAt(0);
+        setVerifyAction('idle');
+        setFailure('');
+        setVerifyError(VERIFY_EXPIRED);
+        focusSendCode.current = true;
+        setVerifiedPhone(null);
+      } else if (errCode === 'terms_changed') {
         setAgreedVersion(null);
         setTermsRejected(true);
-      } else if (code === 'invalid_contact') setFailure(CONTACT_REJECTED);
-      else if (code === 'payments_unavailable')
+      } else if (errCode === 'invalid_contact') setFailure(CONTACT_REJECTED);
+      else if (errCode === 'payments_unavailable')
         setFailure(PAYMENTS_UNAVAILABLE);
       else setFailure(GENERIC);
     }
@@ -383,6 +614,18 @@ export function BookingForm(props: Props) {
     const o = original.current;
     if (!o || sending || termsUnavailable || !stillOnForm()) return;
     setFailure('');
+    if (!verifiedMatches(o.body.holdId, o.body.contact.phone)) {
+      setVerifyError(
+        normalizePhone(o.body.contact.phone) === normalizedPhone
+          ? activeChallenge
+            ? VERIFY_CODE_REQUIRED
+            : VERIFY_REQUIRED
+          : VERIFY_ORIGINAL_PHONE,
+      );
+      focusVerification();
+      return;
+    }
+    setVerifyError('');
     await send(o.body, o.id);
   };
 
@@ -415,6 +658,111 @@ export function BookingForm(props: Props) {
           {...aria('phone')}
         />
       </Field>
+      <div class="bf-verify" aria-label="Phone verification">
+        {phoneVerified ? (
+          <p class="bf-verify-done" role="status">
+            Phone number verified for this hold.
+          </p>
+        ) : activeChallenge ? (
+          <>
+            <p class="bf-verify-status" role="status">
+              {activeChallenge.simulated
+                ? 'Dev test: check the private admin SMS outbox for the code. No text is sent to your phone.'
+                : 'We texted a one-time code to this number. Keep your code private.'}
+            </p>
+            <div class="bf-field">
+              <label for="bf-verify-code">One-time code</label>
+              <input
+                ref={codeInput}
+                id="bf-verify-code"
+                type="text"
+                autoComplete="one-time-code"
+                inputMode="numeric"
+                maxLength={12}
+                value={code}
+                aria-invalid={verifyError ? true : undefined}
+                aria-describedby={verifyError ? 'bf-verify-err' : undefined}
+                onInput={(e) => {
+                  setCode(e.currentTarget.value);
+                  setVerifyError('');
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void verifyCode();
+                  }
+                }}
+              />
+            </div>
+            <div class="verify-actions">
+              <button
+                type="button"
+                class="mp-btn"
+                disabled={verifyBusy || sending || termsUnavailable}
+                onClick={() => void verifyCode()}
+              >
+                {verifyAction === 'verifying' ? 'Verifying…' : 'Verify code'}
+              </button>
+              <button
+                type="button"
+                class="mp-btn"
+                disabled={
+                  verifyBusy || sending || termsUnavailable || resendAt !== 0
+                }
+                onClick={() => void sendCode()}
+              >
+                {verifyAction === 'sending'
+                  ? 'Sending code…'
+                  : 'Send a new code'}
+              </button>
+            </div>
+            <p class="bf-verify-consent">
+              When you request a code, you consent to one automated verification
+              text from Daywagon at this number. Message and data rates may
+              apply. Message frequency varies with your requests. Reply HELP for
+              help or STOP to cancel. <SMSPolicyLinks />{' '}
+              <a href="/?page=reservation-help">Need help?</a>
+            </p>
+          </>
+        ) : (
+          <>
+            <p class="bf-verify-note">
+              Verify your mobile number before{' '}
+              {quote.needsReview ? 'saving your card' : 'paying your deposit'}.
+              We’ll text you a one-time code.
+            </p>
+            <div class="verify-actions">
+              <button
+                ref={sendCodeBtn}
+                id="bf-send-code"
+                type="button"
+                class="mp-btn"
+                disabled={
+                  verifyBusy || sending || termsUnavailable || resendAt !== 0
+                }
+                aria-describedby={verifyError ? 'bf-verify-err' : undefined}
+                onClick={() => void sendCode()}
+              >
+                {verifyAction === 'sending'
+                  ? 'Sending code…'
+                  : 'Text me a code'}
+              </button>
+            </div>
+            <p class="bf-verify-consent">
+              When you request a code, you consent to one automated verification
+              text from Daywagon at this number. Message and data rates may
+              apply. Message frequency varies with your requests. Reply HELP for
+              help or STOP to cancel. <SMSPolicyLinks />{' '}
+              <a href="/?page=reservation-help">Need help?</a>
+            </p>
+          </>
+        )}
+        {verifyError && (
+          <p class="bf-error" id="bf-verify-err" role="alert">
+            {verifyError}
+          </p>
+        )}
+      </div>
       <Field id="bf-email" label="Email" error={visible.email}>
         <input
           id="bf-email"

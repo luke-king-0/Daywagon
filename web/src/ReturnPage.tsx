@@ -1,14 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import {
-  absoluteManageUrl,
-  ApiError,
-  getBooking,
-  track,
-  type Booking,
-} from './api';
+import { ApiError, getBooking, track, type Booking } from './api';
 import { countsText } from './adminItems';
-import { CopyButton } from './CopyButton';
 import { formatDay, formatDeadline, shortLabel } from './dates';
 import { formatMoney } from './money';
 import { SiteHeader } from './SiteHeader';
@@ -121,36 +114,30 @@ function MoneyCard({ b }: { b: Booking }) {
           After that the deposit is kept.
         </p>
       )}
-      <p>
-        You can return here anytime through{' '}
-        <a href="/?page=reservation">Manage my reservation</a> using the phone
-        number on your booking.
-      </p>
     </section>
   );
 }
 
-// The sign-in link shown for a short window after authenticated Checkout.
-function ManageCard({ path }: { path: string }) {
-  const url = absoluteManageUrl(path);
+// Shared reservation access card: always routes through /?page=reservation with phone verification, never a private link.
+function ManageCard({ pendingReview }: { pendingReview?: boolean }) {
   return (
     <section class="rp-manage" aria-labelledby="rp-manage-h">
       <h2 id="rp-manage-h">Manage your booking</h2>
-
+      <p>
+        {pendingReview
+          ? "Your request is pending review and isn't confirmed yet. We'll email your confirmation once we approve your trip."
+          : "Your booking is confirmed. We'll email your confirmation details shortly."}
+      </p>
       <div class="rp-manage-actions">
-        <a class="rp-btn rp-btn--primary" href={path}>
-          Open reservation
+        <a class="rp-btn rp-btn--primary" href="/?page=reservation">
+          Manage my reservation
         </a>
-        <CopyButton
-          text={url}
-          label="Copy link"
-          buttonClass="rp-btn"
-          noteClass="rp-copied"
-        />
       </div>
       <p class="rp-manage-hint">
-        To view or manage your reservation, open your link and verify the phone
-        number on your booking. Keep your sign-in code private.{' '}
+        {pendingReview
+          ? 'To check your status or manage your request, open Manage my reservation, enter the phone number on your booking, and verify the one-time code we text you.'
+          : 'To view or manage your reservation anytime, open Manage my reservation, enter the phone number on your booking, and verify the one-time code we text you.'}{' '}
+        Keep your sign-in code private.{' '}
         <a href="/?page=reservation-help">Contact us</a> if you no longer have
         that number.
       </p>
@@ -339,7 +326,10 @@ export function ReturnPage(props: {
   if (view.kind === 'verification') {
     return (
       <Shell title="Verify to view your reservation">
-        <p>This checkout receipt is no longer available here.</p>
+        <p>
+          This checkout receipt is no longer available here. Enter the phone
+          number on your booking to view or manage your reservation.
+        </p>
         <p>
           <a href="/?page=reservation">Find my reservation</a>
         </p>
@@ -359,11 +349,11 @@ export function ReturnPage(props: {
       <Shell title="Payment not completed">
         <p>Payment wasn't completed. Your dates are held for now.</p>
         <p>
-          <a class="rp-link" href={unpaid.managePath ?? '/?page=reservation'}>
-            {unpaid.managePath
-              ? 'Back to your reservation'
-              : 'Sign in to pay the deposit'}
+          Enter the phone number on your booking at{' '}
+          <a class="rp-link" href="/?page=reservation">
+            Sign in to pay the deposit
           </a>
+          .
         </p>
         <Home />
       </Shell>
@@ -439,7 +429,7 @@ function BookingView({ b }: { b: Booking }) {
           <Trip b={b} />
           <PartyCard b={b} />
           <MoneyCard b={b} />
-          {b.managePath && <ManageCard path={b.managePath} />}
+          <ManageCard />
           <CrossSell b={b} />
           <Home />
         </Shell>
@@ -478,7 +468,7 @@ function BookingView({ b }: { b: Booking }) {
           <p>Card saved. We'll confirm your trip within a day.</p>
           <Trip b={b} />
           <PartyCard b={b} />
-          {b.managePath && <ManageCard path={b.managePath} />}
+          <ManageCard pendingReview />
           <Home />
         </Shell>
       );

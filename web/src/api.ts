@@ -219,6 +219,7 @@ async function postJSON<T>(
 ): Promise<T> {
   const res = await fetch(url, {
     method: 'POST',
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     signal: withTimeout(signal, timeoutMs),
@@ -541,11 +542,37 @@ export function sendReservationCode(
 async function reservationPost(url: string, body: unknown): Promise<void> {
   const res = await fetch(url, {
     method: 'POST',
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     signal: withTimeout(),
   });
   if (!res.ok) throw await failure(res);
+}
+
+const bookingHoldVerificationURL = (holdId: string) =>
+  `/api/bookings/holds/${encodeURIComponent(holdId)}`;
+
+export function sendBookingHoldCode(
+  holdId: string,
+  phone: string,
+): Promise<ReservationChallenge> {
+  return postJSON(`${bookingHoldVerificationURL(holdId)}/send-code`, {
+    phone,
+  });
+}
+
+export function verifyBookingHoldCode(
+  holdId: string,
+  phone: string,
+  challengeId: string,
+  code: string,
+): Promise<void> {
+  return reservationPost(`${bookingHoldVerificationURL(holdId)}/verify-code`, {
+    phone,
+    challengeId,
+    code,
+  });
 }
 
 export function verifyReservationCode(

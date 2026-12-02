@@ -109,6 +109,12 @@ function stub(
       );
     if (url.startsWith('/api/holds/'))
       return Promise.resolve(new Response(null, { status: 204 }));
+    if (url.startsWith('/api/bookings/holds/') && url.endsWith('/send-code'))
+      return Promise.resolve(
+        json({ challengeId: 'ch-1', expiresIn: 600, resendAfter: 30 }, 202),
+      );
+    if (url.startsWith('/api/bookings/holds/') && url.endsWith('/verify-code'))
+      return Promise.resolve(new Response(null, { status: 204 }));
     if (url === '/api/bookings')
       return later(
         gates.booking,
@@ -265,7 +271,7 @@ afterEach(async () => {
   window.history.replaceState(null, '', '/');
 });
 
-function fillContact() {
+async function fillContact() {
   const form = within(screen.getByRole('form', { name: 'Booking details' }));
   fireEvent.input(form.getByLabelText('Full name'), {
     target: { value: 'Pat Lee' },
@@ -277,6 +283,11 @@ function fillContact() {
     target: { value: 'pat@example.com' },
   });
   fireEvent.click(form.getByLabelText('I agree to the rental terms'));
+  fireEvent.click(form.getByRole('button', { name: 'Text me a code' }));
+  const code = await form.findByLabelText('One-time code');
+  fireEvent.input(code, { target: { value: '123456' } });
+  fireEvent.click(form.getByRole('button', { name: 'Verify code' }));
+  await form.findByText('Phone number verified for this hold.');
 }
 
 describe('step flow', () => {
@@ -383,7 +394,7 @@ describe('step flow', () => {
     stub({ gates: { booking } });
     render(<App />);
     await toDetails();
-    fillContact();
+    await fillContact();
     fireEvent.click(screen.getByRole('button', { name: 'Pay $25 deposit' }));
     await screen.findByRole('button', { name: 'Starting checkout…' });
     const animation = nativeSteps();
@@ -536,17 +547,7 @@ describe('step flow', () => {
     const { calls } = stub();
     render(<App />);
     await toDetails();
-    const form = within(screen.getByRole('form', { name: 'Booking details' }));
-    fireEvent.input(form.getByLabelText('Full name'), {
-      target: { value: 'Pat Lee' },
-    });
-    fireEvent.input(form.getByLabelText('Mobile phone'), {
-      target: { value: '(513) 555-0142' },
-    });
-    fireEvent.input(form.getByLabelText('Email'), {
-      target: { value: 'pat@example.com' },
-    });
-    fireEvent.click(form.getByLabelText('I agree to the rental terms'));
+    await fillContact();
     fireEvent.click(screen.getByRole('button', { name: 'Pay $25 deposit' }));
     await waitFor(() =>
       expect(assign).toHaveBeenCalledWith('https://pay.example/s'),
@@ -743,7 +744,7 @@ describe('step flow', () => {
     render(<App />);
     await toDetails();
     expect(sessionStorage.getItem('rb.quote.v1')).toContain('Drop St');
-    fillContact();
+    await fillContact();
     fireEvent.click(screen.getByRole('button', { name: 'Pay $25 deposit' }));
     await waitFor(() =>
       expect(assign).toHaveBeenCalledWith('https://pay.example/s'),
@@ -755,17 +756,7 @@ describe('step flow', () => {
     stub({ bookingError: 'hold_expired' });
     render(<App />);
     await toDetails();
-    const form = within(screen.getByRole('form', { name: 'Booking details' }));
-    fireEvent.input(form.getByLabelText('Full name'), {
-      target: { value: 'Pat Lee' },
-    });
-    fireEvent.input(form.getByLabelText('Mobile phone'), {
-      target: { value: '(513) 555-0142' },
-    });
-    fireEvent.input(form.getByLabelText('Email'), {
-      target: { value: 'pat@example.com' },
-    });
-    fireEvent.click(form.getByLabelText('I agree to the rental terms'));
+    await fillContact();
     fireEvent.click(screen.getByRole('button', { name: 'Pay $25 deposit' }));
     expect(
       (await screen.findAllByText('Your hold ran out. Pick your dates again.'))
@@ -809,7 +800,7 @@ describe('step flow', () => {
     stub({ bookingError: 'terms_changed', gates: { booking } });
     render(<App />);
     await toDetails();
-    fillContact();
+    await fillContact();
     fireEvent.click(screen.getByRole('button', { name: 'Pay $25 deposit' }));
     await screen.findByRole('button', { name: 'Starting checkout…' });
     fireEvent.input(screen.getByLabelText('Notes (optional)'), {
@@ -868,7 +859,7 @@ describe('step flow, races and fallbacks', () => {
     const { calls } = stub({ gates: { booking } });
     render(<App />);
     await toDetails();
-    fillContact();
+    await fillContact();
     fireEvent.click(screen.getByRole('button', { name: 'Pay $25 deposit' }));
     await waitFor(() =>
       expect(calls.filter((c) => c.url === '/api/bookings')).toHaveLength(1),
@@ -939,7 +930,7 @@ describe('step flow, races and fallbacks', () => {
     await toDetails();
     window.history.replaceState(null, '', '/?step=details');
     const back = vi.spyOn(window.history, 'back');
-    fillContact();
+    await fillContact();
     fireEvent.click(screen.getByRole('button', { name: /Pay \$25 deposit/ }));
     await screen.findByText('Your hold ran out. Pick your dates again.');
     await waitFor(() => expect(step()).toBe('dates'));
