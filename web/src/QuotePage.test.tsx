@@ -110,14 +110,13 @@ const PICK = "Collection address (where you're moving to)";
 async function pick(label: string, typed: string) {
   fireEvent.input(screen.getByLabelText(label), { target: { value: typed } });
   fireEvent.click(await screen.findByRole('option'));
-  await waitFor(() =>
-    expect((screen.getByLabelText(label) as HTMLInputElement).value).not.toBe(
-      typed,
-    ),
-  );
+  await waitFor(() => expect(screen.queryByLabelText(label)).toBeNull());
 }
 
-const priceHeading = () => screen.findByRole('heading', { name: 'Your price' });
+const priceHeading = async () => {
+  await screen.findByText('Your total, all in');
+  return screen.getByRole('heading', { name: 'Your price' });
+};
 const follows = (a: Node, b: Node) =>
   !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
 
@@ -134,7 +133,7 @@ afterEach(() => {
 });
 
 describe('quote screen, empty state', () => {
-  it('shows the headline, two fields, the switch and three trust lines, and nothing else', async () => {
+  it('shows the fields, kit options and an estimate before an address quote', async () => {
     stub();
     render(<App />);
     expect(screen.getByRole('heading', { level: 1 })).toBeTruthy();
@@ -152,14 +151,21 @@ describe('quote screen, empty state', () => {
     ).toBeTruthy();
     expect(screen.getByText('Every tote cleaned between rentals')).toBeTruthy();
 
-    // none of the quoted-state pieces
+    expect(
+      screen.getByRole('region', { name: 'Build your moving kit' }),
+    ).toBeTruthy();
+    expect(screen.getAllByRole('radio')).toHaveLength(3);
+    expect(
+      screen.getByRole('spinbutton', { name: 'Big totes count' }),
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: /3 bedrooms/ })).toBeTruthy();
+    expect(screen.getByText('Rental estimate')).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Pick delivery dates' }),
+    ).toHaveProperty('disabled', true);
     expect(document.querySelector('.map-box')).toBeNull();
-    expect(screen.queryByRole('region', { name: 'Your price' })).toBeNull();
-    expect(screen.queryByRole('region', { name: 'Options' })).toBeNull();
-    expect(screen.queryByRole('radio')).toBeNull();
-    expect(screen.queryByText(/Add 5 big totes/)).toBeNull();
-    expect(screen.queryByRole('button', { name: /home size/ })).toBeNull();
-    expect(screen.queryByText('Pick delivery dates')).toBeNull();
+    const photo = screen.getByText('Equipment photo coming soon');
+    expect(follows(screen.getByLabelText(DROP), photo)).toBe(true);
 
     // the landing sections and the header links are there
     expect(document.getElementById('how-it-works')).toBeTruthy();
@@ -170,7 +176,7 @@ describe('quote screen, empty state', () => {
 });
 
 describe('quote screen, pricing and revealed', () => {
-  it('shows a pricing skeleton while the quote loads, with no price yet', async () => {
+  it('keeps the estimate visible while awaiting the first route price', async () => {
     let release: (() => void) | undefined;
     stub(
       () =>
@@ -181,122 +187,78 @@ describe('quote screen, pricing and revealed', () => {
     render(<App />);
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
-    expect(await screen.findByText('Pricing your route…')).toBeTruthy();
-    // the addresses are already collapsed, and nothing priced is shown
+    expect(await screen.findByText('Updating your price…')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: /^Edit / })).toHaveLength(2);
-    expect(screen.queryByRole('heading', { name: 'Your price' })).toBeNull();
-    expect(screen.queryByText('Pick delivery dates')).toBeNull();
+    expect(screen.getByText('Rental estimate')).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Pick delivery dates' }),
+    ).toHaveProperty('disabled', true);
     expect(document.querySelector('.map-box')).toBeNull();
     await waitFor(() => expect(release).toBeDefined());
     release!();
     await priceHeading();
-    expect(screen.queryByText('Pricing your route…')).toBeNull();
+    expect(screen.queryByText('Updating your price…')).toBeNull();
   });
 
-  it('reveals summary rows, then "Your price", the total, the map, the lines and the options', async () => {
+  it('keeps the controls in place and reveals a price with an optional map and itemized breakdown', async () => {
     stub();
     render(<App />);
+    const options = screen.getByRole('region', {
+      name: 'Build your moving kit',
+    });
+    const homeSize = within(options).getByRole('button', {
+      name: /3 bedrooms/,
+    });
+    const checkout = screen.getByRole('button', {
+      name: 'Pick delivery dates',
+    });
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
+    homeSize.focus();
     const heading = await priceHeading();
-    const rows = [...document.querySelectorAll('.addr-row')];
-    expect(rows.map((r) => r.textContent)).toEqual([
-      `Delivery${PLACES.d1.label}Edit`,
-      `Collection${PLACES.p1.label}Edit`,
-    ]);
-    const total = screen.getAllByText('$115.00')[0];
-    const due = screen.getByText('$25 deposit today');
-    expect(due.closest('.price-payment')?.textContent).toContain(
+    expect(document.activeElement).toBe(homeSize);
+    expect(screen.getByRole('region', { name: 'Build your moving kit' })).toBe(
+      options,
+    );
+    expect(screen.getByRole('button', { name: 'Pick delivery dates' })).toBe(
+      checkout,
+    );
+    expect(checkout).toHaveProperty('disabled', false);
+    expect(screen.getByText('$115.00')).toBeTruthy();
+    expect(
+      screen.getByText('$25 deposit today').closest('.price-payment')
+        ?.textContent,
+    ).toContain(
       '$90 normally charged within one business day after we deliver',
     );
-    const map = document.querySelector('.map-box')!;
-    const lines = screen.getByText('Starter kit');
-    const options = screen.getByRole('region', { name: 'Options' });
-    const order = [rows[0], rows[1], heading, total, due, map, lines, options];
-    for (let i = 1; i < order.length; i++) {
-      expect(follows(order[i - 1], order[i])).toBe(true);
-    }
-    // the options hold the switch, the plan, the add-ons and the home-size link
-    const inOptions = within(options);
-    expect(inOptions.getByRole('switch')).toBeTruthy();
-    expect(inOptions.getAllByRole('radio')).toHaveLength(3);
     expect(
-      inOptions.getByRole('button', { name: 'Add 5 big totes' }),
-    ).toBeTruthy();
+      screen.getByText('View route map').closest('details'),
+    ).toHaveProperty('open', false);
     expect(
-      inOptions.getByRole('button', {
-        name: 'Not sure how many totes? Tell us your home size',
-      }),
-    ).toBeTruthy();
-    // the total is not repeated in the itemised lines
-    expect(
-      within(screen.getByRole('region', { name: 'Your price' })).getAllByText(
-        '$115.00',
-      ),
-    ).toHaveLength(1);
-    expect(document.getElementById('how-it-works')).toBeTruthy();
-    // the sticky bar has the one action
-    expect(
-      screen.getAllByRole('button', { name: 'Pick delivery dates' }),
-    ).toHaveLength(1);
+      screen.getByText('Price breakdown').closest('details'),
+    ).toHaveProperty('open', false);
+    expect(document.querySelector('.map-box')).toBeNull();
+    expect(follows(options, heading)).toBe(true);
+    expect(follows(checkout, document.querySelector('.landing')!)).toBe(true);
   });
 
-  it('moves focus to "Your price" and scrolls the quote flow into view (keeping addresses visible), smoothly unless reduced motion is asked for', async () => {
-    const targets: Element[] = [];
-    const scrollIntoView = vi.fn(function (this: Element) {
-      targets.push(this);
-    });
-    Element.prototype.scrollIntoView = scrollIntoView;
-    try {
-      stub();
-      render(<App />);
-      await pick(DROP, 'drop st');
-      await pick(PICK, 'pick rd');
-      const heading = await priceHeading();
-      await waitFor(() => expect(document.activeElement).toBe(heading));
-      expect(scrollIntoView).toHaveBeenCalledWith({
-        behavior: 'smooth',
-        block: 'start',
-      });
-      expect(targets[0]).toBe(document.getElementById('quote'));
-      expect(targets[0].querySelectorAll('.addr-row')).toHaveLength(2);
-
-      cleanup();
-      scrollIntoView.mockClear();
-      targets.length = 0;
-      vi.stubGlobal('matchMedia', () => ({ matches: true }));
-      stub();
-      render(<App />);
-      await pick(DROP, 'drop st');
-      await pick(PICK, 'pick rd');
-      await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
-      expect(scrollIntoView).toHaveBeenCalledWith({
-        behavior: 'auto',
-        block: 'start',
-      });
-      expect(targets[0]).toBe(document.getElementById('quote'));
-    } finally {
-      // @ts-expect-error jsdom has none; remove the stub again
-      delete Element.prototype.scrollIntoView;
-    }
-  });
-
-  it('keeps the summary bar inside step-band before landing, not nested inside main', async () => {
+  it('fills editable pack counts from a priced home-size preset before quoting', async () => {
     stub();
     render(<App />);
-    await pick(DROP, 'drop st');
-    await pick(PICK, 'pick rd');
-    await priceHeading();
-    const main = screen.getByRole('main');
-    const aside = screen.getByRole('complementary', {
-      name: 'Booking summary',
+    await screen.findByText('First 15 road miles each way are free');
+    const preset = screen.getByRole('button', {
+      name: /3 bedrooms.*30 big totes.*\+\$40/,
     });
-    const band = main.closest('.step-band');
-    const landing = document.querySelector('.landing')!;
-    expect(band).toBeTruthy();
-    expect(band!.contains(aside)).toBe(true);
-    expect(main.contains(aside)).toBe(false);
-    expect(follows(band!, landing)).toBe(true);
+    fireEvent.click(preset);
+    const count = screen.getByRole('spinbutton', {
+      name: 'Big totes count',
+    }) as HTMLInputElement;
+    expect(count.value).toBe('2');
+    expect(preset.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText('$169.00')).toBeTruthy();
+    fireEvent.input(count, { target: { value: '3' } });
+    expect(preset.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByText('$189.00')).toBeTruthy();
   });
 
   it('has no header Get a quote button on the quote step, keeping the section links', async () => {
@@ -381,10 +343,7 @@ describe('quote screen, pricing and revealed', () => {
     );
     expect(visible).toHaveLength(1);
     expect(visible[0].textContent).toContain('Delivery');
-    // the switch moved into the options and is still on
-    const sw = within(
-      screen.getByRole('region', { name: 'Options' }),
-    ).getByRole('switch');
+    const sw = screen.getByRole('switch', { name: /return it myself/ });
     expect(sw.getAttribute('aria-checked')).toBe('true');
   });
 
@@ -397,7 +356,7 @@ describe('quote screen, pricing and revealed', () => {
       await screen.findByText('That address is outside our delivery area.'),
     ).toBeTruthy();
     expect(screen.getAllByRole('button', { name: /^Edit / })).toHaveLength(2);
-    expect(screen.queryByRole('heading', { name: 'Your price' })).toBeNull();
+    expect(screen.getByText('Rental estimate')).toBeTruthy();
     // Edit still works to fix the address
     fireEvent.click(
       screen.getByRole('button', { name: 'Edit delivery address' }),
@@ -422,23 +381,22 @@ describe('quote screen, re-pricing', () => {
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
     await priceHeading();
-    const map = document.querySelector('.map-box')!;
+    const map = screen.getByText('View route map');
     const total = within(region()).getByText('$115.00');
     fireEvent.click(screen.getByRole('radio', { name: '2 weeks (+$50)' }));
     await waitFor(() => expect(hold).toBeDefined());
     // still there, same nodes and marked busy, with a note
-    expect(document.querySelector('.map-box')).toBe(map);
+    expect(screen.getByText('View route map')).toBe(map);
     expect(within(region()).getByText('$115.00')).toBe(total);
+    expect(screen.getByText('Last quoted total')).toBeTruthy();
+    expect(screen.getByText('Updating your price…')).toBeTruthy();
     expect(
-      document.querySelector('.quote.busy')?.getAttribute('aria-busy'),
-    ).toBe('true');
-    expect(screen.getByText('Updating price…')).toBeTruthy();
-    expect(screen.getByRole('region', { name: 'Options' })).toBeTruthy();
-    expect(screen.queryByText('Pricing your route…')).toBeNull();
+      screen.getByRole('region', { name: 'Build your moving kit' }),
+    ).toBeTruthy();
     hold!(json({ ...QUOTE, totalCents: 15000 }));
     await within(region()).findByText('$150.00');
-    expect(screen.queryByText('Updating price…')).toBeNull();
-    expect(document.querySelector('.map-box')).toBe(map);
+    expect(screen.queryByText('Updating your price…')).toBeNull();
+    expect(screen.getByText('View route map')).toBe(map);
   });
 
   it('keeps the old price while an address is edited and re-prices on the new one', async () => {
@@ -447,15 +405,15 @@ describe('quote screen, re-pricing', () => {
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
     await priceHeading();
-    const map = document.querySelector('.map-box')!;
+    const map = screen.getByText('View route map');
     fireEvent.click(
       screen.getByRole('button', { name: 'Edit delivery address' }),
     );
     fireEvent.input(screen.getByLabelText(DROP), { target: { value: 'new' } });
     expect(within(region()).getByText('$115.00')).toBeTruthy();
-    expect(document.querySelector('.quote.busy')).toBeTruthy();
-    expect(document.querySelector('.map-box')).toBe(map);
-    expect(screen.queryByText('Pricing your route…')).toBeNull();
+    expect(screen.getByText('Last quoted total')).toBeTruthy();
+    expect(screen.getByText('View route map')).toBe(map);
+    expect(screen.queryByText('Updating your price…')).toBeNull();
   });
 
   it('keeps the options and shows the error, not the old total, when a re-price fails', async () => {
@@ -477,8 +435,8 @@ describe('quote screen, re-pricing', () => {
     expect(document.querySelector('.map-box')).toBeNull();
     // no stale total in the sticky bar either
     expect(
-      screen.queryByRole('button', { name: 'Pick delivery dates' }),
-    ).toBeNull();
+      screen.getByRole('button', { name: 'Pick delivery dates' }),
+    ).toHaveProperty('disabled', true);
     // the options stay, so the plan can be changed back and priced again
     fireEvent.click(screen.getByRole('radio', { name: '1 week (included)' }));
     await within(region()).findByText('$115.00');
@@ -528,7 +486,7 @@ describe('quote screen, step action and edit focus', () => {
     expect(
       document.getElementById(dates().getAttribute('aria-describedby')!)
         ?.textContent,
-    ).toBe('Choose your new address to continue.');
+    ).toBe('Choose or cancel the address change to continue.');
     fireEvent.click(dates());
     expect(window.location.search).toBe('');
   });
@@ -575,9 +533,9 @@ describe('quote screen, step action and edit focus', () => {
     );
     fireEvent.input(screen.getByLabelText(DROP), { target: { value: 'new' } });
     expect(
-      screen.getByText('Choose the new address to update your price.'),
+      screen.getByText('Choose or cancel the address change to continue.'),
     ).toBeTruthy();
-    expect(screen.queryByText('Updating price…')).toBeNull();
+    expect(screen.queryByText('Updating your price…')).toBeNull();
   });
 
   it('keeps the edited field open even if blur fires from the removed Edit button', async () => {

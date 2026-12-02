@@ -79,6 +79,34 @@ afterEach(() => {
 });
 
 describe('return page', () => {
+  it('shows a settled balance and downloads the booked handoffs', async () => {
+    visit('?booking=b1&status=success', [
+      () =>
+        json(
+          booking({
+            reference: 'DW-1234567890',
+            totalCents: 12500,
+            paidCents: 12500,
+            balanceCents: 0,
+            deliverySlot: {
+              start: '2026-12-05T13:00:00Z',
+              end: '2026-12-05T16:00:00Z',
+            },
+            selfReturn: true,
+          }),
+        ),
+    ]);
+    const link = await screen.findByRole<HTMLAnchorElement>('link', {
+      name: 'Add to calendar',
+    });
+    const ics = decodeURIComponent(link.href);
+    expect(link.download).toBe('DW-1234567890.ics');
+    expect(ics).toContain('DTSTART:20261205T130000Z');
+    expect(ics).toContain('DTSTART;VALUE=DATE:20261212');
+    expect(ics).toContain('DTEND;VALUE=DATE:20261213');
+    expect(screen.getByText('Paid in full.')).toBeTruthy();
+  });
+
   it('does not reveal private details for a forwarded booking-id-only return', async () => {
     const fetch = visit('?booking=legacy&status=success', [
       () => json({ error: 'verification_required' }, 401),
@@ -211,7 +239,7 @@ describe('return page', () => {
     const heading = screen.getByRole('heading', { name: 'Booking confirmed' });
     expect(document.activeElement).toBe(heading);
     expect(
-      screen.getByRole('link', { name: 'Home' }).getAttribute('href'),
+      screen.getByRole('link', { name: 'Daywagon home' }).getAttribute('href'),
     ).toBe('/?home=1');
     expect(
       document.querySelector('.rp-success')?.getAttribute('aria-hidden'),
@@ -240,8 +268,8 @@ describe('return page', () => {
     await flush();
     const text = document.body.textContent ?? '';
     expect(text).toMatch(/Total\$157\.00/);
-    expect(text).toMatch(/Deposit paid\$25\.00/);
-    expect(text).toMatch(/Balance\$132\.00/);
+    expect(text).toMatch(/Paid\$25\.00/);
+    expect(text).toMatch(/Remaining balance\$132\.00/);
     expect(text).toMatch(
       /normally charged to the card you paid with within one business day after we deliver/,
     );
@@ -554,7 +582,7 @@ describe('return page manage card', () => {
     expect(
       screen.getByRole('banner').querySelector('a[href="/?page=reservation"]')
         ?.textContent,
-    ).toBe('Manage my reservation');
+    ).toBe('Manage reservation');
     // the card does not borrow the admin button styles
     expect(document.querySelector('.rp-manage .admin-btn')).toBeNull();
   });

@@ -1,3 +1,4 @@
+import { readyQuoteAction } from './test-quote-action';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   cleanup,
@@ -123,9 +124,7 @@ async function reachForm() {
   await pick("Delivery address (where you're moving from)", 'drop st');
   await pick("Collection address (where you're moving to)", 'pick rd');
   // the sticky bar carries the step's one action
-  fireEvent.click(
-    await screen.findByRole('button', { name: 'Pick delivery dates' }),
-  );
+  fireEvent.click(await readyQuoteAction());
   fireEvent.click(
     await screen.findByRole('button', { name: /Saturday, December 5$/ }),
   );

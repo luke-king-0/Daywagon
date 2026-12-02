@@ -1,3 +1,4 @@
+import { readyQuoteAction } from './test-quote-action';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   cleanup,
@@ -232,7 +233,7 @@ describe('self-pickup unavailable', () => {
     expect(screen.queryByRole('switch', PICKUP_SWITCH)).toBeNull();
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
-    await screen.findByRole('heading', { name: 'Your price' });
+    await readyQuoteAction();
     expect(screen.queryByRole('switch', PICKUP_SWITCH)).toBeNull();
     expect(screen.queryByText(/handoff/i)).toBeNull();
     expect(quotes.at(-1)).not.toHaveProperty('selfPickup');
@@ -246,8 +247,8 @@ describe('self-pickup on the quote screen', () => {
     render(<App />);
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
-    await screen.findByRole('heading', { name: 'Your price' });
-    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    await readyQuoteAction();
+    await readyQuoteAction();
     return s;
   }
 
@@ -274,7 +275,7 @@ describe('self-pickup on the quote screen', () => {
     expect((slots[1] as HTMLElement).hidden).toBe(false);
     // the credit line renders from the server's lines
     await screen.findByText('You pick it up at our spot');
-    expect(screen.getByText(/You pick it up at our spot ·/)).toBeTruthy();
+    expect(screen.queryByText('Delivery · Free')).toBeNull();
     // toggling back shows the typed address again and delivers
     fireEvent.click(screen.getByRole('switch', PICKUP_SWITCH));
     await waitFor(() => expect(quotes.at(-1)).toHaveProperty('dropoff'));
@@ -285,24 +286,18 @@ describe('self-pickup on the quote screen', () => {
     ).toBeTruthy();
   });
 
-  it('keeps the same map when alternating doorstep and self-service trips', async () => {
-    stub(true);
-    render(<App />);
-    await pick(DROP, 'drop st');
-    await pick(PICK, 'pick rd');
-    await screen.findByRole('button', { name: 'Expand map' });
-    const canvas = document.querySelector('.map-canvas');
+  it('restores route access when switching back from both self-service handoffs', async () => {
+    await quoted();
     for (let i = 0; i < 2; i++) {
+      await screen.findByText('View route map');
       fireEvent.click(screen.getByRole('switch', PICKUP_SWITCH));
       fireEvent.click(screen.getByRole('switch', RETURN_SWITCH));
-      await screen.findByText('You return it to our spot');
-      expect(document.querySelector('.map-canvas')).toBe(canvas);
+      await readyQuoteAction('Pick your dates');
+      expect(screen.queryByText('View route map')).toBeNull();
       fireEvent.click(screen.getByRole('switch', RETURN_SWITCH));
       fireEvent.click(screen.getByRole('switch', PICKUP_SWITCH));
-      await waitFor(() =>
-        expect(screen.queryByText('You return it to our spot')).toBeNull(),
-      );
-      expect(document.querySelector('.map-canvas')).toBe(canvas);
+      await readyQuoteAction();
+      expect(screen.getByText('View route map')).toBeTruthy();
     }
   });
 
@@ -312,7 +307,7 @@ describe('self-pickup on the quote screen', () => {
     fireEvent.click(await screen.findByRole('switch', PICKUP_SWITCH));
     expect(quotes).toHaveLength(0);
     fireEvent.click(screen.getByRole('switch', RETURN_SWITCH));
-    await screen.findByRole('heading', { name: 'Your price' });
+    await readyQuoteAction('Pick your dates');
     expect(quotes).toHaveLength(1);
     expect(quotes[0]).toEqual(
       expect.objectContaining({ selfPickup: true, selfReturn: true }),
@@ -321,9 +316,7 @@ describe('self-pickup on the quote screen', () => {
     expect(quotes[0]).not.toHaveProperty('pickup');
     expect(screen.getByText('You pick it up at our spot')).toBeTruthy();
     expect(screen.getByText('You return it to our spot')).toBeTruthy();
-    expect(
-      await screen.findByRole('button', { name: 'Expand map' }),
-    ).toBeTruthy();
+    expect(screen.queryByText('View route map')).toBeNull();
     // nothing is delivered, so the button does not say delivery
     expect(
       screen.getByRole('button', { name: 'Pick your dates' }),
@@ -347,9 +340,7 @@ describe('self-pickup dates and booking', () => {
     render(<App />);
     fireEvent.click(await screen.findByRole('switch', PICKUP_SWITCH));
     await pick(PICK, 'pick rd');
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Pick delivery dates' }),
-    );
+    fireEvent.click(await readyQuoteAction());
     await screen.findByRole('button', { name: /Saturday, December 5$/ });
     return s;
   }
@@ -426,9 +417,7 @@ describe('self-pickup changed after dates were chosen', () => {
     render(<App />);
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Pick delivery dates' }),
-    );
+    fireEvent.click(await readyQuoteAction());
     fireEvent.click(
       await screen.findByRole('button', { name: /Saturday, December 5$/ }),
     );
@@ -487,9 +476,7 @@ describe('self-pickup changed after dates were chosen', () => {
     render(<App />);
     fireEvent.click(await screen.findByRole('switch', PICKUP_SWITCH));
     fireEvent.click(screen.getByRole('switch', RETURN_SWITCH));
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Pick your dates' }),
-    );
+    fireEvent.click(await readyQuoteAction('Pick your dates'));
     fireEvent.click(
       await screen.findByRole('button', { name: /Saturday, December 5$/ }),
     );

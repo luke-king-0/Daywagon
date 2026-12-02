@@ -60,7 +60,7 @@ const ORIGINAL_OPEN =
 const GENERIC = "We couldn't start checkout. Try again in a moment.";
 const TERMS_CHANGED =
   'Our rental terms have changed. Reload this page and review the current terms before booking.';
-const TERMS_REQUIRED = 'Tick the box to agree to the rental terms.';
+const TERMS_REQUIRED = 'Check the box to agree to the rental terms.';
 const CONTACT_REJECTED = 'Check your name, phone and email, then try again.';
 const VERIFY_REQUIRED = 'Verify your mobile phone number before continuing.';
 const VERIFY_CODE_REQUIRED =
@@ -187,6 +187,8 @@ interface Props {
     | 'submissionId'
   >;
   summary: string;
+  equipment?: string;
+  handoffAddresses?: string[];
   quote: Quote;
   // The deposit shown on the button, from the price list.
   depositCents: number;
@@ -270,6 +272,7 @@ interface VerifyChallenge {
 
 export function BookingForm(props: Props) {
   const { quote } = props;
+  const partyDelivery = props.party && !props.request.selfPickup;
   const { contact: c, agreedVersion, verifiedPhone } = props.draft;
   const setC = (f: (cur: Contact) => Contact) =>
     props.onDraft((d) => ({ ...d, contact: f(d.contact) }));
@@ -327,7 +330,7 @@ export function BookingForm(props: Props) {
     props.onDraft((d) => ({ ...d, party: f(d.party ?? EMPTY_PARTY_DETAILS) }));
   const errors = validate(
     c,
-    props.party ? MAX_NOTES - PARTY_NOTES_ROOM : MAX_NOTES,
+    partyDelivery ? MAX_NOTES - PARTY_NOTES_ROOM : MAX_NOTES,
   );
   const visible: Errors = shown ? errors : {};
   const holdId = props.request.holdId;
@@ -537,7 +540,7 @@ export function BookingForm(props: Props) {
         phone: c.phone.trim(),
         email: c.email.trim(),
       },
-      ...(props.party
+      ...(partyDelivery
         ? { notes: partyNotes(pd, notes) }
         : notes
           ? { notes }
@@ -773,7 +776,7 @@ export function BookingForm(props: Props) {
           {...aria('email')}
         />
       </Field>
-      {props.party && (
+      {partyDelivery && (
         <>
           <Field id="bf-spot" label="Where should we leave it?">
             <select
@@ -836,6 +839,18 @@ export function BookingForm(props: Props) {
       </Field>
       <Honeypot id="bf-website" value={website} onInput={setWebsite} />
       <dl class="bf-summary">
+        {props.equipment && (
+          <div>
+            <dt>Equipment</dt>
+            <dd>{props.equipment}</dd>
+          </div>
+        )}
+        {props.handoffAddresses?.map((address) => (
+          <div key={address}>
+            <dt>Handoff location</dt>
+            <dd>{address}</dd>
+          </div>
+        ))}
         <div>
           <dt>Trip</dt>
           <dd>{props.summary}</dd>
@@ -850,7 +865,7 @@ export function BookingForm(props: Props) {
         </div>
         {quote.dueLaterCents > 0 && (
           <div>
-            <dt>Balance</dt>
+            <dt>Remaining after deposit</dt>
             <dd>
               {formatMoney(quote.dueLaterCents)}, normally charged to this card{' '}
               {balanceTiming(quoteIsSelfPickup(quote.lines))}

@@ -1,0 +1,317 @@
+/* The storefront keeps the same catalog, controls and price rail before and after quoting. */
+.quote-step {
+  width: 100%;
+}
+
+.storefront {
+  display: grid;
+  gap: var(--space-16);
+  max-width: 43rem;
+  margin: 0 auto;
+  padding-top: clamp(1rem, 3vw, 2rem);
+}
+
+.storefront-intro {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.storefront-intro h1 {
+  margin: 0;
+  font-family: var(--display);
+  font-size: clamp(1.8rem, 4.2vw, 2.75rem);
+  line-height: 1.1;
+  letter-spacing: -0.045em;
+}
+
+.storefront-intro p {
+  margin: 0;
+  color: var(--muted);
+}
+
+.storefront-intro .storefront-kicker {
+  color: var(--green);
+  font-size: var(--fs-13);
+  font-weight: 700;
+}
+
+.storefront-controls,
+.storefront-sidebar {
+  display: grid;
+  align-content: start;
+  gap: var(--space-12);
+  min-width: 0;
+}
+
+.storefront .rent-switch {
+  margin: 0;
+}
+
+.storefront .rent-segmented {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-8);
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+
+.storefront .rent-segmented button {
+  display: grid;
+  align-content: center;
+  justify-content: stretch;
+  justify-items: start;
+  gap: var(--space-4);
+  min-width: 0;
+  min-height: 74px;
+  padding: var(--space-10) var(--space-12);
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-12);
+  background: var(--surface);
+  color: var(--fg);
+}
+
+.storefront .rent-segmented button.on {
+  border-color: var(--green);
+  box-shadow: inset 0 0 0 1px var(--green);
+  background: var(--green-tint);
+  color: var(--green);
+}
+
+.storefront .rent-segmented .rent-label {
+  font-size: var(--fs-15);
+  font-weight: 700;
+}
+
+.storefront .rent-segmented .rent-sub {
+  color: var(--muted);
+  font-size: var(--fs-13);
+  font-weight: 500;
+}
+
+.storefront-panel {
+  display: grid;
+  gap: var(--space-12);
+  min-width: 0;
+  padding: clamp(0.8rem, 2vw, 1.25rem);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-16);
+  background: var(--surface);
+}
+
+.storefront-panel h2 {
+  margin: 0;
+  font: 800 var(--fs-18) / 1.2 var(--display);
+}
+
+.storefront-panel h3 {
+  margin: 0;
+}
+
+.storefront-hint {
+  margin: 0;
+  font-size: var(--fs-13);
+  color: var(--muted);
+}
+
+.home-picks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-8);
+}
+
+.home-pick {
+  display: grid;
+  align-content: start;
+  gap: var(--space-4);
+  padding: var(--space-8) var(--space-10);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-8);
+  background: var(--surface);
+  color: var(--fg);
+  text-align: left;
+  line-height: 1.25;
+  cursor: pointer;
+}
+
+.home-pick[aria-pressed='true'],
+.home-pick:hover {
+  border-color: var(--green);
+  background: var(--green-tint);
+}
+
+.home-pick span,
+.guest-pick span {
+  font-size: var(--fs-13);
+  color: var(--muted);
+}
+
+.home-pick span:last-child {
+  font-weight: 700;
+  color: var(--green);
+}
+
+.storefront .guest-pick {
+  display: grid;
+  align-content: center;
+  gap: var(--space-4);
+  line-height: 1.15;
+}
+
+.storefront .guest-pick.on span {
+  color: inherit;
+}
+
+.party-subtotal {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-12);
+  padding-top: var(--space-8);
+  border-top: 1px solid var(--border);
+}
+
+.storefront .storefront-trust {
+  margin: 0;
+  padding: var(--space-8) 0;
+}
+
+.storefront-price .price-hero,
+.storefront-price .price-card {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.storefront-price .price-hero {
+  gap: var(--space-4);
+}
+
+.storefront-price .price-total {
+  font-size: clamp(2rem, 4vw, 2.65rem);
+}
+
+.storefront-estimate {
+  display: grid;
+  font-size: var(--fs-13);
+  color: var(--muted);
+}
+
+.storefront-estimate strong {
+  font: 800 clamp(2rem, 4vw, 2.65rem) / 1.15 var(--display);
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.storefront-action {
+  display: grid;
+  gap: var(--space-6);
+}
+
+.storefront-action .cta {
+  width: 100%;
+  min-height: 48px;
+}
+
+.storefront-breakdown {
+  border-top: 1px solid var(--border);
+}
+
+.storefront-breakdown summary,
+.storefront-map summary {
+  display: list-item;
+  min-height: 44px;
+  padding: var(--space-10) 0;
+  color: var(--green);
+  font-size: var(--fs-14);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.storefront-map .map-box {
+  min-height: 14rem;
+  height: min(52vh, 26rem);
+  aspect-ratio: auto;
+  border-radius: var(--radius-12);
+  background: var(--green-tint);
+}
+
+.equipment-photo {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: var(--space-8);
+  min-height: 9rem;
+  margin: 0;
+  padding: var(--space-16);
+  border: 1px dashed var(--field-border);
+  border-radius: var(--radius-16);
+  background: var(--green-tint);
+  color: var(--green);
+  text-align: center;
+}
+
+.equipment-photo svg {
+  stroke: currentColor;
+  stroke-width: 1.4px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.equipment-photo figcaption {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.equipment-photo span {
+  color: var(--muted);
+  font-size: var(--fs-13);
+}
+
+@media (min-width: 850px) {
+  .storefront {
+    grid-template-columns: minmax(0, 1.55fr) minmax(18rem, 1fr);
+    align-items: start;
+    column-gap: clamp(1rem, 3vw, 2.5rem);
+    max-width: none;
+  }
+
+  .storefront-intro,
+  .storefront .rent-switch {
+    grid-column: 1 / -1;
+  }
+
+  .storefront-map {
+    grid-column: 1;
+  }
+}
+
+@media (min-width: 850px) and (min-height: 630px) {
+  .storefront-sidebar {
+    position: sticky;
+    top: var(--space-16);
+    max-height: calc(100dvh - var(--space-32));
+    overflow: auto;
+    overscroll-behavior: contain;
+    /* Keep its keyboard focus ring inside the scrollport. */
+    padding: 3px;
+    margin: -3px;
+  }
+}
+
+/* Checkout controls stay in document flow, including with the keyboard open. */
+.step-band > .checkout-bar {
+  position: static;
+  width: min(42rem, calc(100% - 2rem));
+  margin: 0 auto var(--space-24);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-12);
+  box-shadow: none;
+}
+
+.customer-shell:has(.checkout-bar) .site-footer {
+  padding-bottom: var(--space-24);
+}

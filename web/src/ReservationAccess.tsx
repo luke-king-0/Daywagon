@@ -11,10 +11,9 @@ import {
 import { SiteHeader } from './SiteHeader';
 import { formatDay } from './dates';
 import { SMSPolicyLinks } from './SMSPolicyLinks';
-import { SITE_CONTENT } from './siteContent';
+import { SupportContact } from './SupportContact';
 
 export function ReservationHelp() {
-  const contact = SITE_CONTENT.bookingPhone;
   return (
     <>
       <SiteHeader />
@@ -24,18 +23,8 @@ export function ReservationHelp() {
           If you can no longer use the phone number on your booking, contact
           Daywagon for help. Don’t share any sign-in code or card details.
         </p>
-        {contact ? (
-          <p>
-            <a href={`sms:${contact.replace(/[^\d+]/g, '')}`}>
-              Text Daywagon at {contact}
-            </a>
-          </p>
-        ) : (
-          <p>
-            Use the contact details from your booking confirmation, or reply to
-            the booking email if you received one.
-          </p>
-        )}
+        <SupportContact />
+        <p>Have your booking reference ready if you need help.</p>
         <p>
           <a href="/?page=reservation">Find my reservation</a>
         </p>
@@ -273,7 +262,7 @@ export function ReservationSignIn(props: {
             onInput={(e) => setPhone(e.currentTarget.value)}
           />
         </div>
-        <p>
+        <p class="verification-disclosure">
           When you request a code, you consent to one automated verification
           text from Daywagon at this number. Message and data rates may apply.
           Message frequency varies with your requests. Reply HELP for help or

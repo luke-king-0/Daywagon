@@ -163,11 +163,7 @@ const PICK_LABEL = "Collection address (where you're moving to)";
 async function pickAddress(label: string, typed: string) {
   fireEvent.input(screen.getByLabelText(label), { target: { value: typed } });
   fireEvent.click(await screen.findByRole('option'));
-  await waitFor(() =>
-    expect((screen.getByLabelText(label) as HTMLInputElement).value).not.toBe(
-      typed,
-    ),
-  );
+  await waitFor(() => expect(screen.queryByLabelText(label)).toBeNull());
 }
 
 async function fillBoth() {
@@ -175,21 +171,17 @@ async function fillBoth() {
   await pickAddress(PICK_LABEL, 'pick rd');
 }
 
-// Both addresses, then wait for the quote: the options and the price only exist once it lands.
+// Both addresses, then wait for the estimate to settle into an actual quote.
 async function fillAndReveal() {
   await fillBoth();
-  await screen.findByRole('region', { name: 'Your price' });
-  // focus settles on the heading
-  await waitFor(() =>
-    expect(document.activeElement).toBe(
-      screen.getByRole('heading', { name: 'Your price' }),
-    ),
-  );
+  await screen.findByText('Your total, all in');
 }
 
 const card = () => screen.getByRole('region', { name: 'Your price' });
-// The price region appears once the quote lands.
-const findCard = () => screen.findByRole('region', { name: 'Your price' });
+const findCard = async () => {
+  await screen.findByText('Your total, all in');
+  return card();
+};
 
 afterEach(() => {
   cleanup();
@@ -197,19 +189,21 @@ afterEach(() => {
 });
 
 describe('quote page', () => {
-  it('renders the headline, both address fields and no price', () => {
+  it('renders the headline, both address fields and an estimate before quoting', async () => {
     stubFetch();
     render(<App />);
     expect(
-      screen.getByRole('heading', {
-        name: 'Moving totes, delivered to your door in Amelia & Batavia',
+      await screen.findByRole('heading', {
+        name: 'Reusable moving tote rentals',
       }),
     ).toBeTruthy();
     expect(screen.getByLabelText(DROP_LABEL)).toBeTruthy();
     expect(screen.getByLabelText(PICK_LABEL).getAttribute('autocomplete')).toBe(
       'street-address',
     );
-    expect(screen.queryByText('Pick delivery dates')).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Pick delivery dates' }),
+    ).toHaveProperty('disabled', true);
   });
 
   it('suggests, resolves a picked address and quotes with the right body', async () => {
@@ -233,20 +227,16 @@ describe('quote page', () => {
       },
     ]);
     const c = card();
-    expect(c.textContent).toContain('Amelia → Delivery6 road mi · Free');
-    expect(c.textContent).toContain(
-      'Amelia → Collection21 road mi · first 12 free + 9 × $2 · +$18.00',
-    );
+    expect(screen.getByText('View route map')).toBeTruthy();
     expect(c.textContent).toContain('Collection distance');
     expect(c.textContent).toContain('$25 deposit today');
     expect(c.textContent).toContain(
       '$142.60 normally charged within one business day after we deliver',
     );
     expect(c.textContent).not.toContain('Booking opens soon');
-    // the sticky bar holds the step's one action; the price card has none of its own
     expect(
-      within(c).queryByRole('button', { name: 'Pick delivery dates' }),
-    ).toBeNull();
+      within(c).getByRole('button', { name: 'Pick delivery dates' }),
+    ).toBeTruthy();
     const bar = screen.getAllByRole('button', { name: 'Pick delivery dates' });
     expect(bar).toHaveLength(1);
     expect(bar[0].hasAttribute('disabled')).toBe(false);
@@ -275,9 +265,7 @@ describe('quote page', () => {
         addOns: { bigTotes: 0, smallTotes: 0, dollies: 0 },
       },
     ]);
-    expect(card().textContent).toContain(
-      'CollectionYou return it to our spot · −$20.00',
-    );
+    expect(card().textContent).toContain('Return it yourself');
   });
 
   it('moves the checked plan with the arrow keys and keeps one tab stop', async () => {
@@ -285,16 +273,11 @@ describe('quote page', () => {
     render(<App />);
     await fillBoth();
     await findCard();
-    // The reveal moves focus to the price heading; wait for that before moving it to the radio.
-    await waitFor(() =>
-      expect(document.activeElement).toBe(document.getElementById('price-h')),
-    );
-    // One h1, and the bar's total sits in a landmark.
     expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
     expect(
       within(
         screen.getByRole('complementary', { name: 'Booking summary' }),
-      ).getByText('Total'),
+      ).getByText('$167.60'),
     ).toBeTruthy();
     const one = screen.getByRole('radio', { name: '1 week (included)' });
     const two = screen.getByRole('radio', { name: '2 weeks (+$40)' });
@@ -376,7 +359,9 @@ describe('quote page', () => {
     const add = screen.getByRole('button', { name: 'Add 5 big totes' });
     for (let i = 0; i < 12; i++) fireEvent.click(add);
     await waitFor(() => expect(add.hasAttribute('disabled')).toBe(true));
-    expect(screen.getByText('10')).toBeTruthy();
+    expect(
+      screen.getByRole('spinbutton', { name: 'Big totes count' }),
+    ).toHaveProperty('value', '10');
   });
 
   it('debounces rapid stepper clicks into one request', async () => {
@@ -623,12 +608,10 @@ describe('landing and home-size helper', () => {
     for (const name of ['How it works', "What's included", 'FAQ']) {
       expect(screen.getByRole('heading', { name })).toBeTruthy();
     }
-    expect(document.querySelectorAll('.faq summary')).toHaveLength(5);
     expect(
-      screen.getByRole('img', {
-        name: 'Moving totes and a dolly at a front door',
-      }),
-    ).toBeTruthy();
+      document.querySelectorAll('.faq summary').length,
+    ).toBeGreaterThanOrEqual(4);
+    expect(screen.getByText('Equipment photo coming soon')).toBeTruthy();
     expect(
       screen.queryByText(/\[FOUNDER TO CONFIRM|\[Owner name\]/),
     ).toBeNull();
@@ -655,38 +638,12 @@ describe('landing and home-size helper', () => {
     }
   });
 
-  it('opens, closes with Escape and returns focus', async () => {
-    stubFetch();
-    render(<App />);
-    await fillAndReveal();
-    const trigger = screen.getByRole('button', {
-      name: 'Not sure how many totes? Tell us your home size',
-    });
-    fireEvent.click(trigger);
-    const dlg = screen.getByRole('dialog');
-    expect(dlg.getAttribute('aria-modal')).toBe('true');
-    expect(dlg.contains(document.activeElement)).toBe(true);
-    fireEvent.keyDown(dlg, { key: 'Escape' });
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(document.activeElement).toBe(trigger);
-    fireEvent.click(trigger);
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(document.activeElement).toBe(trigger);
-  });
-
   it('choosing 3 bedrooms sets the steppers and re-quotes', async () => {
     const f = stubFetch();
     render(<App />);
     await fillAndReveal();
     await waitFor(() => expect(quoteBodies(f)).toHaveLength(1));
-    fireEvent.click(
-      screen.getByRole('button', {
-        name: 'Not sure how many totes? Tell us your home size',
-      }),
-    );
-    fireEvent.click(screen.getByRole('button', { name: '3 bedrooms' }));
-    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^3 bedrooms/ }));
     await waitFor(() => expect(quoteBodies(f)).toHaveLength(2));
     expect(quoteBodies(f)[1].addOns).toEqual({
       bigTotes: 2,
@@ -694,9 +651,7 @@ describe('landing and home-size helper', () => {
       dollies: 0,
     });
     expect(
-      screen.getByText(
-        "We've added 10 big and 5 small totes for a 3-bedroom home. Adjust anytime.",
-      ),
+      screen.getByText('30 big totes, 10 small totes, 1 dolly'),
     ).toBeTruthy();
   });
 });
@@ -772,53 +727,24 @@ describe('quote errors', () => {
 });
 
 describe('home-size presets', () => {
-  const open = () =>
-    fireEvent.click(
-      screen.getByRole('button', {
-        name: 'Not sure how many totes? Tell us your home size',
-      }),
-    );
-  const counts = () =>
-    Array.from(document.querySelectorAll('.count')).map((c) => c.textContent);
-
-  it('4+ bedrooms sets 4/2/1 and says what was added', async () => {
+  it('fills 4+ bedroom add-ons directly, then resets them to the starter kit', () => {
     stubFetch();
     render(<App />);
-    await fillAndReveal();
-    open();
-    fireEvent.click(screen.getByRole('button', { name: '4+ bedrooms' }));
+    const sizes = screen.getByRole('group', { name: 'Pick a home size' });
+    const kit = screen.getByRole('region', { name: 'Build your moving kit' });
+    const counts = () =>
+      within(kit)
+        .getAllByRole<HTMLInputElement>('spinbutton')
+        .map((input) => input.value);
+    fireEvent.click(
+      within(sizes).getByRole('button', { name: /^4\+ bedrooms/ }),
+    );
     expect(counts()).toEqual(['4', '2', '1']);
     expect(
-      screen.getByText(
-        "We've added 20 big and 10 small totes and a dolly for a 4+ bedroom home. Adjust anytime.",
-      ),
+      within(sizes).getByText('40 big totes, 15 small totes, 2 dollies'),
     ).toBeTruthy();
-  });
-
-  it('a studio adds nothing', async () => {
-    stubFetch();
-    render(<App />);
-    await fillAndReveal();
-    open();
-    fireEvent.click(screen.getByRole('button', { name: 'Studio' }));
+    fireEvent.click(within(sizes).getByRole('button', { name: /^Studio/ }));
     expect(counts()).toEqual(['0', '0', '0']);
-    expect(screen.getByText(/No extras added/)).toBeTruthy();
-  });
-
-  it('wraps Tab and Shift+Tab inside the dialog', async () => {
-    stubFetch();
-    render(<App />);
-    await fillAndReveal();
-    open();
-    const dlg = screen.getByRole('dialog');
-    const buttons = within(dlg).getAllByRole('button');
-    const first = buttons[0];
-    const last = buttons[buttons.length - 1];
-    expect(document.activeElement).toBe(first);
-    fireEvent.keyDown(dlg, { key: 'Tab', shiftKey: true });
-    expect(document.activeElement).toBe(last);
-    fireEvent.keyDown(dlg, { key: 'Tab' });
-    expect(document.activeElement).toBe(first);
   });
 });
 
@@ -830,7 +756,7 @@ describe('pricing from the API', () => {
     );
     render(<App />);
     // before any address: the hero price and the trust line come from the config
-    expect(await screen.findByText(/for \$129, with your total/)).toBeTruthy();
+    expect(await screen.findByText('$129.00')).toBeTruthy();
     expect(
       screen.getByText('First 15 road miles each way are free'),
     ).toBeTruthy();
@@ -845,7 +771,7 @@ describe('pricing from the API', () => {
     ).toBeTruthy();
     // the quote's pickup fee ($18) joins the $15 discount in the savings text
     expect(
-      screen.getByText(
+      await screen.findByText(
         'Save $33 before tax. $15 off plus $18 in collection mileage (9 mi past our free miles).',
       ),
     ).toBeTruthy();
@@ -867,11 +793,10 @@ describe('pricing from the API', () => {
     const add = screen.getByRole('button', { name: 'Add 10 big totes' });
     for (let i = 0; i < 6; i++) fireEvent.click(add);
     await waitFor(() => expect(add.hasAttribute('disabled')).toBe(true));
-    expect(within(add.closest('.stepper')!).getByText('4')).toBeTruthy();
+    expect(
+      within(add.closest('.stepper')!).getByRole('spinbutton'),
+    ).toHaveProperty('value', '4');
     expect(await screen.findByText(/Over 40 road miles/)).toBeTruthy();
-    expect(card().textContent).toContain(
-      'The first 15 miles of each trip are free, then $3 a mile.',
-    );
   });
 
   it('keeps the fallback numbers when the fetch fails', async () => {

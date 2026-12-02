@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
-import type { Pricing, Quote, QuoteTrip } from './api';
+import type { Pricing, Quote } from './api';
 import { formatMoney } from './money';
 import { prefersReducedMotion } from './motion';
 import { dollars } from './pricing';
@@ -50,71 +50,7 @@ export function isRetryableQuoteError(code: string | null): boolean {
   );
 }
 
-function tripDetail(t: QuoteTrip): string {
-  const base = `${t.billedMiles} road mi · `;
-  if (t.billableMiles === 0) return `${base}Free`;
-  const free = t.billedMiles - t.billableMiles;
-  const rate = formatMoney(t.feeCents / t.billableMiles).replace('.00', '');
-  return `${base}first ${free} free + ${t.billableMiles} × ${rate} · +${formatMoney(t.feeCents)}`;
-}
-
-function TripStrip({ quote, pricing }: { quote: Quote; pricing: Pricing }) {
-  const dropoff = quote.trips.find((t) => t.kind === 'dropoff');
-  const pickup = quote.trips.find((t) => t.kind === 'pickup');
-  const selfReturn = quote.lines.find((l) => l.code === 'self_return');
-  const selfPickup = quote.lines.find((l) => l.code === 'self_pickup');
-  return (
-    <div class="trips">
-      <ul class="route-rail">
-        {dropoff && (
-          <li class="route-stop" data-route-tone="drop">
-            <span class="trip-text">
-              <strong>Amelia → Delivery</strong>
-              <span>{tripDetail(dropoff)}</span>
-            </span>
-          </li>
-        )}
-        {!dropoff && selfPickup && (
-          <li class="route-stop">
-            <span class="trip-text">
-              <strong>Delivery</strong>
-              <span>
-                You pick it up at our spot ·{' '}
-                {formatMoney(selfPickup.amountCents)}
-              </span>
-            </span>
-          </li>
-        )}
-        {pickup && (
-          <li class="route-stop" data-route-tone="pickup">
-            <span class="trip-text">
-              <strong>Amelia → Collection</strong>
-              <span>{tripDetail(pickup)}</span>
-            </span>
-          </li>
-        )}
-        {!pickup && selfReturn && (
-          <li class="route-stop">
-            <span class="trip-text">
-              <strong>Collection</strong>
-              <span>
-                You return it to our spot ·{' '}
-                {formatMoney(selfReturn.amountCents)}
-              </span>
-            </span>
-          </li>
-        )}
-      </ul>
-      <p class="note">
-        Driving miles from Amelia by the quickest road route. The first{' '}
-        {pricing.freeRoadMiles} miles of each trip are free, then{' '}
-        {dollars(pricing.perMileCents)} a mile.
-      </p>
-    </div>
-  );
-}
-
-// The step 1 action in the sticky bar. Shown only once a quote exists, so it is always enabled.
+// The quote-stage action. It is enabled only for a settled price for the current inputs.
 export function Cta(props: {
   needsReview: boolean;
   // Both stops are self-service, so nothing is delivered.
@@ -149,9 +85,11 @@ export function Cta(props: {
 export function PriceHeadline({
   quote,
   reviewMiles,
+  lastPrice = false,
 }: {
   quote: Quote;
   reviewMiles: number;
+  lastPrice?: boolean;
 }) {
   const total = quote.totalCents;
   const previousTotal = useRef(total);
@@ -169,7 +107,9 @@ export function PriceHeadline({
 
   return (
     <div class="price-hero">
-      <p class="price-label">Your total, all in</p>
+      <p class="price-label">
+        {lastPrice ? 'Last quoted total' : 'Your total, all in'}
+      </p>
       <div class="price-total">
         {active && (
           <span key={active.to} class="price-total-outgoing" aria-hidden="true">
@@ -211,6 +151,33 @@ export function PriceHeadline({
   );
 }
 
+function quoteLines(quote: Quote, pricing: Pricing): Quote['lines'] {
+  const partyDelivery = quote.lines.some(
+    (line) => line.code === 'party_delivery',
+  );
+  const distanceLines = partyDelivery
+    ? quote.lines.filter(
+        (line) =>
+          line.code === 'dropoff_distance' || line.code === 'pickup_distance',
+      )
+    : [];
+  const distanceCents = distanceLines.reduce(
+    (sum, line) => sum + line.amountCents,
+    0,
+  );
+  return distanceLines.length > 0
+    ? [
+        ...quote.lines.filter((line) => !distanceLines.includes(line)),
+        {
+          code: 'party_distance',
+          label: 'Distance fee',
+          amountCents: distanceCents,
+          why: `For road miles beyond ${pricing.freeRoadMiles} on each trip.`,
+        },
+      ]
+    : quote.lines;
+}
+
 // The itemised lines under the headline. The total and the due-later line are above, so they are not repeated.
 export function PriceLines({
   quote,
@@ -219,6 +186,7 @@ export function PriceLines({
   quote: Quote;
   pricing: Pricing;
 }) {
+  const visibleLines = quoteLines(quote, pricing);
   const previousQuote = useRef(quote);
   const [changed, setChanged] = useState<ReadonlySet<string>>(() => new Set());
   useLayoutEffect(() => {
@@ -226,11 +194,14 @@ export function PriceLines({
     if (previous === quote) return;
     previousQuote.current = quote;
     const previousAmounts = new Map(
-      previous.lines.map((line) => [line.code, line.amountCents]),
+      quoteLines(previous, pricing).map((line) => [
+        line.code,
+        line.amountCents,
+      ]),
     );
     setChanged(
       new Set(
-        quote.lines
+        visibleLines
           .filter((line) => previousAmounts.get(line.code) !== line.amountCents)
           .map((line) => line.code),
       ),
@@ -239,16 +210,16 @@ export function PriceLines({
 
   return (
     <div class="price-card">
-      <TripStrip quote={quote} pricing={pricing} />
-      <div class="rule" />
-      {quote.lines.map((l) => (
+      {visibleLines.map((l) => (
         <div
           class={changed.has(l.code) ? 'line line-changed' : 'line'}
           key={`${l.code}:${l.amountCents}`}
         >
           <span class="line-text">
             <span class="line-label">{l.label}</span>
-            <span class="line-why">{l.why}</span>
+            <span class="line-why">
+              {l.code === 'party_delivery' ? 'Flat fee for both trips' : l.why}
+            </span>
           </span>
           <span class="line-amount">{formatMoney(l.amountCents)}</span>
         </div>
@@ -258,20 +229,6 @@ export function PriceLines({
         <span>{formatMoney(quote.taxCents)}</span>
       </div>
     </div>
-  );
-}
-
-// Shown while the first quote loads, in place of the price.
-export function PricingSkeleton() {
-  return (
-    <section class="price-skeleton" aria-busy="true">
-      <p class="price-label" role="status">
-        Pricing your route…
-      </p>
-      <span class="skel skel-total" aria-hidden="true" />
-      <span class="skel skel-line" aria-hidden="true" />
-      <span class="skel skel-map" aria-hidden="true" />
-    </section>
   );
 }
 

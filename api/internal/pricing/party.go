@@ -75,7 +75,7 @@ func partyLines(cfg PartyConfig, in Input) []Line {
 			continue
 		}
 		item := cfg.Items[sku]
-		lines = append(lines, Line{Code: sku, Label: fmt.Sprintf("%d × %s", n, item.Label), AmountCents: int64(n) * item.PriceCents, Why: "One party period"})
+		lines = append(lines, Line{Code: sku, Label: fmt.Sprintf("%d × %s", n, item.Label), AmountCents: int64(n) * item.PriceCents, Why: "Weekend rental"})
 	}
 	if !in.SelfPickup {
 		lines = append(lines, Line{Code: "party_delivery", Label: "Delivery and collection", AmountCents: cfg.DeliveryCents, Why: "Stacked ground-level delivery"})

@@ -84,7 +84,7 @@ func DefaultConfig() Config {
 			"2w": {ExtraCents: 4000, Name: "2-week rental", Why: "One extra week"},
 		},
 		Version:      "2026-12-01.2",
-		TermsVersion: "2026-12-01.draft.3",
+		TermsVersion: "2026-12-02.preview.1",
 	}
 }
 
@@ -208,7 +208,7 @@ func Quote(cfg Config, in Input) (Result, error) {
 				Code:        l.kind + "_distance",
 				Label:       l.label + " distance",
 				AmountCents: t.FeeCents,
-				Why:         fmt.Sprintf("%s: %d road mi, %d mi past free delivery", l.label, t.BilledMiles, t.BillableMiles),
+				Why:         fmt.Sprintf("%s: %d road mi, %d mi beyond included mileage", l.label, t.BilledMiles, t.BillableMiles),
 			})
 		}
 	}

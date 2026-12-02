@@ -23,26 +23,30 @@ import {
   PriceError,
   PriceHeadline,
   PriceLines,
-  PricingSkeleton,
   type QuoteStatus,
 } from './PriceCard';
 import { formatMoney } from './money';
 import { prefersReducedMotion } from './motion';
 import { dollars, FALLBACK_PRICING, planLabel } from './pricing';
-import { HomeSizeHelper } from './HomeSizeHelper';
+import {
+  HomeSizeHelper,
+  movingEquipment,
+  movingExtrasCents,
+} from './HomeSizeHelper';
 import {
   EMPTY_PARTY,
   hasPartyBasics,
   itemsCents,
   PartyPicker,
+  PARTY_SKUS,
 } from './PartyPicker';
-import { PartyIllustration } from './PartyIllustration';
+import { EquipmentPhoto } from './EquipmentPhoto';
 import { RentSwitch, type Rent } from './RentSwitch';
 import { Stepper } from './Stepper';
-import { KitIllustration } from './KitIllustration';
 import { Landing } from './Landing';
 import { RouteMap, type QuotedSpots } from './RouteMap';
 import { SiteHeader } from './SiteHeader';
+import './storefront.css';
 
 const QUOTE_DEBOUNCE_MS = 300;
 const BOOKING_FORM_ID = 'booking-form';
@@ -156,7 +160,7 @@ function AddressRow(props: {
       <button
         type="button"
         class="addr-edit"
-        aria-label={`Edit ${props.label.toLowerCase()} address`}
+        aria-label={`Edit ${props.label.toLowerCase()}${props.label.toLowerCase().endsWith(' address') ? '' : ' address'}`}
         onClick={props.onEdit}
       >
         Edit
@@ -412,8 +416,6 @@ export function QuotePage() {
   const quotedAt = useRef(saved?.savedAt ?? 0);
   // Set once the page leaves for checkout: nothing is saved after that.
   const leaving = useRef(false);
-  // A quote has landed for these addresses. It survives a failed re-price, so the options stay on screen to retry.
-  const [hadQuote, setHadQuote] = useState(Boolean(saved));
   // The pickup trip's fee from the latest non-self-return quote, tagged with the inputs it was quoted for.
   const [pickupSaving, setPickupSaving] = useState<{
     key: string;
@@ -468,9 +470,9 @@ export function QuotePage() {
   const [submitState, setSubmitState] = useState(IDLE_SUBMIT);
   // The booking form's values, kept here so going back to the dates and returning doesn't lose them.
   const [draft, setDraft] = useState(EMPTY_DRAFT);
-  // The step's heading: the page title in the empty state, "Your price" once quoted, the step title on steps 2 and 3.
+  // Focus target when entering a new step. Repricing does not move focus.
   const headingRef = useRef<HTMLHeadingElement>(null);
-  const quoteRef = useRef<HTMLDivElement>(null);
+  const [homePreset, setHomePreset] = useState<string | null>(null);
 
   // The literals in FALLBACK_PRICING stand in until this lands, and if it fails we show a notice with retry.
   useEffect(() => {
@@ -511,7 +513,10 @@ export function QuotePage() {
   const selfPickup = pickupAvailable && (party ? partySelf : selfPickupOn);
   // A party has one address and both self flags equal; moving has two addresses.
   const selfReturn = party ? selfPickup : selfReturnOn;
-  const setSelfReturn = (v: boolean) => setSelfReturnOn(v);
+  const setSelfReturn = (v: boolean) => {
+    if (v && editing === 'pickup') setEditing(null);
+    setSelfReturnOn(v);
+  };
   // Only the doorstep trips that remain need an address.
   const needDrop = !selfPickup;
   const needPickup = party ? false : !selfReturn;
@@ -540,7 +545,6 @@ export function QuotePage() {
       if (!editingRef.current) {
         setResult(null);
         setSpots(null);
-        setHadQuote(false);
         writeSavedQuote(null);
       }
       setStatus('idle');
@@ -620,7 +624,6 @@ export function QuotePage() {
             selfPickup,
           });
           setErrorCode(null);
-          setHadQuote(true);
           setRestartNotice('');
           setStatus('ready');
         },
@@ -841,33 +844,6 @@ export function QuotePage() {
 
   const ready =
     (!needDrop || !!dropoff) && (!needPickup || !!pickup) && partyOk;
-  // revealed: a quote is showing. requote: no valid price right now, after one existed.
-  const view: 'empty' | 'pricing' | 'error' | 'revealed' | 'requote' =
-    result && (ready || editing !== null)
-      ? 'revealed'
-      : !ready
-        ? 'empty'
-        : hadQuote
-          ? 'requote'
-          : status === 'error'
-            ? 'error'
-            : 'pricing';
-  const quoted = view === 'revealed' || view === 'requote';
-
-  // When the price appears, move focus to its heading and scroll the quote flow (keeping the address rows visible).
-  // Coming back from another step is not a reveal: the step effect above handles that.
-  const wasRevealed = useRef(false);
-  useEffect(() => {
-    if (view === 'revealed' && !wasRevealed.current && step === 'quote') {
-      headingRef.current?.focus({ preventScroll: true });
-      quoteRef.current?.scrollIntoView?.({
-        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-        block: 'start',
-      });
-    }
-    wasRevealed.current = quoted;
-  }, [view]);
-
   const startEdit = (which: 'drop' | 'pickup') => {
     savedEdit.current = which === 'drop' ? dropoff : pickup;
     setEditing(which);
@@ -889,12 +865,29 @@ export function QuotePage() {
   };
 
   // The step's action needs complete addresses and a settled price, not one being edited or re-priced.
-  const canPickDates =
-    ready && editing === null && status !== 'loading' && !!result;
+  const currentResult = result && resultKey === inputKey && status === 'ready';
+  const canPickDates = ready && editing === null && Boolean(currentResult);
+  const requoting =
+    ready && editing === null && status !== 'error' && !currentResult;
+  const missingAddress = party
+    ? 'the party address'
+    : needDrop && !dropoff && needPickup && !pickup
+      ? 'your delivery and collection addresses'
+      : needDrop && !dropoff
+        ? 'your delivery address'
+        : 'your collection address';
   const datesHelp =
-    editing !== null || !ready
-      ? 'Choose your new address to continue.'
-      : 'Updating your price…';
+    party && !pricingSettled
+      ? 'Loading party prices…'
+      : editing !== null
+        ? 'Choose or cancel the address change to continue.'
+        : !partyOk
+          ? 'Select an eligible equipment order to see your total.'
+          : !ready
+            ? `Add ${missingAddress} to see your total.`
+            : status === 'error'
+              ? 'A current price is needed to pick dates.'
+              : 'Updating your price…';
   const openDates = () => {
     if (!canPickDates || pendingStep.current?.target === 'dates') return;
     track('dates_opened', party ? 'party' : undefined);
@@ -955,6 +948,9 @@ export function QuotePage() {
     if (next === rent) return;
     setEditing(null);
     savedEdit.current = null;
+    setResult(null);
+    setSpots(null);
+    setStatus('idle');
     setRent(next);
     rememberRent(next);
   };
@@ -966,7 +962,7 @@ export function QuotePage() {
         if (!selfPickup && editing === 'drop') setEditing(null);
         setPartySelf(!partySelf);
       }}
-      sub={`Pick up and return at ${pricing.handoffLabel ?? 'our spot'}. Save the ${dollars(partyCfg?.deliveryCents ?? 0)} delivery fee, with no minimum order.`}
+      sub={`Pick up and return at ${pricing.handoffLabel ?? 'our spot'}. No delivery fees or minimum order.`}
     />
   ) : null;
 
@@ -974,406 +970,406 @@ export function QuotePage() {
   const heldId = selection.hold?.id;
   const detailsStep =
     !onQuoteStep && step === 'details' && heldId !== undefined;
-  const helpId = 'hold-help';
-  const holdHelp = !selection.drop
-    ? selfPickup
-      ? 'Pick a pick-up time to hold your dates.'
-      : 'Pick a delivery day to hold your dates.'
-    : `Pick a ${selfReturn ? 'return-by' : 'collection'} day to hold your dates.`;
+  const planExtra = pricing.plans.find((p) => p.code === plan)?.extraCents ?? 0;
+  const rentalEstimate = party
+    ? partyAmount + (selfPickup ? 0 : (partyCfg?.deliveryCents ?? 0))
+    : pricing.baseCents +
+      planExtra +
+      movingExtrasCents(addOns, pricing) -
+      (selfPickup ? pricing.selfPickupDiscountCents : 0) -
+      (selfReturn ? pricing.selfReturnDiscountCents : 0);
+  const equipment =
+    party && partyCfg
+      ? PARTY_SKUS.filter((sku) => (partyItems[sku] ?? 0) > 0)
+          .map(
+            (sku) =>
+              `${partyItems[sku]} × ${partyCfg.items[sku]?.label ?? sku}`,
+          )
+          .join(', ')
+      : movingEquipment(addOns, pricing);
+  const handoff = pricing.handoffLabel;
+  const handoffAddresses = [
+    ...new Set(
+      [
+        selfPickup ? handoff : dropoff?.label,
+        selfReturn ? handoff : party ? dropoff?.label : pickup?.label,
+      ].filter((label): label is string => Boolean(label)),
+    ),
+  ];
+  const partyDelivery = party && !!partyCfg && !selfPickup;
+  const displayResult =
+    result && (canPickDates || editing !== null || requoting) ? result : null;
+  const cheapestPlan = Math.min(0, ...pricing.plans.map((p) => p.extraCents));
 
   return (
     <>
       <SiteHeader showSections={onQuoteStep} />
       <div class="step-band">
         {onQuoteStep ? (
-          <main class={result ? 'page has-bar quote-step' : 'page quote-step'}>
-            <div class="quote-flow" id="quote" ref={quoteRef}>
-              {partyOffered && (
+          <main class="page quote-step" id="quote">
+            <div class="storefront">
+              <header class="storefront-intro">
+                <p class="storefront-kicker">Amelia &amp; Batavia, Ohio</p>
+                <h1 tabIndex={-1} ref={headingRef}>
+                  {partyOffered || !pricingSettled
+                    ? 'Rent for your move or party'
+                    : 'Reusable moving tote rentals'}
+                </h1>
+                <p>Local equipment rental with delivery and collection.</p>
+              </header>
+              {partyOffered && partyCfg && (
                 <RentSwitch
                   value={party ? 'party' : 'moving'}
                   onChange={changeRent}
+                  prices={{
+                    moving: `Kit from ${dollars(pricing.baseCents + cheapestPlan)}`,
+                    party: `Chairs ${dollars(partyCfg.items.chairs?.priceCents ?? 0)} each · Tables ${dollars(partyCfg.items.tables6?.priceCents ?? 0)} each`,
+                  }}
                 />
               )}
-
-              {view === 'empty' && editing === null && (
-                <>
-                  <section class="hero">
-                    {party ? (
-                      <>
-                        <h1 tabIndex={-1} ref={headingRef}>
-                          Tables &amp; chairs for your party, delivered in
-                          Amelia &amp; Batavia
-                        </h1>
-                        <p>
-                          {partyCfg
-                            ? `Chairs ${dollars(partyCfg.items.chairs?.priceCents ?? 0)}, 6 ft tables ${dollars(partyCfg.items.tables6?.priceCents ?? 0)}. One price covers your whole weekend.`
-                            : 'Loading party prices…'}
-                        </p>
-                      </>
-                    ) : (
-                      <>
-                        <h1 tabIndex={-1} ref={headingRef}>
-                          Moving totes, delivered to your door in Amelia &amp;
-                          Batavia
-                        </h1>
-                        <p>
-                          20 big totes, 5 small and a dolly for{' '}
-                          {dollars(pricing.baseCents)}, with your total in 30
-                          seconds.
-                        </p>
-                      </>
-                    )}
-                  </section>
-                  <div class="hero-art">
-                    {party ? (
-                      <PartyIllustration decorative />
-                    ) : (
-                      <KitIllustration decorative />
-                    )}
+              <div class="storefront-controls">
+                {restartNotice && (
+                  <div class="restart-notice" role="status">
+                    <p>{restartNotice}</p>
                   </div>
-                </>
-              )}
-
-              {party && partyCfg && (
-                <PartyPicker
-                  cfg={partyCfg}
-                  items={partyItems}
-                  selfService={selfPickup}
-                  onChange={setPartyItems}
-                />
-              )}
-
-              {restartNotice && (
-                <div class="restart-notice" role="status">
-                  <p>{restartNotice}</p>
-                </div>
-              )}
-
-              <section
-                class="addresses card-plain route-rail"
-                aria-label={party ? 'Party location' : 'Addresses'}
-              >
-                {/* Separate hidden slots keep moving and party addresses (and typed drafts) independent across mode switches. */}
-                <div
-                  class="slot route-stop"
-                  data-route-tone="drop"
-                  hidden={party || selfPickup}
+                )}
+                <section
+                  class="addresses storefront-panel"
+                  aria-labelledby="addresses-title"
                 >
-                  {view !== 'empty' && movingDropoff && editing !== 'drop' ? (
-                    <AddressRow
-                      label="Delivery"
-                      value={movingDropoff.label}
-                      onEdit={() => startEdit('drop')}
-                    />
-                  ) : (
-                    <AddressField
-                      id="dropoff"
-                      label="Delivery address (where you're moving from)"
-                      placeholder="e.g. 125 Main St, Batavia, OH"
-                      value={movingDropoff}
-                      onChange={(v) => {
-                        setMovingDropoff(v);
-                        if (v) {
-                          savedEdit.current = null;
-                          setEditing(null);
-                        }
-                      }}
-                      onLeave={
-                        editing === 'drop' ? () => closeEdit('drop') : undefined
-                      }
-                      onCancel={
-                        editing === 'drop'
-                          ? () => cancelEdit('drop')
-                          : undefined
-                      }
-                      autoFocus={!party && editing === 'drop'}
-                    />
+                  <h2 id="addresses-title">
+                    {party ? 'Delivery or pick-up' : 'Delivery & collection'}
+                  </h2>
+                  {party && partyCfg && !selfPickup && (
+                    <p class="storefront-hint">
+                      {dollars(partyCfg.deliveryCents)} flat for delivery and
+                      collection, plus {dollars(pricing.perMileCents)} per road
+                      mile beyond {pricing.freeRoadMiles} each way.
+                    </p>
                   )}
-                </div>
-                <div
-                  class="slot route-stop"
-                  data-route-tone="pickup"
-                  hidden={selfReturn || party}
-                >
-                  {view !== 'empty' && pickup && editing !== 'pickup' ? (
-                    <AddressRow
-                      label="Collection"
-                      value={pickup.label}
-                      onEdit={() => startEdit('pickup')}
-                    />
-                  ) : (
-                    <AddressField
-                      id="pickup"
-                      label="Collection address (where you're moving to)"
-                      placeholder="e.g. 418 W Main St, Mt Orab, OH"
-                      value={pickup}
-                      onChange={(v) => {
-                        setPickup(v);
-                        if (v) {
-                          savedEdit.current = null;
-                          setEditing(null);
-                        }
-                      }}
-                      onLeave={
-                        editing === 'pickup'
-                          ? () => closeEdit('pickup')
-                          : undefined
-                      }
-                      onCancel={
-                        editing === 'pickup'
-                          ? () => cancelEdit('pickup')
-                          : undefined
-                      }
-                      autoFocus={editing === 'pickup'}
-                    />
-                  )}
-                </div>
-                <div
-                  class="slot route-stop"
-                  data-route-tone="drop"
-                  hidden={!party || selfPickup}
-                >
-                  {view !== 'empty' && partyAddress && editing !== 'drop' ? (
-                    <AddressRow
-                      label="Party address"
-                      value={partyAddress.label}
-                      onEdit={() => startEdit('drop')}
-                    />
-                  ) : (
-                    <AddressField
-                      id="party-address"
-                      label="Party address"
-                      placeholder="e.g. 125 Main St, Batavia, OH"
-                      value={partyAddress}
-                      onChange={(v) => {
-                        setPartyAddress(v);
-                        if (v) {
-                          savedEdit.current = null;
-                          setEditing(null);
-                        }
-                      }}
-                      onLeave={
-                        editing === 'drop' ? () => closeEdit('drop') : undefined
-                      }
-                      onCancel={
-                        editing === 'drop'
-                          ? () => cancelEdit('drop')
-                          : undefined
-                      }
-                      autoFocus={party && editing === 'drop'}
-                    />
-                  )}
-                </div>
-                {party && partySelfSwitch}
-                {!party &&
-                  (view === 'empty' || view === 'error') &&
-                  selfPickupSwitch}
-                {!party &&
-                  (view === 'empty' || view === 'error') &&
-                  selfReturnSwitch}
-              </section>
-
-              {pricingFailed && (
-                <div class="pricing-error" role="alert">
-                  <p>
-                    We couldn&apos;t load live pricing or self-pickup options.
-                    Showing standard rates.
-                  </p>
-                  <button
-                    type="button"
-                    class="dp-secondary"
-                    onClick={() => setPricingAttempt((n) => n + 1)}
-                  >
-                    Retry
-                  </button>
-                </div>
-              )}
-
-              {view === 'empty' && editing === null && party && (
-                <ul class="trust" aria-label="Why book with us">
-                  <li>
-                    <Check />
-                    One price covers your whole weekend
-                  </li>
-                  <li>
-                    <Check />
-                    Free reschedule or a full deposit back if you cancel 48
-                    hours ahead
-                  </li>
-                  <li>
-                    <Check />
-                    Every chair and table wiped clean between rentals
-                  </li>
-                </ul>
-              )}
-
-              {view === 'empty' && editing === null && !party && (
-                <ul class="trust" aria-label="Why book with us">
-                  <li>
-                    <Check />
-                    First {pricing.freeRoadMiles} road miles each way are free
-                  </li>
-                  <li>
-                    <Check />
-                    Full deposit back if you cancel 72 hours ahead
-                  </li>
-                  <li>
-                    <Check />
-                    Every tote cleaned between rentals
-                  </li>
-                </ul>
-              )}
-
-              {(view === 'pricing' || view === 'error') && (
-                <h1 class="sr-only">Get your price</h1>
-              )}
-              {view === 'pricing' && <PricingSkeleton />}
-              {view === 'error' && (
-                <PriceError
-                  errorCode={errorCode}
-                  errorStatus={errorStatus}
-                  onRetry={() => setQuoteAttempt((n) => n + 1)}
-                />
-              )}
-
-              {quoted && (
-                <>
-                  <section
-                    class="price-section"
-                    id="price"
-                    aria-labelledby="price-h"
-                  >
-                    <h1
-                      id="price-h"
-                      class="price-heading"
-                      tabIndex={-1}
-                      ref={headingRef}
-                    >
-                      Your price
-                    </h1>
-                    {result ? (
-                      <div
-                        class={
-                          status === 'loading' || !ready
-                            ? 'quote busy'
-                            : 'quote'
-                        }
-                        aria-busy={status === 'loading' || !ready}
-                      >
-                        {(status === 'loading' || !ready) && (
-                          <p class="updating" role="status">
-                            {ready
-                              ? 'Updating price…'
-                              : 'Choose the new address to update your price.'}
-                          </p>
-                        )}
-                        <PriceHeadline
-                          quote={result}
-                          reviewMiles={pricing.reviewRoadMiles}
-                        />
-                        <RouteMap
-                          quote={result}
-                          spots={spots}
-                          freeMiles={pricing.freeRoadMiles}
-                        />
-                        <PriceLines quote={result} pricing={pricing} />
-                      </div>
-                    ) : status === 'error' ? (
-                      <PriceError
-                        errorCode={errorCode}
-                        errorStatus={errorStatus}
-                        onRetry={() => setQuoteAttempt((n) => n + 1)}
+                  {/* Separate hidden slots keep moving and party addresses (and typed drafts) independent across mode switches. */}
+                  <div class="slot" hidden={party || selfPickup}>
+                    {movingDropoff && editing !== 'drop' ? (
+                      <AddressRow
+                        label="Delivery"
+                        value={movingDropoff.label}
+                        onEdit={() => startEdit('drop')}
                       />
                     ) : (
-                      <p class="updating" role="status">
-                        Updating price…
-                      </p>
+                      <AddressField
+                        id="dropoff"
+                        label="Delivery address (where you're moving from)"
+                        placeholder="e.g. 125 Main St, Batavia, OH"
+                        value={movingDropoff}
+                        onChange={(v) => {
+                          setMovingDropoff(v);
+                          if (v) {
+                            savedEdit.current = null;
+                            setEditing(null);
+                          }
+                        }}
+                        onLeave={
+                          editing === 'drop'
+                            ? () => closeEdit('drop')
+                            : undefined
+                        }
+                        onCancel={
+                          editing === 'drop'
+                            ? () => cancelEdit('drop')
+                            : undefined
+                        }
+                        autoFocus={!party && editing === 'drop'}
+                      />
                     )}
-                  </section>
-
-                  {!party && (
-                    <section class="options" aria-label="Options">
+                  </div>
+                  <div class="slot" hidden={selfReturn || party}>
+                    {pickup && editing !== 'pickup' ? (
+                      <AddressRow
+                        label="Collection"
+                        value={pickup.label}
+                        onEdit={() => startEdit('pickup')}
+                      />
+                    ) : (
+                      <AddressField
+                        id="pickup"
+                        label="Collection address (where you're moving to)"
+                        placeholder="e.g. 418 W Main St, Mt Orab, OH"
+                        value={pickup}
+                        onChange={(v) => {
+                          setPickup(v);
+                          if (v) {
+                            savedEdit.current = null;
+                            setEditing(null);
+                          }
+                        }}
+                        onLeave={
+                          editing === 'pickup'
+                            ? () => closeEdit('pickup')
+                            : undefined
+                        }
+                        onCancel={
+                          editing === 'pickup'
+                            ? () => cancelEdit('pickup')
+                            : undefined
+                        }
+                        autoFocus={editing === 'pickup'}
+                      />
+                    )}
+                  </div>
+                  <div class="slot" hidden={!party || selfPickup}>
+                    {partyAddress && editing !== 'drop' ? (
+                      <AddressRow
+                        label="Party address"
+                        value={partyAddress.label}
+                        onEdit={() => startEdit('drop')}
+                      />
+                    ) : (
+                      <AddressField
+                        id="party-address"
+                        label="Party address"
+                        placeholder="e.g. 125 Main St, Batavia, OH"
+                        value={partyAddress}
+                        onChange={(v) => {
+                          setPartyAddress(v);
+                          if (v) {
+                            savedEdit.current = null;
+                            setEditing(null);
+                          }
+                        }}
+                        onLeave={
+                          editing === 'drop'
+                            ? () => closeEdit('drop')
+                            : undefined
+                        }
+                        onCancel={
+                          editing === 'drop'
+                            ? () => cancelEdit('drop')
+                            : undefined
+                        }
+                        autoFocus={party && editing === 'drop'}
+                      />
+                    )}
+                  </div>
+                  {party ? (
+                    partySelfSwitch
+                  ) : (
+                    <>
                       {selfPickupSwitch}
                       {selfReturnSwitch}
-
-                      <div class="group">
-                        <span class="group-label" id="plan-label">
-                          Rental length
-                        </span>
-                        <div
-                          class="segmented segmented--plans"
-                          role="radiogroup"
-                          aria-labelledby="plan-label"
-                          onKeyDown={(e) => {
-                            const codes = pricing.plans.map((p) => p.code);
-                            const step = ARROW_STEP[e.key];
-                            if (!step) return;
-                            e.preventDefault();
-                            const next =
-                              codes[
-                                (codes.indexOf(plan) + step + codes.length) %
-                                  codes.length
-                              ];
-                            setPlan(next as Plan);
-                            // Selection follows focus in a radio group.
-                            const radios =
-                              e.currentTarget.querySelectorAll('button');
-                            radios[codes.indexOf(next)]?.focus();
-                          }}
-                        >
-                          {pricing.plans.map((p) => (
-                            <button
-                              key={p.code}
-                              type="button"
-                              role="radio"
-                              aria-checked={plan === p.code}
-                              tabIndex={plan === p.code ? 0 : -1}
-                              class={plan === p.code ? 'on' : ''}
-                              onClick={() => setPlan(p.code as Plan)}
-                            >
-                              {planLabel(p)}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div class="group">
-                        <span class="group-label">Need more?</span>
-                        <div class="addons">
-                          {ADD_ONS.map((a) => {
-                            const pack = pricing.addOns.find(
-                              (o) => o.key === a.key,
-                            );
-                            if (!pack) return null;
-                            return (
-                              <Stepper
-                                key={a.key}
-                                label={a.label}
-                                price={`+${pack.qty} for ${dollars(pack.priceCents)}`}
-                                noun={a.noun(pack.qty)}
-                                max={pack.max}
-                                count={addOns[a.key]}
-                                onChange={(n) =>
-                                  setAddOns((cur) => ({
-                                    ...cur,
-                                    [a.key]: Math.max(0, Math.min(pack.max, n)),
-                                  }))
-                                }
-                              />
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      <HomeSizeHelper onChoose={setAddOns} />
-                    </section>
+                    </>
                   )}
-                </>
+                </section>
+                {party && partyCfg ? (
+                  <PartyPicker
+                    cfg={partyCfg}
+                    items={partyItems}
+                    selfService={selfPickup}
+                    selfServiceAvailable={pickupAvailable}
+                    onChange={setPartyItems}
+                  />
+                ) : !party ? (
+                  <section
+                    class="options storefront-panel"
+                    aria-labelledby="moving-options-title"
+                  >
+                    <h2 id="moving-options-title">Build your moving kit</h2>
+                    <p class="storefront-hint">
+                      Every kit includes 20 big totes, 5 small totes and a
+                      dolly.
+                    </p>
+                    <div class="group">
+                      <span class="group-label" id="plan-label">
+                        Rental length
+                      </span>
+                      <div
+                        class="segmented segmented--plans"
+                        role="radiogroup"
+                        aria-labelledby="plan-label"
+                        onKeyDown={(e) => {
+                          const codes = pricing.plans.map((p) => p.code);
+                          const step = ARROW_STEP[e.key];
+                          if (!step) return;
+                          e.preventDefault();
+                          const next =
+                            codes[
+                              (codes.indexOf(plan) + step + codes.length) %
+                                codes.length
+                            ];
+                          setPlan(next as Plan);
+                          // Selection follows focus in a radio group.
+                          const radios =
+                            e.currentTarget.querySelectorAll('button');
+                          radios[codes.indexOf(next)]?.focus();
+                        }}
+                      >
+                        {pricing.plans.map((p) => (
+                          <button
+                            key={p.code}
+                            type="button"
+                            role="radio"
+                            aria-checked={plan === p.code}
+                            tabIndex={plan === p.code ? 0 : -1}
+                            class={plan === p.code ? 'on' : ''}
+                            onClick={() => setPlan(p.code as Plan)}
+                          >
+                            {planLabel(p)}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <HomeSizeHelper
+                      pricing={pricing}
+                      selected={homePreset}
+                      onChoose={(next, label) => {
+                        setHomePreset(label);
+                        setAddOns(next);
+                      }}
+                    />
+                    <div class="group">
+                      <h3 class="group-label">Adjust extras</h3>
+                      <div class="addons">
+                        {ADD_ONS.map((a) => {
+                          const pack = pricing.addOns.find(
+                            (o) => o.key === a.key,
+                          );
+                          if (!pack) return null;
+                          return (
+                            <Stepper
+                              key={a.key}
+                              label={a.label}
+                              price={`+${pack.qty} for ${dollars(pack.priceCents)}`}
+                              noun={a.noun(pack.qty)}
+                              max={pack.max}
+                              count={addOns[a.key]}
+                              editable
+                              onChange={(n) => {
+                                setHomePreset(null);
+                                setAddOns((cur) => ({
+                                  ...cur,
+                                  [a.key]: Math.max(0, Math.min(pack.max, n)),
+                                }));
+                              }}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </section>
+                ) : null}
+                {pricingFailed && (
+                  <div class="pricing-error" role="alert">
+                    <p>
+                      We couldn&apos;t load live pricing or self-pickup options.
+                      Showing standard rates.
+                    </p>
+                    <button
+                      type="button"
+                      class="dp-secondary"
+                      onClick={() => setPricingAttempt((n) => n + 1)}
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+
+                <ul
+                  class="trust storefront-trust"
+                  aria-label="Why book with us"
+                >
+                  <li>
+                    <Check />
+                    {party
+                      ? 'One price covers your whole weekend'
+                      : `First ${pricing.freeRoadMiles} road miles each way are free`}
+                  </li>
+                  <li>
+                    <Check />
+                    {party
+                      ? 'Free reschedule or a full deposit back if you cancel 48 hours ahead'
+                      : 'Full deposit back if you cancel 72 hours ahead'}
+                  </li>
+                  <li>
+                    <Check />
+                    {party
+                      ? 'Every chair and table cleaned between rentals'
+                      : 'Every tote cleaned between rentals'}
+                  </li>
+                </ul>
+              </div>
+              <aside class="storefront-sidebar" aria-label="Booking summary">
+                <section
+                  class="storefront-panel storefront-price"
+                  aria-labelledby="price-h"
+                >
+                  <h2 id="price-h">Your price</h2>
+                  {displayResult ? (
+                    <PriceHeadline
+                      quote={displayResult}
+                      reviewMiles={pricing.reviewRoadMiles}
+                      lastPrice={!canPickDates}
+                    />
+                  ) : (
+                    <div class="storefront-estimate" aria-live="polite">
+                      <span>
+                        {partyDelivery
+                          ? 'Equipment + flat delivery'
+                          : 'Rental estimate'}
+                      </span>
+                      <strong>
+                        {party && !partyCfg ? '—' : formatMoney(rentalEstimate)}
+                      </strong>
+                      <span>
+                        {selfPickup && selfReturn
+                          ? 'Before tax'
+                          : 'Before any distance fees and tax'}
+                      </span>
+                    </div>
+                  )}
+                  <div class="storefront-action">
+                    <Cta
+                      needsReview={Boolean(displayResult?.needsReview)}
+                      bothSelf={selfPickup && selfReturn}
+                      party={party}
+                      onClick={openDates}
+                      disabled={!canPickDates}
+                      describedBy="dates-help"
+                    />
+                    {!canPickDates && (
+                      <p class="storefront-hint" id="dates-help" role="status">
+                        {datesHelp}
+                      </p>
+                    )}
+                  </div>
+                  {status === 'error' && ready && (
+                    <PriceError
+                      errorCode={errorCode}
+                      errorStatus={errorStatus}
+                      onRetry={() => setQuoteAttempt((n) => n + 1)}
+                    />
+                  )}
+                  {displayResult && (
+                    <details class="storefront-breakdown">
+                      <summary>Price breakdown</summary>
+                      <PriceLines quote={displayResult} pricing={pricing} />
+                    </details>
+                  )}
+                </section>
+                <EquipmentPhoto rent={party ? 'party' : 'moving'} />
+              </aside>
+              {displayResult && spots && !(selfPickup && selfReturn) && (
+                <RouteMap
+                  quote={displayResult}
+                  spots={spots}
+                  freeMiles={pricing.freeRoadMiles}
+                  party={party}
+                  lastQuoted={!canPickDates}
+                />
               )}
             </div>
           </main>
         ) : (
-          <main class="page has-bar">
+          <main class="page checkout-step">
             <div class="step-panel">
               <StepHeader
                 step={detailsStep ? 'details' : 'dates'}
@@ -1417,6 +1413,8 @@ export function QuotePage() {
                       pickupWindow: selection.pick?.windowId ?? '',
                     }}
                     summary={selection.summary}
+                    handoffAddresses={handoffAddresses}
+                    equipment={equipment}
                     quote={result}
                     depositCents={pricing.depositCents}
                     termsVersion={pricing.termsVersion}
@@ -1436,29 +1434,13 @@ export function QuotePage() {
             </div>
           </main>
         )}
-        {result && (
-          <aside class="sticky-bar" aria-label="Booking summary">
+        {!onQuoteStep && result && (
+          <aside class="sticky-bar checkout-bar" aria-label="Booking summary">
             <div class="bar-total">
               <span>Total</span>
               <strong>{formatMoney(result.totalCents)}</strong>
             </div>
-            {onQuoteStep ? (
-              <>
-                <Cta
-                  needsReview={result.needsReview}
-                  bothSelf={selfPickup && selfReturn}
-                  party={party}
-                  onClick={openDates}
-                  disabled={!canPickDates}
-                  describedBy="dates-help"
-                />
-                {!canPickDates && (
-                  <p class="bar-help" id="dates-help">
-                    {datesHelp}
-                  </p>
-                )}
-              </>
-            ) : detailsStep ? (
+            {detailsStep ? (
               <BookingSubmit
                 formId={BOOKING_FORM_ID}
                 quote={result}
@@ -1478,16 +1460,10 @@ export function QuotePage() {
                   type="button"
                   class="cta"
                   disabled={!selection.canHold}
-                  aria-describedby={selection.canHold ? undefined : helpId}
                   onClick={holdDates}
                 >
                   {selection.holding ? 'Holding…' : 'Hold these dates'}
                 </button>
-                {!selection.canHold && !selection.holding && (
-                  <p class="bar-help" id={helpId}>
-                    {holdHelp}
-                  </p>
-                )}
               </>
             )}
           </aside>

@@ -1,14 +1,15 @@
 // The "What are you renting?" switch at the top of step 1: two radios, arrow keys move the choice (WAI-ARIA radio group).
 export type Rent = 'moving' | 'party';
 
-const OPTIONS: { value: Rent; label: string; sub: string }[] = [
-  { value: 'moving', label: 'Moving totes', sub: '1–2 weeks' },
-  { value: 'party', label: 'Party tables & chairs', sub: 'One weekend' },
+const OPTIONS: { value: Rent; label: string }[] = [
+  { value: 'moving', label: 'Moving totes' },
+  { value: 'party', label: 'Party tables & chairs' },
 ];
 
 export function RentSwitch(props: {
   value: Rent;
   onChange: (r: Rent) => void;
+  prices: Record<Rent, string>;
 }) {
   return (
     <div class="group rent-switch">
@@ -45,7 +46,7 @@ export function RentSwitch(props: {
             onClick={() => props.onChange(o.value)}
           >
             <span class="rent-label">{o.label}</span>
-            <span class="rent-sub">{o.sub}</span>
+            <span class="rent-sub">{props.prices[o.value]}</span>
           </button>
         ))}
       </div>

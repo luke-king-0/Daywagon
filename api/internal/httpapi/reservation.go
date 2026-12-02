@@ -42,6 +42,7 @@ func reservationRoutes(r chi.Router, cfg config.Config, svc *sms.Service, simula
 }
 
 func checkoutPhoneRoutes(r chi.Router, h reservationAPI) {
+	r.With(h.noStore).Post("/bookings/{id}/open", h.openReceipt)
 	r.With(h.noStore).Post("/bookings/holds/{holdID}/send-code", h.send)
 	r.With(h.noStore).Post("/bookings/holds/{holdID}/verify-code", h.verify)
 }
@@ -199,6 +200,22 @@ func (h reservationAPI) directory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, rows)
+}
+
+func (h reservationAPI) openReceipt(w http.ResponseWriter, r *http.Request) {
+	var empty struct{}
+	if !decodeJSON(w, r, 32, &empty) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), reservationTimeout)
+	defer cancel()
+	token, session, err := h.sms.OpenReceipt(ctx, chi.URLParam(r, "id"), reservationCookie(r, checkoutReturnCookie), reservationCookie(r, checkoutGrantCookie), reservationCookie(r, checkoutBrowserCookie))
+	if writeDirectoryError(ctx, w, err) {
+		return
+	}
+	h.setCookie(w, checkoutGrantPath, checkoutGrantCookie, "", -1)
+	h.setCookie(w, reservationPath(token), reservationSessionCookie, session.SessionID, int(sms.SessionTTL/time.Second))
+	writeJSON(w, http.StatusOK, map[string]string{"token": token})
 }
 
 func (h reservationAPI) open(w http.ResponseWriter, r *http.Request) {

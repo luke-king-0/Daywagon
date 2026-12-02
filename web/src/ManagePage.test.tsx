@@ -458,7 +458,7 @@ describe('manage page', () => {
     await screen.findByText('Hi Dana');
     expect(window.location.search).toBe(`?manage=${TOKEN}`);
     expect(
-      screen.getByRole('link', { name: 'Home' }).getAttribute('href'),
+      screen.getByRole('link', { name: 'Daywagon home' }).getAttribute('href'),
     ).toBe('/?home=1');
     expect(
       screen.queryByRole('navigation', { name: 'Page sections' }),
@@ -924,23 +924,92 @@ describe('reschedule', () => {
     expect(screen.getByText(/You can change dates 1 more time,/)).toBeTruthy();
   });
 
-  it.each([
-    ['sold_out', 'Those dates just got taken. Pick others.'],
-    ['window_full', 'That time window just filled up. Pick another time.'],
-    ['date_blocked', "We're not available that day. Pick another."],
-  ])('shows %s and stays on the picker', async (code, msg) => {
-    const s = stub(routes(() => json({ error: code }, 409)));
+  it.each(['sold_out', 'window_full', 'date_blocked'])(
+    'refreshes after %s without discarding still-valid choices',
+    async (code) => {
+      const s = stub(routes(() => json({ error: code }, 409)));
+      open();
+      await screen.findByText('Hi Dana');
+      await pickNewDates();
+      click('Move my booking');
+      expect((await screen.findByRole('alert')).textContent).toContain(
+        'Availability changed.',
+      );
+      const preserved = await screen.findByRole('button', {
+        name: 'Collection Sat Dec 12, 1–4 PM',
+        pressed: true,
+      });
+      expect(preserved).toBeTruthy();
+      expect(
+        s.calls.filter((c) => c.url.startsWith(`${MANAGE}/availability`)),
+      ).toHaveLength(2);
+      expect(
+        (
+          screen.getByRole('button', {
+            name: 'Move my booking',
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false);
+    },
+  );
+
+  it('keeps the delivery and selected collection date if only the collection window fills', async () => {
+    let filled = false;
+    const s = stub({
+      ...routes(() => {
+        if (filled) return json(view());
+        filled = true;
+        return json({ error: 'window_full' }, 409);
+      }),
+      [`GET ${MANAGE}/availability`]: () =>
+        json({
+          days: days().map((d) =>
+            filled && d.date === '2026-12-12'
+              ? {
+                  ...d,
+                  windows: d.windows.map((w) =>
+                    w.id === 'sat-pm'
+                      ? { ...w, available: false, reason: 'full' }
+                      : w,
+                  ),
+                }
+              : d,
+          ),
+        }),
+    });
     open();
     await screen.findByText('Hi Dana');
     await pickNewDates();
-    fireEvent.click(screen.getByRole('button', { name: 'Move my booking' }));
-    expect((await screen.findByRole('alert')).textContent).toBe(msg);
-    await waitFor(() =>
-      expect(
-        s.calls.filter((c) => c.url.startsWith(`${MANAGE}/availability`)),
-      ).toHaveLength(2),
-    );
-    expect(screen.getByRole('heading', { name: 'Change dates' })).toBeTruthy();
+    click('Move my booking');
+    const full = await screen.findByRole('button', {
+      name: 'Collection Sat Dec 12, 1–4 PM — Full',
+    });
+    expect((full as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('Delivery Sat Dec 5 · 8–11 AM')).toBeTruthy();
+    expect(
+      screen.getByRole('button', {
+        name: /Saturday, December 12$/,
+        pressed: true,
+      }),
+    ).toBeTruthy();
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Move my booking',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    click('Collection Sat Dec 12, 8–11 AM');
+    click('Move my booking');
+    await screen.findByText('Done. Your booking has moved to the new dates.');
+    expect(
+      s.calls.filter((c) => c.method === 'POST').at(-1)?.body,
+    ).toMatchObject({
+      dropoffDate: '2026-12-05',
+      dropoffWindow: 'sat-am',
+      pickupDate: '2026-12-12',
+      pickupWindow: 'sat-am',
+    });
   });
 
   it.each([
@@ -1326,6 +1395,11 @@ describe('party rentals', () => {
     open();
     await screen.findByText('Your party rental');
     click('Change dates');
+    expect(
+      await screen.findByText(
+        /Party rentals are for Friday, Saturday or Sunday/,
+      ),
+    ).toBeTruthy();
     fireEvent.click(
       await screen.findByRole('button', { name: /Saturday, December 19$/ }),
     );

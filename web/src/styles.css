@@ -52,7 +52,7 @@
   --green: #1e5b3e;
   --green-tint: #e5efe7;
   --orange-text: #a3360b;
-  --focus: #2563eb;
+  --focus: #1e5b3e;
   --sun: #f4c65a;
   --sun-tint: #fdf1d3;
   --field-border: #8f8371;
@@ -65,15 +65,15 @@
   /* Colour: map */
   --map-bg: #e8eee6;
   --map-border: #d5ddd3;
-  --drop: #2563eb;
+  --drop: #1e5b3e;
   --pickup: #c2410c;
-  --muted-pin: #9aa5b1;
-  --quote-map-bg: #17221e;
-  --quote-map-border: #34453e;
-  --map-drop: #90b9ff;
-  --map-free: #75d79b;
-  --map-paid: #ffad71;
-  --map-casing: #1b2420;
+  --muted-pin: #697874;
+  --quote-map-bg: #e8eee6;
+  --quote-map-border: #d5ddd3;
+  --map-drop: #1e5b3e;
+  --map-free: #24754b;
+  --map-paid: #ae461c;
+  --map-casing: #ffffff;
   --scrim: rgba(20, 33, 43, 0.5);
 
   /* Fonts */

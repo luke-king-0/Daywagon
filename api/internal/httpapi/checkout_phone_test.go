@@ -179,3 +179,42 @@ func TestCheckoutPhoneUsesSharedSendBudget(t *testing.T) {
 		t.Fatal("checkout bypassed the phone send budget")
 	}
 }
+
+func TestVerifiedCustomerCanOpenOnlyTheirCompletedCheckout(t *testing.T) {
+	e := newBookingEnv()
+	id, _ := e.hold(t)
+	fake := sms.NewFake()
+	svc := sms.NewService(sms.NewMemory(), e.bookings, fake, nil)
+	e.cfg.Stage = "dev"
+	e.cfg.FakePaymentsEnabled = true
+	h := NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, payments.NewDevFake(), e.bookings, nil, nil, nil, WithReservationSMS(svc, true))
+	verify, browser := startCheckoutVerification(t, h, fake, id)
+	w := reservationRequest(h, "POST", checkoutPhonePath(id, "verify-code"), verify, browser)
+	wantStatus(t, w, 204, "")
+	grant := w.Result().Cookies()
+	w = reservationRequest(h, "POST", "/api/bookings", bookBody(id, "near", "near", goodContact, ""), grant...)
+	wantStatus(t, w, 201, "")
+	booking := decodeBookingResp(t, w)
+	proof := w.Result().Cookies()[0]
+	path := "/api/bookings/" + booking.BookingID + "/open"
+	wantStatus(t, reservationRequest(h, "POST", path, "{}", proof), 401, "verification_required")
+	wantStatus(t, reservationRequest(h, "POST", path, "{}", grant...), 401, "verification_required")
+	cookies := append(grant, proof)
+	w = reservationRequest(h, "POST", path, "{}", cookies...)
+	wantStatus(t, w, 200, "")
+	token, ok := decode(t, w)["token"].(string)
+	if !ok || !bookings.ValidManageToken(token) {
+		t.Fatal("missing reservation token")
+	}
+	var session *http.Cookie
+	for _, c := range w.Result().Cookies() {
+		if c.Name == reservationSessionCookie {
+			session = c
+		}
+	}
+	if session == nil || !session.HttpOnly || session.Path != reservationPath(token) {
+		t.Fatal("missing scoped session")
+	}
+	wantStatus(t, reservationRequest(h, "GET", "/api/manage/"+token, "", session), 200, "")
+	wantStatus(t, reservationRequest(h, "POST", path, "{}", cookies...), 401, "verification_required")
+}

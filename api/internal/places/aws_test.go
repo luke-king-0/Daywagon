@@ -172,3 +172,14 @@ func TestResolveForStorageIntendedUse(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestLocalAutocomplete(t *testing.T) {
+	region := func(code string) *types.Address {
+		return &types.Address{Region: &types.Region{Code: sp(code)}, Label: sp("1 Main, Batavia, OH 45103-1234, United States")}
+	}
+	f := &fakeClient{acOut: &geoplaces.AutocompleteOutput{ResultItems: []types.AutocompleteResultItem{{PlaceId: sp("far"), Address: region("NY")}, {PlaceId: sp("far-title"), Title: sp("E Main St, Batavia, NY 14020, USA")}, {PlaceId: sp("local"), Address: region("OH")}}}}
+	got, err := newAWS(f, 39, -84).Suggest(context.Background(), "Main")
+	if err != nil || len(got) != 1 || got[0].PlaceID != "local" || got[0].Label != "1 Main, Batavia, OH 45103" {
+		t.Fatalf("suggestions = %v, %v", got, err)
+	}
+}

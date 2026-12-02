@@ -1,5 +1,5 @@
 import type { ComponentChildren } from 'preact';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   cancelManage,
   confirmFakeBalance,
@@ -16,12 +16,7 @@ import {
 import {
   DayChoices,
   PartyDayChoices,
-  collectionDays,
-  dropoffOptions,
-  partyCollectionsFor,
-  partyDeliveryDays,
-  partyOptions,
-  pickupOptions,
+  useTripChoices,
   type Choice,
 } from './DatePicker';
 import { countsText } from './adminItems';
@@ -501,23 +496,25 @@ export function whyNoReschedule(b: ManageBooking): string {
   return `It's less than ${freeHours(b)} hours before your ${stop}, so dates can't be changed online. ${TEXT_US}`;
 }
 
-function useReschedulePick(b: ManageBooking, reload: number, token: string) {
+function useReschedulePick(b: ManageBooking, token: string) {
   const [days, setDays] = useState<AvailabilityDay[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [retry, setRetry] = useState(0);
-  const [partyDate, setPartyDate] = useState<string | null>(null);
-  const [drop, setDrop] = useState<Choice | null>(null);
-  const [pick, setPick] = useState<Choice | null>(null);
   const { selfPickup, selfReturn } = b;
   const isParty = b.product === 'party';
+  const planDays = rentalDays(b.plan);
+  const trip = useTripChoices(days, {
+    planDays,
+    selfPickup,
+    selfReturn,
+    isParty,
+  });
+  const { drop, pick } = trip;
   const { bigTotes, smallTotes, dollies } = b.addOns;
   const partyKey = isParty ? JSON.stringify(b.items ?? {}) : '';
   useEffect(() => {
     setDays(null);
     setLoadFailed(false);
-    setPartyDate(null);
-    setDrop(null);
-    setPick(null);
     const ctrl = new AbortController();
     const from = todayInNewYork();
     getAvailability(
@@ -531,6 +528,7 @@ function useReschedulePick(b: ManageBooking, reload: number, token: string) {
     ).then(
       (d) => {
         if (ctrl.signal.aborted) return;
+        trip.revalidateChoices(d);
         setDays(d);
       },
       () => {
@@ -541,84 +539,31 @@ function useReschedulePick(b: ManageBooking, reload: number, token: string) {
   }, [
     token,
     selfPickup,
+    selfReturn,
+    planDays,
     bigTotes,
     smallTotes,
     dollies,
     isParty,
     partyKey,
-    reload,
     retry,
   ]);
 
-  const planDays = rentalDays(b.plan);
-  const pickDays = useMemo(
-    () => (days && selfPickup ? collectionDays(days) : days),
-    [days, selfPickup],
-  );
-  const dropOptions = useMemo(
-    () =>
-      isParty
-        ? []
-        : dropoffOptions(days ?? [], pickDays ?? [], planDays, selfReturn),
-    [isParty, days, pickDays, planDays, selfReturn],
-  );
-  const pickOptions = useMemo(
-    () =>
-      !isParty && drop && pickDays
-        ? pickupOptions(pickDays, drop.date, planDays, selfReturn)
-        : [],
-    [isParty, pickDays, drop, planDays, selfReturn],
-  );
-  const partyDayOptions = useMemo(
-    () => (isParty && days ? partyOptions(days) : []),
-    [isParty, days],
-  );
-  const partyDeliveries = useMemo(
-    () =>
-      isParty && days && partyDate ? partyDeliveryDays(days, partyDate) : [],
-    [isParty, days, partyDate],
-  );
-  const partyCollections = useMemo(
-    () =>
-      isParty && days && partyDate && drop
-        ? partyCollectionsFor(days, partyDate, drop.date)
-        : [],
-    [isParty, days, partyDate, drop],
-  );
   return {
     days,
     loadFailed,
     retryLoad: () => setRetry((r) => r + 1),
+    refresh: () => {
+      setDays(null);
+      setRetry((r) => r + 1);
+    },
     sel: {
+      ...trip,
       isParty,
-      partyDate,
-      partyDayOptions,
-      partyDeliveries,
-      partyCollections,
-      choosePartyDate: (date: string) => {
-        setPartyDate(date);
-        setDrop(null);
-        setPick(null);
-      },
-      drop,
-      pick,
       summary: drop && pick ? tripText(b, drop, pick).join(' · ') : '',
       selfReturn,
       selfPickup,
       handoffLabel: b.handoff?.label,
-      dropOptions,
-      pickOptions,
-      anyPickup: pickOptions.some((o) => o.enabled),
-      chooseDrop: (c: Choice) => {
-        setDrop(c);
-        setPick(null);
-      },
-      choosePick: setPick,
-      clearPick: () => setPick(null),
-      changeDrop: () => {
-        setDrop(null);
-        setPick(null);
-      },
     },
   };
 }
@@ -638,7 +583,7 @@ function tripText(
   ];
 }
 
-// The date step: the date strip, then one request to move the booking.
+// The date step: the customer calendar, then one request to move the booking.
 function Reschedule(props: {
   token: string;
   b: ManageBooking;
@@ -647,10 +592,8 @@ function Reschedule(props: {
   onFail: (err: unknown) => void;
 }) {
   const { b } = props;
-  const [reload, setReload] = useState(0);
-  const { days, loadFailed, retryLoad, sel } = useReschedulePick(
+  const { days, loadFailed, retryLoad, refresh, sel } = useReschedulePick(
     b,
-    reload,
     props.token,
   );
   const [moving, setMoving] = useState(false);
@@ -659,7 +602,7 @@ function Reschedule(props: {
   useEffect(() => headRef.current?.focus(), []);
 
   const move = async () => {
-    if (!sel.drop || !sel.pick || moving) return;
+    if (!days || !sel.drop || !sel.pick || moving) return;
     setMoving(true);
     setError('');
     try {
@@ -683,40 +626,40 @@ function Reschedule(props: {
         props.onFail(err); // the page changes: it shows the message and what is still possible
         return;
       }
-      setError(rescheduleMessage(err, freeHours(b), b.selfPickup));
       if (
-        code === 'window_full' ||
-        code === 'sold_out' ||
-        code === 'date_blocked'
-      )
-        setReload((r) => r + 1);
+        err instanceof RequestError &&
+        err.status === 409 &&
+        code !== 'no_change'
+      ) {
+        setError(
+          code === 'trip_changed'
+            ? rescheduleMessage(err, freeHours(b), b.selfPickup)
+            : 'Availability changed. We kept any choices that are still open.',
+        );
+        refresh();
+      } else {
+        setError(rescheduleMessage(err, freeHours(b), b.selfPickup));
+      }
     } finally {
       setMoving(false);
     }
   };
 
-  const ready = sel.drop && sel.pick;
+  const ready = days && sel.drop && sel.pick;
   return (
     <section class="mp-card" aria-labelledby="mp-change">
       <h2 id="mp-change" tabIndex={-1} ref={headRef}>
         Change dates
       </h2>
       <p class="mp-note">
-        {sel.isParty ? (
-          <>
-            Pick a new party day, {stopName(b.selfPickup)} and{' '}
-            {b.selfReturn ? 'return-by day' : 'collection'}. Your current days
-            are open for you to keep.
-          </>
-        ) : (
-          <>
-            Pick a new {stopName(b.selfPickup)} and{' '}
-            {b.selfReturn ? 'return-by day' : 'collection'}. Your current days
-            are open for you to keep.
-          </>
-        )}
+        Your booking keeps its current dates until you save changes.
       </p>
-      <div class="dates mp-dates">
+      {error && (
+        <p class="error-box" role="alert">
+          {error}
+        </p>
+      )}
+      <div class="dates mp-dates" inert={moving}>
         {days === null && !loadFailed && <p class="dp-note">Loading dates…</p>}
         {days === null && loadFailed && (
           <>
@@ -730,16 +673,11 @@ function Reschedule(props: {
         )}
         {days !== null &&
           (sel.isParty ? (
-            <PartyDayChoices key={reload} sel={sel} />
+            <PartyDayChoices sel={sel} />
           ) : (
-            <DayChoices key={reload} sel={sel} />
+            <DayChoices sel={sel} />
           ))}
       </div>
-      {error && (
-        <p class="error-box" role="alert">
-          {error}
-        </p>
-      )}
       <div class="mp-actions">
         <button
           type="button"

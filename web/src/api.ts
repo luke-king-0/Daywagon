@@ -391,6 +391,13 @@ export type BookingStatus =
 
 // dropoff/pickup are Delivery/Collection (see HoldRequest).
 export interface Booking {
+  reference?: string;
+  dropAddress?: string;
+  collectionAddress?: string;
+  deliverySlot?: { start: string; end: string };
+  collectionSlot?: { start: string; end: string };
+  packs?: Record<string, number>;
+  paidCents?: number;
   status: BookingStatus;
   dropoffDate: string;
   dropoffWindow: string;
@@ -420,6 +427,10 @@ export interface Booking {
   product?: string;
   items?: Record<string, number>;
   partyDate?: string;
+}
+
+export function openReceipt(id: string): Promise<{ token: string }> {
+  return postJSON('/api/bookings/' + encodeURIComponent(id) + '/open', {});
 }
 
 export async function getBooking(

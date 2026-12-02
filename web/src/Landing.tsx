@@ -1,6 +1,4 @@
 import type { Pricing } from './api';
-import { KitIllustration } from './KitIllustration';
-import { PartyIllustration } from './PartyIllustration';
 import { SeatingWaitlist } from './SeatingWaitlist';
 import { dollars, planDurationText } from './pricing';
 import { SITE_CONTENT } from './siteContent';
@@ -34,7 +32,7 @@ function partyIncluded(p: Pricing): string[] {
     `6 ft fold-in-half tables, ${price('tables6')} each`,
     `Large coolers, ${price('coolers')} each (ice not included)`,
     `One price covers your whole weekend`,
-    `Delivery and collection ${dollars(party?.deliveryCents ?? 0)} flat (first ${p.freeRoadMiles} road miles each way free)`,
+    `Delivery and collection ${dollars(party?.deliveryCents ?? 0)} flat, including ${p.freeRoadMiles} road miles each way. Additional mileage is shown in your quote.`,
   ];
 }
 
@@ -59,7 +57,9 @@ function partyFaqs(p: Pricing): { q: string; a: string }[] {
     },
     {
       q: 'What if something is damaged?',
-      a: 'Normal wear is free. Draft replacement charges ($30 chair, $75 table, $80 cooler) and cleaning fee ($25 for food or grime) are [FOUNDER TO CONFIRM] in our rental terms.',
+      a:
+        SITE_CONTENT.damagePolicy ??
+        'The damage policy will be published before launch.',
     },
     {
       q: 'Can I add totes to the same booking?',
@@ -121,12 +121,12 @@ function faqs(p: Pricing): { q: string; a: string }[] {
     },
     {
       q: 'Can I cancel?',
-      a: 'Cancel 72 hours or more before delivery for a full refund of your deposit.',
+      a: 'Cancel at least 72 hours before delivery for a full deposit refund. Inside 72 hours the deposit is kept.',
     },
-    { q: 'Are the totes clean?', a: 'Every tote is cleaned between rentals.' },
+
     {
       q: 'How many totes do I need?',
-      a: 'Most 1–2 bedroom moves fit the starter kit (20 big totes, 5 small and a dolly). Once you enter your addresses and see your price, you can pick your home size to pre-fill extras or add packs of 5 anytime.',
+      a: 'Most 1–2 bedroom moves fit the starter kit (20 big totes, 5 small and a dolly). Pick your home size to pre-fill extras or add packs of 5 anytime.',
     },
     {
       q: `What if I'm more than ${p.reviewRoadMiles} road miles away?`,
@@ -164,27 +164,22 @@ export function Landing({
 
       <section class="land-section" id="included" aria-labelledby="inc-h">
         <h2 id="inc-h">What&apos;s included</h2>
-        <div class="included">
-          <ul class="checklist">
-            {(party ? partyIncluded(pricing) : included(pricing)).map((t) => (
-              <li key={t}>
-                <svg
-                  class="tick"
-                  viewBox="0 0 24 24"
-                  width="20"
-                  height="20"
-                  aria-hidden="true"
-                >
-                  <path d="M5 12.5l4.5 4.5L19 7.5" />
-                </svg>
-                <span>{t}</span>
-              </li>
-            ))}
-          </ul>
-          <div class="kit-art">
-            {party ? <PartyIllustration /> : <KitIllustration />}
-          </div>
-        </div>
+        <ul class="checklist">
+          {(party ? partyIncluded(pricing) : included(pricing)).map((t) => (
+            <li key={t}>
+              <svg
+                class="tick"
+                viewBox="0 0 24 24"
+                width="20"
+                height="20"
+                aria-hidden="true"
+              >
+                <path d="M5 12.5l4.5 4.5L19 7.5" />
+              </svg>
+              <span>{t}</span>
+            </li>
+          ))}
+        </ul>
       </section>
 
       <section class="land-section" id="faq" aria-labelledby="faq-h">
@@ -193,7 +188,12 @@ export function Landing({
           {(party ? partyFaqs(pricing) : faqs(pricing)).map((f) => (
             <details key={f.q}>
               <summary>{f.q}</summary>
-              <p>{f.a}</p>
+              <p>
+                {f.a}{' '}
+                {f.q === 'What if I need to keep them longer?' && (
+                  <a href="/?page=reservation-help">Reservation help</a>
+                )}
+              </p>
             </details>
           ))}
         </div>

@@ -48,12 +48,12 @@ export const COLOR_FALLBACKS = {
   '--surface': '#ffffff',
   '--green': '#1e5b3e',
   '--pickup': '#c2410c',
-  '--drop': '#2563eb',
-  '--muted-pin': '#9aa5b1',
-  '--map-drop': '#90b9ff',
-  '--map-free': '#75d79b',
-  '--map-paid': '#ffad71',
-  '--map-casing': '#1b2420',
+  '--drop': '#1e5b3e',
+  '--muted-pin': '#697874',
+  '--map-drop': '#1e5b3e',
+  '--map-free': '#24754b',
+  '--map-paid': '#ae461c',
+  '--map-casing': '#ffffff',
 } as const;
 
 function color(name: keyof typeof COLOR_FALLBACKS): string {
@@ -144,7 +144,7 @@ export function createMap(
   onFail: () => void,
 ): MapHandle {
   const style = new URL(styleUrl, document.baseURI);
-  style.searchParams.set('color-scheme', 'Dark');
+  style.searchParams.set('color-scheme', 'Light');
   const map = new maplibregl.Map({
     container,
     style: style.href,
@@ -290,7 +290,7 @@ export function createMap(
         const wrap = el('div', 'map-split');
         wrap.append(
           el('span', 'map-split-dot'),
-          el('span', 'map-label', `${t.freeMiles} mi free`),
+          el('span', 'map-label', `${t.freeMiles} mi included`),
         );
         addMarker(wrap, { lat, lng }, 'center');
       }

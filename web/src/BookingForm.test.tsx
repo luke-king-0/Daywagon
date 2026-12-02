@@ -406,7 +406,7 @@ describe('booking form', () => {
     type('Email', 'pat@example.com');
     pay();
     expect((await screen.findByRole('alert')).textContent).toBe(
-      'Tick the box to agree to the rental terms.',
+      'Check the box to agree to the rental terms.',
     );
     expect(screen.getByLabelText(AGREE).getAttribute('aria-invalid')).toBe(
       'true',

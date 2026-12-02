@@ -995,13 +995,40 @@ func resolveForStorage(parent context.Context, w http.ResponseWriter, p places.P
 	return got, true
 }
 
+type receiptStop struct {
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end"`
+}
+
+func receiptWindow(cal calendar.Config, date calendar.Date, windowID string, handoff bool) *receiptStop {
+	w, ok := cal.FindWindow(windowID, handoff)
+	if !ok || !date.Valid() || w.EndMinute <= w.StartMinute {
+		return nil
+	}
+	day, err := time.ParseInLocation("2006-01-02", date.String(), cal.Location)
+	if err != nil {
+		return nil
+	}
+	at := func(minutes int) time.Time {
+		return time.Date(day.Year(), day.Month(), day.Day(), minutes/60, minutes%60, 0, 0, cal.Location).UTC()
+	}
+	return &receiptStop{Start: at(w.StartMinute), End: at(w.EndMinute)}
+}
+
 type bookingStatusJSON struct {
-	Product       string         `json:"product,omitempty"`
-	Items         map[string]int `json:"items,omitempty"`
-	PartyDate     string         `json:"partyDate,omitempty"`
-	Status        string         `json:"status"`
-	DropoffDate   string         `json:"dropoffDate"`
-	DropoffWindow string         `json:"dropoffWindow"`
+	Reference         string          `json:"reference,omitempty"`
+	DropAddress       string          `json:"dropAddress,omitempty"`
+	CollectionAddress string          `json:"collectionAddress,omitempty"`
+	DeliverySlot      *receiptStop    `json:"deliverySlot,omitempty"`
+	CollectionSlot    *receiptStop    `json:"collectionSlot,omitempty"`
+	Packs             *itemCountsJSON `json:"packs,omitempty"`
+	PaidCents         int64           `json:"paidCents,omitempty"`
+	Product           string          `json:"product,omitempty"`
+	Items             map[string]int  `json:"items,omitempty"`
+	PartyDate         string          `json:"partyDate,omitempty"`
+	Status            string          `json:"status"`
+	DropoffDate       string          `json:"dropoffDate"`
+	DropoffWindow     string          `json:"dropoffWindow"`
 	// The window labels come from the calendar config, e.g. "Sat 8–11 AM".
 	DropoffWindowLabel string `json:"dropoffWindowLabel"`
 	PickupDate         string `json:"pickupDate"`
@@ -1106,7 +1133,41 @@ func getBooking(cfg config.Config, store bookings.Store, sessions *sms.Service) 
 			SelfPickup:         b.SelfPickup,
 			SelfReturn:         b.SelfReturn,
 		}
-		if bookings.EffectiveBalanceStatus(b) == bookings.BalanceNone {
+		if bookings.BalanceChargeable(b.Status) || b.Status == bookings.StatusPendingReview {
+			out.Reference = "DW-" + strings.ToUpper(id[:10])
+			if verified || sessions != nil && sessions.AuthorizeCheckout(ctx, reservationCookie(r, checkoutGrantCookie), reservationCookie(r, checkoutBrowserCookie), b.HoldID, b.Contact.Phone) == nil {
+				out.DropAddress = b.Dropoff.Label
+				if b.Pickup != nil {
+					out.CollectionAddress = b.Pickup.Label
+				} else if isParty(b) && !b.SelfReturn {
+					out.CollectionAddress = out.DropAddress
+				}
+				if b.Handoff != nil {
+					if b.SelfPickup {
+						out.DropAddress = b.Handoff.Address
+					}
+					if b.SelfReturn {
+						out.CollectionAddress = b.Handoff.Address
+					}
+				}
+			}
+			if !isParty(b) {
+				packs := packsOf(b)
+				out.Packs = &packs
+			}
+			out.DeliverySlot = receiptWindow(cal, b.Trip.DropoffDate, b.Trip.DropoffWindow, b.SelfPickup)
+			if !b.SelfReturn || isParty(b) {
+				out.CollectionSlot = receiptWindow(cal, b.Trip.PickupDate, b.Trip.PickupWindow, b.SelfReturn)
+			}
+			if bookings.BalanceChargeable(b.Status) {
+				out.PaidCents = out.DepositCents
+			}
+		}
+		balanceState := bookings.EffectiveBalanceStatus(b)
+		if balanceState == bookings.BalancePaid {
+			out.PaidCents += out.BalanceCents
+		}
+		if balanceState == bookings.BalanceNone || balanceState == bookings.BalancePaid {
 			out.BalanceCents = 0
 		}
 		if isParty(b) {

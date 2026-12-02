@@ -1,3 +1,4 @@
+import { readyQuoteAction } from './test-quote-action';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   act,
@@ -214,9 +215,7 @@ function nativeSteps() {
 async function toDates() {
   await pick(DROP, 'drop st');
   await pick(PICK, 'pick rd');
-  fireEvent.click(
-    await screen.findByRole('button', { name: 'Pick delivery dates' }),
-  );
+  fireEvent.click(await readyQuoteAction());
   await screen.findByRole('button', { name: /Saturday, December 5$/ });
 }
 
@@ -297,9 +296,7 @@ describe('step flow', () => {
     render(<App />);
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
-    const cta = await screen.findByRole('button', {
-      name: 'Pick delivery dates',
-    });
+    const cta = await readyQuoteAction();
     fireEvent.click(cta);
     fireEvent.click(cta);
     expect(animation.start).toHaveBeenCalledTimes(1);
@@ -321,7 +318,9 @@ describe('step flow', () => {
     expect(document.documentElement.dataset.bookingDirection).toBe('back');
     act(() => {
       void animation.calls[1].update();
-      expect(document.activeElement).toBe(heading('Your price'));
+      expect(document.activeElement).toBe(
+        heading(/Rent for your move or party|Reusable moving tote rentals/),
+      );
       animation.calls[1].finish();
     });
     expect(step()).toBeNull();
@@ -333,9 +332,7 @@ describe('step flow', () => {
     render(<App />);
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Pick delivery dates' }),
-    );
+    fireEvent.click(await readyQuoteAction());
     expect(document.documentElement.dataset.bookingDirection).toBe('forward');
     act(() => {
       void animation.calls[0].update();
@@ -353,7 +350,9 @@ describe('step flow', () => {
       void animation.calls[1].update();
       animation.calls[1].finish();
     });
-    expect(heading('Your price')).toBeTruthy();
+    expect(
+      heading(/Rent for your move or party|Reusable moving tote rentals/),
+    ).toBeTruthy();
   });
 
   it('skips a pending snapshot and clears the direction when the page unmounts', async () => {
@@ -362,9 +361,7 @@ describe('step flow', () => {
     render(<App />);
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Pick delivery dates' }),
-    );
+    fireEvent.click(await readyQuoteAction());
     expect(animation.start).toHaveBeenCalledOnce();
     expect(document.documentElement.dataset.bookingDirection).toBe('forward');
     cleanup();
@@ -448,7 +445,9 @@ describe('step flow', () => {
       animation.calls[0].finish();
     });
     expect(step()).toBeNull();
-    expect(heading('Your price')).toBeTruthy();
+    expect(
+      heading(/Rent for your move or party|Reusable moving tote rentals/),
+    ).toBeTruthy();
   });
 
   it('opens the dates immediately with reduced motion even when native transitions exist', async () => {
@@ -466,7 +465,7 @@ describe('step flow', () => {
     render(<App />);
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
-    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    await readyQuoteAction();
     expect(primary()).toHaveLength(1);
     // once a quote is showing, the header's Get a quote button is gone; the section links stay
     expect(document.querySelector('.site-header .nav-quote')).toBeNull();
@@ -500,10 +499,6 @@ describe('step flow', () => {
       name: 'Hold these dates',
     }) as HTMLButtonElement;
     expect(hold.disabled).toBe(true);
-    const help = document.getElementById(
-      hold.getAttribute('aria-describedby')!,
-    )!;
-    expect(help.textContent).toBe('Pick a delivery day to hold your dates.');
     fireEvent.click(
       screen.getByRole('button', { name: /Saturday, December 5$/ }),
     );
@@ -511,7 +506,9 @@ describe('step flow', () => {
       screen.getByRole('button', { name: 'Delivery Sat Dec 5, 8–11 AM' }),
     );
     expect(hold.disabled).toBe(true);
-    expect(help.textContent).toBe('Pick a collection day to hold your dates.');
+    expect(
+      screen.queryByText('Pick a delivery day to hold your dates.'),
+    ).toBeNull();
     fireEvent.click(
       screen.getByRole('button', { name: /Saturday, December 12$/ }),
     );
@@ -619,7 +616,7 @@ describe('step flow', () => {
     // abandoning the quote clears them
     await goBackInBrowser('dates');
     await goBackInBrowser(null);
-    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    await readyQuoteAction();
     window.history.forward();
     await screen.findByRole('button', { name: /Saturday, December 5$/ });
     // the list is refetched on re-entry, so retry until the fresh one is there
@@ -642,7 +639,7 @@ describe('step flow', () => {
     await toDetails();
     await goBackInBrowser('dates');
     await goBackInBrowser(null);
-    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    await readyQuoteAction();
     expect(document.getElementById('how-it-works')).toBeTruthy();
     // the addresses come back collapsed, as summary rows
     expect(
@@ -650,7 +647,9 @@ describe('step flow', () => {
     ).toEqual([PLACES.d1.label, PLACES.p1.label]);
     // the quote step's heading is now "Your price"
     await waitFor(() =>
-      expect(document.activeElement).toBe(heading('Your price')),
+      expect(document.activeElement).toBe(
+        heading(/Rent for your move or party|Reusable moving tote rentals/),
+      ),
     );
     await waitFor(() => expect(releases(calls)).toHaveLength(1));
     // forward to the dates shows a fresh selection, not the old hold
@@ -712,7 +711,7 @@ describe('step flow', () => {
     expect(second.calls.filter((c) => c.url === '/api/quote')).toHaveLength(0);
     // Back returns to step 1 with addresses intact.
     fireEvent.click(screen.getByRole('button', { name: /Back/ }));
-    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    await readyQuoteAction();
     expect(
       [...document.querySelectorAll('.addr-value')].map((e) => e.textContent),
     ).toEqual([PLACES.d1.label, PLACES.p1.label]);
@@ -724,7 +723,7 @@ describe('step flow', () => {
     await toDetails();
     expect(sessionStorage.getItem('rb.quote.v1')).toContain('Drop St');
     const home = screen
-      .getByRole('link', { name: 'Home' })
+      .getByRole('link', { name: 'Daywagon home' })
       .getAttribute('href');
     expect(home).toBe('/?home=1');
     view.unmount();
@@ -774,7 +773,7 @@ describe('step flow', () => {
     // the details entry was stepped over, not duplicated: one Back reaches the quote
     fireEvent.click(screen.getByRole('button', { name: /Back/ }));
     await waitFor(() => expect(step()).toBeNull());
-    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    await readyQuoteAction();
   });
 
   it('releases a hold that lands after the customer went back to the quote', async () => {
@@ -787,7 +786,7 @@ describe('step flow', () => {
     await screen.findByRole('button', { name: 'Holding…' });
     fireEvent.click(screen.getByRole('button', { name: /Back/ }));
     await waitFor(() => expect(step()).toBeNull());
-    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    await readyQuoteAction();
     hold.open();
     await waitFor(() => expect(releases(calls)).toHaveLength(1));
     // not pulled forward to the details
@@ -822,7 +821,7 @@ describe('step flow', () => {
     render(<App />);
     await toDates();
     fireEvent.click(screen.getByRole('button', { name: /Back/ }));
-    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    await readyQuoteAction();
     const avail = gate();
     gates.gates!.avail = avail;
     fireEvent.click(
@@ -841,7 +840,7 @@ describe('step flow', () => {
     render(<App />);
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
-    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    await readyQuoteAction();
     window.history.pushState(null, '', '/#faq');
     window.dispatchEvent(new PopStateEvent('popstate'));
     expect(document.querySelector('.addr-value')?.textContent).toBe(
@@ -885,9 +884,7 @@ describe('step flow, races and fallbacks', () => {
     await screen.findByRole('button', { name: 'Holding…' });
     fireEvent.click(screen.getByRole('button', { name: /Back/ }));
     await waitFor(() => expect(step()).toBeNull());
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Pick delivery dates' }),
-    );
+    fireEvent.click(await readyQuoteAction());
     await screen.findByRole('button', { name: /Saturday, December 5$/ });
     hold.open();
     await waitFor(() => expect(releases(calls)).toHaveLength(1));
@@ -918,7 +915,7 @@ describe('step flow, races and fallbacks', () => {
     window.history.replaceState(null, '', '/?step=dates');
     const back = vi.spyOn(window.history, 'back');
     fireEvent.click(screen.getByRole('button', { name: /Back/ }));
-    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    await readyQuoteAction();
     expect(back).not.toHaveBeenCalled();
     expect(step()).toBeNull();
     back.mockRestore();

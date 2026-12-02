@@ -77,3 +77,37 @@ func (s *Service) VerifyCheckoutCode(ctx context.Context, holds stock.Store, hol
 	}
 	return s.verifyCode(ctx, in, checkoutScope{holds: holds, holdID: holdID})
 }
+
+// OpenReceipt exchanges the original browser's checkout proofs for a session limited to
+// this reservation. A forwarded receipt or an expired phone verification returns to sign-in.
+func (s *Service) OpenReceipt(ctx context.Context, id, receiptKey, grant, browser string) (string, VerifyResult, error) {
+	if s == nil || s.bookings == nil || !bookings.ValidID(id) || len(receiptKey) != 64 || !validBrowserSecret(grant) || !validBrowserSecret(browser) {
+		return "", VerifyResult{}, ErrUnauthorized
+	}
+	b, err := s.bookings.Get(ctx, id)
+	if errors.Is(err, bookings.ErrNotFound) {
+		return "", VerifyResult{}, ErrUnauthorized
+	}
+	if err != nil {
+		return "", VerifyResult{}, err
+	}
+	expires, err := time.Parse(time.RFC3339, b.CheckoutExpiresAt)
+	if err != nil || !s.now().Before(expires.Add(bookings.ManagePublicWindow)) || !equal(b.CheckoutReturnKey, receiptKey) || !isDiscoverable(b, s.now()) {
+		return "", VerifyResult{}, ErrUnauthorized
+	}
+	if err := s.AuthorizeCheckout(ctx, grant, browser, b.HoldID, b.Contact.Phone); err != nil {
+		return "", VerifyResult{}, err
+	}
+	token, _, err := s.bookings.ManageToken(ctx, b.ID)
+	if err != nil {
+		return "", VerifyResult{}, err
+	}
+	if !equal(reservationTokenHash(token), b.ManageTokenHash) {
+		return "", VerifyResult{}, ErrUnauthorized
+	}
+	if err := s.store.DeleteSession(ctx, Hash(grant)); err != nil {
+		return "", VerifyResult{}, err
+	}
+	session, err := s.issueSession(ctx, Session{BookingID: id, TokenHash: b.ManageTokenHash, PhoneHash: bookings.HashPhone(b.Contact.Phone)}, SessionTTL)
+	return token, session, err
+}

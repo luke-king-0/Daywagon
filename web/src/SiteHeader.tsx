@@ -13,9 +13,8 @@ export function SiteHeader({
           <span class="brand-name">Daywagon</span>
         </a>
         <div class="header-nav">
-          <a href="/?home=1">Home</a>
           <a class="reservation-nav" href="/?page=reservation">
-            Manage my reservation
+            Manage reservation
           </a>
           {showSections && (
             <nav class="header-nav" aria-label="Page sections">
