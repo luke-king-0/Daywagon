@@ -63,6 +63,14 @@ describe('terms page', () => {
     expect(screen.queryByText(/within one business day/)).toBeNull();
   });
 
+  it('keeps the prior receipt instructions under draft.2', () => {
+    visit('?page=terms&version=2026-12-01.draft.2');
+    expect(
+      screen.getByText(/private link from your confirmation/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Before submitting your booking/)).toBeNull();
+  });
+
   it('does not display a different revision under a versioned terms link', () => {
     visit('?page=terms&version=other-version');
     expect(screen.getByRole('alert').textContent).toContain('unavailable');

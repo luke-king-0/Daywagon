@@ -42,9 +42,9 @@ function Section(props: { title: string; children: ComponentChildren }) {
 }
 
 export function TermsPage({ version }: { version: string | null }) {
-  // The only change in draft.2 is the balance paragraph.
   const previous = version === '2026-12-01.draft';
-  if (version !== null && version !== TERMS_VERSION && !previous) {
+  const previousAccess = previous || version === '2026-12-01.draft.2';
+  if (version !== null && version !== TERMS_VERSION && !previousAccess) {
     return (
       <LegalPage title="Rental terms">
         <p role="alert">
@@ -80,6 +80,15 @@ export function TermsPage({ version }: { version: string | null }) {
           )}
         </p>
       </Section>
+      {!previousAccess && (
+        <Section title="Booking verification and confirmation">
+          <p>
+            Before submitting your booking, request a one-time text and enter
+            the code to verify your mobile number. We send your booking details
+            by email once your reservation is confirmed.
+          </p>
+        </Section>
+      )}
       <Section title="Delivery and collection windows">
         <p>
           You choose a delivery window and a collection window when you book. We
@@ -135,7 +144,18 @@ export function TermsPage({ version }: { version: string | null }) {
           </li>
         </ul>
         <p>
-          Use the private link from your confirmation to change dates or cancel.
+          {previousAccess ? (
+            <>
+              Use the private link from your confirmation to change dates or
+              cancel.
+            </>
+          ) : (
+            <>
+              To change dates or cancel, open{' '}
+              <a href="/?page=reservation">Manage my reservation</a> and verify
+              the phone number you booked with.
+            </>
+          )}
         </p>
       </Section>
       <Section title="Party rentals (tables, chairs and coolers)">
@@ -231,10 +251,10 @@ export function PrivacyPage() {
       </Section>
       <Section title="Reservation verification">
         <p>
-          If you ask for a sign-in code, we use the phone number on your booking
-          to send a one-time verification text. Message and data rates may
-          apply. We use AWS to deliver and validate the code. We do not use
-          these texts for booking updates or marketing.{' '}
+          When you request a code at checkout or to manage a reservation, we use
+          the mobile number you enter to send a one-time verification text.
+          Message and data rates may apply. We use AWS to deliver and validate
+          the code. We do not use these texts for booking updates or marketing.{' '}
           <a href="/?page=reservation-help">Contact Daywagon</a> if you need
           help.
         </p>
