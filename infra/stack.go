@@ -111,7 +111,10 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 
 	stack := awscdk.NewStack(scope, jsii.String("ReadyBorrow-"+p.Stage), &awscdk.StackProps{Env: p.Env})
 
-	awscdk.Tags_Of(stack).Add(jsii.String("Project"), jsii.String("Daywagon"), nil)
+	// A tag-only update on a recently used Location key requires a forced update.
+	awscdk.Tags_Of(stack).Add(jsii.String("Project"), jsii.String("Daywagon"), &awscdk.TagProps{
+		ExcludeResourceTypes: jsii.Strings("AWS::Location::APIKey"),
+	})
 
 	tablePrefix := "readyborrow-" + p.Stage
 	tables := map[string]awsdynamodb.Table{}

@@ -533,6 +533,7 @@ func TestMapKey(t *testing.T) {
 		tpl.HasResourceProperties(jsii.String("AWS::Location::APIKey"), m(map[string]any{
 			"KeyName":  "ReadyBorrow-" + stage + "-map",
 			"NoExpiry": true,
+			"Tags":     assertions.Match_Absent(),
 			"Restrictions": map[string]any{
 				"AllowActions":   []any{"geo-maps:*"},
 				"AllowResources": []any{map[string]any{"Fn::Join": []any{"", []any{"arn:aws:geo-maps:", map[string]any{"Ref": "AWS::Region"}, "::provider/default"}}}},
