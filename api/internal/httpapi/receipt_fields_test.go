@@ -38,7 +38,7 @@ func checkoutReceipt(t *testing.T, b bookings.Booking) (*bookings.Memory, string
 		t.Fatal(err)
 	}
 	svc := sms.NewService(state, store, sms.NewFake(), func() time.Time { return now })
-	h := NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, store, nil, nil, nil, WithReservationSMS(svc, false))
+	h := NewRouter(RouterDeps{Config: config.Config{}, Bookings: store, SMS: svc})
 	return store, id, func() map[string]any {
 		t.Helper()
 		w := httptest.NewRecorder()

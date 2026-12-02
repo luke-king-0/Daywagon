@@ -22,7 +22,12 @@ func newBalanceManageEnv(t *testing.T) *balanceManageEnv {
 	t.Helper()
 	e := newManageEnv(t)
 	pay := &payments.Fake{}
-	e.h = fixtureRouter(config.Config{StripePublishableKey: "pk_test_example"}, nil, nil, nil, nil, newMem(), pay, e.store, nil, nil, nil)
+	e.h = fixtureRouter(RouterDeps{
+		Config:   config.Config{StripePublishableKey: "pk_test_example"},
+		Stock:    newMem(),
+		Payments: pay,
+		Bookings: e.store,
+	})
 	return &balanceManageEnv{manageEnv: e, pay: pay}
 }
 
@@ -87,7 +92,7 @@ func TestManageHidesTheFormWithoutAPublishableKey(t *testing.T) {
 	e := newBalanceManageEnv(t)
 	id := e.seed(bookings.StatusConfirmed, 0, nil)
 	e.charge(id, payments.FakeAuthenticate)
-	e.h = fixtureRouter(config.Config{}, nil, nil, nil, nil, newMem(), e.pay, e.store, nil, nil, nil)
+	e.h = fixtureRouter(RouterDeps{Config: config.Config{}, Stock: newMem(), Payments: e.pay, Bookings: e.store})
 	token := e.token(id)
 	if out := decode(t, e.get(token)); out["canPayBalance"] != false {
 		t.Fatalf("balance: %v", out)
@@ -104,7 +109,12 @@ func TestManageFakeBalanceFormConfirmsAndSettlesTheSameIntent(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := payments.NewDevFake()
-	e.h = fixtureRouter(config.Config{Stage: "local"}, nil, nil, nil, nil, newMem(), fake, e.store, nil, nil, nil)
+	e.h = fixtureRouter(RouterDeps{
+		Config:   config.Config{Stage: "local"},
+		Stock:    newMem(),
+		Payments: fake,
+		Bookings: e.store,
+	})
 	ctx := context.Background()
 	if res, err := balance.Charge(ctx, e.store, fake, nil, bookings.Booking{ID: id}, 0); res != balance.ResultActionRequired || err != nil {
 		t.Fatalf("charge = %s, %v", res, err)

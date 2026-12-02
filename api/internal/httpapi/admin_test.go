@@ -162,7 +162,7 @@ func newAdminEnvStore(t *testing.T, wrap func(*admin.Memory) admin.Store) *admin
 		t.Fatal(err)
 	}
 	e.svc = svc
-	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, WithAdmin(svc))
+	e.h = NewRouter(RouterDeps{Config: config.Config{}, Admin: svc})
 	return e
 }
 
@@ -312,7 +312,7 @@ func (e *adminEnv) enrolOwner() (*fakeAuthenticator, string, []string) {
 }
 
 func TestAdminUnavailableWithoutOrigin(t *testing.T) {
-	h := NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := NewRouter(RouterDeps{Config: config.Config{}})
 	for _, rt := range []struct{ method, path string }{
 		{"POST", "/enrol/begin"}, {"POST", "/enrol/finish"}, {"POST", "/login/begin"}, {"POST", "/login/finish"},
 		{"POST", "/login/recovery"}, {"POST", "/logout"}, {"GET", "/me"}, {"POST", "/devices/invite"},

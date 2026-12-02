@@ -49,7 +49,14 @@ func TestConfirmationCaptureFollowsActualBookingFlows(t *testing.T) {
 		e := newBookingEnv()
 		e.cfg.Stage, e.cfg.FakePaymentsEnabled = "dev", true
 		hold, _ := e.hold(t)
-		h := fixtureRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, payments.NewDevFake(), e.bookings, nil, nil, nil)
+		h := fixtureRouter(RouterDeps{
+			Config:   e.cfg,
+			Places:   e.places,
+			Routes:   e.routes,
+			Stock:    e.stock,
+			Payments: payments.NewDevFake(),
+			Bookings: e.bookings,
+		})
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, postBooking(bookBody(hold, "near", "near", goodContact, "")))
 		wantStatus(t, w, http.StatusCreated, "")

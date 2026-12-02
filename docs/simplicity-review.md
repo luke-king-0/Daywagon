@@ -14,7 +14,7 @@ Baseline `983d5bc`. S1–S6 refer to Sol’s numbered findings. N1–N12 refer t
 
 ## Remaining findings
 
-- [ ] S1/N6 — Share product cancellation policy with email and admin. Verify 48/72-hour wording, history and the refund boundary.
+- [x] S1/N6 — Share product cancellation policy with email and admin. Verify 48/72-hour wording, history and the refund boundary.
 - [ ] S2/N1 — Remove obsolete confirmation callbacks and evaluate the unused balance-failure template separately. Preserve failure diagnostics and verify exactly-once queue insertion on replay.
 - [ ] S3 — Share return-window classification across HTTP and stock while preserving transaction conditions. Test hybrid trips, self-return and blocked windows.
 - [ ] S4/N2 — Use named router dependencies. Verify middleware order, missing providers and configured routes.
@@ -22,7 +22,7 @@ Baseline `983d5bc`. S1–S6 refer to Sol’s numbered findings. N1–N12 refer t
 - [ ] N3 — Resolve the pricing fallback waitlist flash. Check endpoint consumers before retiring signup and preserve existing leads.
 - [ ] N7 — Share SMS error presentation and consent wording where semantics match. Verify both checkout and lookup flows.
 - [ ] N8a — Consolidate submission ID validation. Verify acceptance and rejection at each boundary.
-- [ ] N8b — Compare error classification in API startup and balance processing. Preserve log fields and redaction.
+- [x] N8b — Compare error classification in API startup and balance processing. Preserve log fields and redaction.
 - [ ] N9a — Test client retry identity for party product and quantities, including what changes require a new hold.
 - [ ] S6/N9b — Evaluate Web Crypto with saved attempts, reloads, unavailable crypto, double submits and concurrent edits. Preserve retry identity and privacy.
 - [ ] N4 / Sol plan 7 — Consolidate duplicate SKU definitions and product identifiers in compatible steps. Verify prices, labels, stock, fingerprints, old counts and owner history.
@@ -55,6 +55,9 @@ Each entry records the individual checklist item, test result, deployed revision
 - N10d · PR #47, code `af0f62d`, deployed main `2e6be89`. Local tests, lint, build and CI passed. Dev health and assets matched. Browser verified separate drafts across product switches, selected both moving addresses, and cancelled a delivery edit without losing either selection. Retained quote fetching beside its state in QuotePage: it coordinates the active input key, result, persisted quote and stale-response cleanup; splitting that effect alone would require passing those dependencies back and forth.
 
 - N11a, N11b, architecture guide · PR #48, code `c1857a3`, deployed main `ed0ab50`. Local test/lint/build and CI passed. Health and homepage assets matched. All 12 screenshots (moving, party, reservation lookup and owner sign-in at 390, 768 and 1280 px) matched the prior deployment byte-for-byte. Owner coverage here was the sign-in screen; authenticated views were covered by local tests.
+
+- S1/N6 · PR #49, code `07875db`, deployed main `7ac96bc`. Dev pricing and both live storefronts returned/displayed 72 hours for moving and 48 for party. Local tests covered the owner prompt, historical descriptions, confirmation email and both 60-hour refund decisions. No real refunds or email sent.
+- N8b · Reviewed on `7ac96bc`. Keep the two error classifiers separate. Startup reports AWS service codes; balance processing distinguishes Stripe, timeout, cancellation and ambiguous SNS delivery. A shared implementation would couple different diagnostic contracts. No code change or deploy needed for this finding.
 
 ## Before and after scorecard
 

@@ -82,8 +82,7 @@ func newAPI(cfg config.Config, standalone bool) (http.Handler, *balance.Job, *no
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx)
 	if err != nil {
 		slog.Error("aws config failed, places, routes, map, payments, funnel counts and waitlist disabled", "event", "startup.aws_config_failed", "kind", errorKind(err))
-		return httpapi.NewRouter(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
-			httpapi.WithOriginGuard(originGuard(ctx, cfg.OriginVerifyParam, nil))), nil, nil
+		return httpapi.NewRouter(httpapi.RouterDeps{Config: cfg, OriginGuard: originGuard(ctx, cfg.OriginVerifyParam, nil)}), nil, nil
 	}
 	var rec demand.Recorder
 	var holdStore stock.Store
@@ -138,15 +137,17 @@ func newAPI(cfg config.Config, standalone bool) (http.Handler, *balance.Job, *no
 			slog.Warn("owner reminder has no valid admin origin", "event", "startup.owner_reminder_disabled")
 		}
 	}
-	opts := []httpapi.RouterOption{httpapi.WithAdmin(adminSvc), httpapi.WithBlocks(blockStore),
-		httpapi.WithReservationSMS(reservationSMS, fakeSMS), httpapi.WithOriginGuard(verifyOrigin)}
+	deps := httpapi.RouterDeps{
+		Config: cfg, Places: provider, Routes: routeProvider, MapKeys: keys, Demand: rec, Stock: holdStore,
+		Payments: pay, Bookings: bookingStore, Notifier: notify.QueuedConfirmations{}, Funnel: counter, Waitlist: waitlistStore,
+		Admin: adminSvc, Blocks: blockStore, SMS: reservationSMS, PrivateFakeSMS: fakeSMS, OriginGuard: verifyOrigin,
+	}
 	if standalone {
-		opts = append(opts, httpapi.WithBalanceJob(job.Run))
+		deps.BalanceJob = job.Run
 	}
 	confirmationStore, _ := bookingStore.(bookings.ConfirmationStore)
 	confirmation := newConfirmationJob(cfg, confirmationStore, sesv2.NewFromConfig(awsCfg))
-	return httpapi.NewRouter(cfg, provider, routeProvider, keys, rec, holdStore, pay, bookingStore, notify.QueuedConfirmations{}, counter, waitlistStore,
-		opts...), job, confirmation
+	return httpapi.NewRouter(deps), job, confirmation
 }
 
 func newConfirmationJob(cfg config.Config, store bookings.ConfirmationStore, ses *sesv2.Client) *notify.ConfirmationJob {

@@ -90,7 +90,14 @@ func postBooking(body string) *http.Request {
 }
 
 func (e *bookingEnv) router() http.Handler {
-	return fixtureRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil)
+	return fixtureRouter(RouterDeps{
+		Config:   e.cfg,
+		Places:   e.places,
+		Routes:   e.routes,
+		Stock:    e.stock,
+		Payments: e.pay,
+		Bookings: e.bookings,
+	})
 }
 
 func (e *bookingEnv) do(method, target, body string, hdr ...string) *httptest.ResponseRecorder {
@@ -181,7 +188,14 @@ func TestBookingPaymentMode(t *testing.T) {
 		!cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteStrictMode {
 		t.Fatal("Checkout did not bind its receipt proof to the original browser")
 	}
-	hRouter := NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil)
+	hRouter := NewRouter(RouterDeps{
+		Config:   e.cfg,
+		Places:   e.places,
+		Routes:   e.routes,
+		Stock:    e.stock,
+		Payments: e.pay,
+		Bookings: e.bookings,
+	})
 	wantStatus(t, reservationRequest(hRouter, "GET", receiptPath, ""), http.StatusUnauthorized, "verification_required")
 	wantStatus(t, reservationRequest(hRouter, "GET", receiptPath, "", cookies...), http.StatusOK, "")
 	if d := si.ExpiresAt.Sub(before); d < 30*time.Minute+50*time.Second || d > 31*time.Minute+10*time.Second {
@@ -634,9 +648,21 @@ func TestBookingNilDependencies(t *testing.T) {
 		return w
 	}
 	cases := map[string]http.Handler{
-		"nil payments": NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, nil, e.bookings, nil, nil, nil),
-		"nil bookings": NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, nil, nil, nil, nil),
-		"nil holds":    NewRouter(e.cfg, e.places, e.routes, nil, nil, nil, e.pay, e.bookings, nil, nil, nil),
+		"nil payments": NewRouter(RouterDeps{
+			Config:   e.cfg,
+			Places:   e.places,
+			Routes:   e.routes,
+			Stock:    e.stock,
+			Bookings: e.bookings,
+		}),
+		"nil bookings": NewRouter(RouterDeps{Config: e.cfg, Places: e.places, Routes: e.routes, Stock: e.stock, Payments: e.pay}),
+		"nil holds": NewRouter(RouterDeps{
+			Config:   e.cfg,
+			Places:   e.places,
+			Routes:   e.routes,
+			Payments: e.pay,
+			Bookings: e.bookings,
+		}),
 	}
 	for name, h := range cases {
 		if w := post(h); w.Code != http.StatusServiceUnavailable || errCode(t, w) != "payments_unavailable" {
@@ -650,7 +676,7 @@ func TestBookingNilDependencies(t *testing.T) {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/api/bookings/"+strings.Repeat("a", 32), nil)
 	r.AddCookie(&http.Cookie{Name: checkoutReturnCookie, Value: strings.Repeat("b", 64), Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
-	NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, nil, nil, nil, nil, nil).ServeHTTP(w, r)
+	NewRouter(RouterDeps{Config: e.cfg, Places: e.places, Routes: e.routes, Stock: e.stock}).ServeHTTP(w, r)
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "payments_unavailable" {
 		t.Errorf("get with nil store: %d %s", w.Code, w.Body)
 	}
@@ -744,13 +770,25 @@ func TestBookingRouteAndPlaceFailures(t *testing.T) {
 	if len(e.pay.Inputs()) != 0 {
 		t.Error("a failed pricing created a session")
 	}
-	nr := NewRouter(e.cfg, e.places, nil, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil)
+	nr := NewRouter(RouterDeps{
+		Config:   e.cfg,
+		Places:   e.places,
+		Stock:    e.stock,
+		Payments: e.pay,
+		Bookings: e.bookings,
+	})
 	w := httptest.NewRecorder()
 	nr.ServeHTTP(w, postBooking(bookBody(holdID, "near", "near", goodContact, "")))
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "route_unavailable" {
 		t.Errorf("nil routes: %d %s", w.Code, w.Body)
 	}
-	nr = NewRouter(e.cfg, nil, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil)
+	nr = NewRouter(RouterDeps{
+		Config:   e.cfg,
+		Routes:   e.routes,
+		Stock:    e.stock,
+		Payments: e.pay,
+		Bookings: e.bookings,
+	})
 	w = httptest.NewRecorder()
 	nr.ServeHTTP(w, postBooking(bookBody(holdID, "near", "near", goodContact, "")))
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "lookup_unavailable" {
@@ -1072,7 +1110,15 @@ func TestCreateBookingRefusesABlockedDay(t *testing.T) {
 		}
 		r := postBooking(bookBody(holdID, "near", "near", goodContact, ""))
 		w := httptest.NewRecorder()
-		fixtureRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil, WithBlocks(blk)).ServeHTTP(w, r)
+		fixtureRouter(RouterDeps{
+			Config:   e.cfg,
+			Places:   e.places,
+			Routes:   e.routes,
+			Stock:    e.stock,
+			Payments: e.pay,
+			Bookings: e.bookings,
+			Blocks:   blk,
+		}).ServeHTTP(w, r)
 		wantStatus(t, w, http.StatusConflict, "date_blocked")
 		if len(e.pay.Inputs()) != 0 {
 			t.Error("a session was created for a blocked day")
@@ -1088,7 +1134,15 @@ func TestCreateBookingBlocksReadFailureFailsClosed(t *testing.T) {
 	holdID, _ := e.hold(t)
 	r := postBooking(bookBody(holdID, "near", "near", goodContact, ""))
 	w := httptest.NewRecorder()
-	fixtureRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil, WithBlocks(failBlocks{})).ServeHTTP(w, r)
+	fixtureRouter(RouterDeps{
+		Config:   e.cfg,
+		Places:   e.places,
+		Routes:   e.routes,
+		Stock:    e.stock,
+		Payments: e.pay,
+		Bookings: e.bookings,
+		Blocks:   failBlocks{},
+	}).ServeHTTP(w, r)
 	wantStatus(t, w, http.StatusServiceUnavailable, "hold_unavailable")
 	if len(e.pay.Inputs()) != 0 {
 		t.Error("a session was created on block read failure")
@@ -1110,7 +1164,17 @@ func TestDevFakeBookingEndToEnd(t *testing.T) {
 			PublicBaseURL:       "https://rent.example.test",
 			FakePaymentsEnabled: fakeOn,
 		}
-		h := fixtureRouter(cfg, newFakePlaces(), newFakeRoutes(), nil, nil, ops.stock, pay, st, n, nil, nil, WithAdmin(ops.svc), WithBlocks(ops.blocks))
+		h := fixtureRouter(RouterDeps{
+			Config:   cfg,
+			Places:   newFakePlaces(),
+			Routes:   newFakeRoutes(),
+			Stock:    ops.stock,
+			Payments: pay,
+			Bookings: st,
+			Notifier: n,
+			Admin:    ops.svc,
+			Blocks:   ops.blocks,
+		})
 		ops.h = h
 		return h, ops, n
 	}

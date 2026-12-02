@@ -42,8 +42,13 @@ func newActEnv(t *testing.T, withPay bool) *actEnv {
 	if withPay {
 		pay = e.pay
 	}
-	e.h = fixtureRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil, e.flaky, pay, store, nil, nil, nil,
-		WithBlocks(e.blocks))
+	e.h = fixtureRouter(RouterDeps{
+		Config:   config.Config{PublicBaseURL: "https://rent.example.test"},
+		Stock:    e.flaky,
+		Payments: pay,
+		Bookings: store,
+		Blocks:   e.blocks,
+	})
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(e.log, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(old) })
@@ -443,8 +448,13 @@ func TestRescheduleSelfPickupUsesHandoffWindows(t *testing.T) {
 	s := nextSaturday(10)
 	e := newActEnv(t, true)
 	router := func(enabled bool) http.Handler {
-		return fixtureRouter(config.Config{SelfPickupEnabled: enabled}, nil, nil, nil, nil, e.flaky, e.pay, e.store, nil, nil, nil,
-			WithBlocks(e.blocks))
+		return fixtureRouter(RouterDeps{
+			Config:   config.Config{SelfPickupEnabled: enabled},
+			Stock:    e.flaky,
+			Payments: e.pay,
+			Bookings: e.store,
+			Blocks:   e.blocks,
+		})
 	}
 	e.h = router(true)
 	// The hold stores the trip the reschedule is conditioned on.
@@ -514,7 +524,7 @@ func TestRescheduleStockOutageChangesNothing(t *testing.T) {
 	e := newActEnv(t, true)
 	s := nextSaturday(10)
 	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "wke-0800", true)
-	e.h = fixtureRouter(config.Config{}, nil, nil, nil, nil, nil, e.pay, e.store, nil, nil, nil)
+	e.h = fixtureRouter(RouterDeps{Config: config.Config{}, Payments: e.pay, Bookings: e.store})
 	wantStatus(t, e.reschedule(id, s.AddDays(14), "wke-0800", s.AddDays(21), "wke-1400"), http.StatusServiceUnavailable, "hold_unavailable")
 	if len(e.actionsOf(id)) != 0 {
 		t.Error("history changed")
@@ -630,8 +640,13 @@ func TestCancelLosingARaceStillSucceeds(t *testing.T) {
 	if winner["status"] != "cancelled" {
 		t.Fatalf("winner = %v", winner)
 	}
-	e.h = fixtureRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil, e.flaky, e.pay,
-		&staleFirstGet{Store: e.store, snap: &before}, nil, nil, nil, WithBlocks(e.blocks))
+	e.h = fixtureRouter(RouterDeps{
+		Config:   config.Config{PublicBaseURL: "https://rent.example.test"},
+		Stock:    e.flaky,
+		Payments: e.pay,
+		Bookings: &staleFirstGet{Store: e.store, snap: &before},
+		Blocks:   e.blocks,
+	})
 	w := e.post(tok, "cancel", map[string]bool{"confirm": true})
 	wantStatus(t, w, http.StatusOK, "")
 	loser := decode(t, w)
@@ -740,7 +755,12 @@ func TestCancelNeedsPaymentsWhenARefundIsDue(t *testing.T) {
 
 func TestCancelWorksWithDevFakePayments(t *testing.T) {
 	e := newActEnv(t, true)
-	e.h = fixtureRouter(config.Config{}, nil, nil, nil, nil, e.flaky, &payments.DevFake{}, e.store, nil, nil, nil)
+	e.h = fixtureRouter(RouterDeps{
+		Config:   config.Config{},
+		Stock:    e.flaky,
+		Payments: &payments.DevFake{},
+		Bookings: e.store,
+	})
 	s := nextSaturday(10)
 	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "wke-0800", true)
 	w := e.post(e.token(id), "cancel", map[string]bool{"confirm": true})
@@ -861,7 +881,13 @@ func TestRescheduleLosingTheBookingRaceLeavesTheStockExact(t *testing.T) {
 					t.Error(err)
 				}
 			}
-			e.h = fixtureRouter(config.Config{}, nil, nil, nil, nil, e.flaky, e.pay, rs, nil, nil, nil, WithBlocks(e.blocks))
+			e.h = fixtureRouter(RouterDeps{
+				Config:   config.Config{},
+				Stock:    e.flaky,
+				Payments: e.pay,
+				Bookings: rs,
+				Blocks:   e.blocks,
+			})
 			w := e.reschedule(id, loseDrop, "wke-0800", losePick, "wke-1400")
 			if status == "cancelled" {
 				wantStatus(t, w, http.StatusConflict, "wrong_status")
@@ -891,9 +917,13 @@ func TestRescheduleWithAMissingOrUnconfirmedHold(t *testing.T) {
 	e := newActEnv(t, true)
 	// The reschedule store returns ErrNotFound to simulate a hold disappearing after booking creation.
 	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "wke-0800", true)
-	eMissing := fixtureRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil, e.flaky, e.pay,
-		&rescheduleBookingErr{Store: e.store, err: stock.ErrNotFound}, nil, nil, nil,
-		WithBlocks(e.blocks))
+	eMissing := fixtureRouter(RouterDeps{
+		Config:   config.Config{PublicBaseURL: "https://rent.example.test"},
+		Stock:    e.flaky,
+		Payments: e.pay,
+		Bookings: &rescheduleBookingErr{Store: e.store, err: stock.ErrNotFound},
+		Blocks:   e.blocks,
+	})
 	raw, _ := json.Marshal(map[string]string{
 		"dropoffDate": s.AddDays(14).String(), "dropoffWindow": "wke-0800", "pickupDate": s.AddDays(21).String(), "pickupWindow": "wke-1400",
 	})

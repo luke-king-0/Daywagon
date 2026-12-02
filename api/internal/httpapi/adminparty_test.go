@@ -192,7 +192,14 @@ func TestPublicBookingStatusNamesAPartyRental(t *testing.T) {
 func TestShortPartyDeliveryHoldsBalanceAndExposesCountsOutOnDayStop(t *testing.T) {
 	e := newOpsEnv(t)
 	pay := &payments.Fake{}
-	e.h = fixtureRouter(config.Config{}, nil, nil, nil, nil, e.flaky, pay, e.store, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	e.h = fixtureRouter(RouterDeps{
+		Config:   config.Config{},
+		Stock:    e.flaky,
+		Payments: pay,
+		Bookings: e.store,
+		Admin:    e.svc,
+		Blocks:   e.blocks,
+	})
 	drop, pick := today().AddDays(3), today().AddDays(5)
 	ctx := context.Background()
 	hid, err := e.stock.Hold(ctx, stock.HoldReq{Days: calendar.HeldDays(drop, pick, 1), Need: opsNeed(), ExpiresAt: time.Now().Add(time.Hour)})
@@ -257,7 +264,14 @@ func TestShortPartyDeliveryHoldsBalanceAndExposesCountsOutOnDayStop(t *testing.T
 func TestManageShortDeliveryHidesPinnedBalanceAndBlockWarnsOnPartyReturn(t *testing.T) {
 	e := newOpsEnv(t)
 	pay := &payments.Fake{}
-	e.h = fixtureRouter(config.Config{StripePublishableKey: "pk_test_123"}, nil, nil, nil, nil, e.flaky, pay, e.store, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	e.h = fixtureRouter(RouterDeps{
+		Config:   config.Config{StripePublishableKey: "pk_test_123"},
+		Stock:    e.flaky,
+		Payments: pay,
+		Bookings: e.store,
+		Admin:    e.svc,
+		Blocks:   e.blocks,
+	})
 	ctx := context.Background()
 	// Pick a future Saturday party: Fri dropoff, Sun self-return.
 	sat := nextSaturday(3)

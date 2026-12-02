@@ -23,7 +23,15 @@ func payOpsEnv(t *testing.T) (*opsEnv, *payments.Fake, string) {
 	t.Helper()
 	e := newOpsEnv(t)
 	pay := &payments.Fake{}
-	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, e.flaky, pay, e.store, &recordingNotifier{}, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	e.h = NewRouter(RouterDeps{
+		Config:   config.Config{},
+		Stock:    e.flaky,
+		Payments: pay,
+		Bookings: e.store,
+		Notifier: &recordingNotifier{},
+		Admin:    e.svc,
+		Blocks:   e.blocks,
+	})
 	id, _ := e.seedOps(t, today().AddDays(1), today().AddDays(8), bookings.StatusConfirmed)
 	if err := e.store.SetPayment(context.Background(), id, bookings.PaymentFields{StripeCustomerID: "cus_1", PaymentMethodID: "pm_1"}); err != nil {
 		t.Fatal(err)
@@ -347,7 +355,13 @@ func TestBalanceRefundRetryCannotUseTheDepositIntent(t *testing.T) {
 func TestDeliveredRejectsAnOlderTripRevision(t *testing.T) {
 	e := newActEnv(t, true)
 	d := newDayEnv(t)
-	d.h = NewRouter(config.Config{}, nil, nil, nil, nil, e.stock, e.pay, e.store, nil, nil, nil, WithAdmin(d.svc))
+	d.h = NewRouter(RouterDeps{
+		Config:   config.Config{},
+		Stock:    e.stock,
+		Payments: e.pay,
+		Bookings: e.store,
+		Admin:    d.svc,
+	})
 	drop := today().AddDays(14)
 	id, _ := e.seedTrip(bookings.StatusConfirmed, drop, drop.AddDays(7), "sat-am", true)
 	b := e.booking(id)

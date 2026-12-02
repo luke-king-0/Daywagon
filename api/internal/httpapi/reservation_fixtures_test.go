@@ -10,32 +10,22 @@ import (
 	"time"
 
 	"github.com/luke-king-0/Daywagon/api/internal/bookings"
-	"github.com/luke-king-0/Daywagon/api/internal/config"
-	"github.com/luke-king-0/Daywagon/api/internal/demand"
-	"github.com/luke-king-0/Daywagon/api/internal/funnel"
-	"github.com/luke-king-0/Daywagon/api/internal/mapkey"
-	"github.com/luke-king-0/Daywagon/api/internal/notify"
-	"github.com/luke-king-0/Daywagon/api/internal/payments"
-	"github.com/luke-king-0/Daywagon/api/internal/places"
-	"github.com/luke-king-0/Daywagon/api/internal/routes"
 	"github.com/luke-king-0/Daywagon/api/internal/sms"
 	"github.com/luke-king-0/Daywagon/api/internal/stock"
-	"github.com/luke-king-0/Daywagon/api/internal/waitlist"
 )
 
 // fixtureRouter gives behavior tests an already completed verification. Dedicated verification tests
 // use NewRouter directly and obtain their cookies through the real send and verify endpoints.
-//
-//nolint:unparam // Match NewRouter so behavior tests can exchange the router without changing setup.
-func fixtureRouter(cfg config.Config, provider places.Provider, routeProvider routes.Provider, keys mapkey.Source, demandLog demand.Recorder, holdStore stock.Store, pay payments.Checkout, store bookings.Store, notifier notify.Notifier, funnelCounter funnel.Counter, waitlistStore waitlist.Store, opts ...RouterOption) http.Handler {
-	if store == nil {
-		return NewRouter(cfg, provider, routeProvider, keys, demandLog, holdStore, pay, store, notifier, funnelCounter, waitlistStore, opts...)
+func fixtureRouter(d RouterDeps) http.Handler {
+	if d.Bookings == nil {
+		return NewRouter(d)
 	}
 	state := sms.NewMemory()
-	svc := sms.NewService(state, store, sms.NewFake(), func() time.Time { return manageNow() })
-	h := NewRouter(cfg, provider, routeProvider, keys, demandLog, holdStore, pay, store, notifier, funnelCounter, waitlistStore, append(opts, WithReservationSMS(svc, false))...)
-	fixtures := store
-	if stale, ok := store.(*staleFirstGet); ok {
+	d.SMS = sms.NewService(state, d.Bookings, sms.NewFake(), func() time.Time { return manageNow() })
+	d.PrivateFakeSMS = false
+	h := NewRouter(d)
+	fixtures := d.Bookings
+	if stale, ok := d.Bookings.(*staleFirstGet); ok {
 		fixtures = stale.Store // Preserve the stale read for the handler being tested.
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

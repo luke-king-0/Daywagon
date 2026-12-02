@@ -139,7 +139,7 @@ func newDayEnv(t *testing.T) *dayEnv {
 	t.Helper()
 	e := newAdminEnv(t)
 	store := bookings.NewMemory()
-	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, store, nil, nil, nil, WithAdmin(e.svc))
+	e.h = NewRouter(RouterDeps{Config: config.Config{}, Bookings: store, Admin: e.svc})
 	_, cookie, _ := e.enrolOwner()
 	return &dayEnv{adminEnv: e, store: store, cookie: cookie}
 }
@@ -442,7 +442,7 @@ func TestAdminDayLogsNoPersonalData(t *testing.T) {
 	e := newDayEnv(t)
 	id := e.seed("a0000000000000000000000000000001", bookings.StatusConfirmed, nil)
 	e.log.Reset()
-	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, failingGet{e.store}, nil, nil, nil, WithAdmin(e.svc))
+	e.h = NewRouter(RouterDeps{Config: config.Config{}, Bookings: failingGet{e.store}, Admin: e.svc})
 	for _, path := range []string{"/day?date=2026-12-05", "/bookings/" + id} {
 		wantStatus(t, e.do(adminReq{method: http.MethodGet, path: path, cookie: e.cookie}), http.StatusServiceUnavailable, "booking_unavailable")
 	}
@@ -474,7 +474,7 @@ func TestAdminDaySkipsOrphanItems(t *testing.T) {
 	e := newDayEnv(t)
 	id := e.seed("a0000000000000000000000000000001", bookings.StatusConfirmed, nil)
 	e.seed("a0000000000000000000000000000002", bookings.StatusConfirmed, nil)
-	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, hidingBooking{e.store, id}, nil, nil, nil, WithAdmin(e.svc))
+	e.h = NewRouter(RouterDeps{Config: config.Config{}, Bookings: hidingBooking{e.store, id}, Admin: e.svc})
 	got := e.get("/day?date=2026-12-05")["stops"].([]any)
 	if len(got) != 1 || got[0].(map[string]any)["bookingId"] == id {
 		t.Fatalf("stops = %+v", got)
@@ -510,7 +510,7 @@ func TestAdminDaySkipsStaleStopsForAnExistingBooking(t *testing.T) {
 	wrongWindow := items[0]
 	wrongWindow.WindowID = "sat-pm"
 	store := staleSchedule{Store: e.store, items: append(items, wrongWindow)}
-	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, store, nil, nil, nil, WithAdmin(e.svc))
+	e.h = NewRouter(RouterDeps{Config: config.Config{}, Bookings: store, Admin: e.svc})
 	got := e.get("/day?date=2026-12-05")["stops"].([]any)
 	if len(got) != 1 || got[0].(map[string]any)["windowId"] != items[0].WindowID {
 		t.Fatalf("stale window included: %+v", got)

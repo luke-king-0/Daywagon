@@ -65,7 +65,11 @@ func postQuoteWith(rp routes.Provider, rec demand.Recorder, body string) *httpte
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
-	NewRouter(config.Config{Hub: testHub, Stage: "dev", SelfPickupEnabled: true}, nil, rp, nil, rec, nil, nil, nil, nil, nil, nil).ServeHTTP(w, r)
+	NewRouter(RouterDeps{
+		Config: config.Config{Hub: testHub, Stage: "dev", SelfPickupEnabled: true},
+		Routes: rp,
+		Demand: rec,
+	}).ServeHTTP(w, r)
 	return w
 }
 
@@ -343,7 +347,7 @@ func TestQuoteNilRecorder(t *testing.T) {
 
 func TestQuoteGetIs405(t *testing.T) {
 	w := httptest.NewRecorder()
-	NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/quote", nil))
+	NewRouter(RouterDeps{Config: config.Config{}}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/quote", nil))
 	if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != http.MethodPost || errCode(t, w) != "method_not_allowed" {
 		t.Fatalf("status = %d, allow = %q", w.Code, w.Header().Get("Allow"))
 	}
@@ -397,7 +401,7 @@ func TestQuoteRequiresJSONContentType(t *testing.T) {
 			if ct != "" {
 				r.Header.Set("Content-Type", ct)
 			}
-			NewRouter(config.Config{Hub: testHub}, nil, fr, nil, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(w, r)
+			NewRouter(RouterDeps{Config: config.Config{Hub: testHub}, Routes: fr}).ServeHTTP(w, r)
 			if w.Code != http.StatusUnsupportedMediaType || errCode(t, w) != "unsupported_media_type" || len(fr.calls) != 0 {
 				t.Fatalf("status = %d, body %s", w.Code, w.Body)
 			}
@@ -406,7 +410,7 @@ func TestQuoteRequiresJSONContentType(t *testing.T) {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(selfReturnBody))
 	r.Header.Set("Content-Type", "Application/JSON; charset=utf-8")
-	NewRouter(config.Config{Hub: testHub}, nil, newFakeRoutes(), nil, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(w, r)
+	NewRouter(RouterDeps{Config: config.Config{Hub: testHub}, Routes: newFakeRoutes()}).ServeHTTP(w, r)
 	if w.Code != http.StatusOK {
 		t.Fatalf("json with charset: status = %d, body %s", w.Code, w.Body)
 	}

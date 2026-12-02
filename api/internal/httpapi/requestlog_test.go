@@ -48,7 +48,7 @@ func readRequestLogs(t *testing.T, buf *bytes.Buffer) []map[string]any {
 func TestRequestLogsUseGatewayIDAndMatchedTemplate(t *testing.T) {
 	buf := requestLogBuffer(t)
 	p := &fakeProvider{err: errors.New("private-provider-value")}
-	router := NewRouter(config.Config{}, p, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	router := NewRouter(RouterDeps{Config: config.Config{}, Places: p})
 	adapter := httpadapter.NewV2(router)
 	path := "/api/places/privatePlaceId"
 	response, err := adapter.ProxyWithContext(context.Background(), events.APIGatewayV2HTTPRequest{
@@ -83,8 +83,8 @@ func TestRequestLogsUseGatewayIDAndMatchedTemplate(t *testing.T) {
 
 func TestRequestLogsUnmatchedAndGuardRejections(t *testing.T) {
 	buf := requestLogBuffer(t)
-	guard := WithOriginGuard(func(next http.Handler) http.Handler { return VerifyOrigin(next, "test-origin-value") })
-	router := NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, guard)
+	guard := func(next http.Handler) http.Handler { return VerifyOrigin(next, "test-origin-value") }
+	router := NewRouter(RouterDeps{Config: config.Config{}, OriginGuard: guard})
 	var previousID string
 	for _, tc := range []struct {
 		name, method, path, origin, route, loggedMethod, allow string
@@ -186,7 +186,7 @@ func TestRequestLogCarriesErrorCodeAndBookingID(t *testing.T) {
 	old := slog.Default()
 	slog.SetDefault(slog.New(reqlog.NewHandler(slog.NewJSONHandler(buf, nil))))
 	t.Cleanup(func() { slog.SetDefault(old) })
-	router := NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, bookings.NewMemory(), nil, nil, nil)
+	router := NewRouter(RouterDeps{Config: config.Config{}, Bookings: bookings.NewMemory()})
 
 	id := strings.Repeat("a", 32)
 	for _, path := range []string{"/api/bookings/not-an-id", "/api/bookings/" + id, "/api/health"} {

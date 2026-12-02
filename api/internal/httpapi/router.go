@@ -31,69 +31,81 @@ import (
 	"github.com/luke-king-0/Daywagon/api/internal/waitlist"
 )
 
-// NewRouter builds the single router used both locally and behind API Gateway.
-// provider, routeProvider and keys may be nil, in which case the places, quote and map-config endpoints answer 503.
-// demandLog may be nil, in which case quotes are not logged.
-// holdStore may be nil, in which case the availability and hold endpoints answer 503.
-// pay and bookingStore may be nil, in which case the booking and webhook endpoints answer 503 payments_unavailable.
-// notifier may be nil, in which case notify.Noop is used.
-// funnelCounter may be nil, in which case POST /api/events answers 503 events_unavailable.
-// waitlistStore may be nil, in which case POST /api/waitlist answers 503 waitlist_unavailable.
-// Options come last so existing callers are unchanged. Without WithAdmin, every /api/admin route answers 503
-// admin_unavailable.
-func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes.Provider, keys mapkey.Source, demandLog demand.Recorder, holdStore stock.Store, pay payments.Checkout, bookingStore bookings.Store, notifier notify.Notifier, funnelCounter funnel.Counter, waitlistStore waitlist.Store, opts ...RouterOption) http.Handler {
-	var o routerOptions
-	for _, opt := range opts {
-		opt(&o)
+// RouterDeps holds the services supplied by startup or a test fixture.
+type RouterDeps struct {
+	Config         config.Config
+	Places         places.Provider
+	Routes         routes.Provider
+	MapKeys        mapkey.Source
+	Demand         demand.Recorder
+	Stock          stock.Store
+	Payments       payments.Checkout
+	Bookings       bookings.Store
+	Notifier       notify.Notifier
+	Funnel         funnel.Counter
+	Waitlist       waitlist.Store
+	Admin          *admin.Service
+	Blocks         blocks.Store
+	SMS            *sms.Service
+	PrivateFakeSMS bool
+	OriginGuard    func(http.Handler) http.Handler
+	BalanceJob     func(context.Context) (balance.Summary, error)
+}
+
+// NewRouter builds the router shared by the local server and API Gateway.
+func NewRouter(d RouterDeps) http.Handler {
+	var devSMS *sms.Service
+	if d.PrivateFakeSMS {
+		devSMS = d.SMS
 	}
-	if notifier == nil {
-		notifier = notify.Noop{}
+	if d.Notifier == nil {
+		d.Notifier = notify.Noop{}
 	}
 	r := chi.NewRouter()
 	// no RealIP: chi marks it deprecated (spoofable X-Forwarded-For), and nothing reads the client IP yet.
 	r.Use(captureRoute)
 
 	r.Route("/api", func(r chi.Router) {
-		r.Get("/health", health(cfg))
-		r.Get("/map-config", mapConfig(cfg, keys))
-		r.Get("/places/suggest", suggest(provider))
-		r.Get("/places/{placeId}", resolve(provider))
-		r.Get("/pricing", pricingConfig(cfg))
-		r.Post("/quote", quote(cfg, routeProvider, demandLog))
-		r.Get("/availability", availability(cfg, holdStore, o.blocks))
-		r.Post("/holds", holds(cfg, holdStore, o.blocks))
-		r.Delete("/holds/{id}", releaseHold(holdStore))
-		checkoutPhone := reservationAPI{cfg: cfg, sms: o.sms, holds: holdStore, simulated: o.devSMS != nil}
+		r.Get("/health", health(d.Config))
+		r.Get("/map-config", mapConfig(d.Config, d.MapKeys))
+		r.Get("/places/suggest", suggest(d.Places))
+		r.Get("/places/{placeId}", resolve(d.Places))
+		r.Get("/pricing", pricingConfig(d.Config))
+		r.Post("/quote", quote(d.Config, d.Routes, d.Demand))
+		r.Get("/availability", availability(d.Config, d.Stock, d.Blocks))
+		r.Post("/holds", holds(d.Config, d.Stock, d.Blocks))
+		r.Delete("/holds/{id}", releaseHold(d.Stock))
+		checkoutPhone := reservationAPI{cfg: d.Config, sms: d.SMS, holds: d.Stock, simulated: devSMS != nil}
 		checkoutPhoneRoutes(r, checkoutPhone)
-		r.With(checkoutPhone.noStore).Post("/bookings", createBooking(cfg, provider, routeProvider, holdStore, pay, bookingStore, o.blocks, notifier, o.sms))
-		r.Get("/bookings/{id}", getBooking(cfg, bookingStore, o.sms))
-		manageCfg := cfg
-		fake, fakeActive := pay.(*payments.DevFake)
-		manageCfg.FakePaymentsEnabled = fakeActive && (cfg.Stage == "local" || cfg.Stage == "dev")
-		if pay == nil {
+		r.With(checkoutPhone.noStore).Post("/bookings", createBooking(d.Config, d.Places, d.Routes, d.Stock, d.Payments, d.Bookings, d.Blocks, d.Notifier, d.SMS))
+		r.Get("/bookings/{id}", getBooking(d.Config, d.Bookings, d.SMS))
+		manageCfg := d.Config
+		fake, fakeActive := d.Payments.(*payments.DevFake)
+		manageCfg.FakePaymentsEnabled = fakeActive && (d.Config.Stage == "local" || d.Config.Stage == "dev")
+		if d.Payments == nil {
 			manageCfg.StripePublishableKey = ""
 		}
-		reservationRoutes(r, cfg, o.sms, o.devSMS != nil)
+		reservationRoutes(r, d.Config, d.SMS, devSMS != nil)
 		r.Group(func(r chi.Router) {
-			r.Use((reservationAPI{cfg: cfg, sms: o.sms}).requireSession)
+			r.Use((reservationAPI{cfg: d.Config, sms: d.SMS}).requireSession)
 			r.Get("/manage/{token}", manageView(manageCfg))
-			r.Get("/manage/{token}/availability", manageAvailability(manageCfg, holdStore, o.blocks))
-			r.Post("/manage/{token}/reschedule", manageReschedule(manageCfg, bookingStore, holdStore, o.blocks))
-			r.Post("/manage/{token}/cancel", manageCancel(manageCfg, bookingStore, holdStore, pay))
-			r.Post("/manage/{token}/pay-balance", managePayBalance(manageCfg, bookingStore, pay))
+			r.Get("/manage/{token}/availability", manageAvailability(manageCfg, d.Stock, d.Blocks))
+			r.Post("/manage/{token}/reschedule", manageReschedule(manageCfg, d.Bookings, d.Stock, d.Blocks))
+			r.Post("/manage/{token}/cancel", manageCancel(manageCfg, d.Bookings, d.Stock, d.Payments))
+			r.Post("/manage/{token}/pay-balance", managePayBalance(manageCfg, d.Bookings, d.Payments))
 			if manageCfg.FakePaymentsEnabled {
-				r.Post("/manage/{token}/pay-balance/fake", manageFakePayBalance(bookingStore, fake))
+				r.Post("/manage/{token}/pay-balance/fake", manageFakePayBalance(d.Bookings, fake))
 			}
 		})
 
-		r.Post("/events", recordEvent(funnelCounter))
-		r.Post("/waitlist", joinWaitlist(waitlistStore))
+		r.Post("/events", recordEvent(d.Funnel))
+		r.Post("/waitlist", joinWaitlist(d.Waitlist))
 		r.Post("/csp-report", cspReport())
-		r.Post("/stripe/webhook", stripeWebhook(pay, bookingStore, holdStore, notifier))
-		if cfg.Stage == "local" && o.balanceJob != nil {
-			r.Post("/dev/run-balance", devRunBalance(o.balanceJob))
+		r.Post("/stripe/webhook", stripeWebhook(d.Payments, d.Bookings, d.Stock, d.Notifier))
+		if d.Config.Stage == "local" && d.BalanceJob != nil {
+			r.Post("/dev/run-balance", devRunBalance(d.BalanceJob))
 		}
-		r.Route("/admin", adminRoutes(o.admin, cfg, bookingStore, holdStore, o.blocks, pay, notifier, o.devSMS))
+		r.Route("/admin", adminRoutes(d.Admin, d.Config, d.Bookings, d.Stock, d.Blocks, d.Payments, d.Notifier, devSMS))
 	})
 
 	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
@@ -123,51 +135,11 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
 	})
 	var handler http.Handler = r
-	if o.originGuard != nil {
-		handler = o.originGuard(handler)
+	if d.OriginGuard != nil {
+		handler = d.OriginGuard(handler)
 	}
 	return logRequests(handler)
 }
-
-// RouterOption adds an optional dependency to NewRouter.
-type RouterOption func(*routerOptions)
-
-type routerOptions struct {
-	admin       *admin.Service
-	blocks      blocks.Store
-	sms         *sms.Service
-	devSMS      *sms.Service
-	originGuard func(http.Handler) http.Handler
-	balanceJob  func(context.Context) (balance.Summary, error)
-}
-
-// WithOriginGuard wraps the routes with origin verification inside the request log.
-func WithOriginGuard(guard func(http.Handler) http.Handler) RouterOption {
-	return func(o *routerOptions) { o.originGuard = guard }
-}
-
-// WithReservationSMS wires phone verification. Missing SMS never re-enables link-only access.
-func WithReservationSMS(svc *sms.Service, privateFake bool) RouterOption {
-	return func(o *routerOptions) {
-		o.sms = svc
-		if privateFake {
-			o.devSMS = svc
-		}
-	}
-}
-
-// WithBlocks turns on blocked dates: availability, holds and bookings respect them and the admin manages them. Without it
-// nothing is blocked and the admin block routes answer 503 blocks_unavailable.
-func WithBlocks(s blocks.Store) RouterOption { return func(o *routerOptions) { o.blocks = s } }
-
-// WithBalanceJob gives the local-only POST /api/dev/run-balance route the balance job to run. The route exists only on
-// stage "local".
-func WithBalanceJob(run func(context.Context) (balance.Summary, error)) RouterOption {
-	return func(o *routerOptions) { o.balanceJob = run }
-}
-
-// WithAdmin turns on the passkey admin routes under /api/admin.
-func WithAdmin(svc *admin.Service) RouterOption { return func(o *routerOptions) { o.admin = svc } }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
