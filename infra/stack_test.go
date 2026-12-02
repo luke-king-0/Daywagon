@@ -952,6 +952,7 @@ func TestBalanceSchedule(t *testing.T) {
 			groupArn := map[string]any{"Fn::GetAtt": []any{*groupID, "Arn"}}
 			roleID := tpl.GetResourceId(jsii.String("AWS::IAM::Role"), m(map[string]any{
 				"Properties": assertions.Match_Exact(map[string]any{
+					"Tags": []any{map[string]any{"Key": "Project", "Value": "Daywagon"}},
 					"AssumeRolePolicyDocument": map[string]any{
 						"Version": "2012-10-17",
 						"Statement": []any{map[string]any{
