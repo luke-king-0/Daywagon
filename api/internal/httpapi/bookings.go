@@ -232,7 +232,7 @@ func compactNeed(n stock.Need) stock.Need {
 // createBooking re-prices a held trip on the server, saves the booking, extends the hold past the Checkout
 // session and returns the Checkout URL. It never trusts a client total, and never logs contact details,
 // addresses, ids or coordinates.
-func createBooking(cfg config.Config, provider places.Provider, rp routes.Provider, holdStore stock.Store, pay payments.Checkout, store bookings.Store, blk blocks.Store, notifier notify.Notifier) http.HandlerFunc {
+func createBooking(cfg config.Config, provider places.Provider, rp routes.Provider, holdStore stock.Store, pay payments.Checkout, store bookings.Store, blk blocks.Store, notifier notify.Notifier, phoneVerification *sms.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req bookingRequest
 		if !decodeJSON(w, r, maxBody, &req) {
@@ -321,6 +321,22 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		}
 		if doorstep && rp == nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "route_unavailable"})
+			return
+		}
+
+		// Authorize before looking up or replaying a checkout, so the submission ID and matching fields alone
+		// never disclose a payment URL or unlock a receipt.
+		vctx, vcancel := context.WithTimeout(r.Context(), lookupTimeout)
+		verifyErr := phoneVerification.AuthorizeCheckout(vctx, reservationCookie(r, checkoutGrantCookie),
+			reservationCookie(r, checkoutBrowserCookie), req.HoldID, contact.Phone)
+		vcancel()
+		if errors.Is(verifyErr, sms.ErrUnauthorized) {
+			reservationError(w, http.StatusUnauthorized, "verification_required")
+			return
+		}
+		if verifyErr != nil {
+			logWarnKind(r.Context(), "checkout phone grant check failed", verifyErr)
+			reservationError(w, http.StatusServiceUnavailable, "sms_unavailable")
 			return
 		}
 

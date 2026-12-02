@@ -63,6 +63,10 @@ type VerifyResult struct {
 // SendCode starts a browser-bound challenge only for a matched reservation or indexed booking phone.
 // An empty token is the phone directory scope. An unmatched phone gets a decoy challenge and no text.
 func (s *Service) SendCode(ctx context.Context, in SendCodeInput) (SendCodeResult, error) {
+	return s.sendCode(ctx, in, checkoutScope{})
+}
+
+func (s *Service) sendCode(ctx context.Context, in SendCodeInput, checkout checkoutScope) (SendCodeResult, error) {
 	normPhone, ok := bookings.NormalizePhone(in.Phone)
 	if !ok {
 		return SendCodeResult{}, ErrInvalidPhone
@@ -81,7 +85,7 @@ func (s *Service) SendCode(ctx context.Context, in SendCodeInput) (SendCodeResul
 	}
 	browserHash := Hash("browser:" + browserSecret)
 	phoneHash := bookings.HashPhone(normPhone)
-	tokenHash := reservationTokenHash(in.Token)
+	tokenHash := checkout.scopeHash(in.Token)
 
 	// Check cooldown and send caps before revealing anything about token/phone match.
 	cdScope := Hash("sms:cd:" + tokenHash + ":" + browserHash)
@@ -113,9 +117,17 @@ func (s *Service) SendCode(ctx context.Context, in SendCodeInput) (SendCodeResul
 		ResendAfter:   ResendCooldown,
 	}
 
-	b, matched, err := s.eligibleSend(ctx, in.Token, tokenHash, normPhone, phoneHash, now)
-	if err != nil {
-		return generic, ErrUnavailable
+	var b bookings.Booking
+	matched := true
+	if checkout.holdID != "" {
+		if err := checkout.requirePending(ctx, s.now); err != nil {
+			return SendCodeResult{}, err
+		}
+	} else {
+		b, matched, err = s.eligibleSend(ctx, in.Token, tokenHash, normPhone, phoneHash, now)
+		if err != nil {
+			return generic, ErrUnavailable
+		}
 	}
 
 	chalKey := challengeKey(tokenHash, browserHash)
@@ -156,6 +168,10 @@ func (s *Service) SendCode(ctx context.Context, in SendCodeInput) (SendCodeResul
 // VerifyCode validates a single-use SMS code against the requesting browser, phone number, and reservation,
 // atomically consumes the challenge, and issues an expiring server-validated session.
 func (s *Service) VerifyCode(ctx context.Context, in VerifyCodeInput) (VerifyResult, error) {
+	return s.verifyCode(ctx, in, checkoutScope{})
+}
+
+func (s *Service) verifyCode(ctx context.Context, in VerifyCodeInput, checkout checkoutScope) (VerifyResult, error) {
 	normPhone, ok := bookings.NormalizePhone(in.Phone)
 	if !ok {
 		return VerifyResult{}, ErrInvalidPhone
@@ -169,7 +185,7 @@ func (s *Service) VerifyCode(ctx context.Context, in VerifyCodeInput) (VerifyRes
 	}
 	now := s.now()
 	phoneHash := bookings.HashPhone(normPhone)
-	tokenHash := reservationTokenHash(in.Token)
+	tokenHash := checkout.scopeHash(in.Token)
 	if in.ClientIP != "" {
 		ipScope := rateScope{key: Hash("sms:verify:ip:" + in.ClientIP), limit: MaxVerifyFailuresPerScope}
 		if err := s.reserveLimits(ctx, []rateScope{ipScope}, now); err != nil {
@@ -211,7 +227,11 @@ func (s *Service) VerifyCode(ctx context.Context, in VerifyCodeInput) (VerifyRes
 	if chal.ProviderReference == "" {
 		return fail()
 	}
-	if in.Token != "" {
+	if checkout.holdID != "" {
+		if err := checkout.requirePending(ctx, s.now); err != nil {
+			return VerifyResult{}, err
+		}
+	} else if in.Token != "" {
 		b, matched, err := s.matchBookingPhone(ctx, in.Token, tokenHash, normPhone, now)
 		if err != nil {
 			return VerifyResult{}, ErrCodeCheckUnavailable
@@ -235,25 +255,30 @@ func (s *Service) VerifyCode(ctx context.Context, in VerifyCodeInput) (VerifyRes
 		return VerifyResult{}, err
 	}
 
+	sess := Session{BookingID: chal.BookingID, TokenHash: tokenHash, PhoneHash: phoneHash}
 	ttl := SessionTTL
-	if in.Token == "" {
+	if checkout.holdID != "" {
+		if err := checkout.requirePending(ctx, s.now); err != nil {
+			return VerifyResult{}, err
+		}
+		sess.BrowserHash = browserHash
+		ttl = CheckoutGrantTTL
+	} else if in.Token == "" {
 		ttl = DirectoryTTL
 	}
-	return s.issueSession(ctx, chal.BookingID, tokenHash, phoneHash, ttl)
+	return s.issueSession(ctx, sess, ttl)
 }
 
-func (s *Service) issueSession(ctx context.Context, bookingID, tokenHash, phoneHash string, ttl time.Duration) (VerifyResult, error) {
+func (s *Service) issueSession(ctx context.Context, sess Session, ttl time.Duration) (VerifyResult, error) {
 	id, err := randomToken()
 	if err != nil {
 		return VerifyResult{}, err
 	}
-	exp := s.now().Add(ttl)
-	if err := s.store.PutSession(ctx, Hash(id), Session{
-		BookingID: bookingID, TokenHash: tokenHash, PhoneHash: phoneHash, ExpiresAt: exp,
-	}); err != nil {
+	sess.ExpiresAt = s.now().Add(ttl)
+	if err := s.store.PutSession(ctx, Hash(id), sess); err != nil {
 		return VerifyResult{}, err
 	}
-	return VerifyResult{SessionID: id, ExpiresAt: exp}, nil
+	return VerifyResult{SessionID: id, ExpiresAt: sess.ExpiresAt}, nil
 }
 
 // DirectoryEntry lists an existing reservation for a verified phone. Selection creates its own booking session.
@@ -299,7 +324,7 @@ func (s *Service) OpenFromDirectory(ctx context.Context, sessionID, token string
 		}
 		return VerifyResult{}, err
 	}
-	return s.issueSession(ctx, id, tokenHash, sess.PhoneHash, SessionTTL)
+	return s.issueSession(ctx, Session{BookingID: id, TokenHash: tokenHash, PhoneHash: sess.PhoneHash}, SessionTTL)
 }
 
 func (s *Service) directorySession(ctx context.Context, id string) (Session, error) {
@@ -425,7 +450,7 @@ func (s *Service) verifyBookingSession(ctx context.Context, sessionID, bookingID
 	if err != nil {
 		return bookings.Booking{}, err
 	}
-	if !equal(sess.BookingID, bookingID) || sess.TokenHash == "" ||
+	if !equal(sess.BookingID, bookingID) || sess.TokenHash == "" || sess.BrowserHash != "" ||
 		(tokenHash != "" && !equal(sess.TokenHash, tokenHash)) {
 		return bookings.Booking{}, ErrUnauthorized
 	}

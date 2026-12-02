@@ -634,3 +634,32 @@ func TestAWSStoreSemanticsMatchMemory(t *testing.T) {
 		t.Fatalf("ListDevSMS = %+v, %v", recs, err)
 	}
 }
+
+func TestCheckoutGrantDynamoRoundTripPreservesBrowserBinding(t *testing.T) {
+	ctx := context.Background()
+	clock := newClock()
+	state := newAWS(newFakeSMSDDB(), "admin")
+	svc := NewService(state, bookings.NewMemory(), NewFake(), clock.Now)
+	holdID := strings.Repeat("a", 32)
+	browser, err := randomToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := svc.issueSession(ctx, Session{
+		TokenHash: (checkoutScope{holdID: holdID}).scopeHash(""), PhoneHash: bookings.HashPhone("5135550100"),
+		BrowserHash: Hash("browser:" + browser),
+	}, CheckoutGrantTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.AuthorizeCheckout(ctx, result.SessionID, browser, holdID, "1-513-555-0100"); err != nil {
+		t.Fatalf("DynamoDB checkout grant did not authorize its browser and phone: %v", err)
+	}
+	if _, err := svc.Directory(ctx, result.SessionID); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("DynamoDB checkout grant authorized a directory lookup: %v", err)
+	}
+	clock.Advance(CheckoutGrantTTL)
+	if err := svc.AuthorizeCheckout(ctx, result.SessionID, browser, holdID, "5135550100"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expired DynamoDB checkout grant: %v", err)
+	}
+}

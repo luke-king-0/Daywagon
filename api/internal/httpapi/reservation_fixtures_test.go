@@ -1,7 +1,10 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/hex"
+	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -20,7 +23,7 @@ import (
 	"github.com/luke-king-0/Daywagon/api/internal/waitlist"
 )
 
-// fixtureRouter gives behavior tests an already completed verification. Dedicated reservation tests
+// fixtureRouter gives behavior tests an already completed verification. Dedicated verification tests
 // use NewRouter directly and obtain their cookies through the real send and verify endpoints.
 //
 //nolint:unparam // Match NewRouter so behavior tests can exchange the router without changing setup.
@@ -49,6 +52,7 @@ func fixtureRouter(cfg config.Config, provider places.Provider, routeProvider ro
 				}
 			}
 		}
+		addFixtureCheckout(r, state)
 		addFixtureReceipt(r, fixtures)
 		h.ServeHTTP(w, r)
 	})
@@ -62,4 +66,31 @@ func addFixtureReceipt(r *http.Request, store bookings.Store) {
 			r.AddCookie(&http.Cookie{Name: checkoutReturnCookie, Value: b.CheckoutReturnKey, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 		}
 	}
+}
+
+// Existing booking behavior tests start after phone verification. Dedicated checkout verification
+// tests instead use NewRouter and drive the real send, verify and authorize steps.
+func addFixtureCheckout(r *http.Request, state sms.Store) {
+	if r.URL.Path != "/api/bookings" || r.Method != http.MethodPost || r.Body == nil {
+		return
+	}
+	body, err := io.ReadAll(r.Body)
+	_ = r.Body.Close()
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	var in bookingRequest
+	if err != nil || json.Unmarshal(body, &in) != nil || !stock.ValidID(in.HoldID) {
+		return
+	}
+	phone, ok := bookings.NormalizePhone(in.Contact.Phone)
+	if !ok {
+		return
+	}
+	id := sms.Hash(in.HoldID + ":" + phone)[:43]
+	browser := strings.Repeat("b", 43)
+	_ = state.PutSession(r.Context(), sms.Hash(id), sms.Session{
+		TokenHash: sms.Hash("checkout-hold:" + in.HoldID), BrowserHash: sms.Hash("browser:" + browser),
+		PhoneHash: bookings.HashPhone(phone), ExpiresAt: manageNow().Add(sms.CheckoutGrantTTL),
+	})
+	r.AddCookie(&http.Cookie{Name: checkoutBrowserCookie, Value: browser, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	r.AddCookie(&http.Cookie{Name: checkoutGrantCookie, Value: id, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 }

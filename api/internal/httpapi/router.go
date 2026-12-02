@@ -63,7 +63,9 @@ func NewRouter(cfg config.Config, provider places.Provider, routeProvider routes
 		r.Get("/availability", availability(cfg, holdStore, o.blocks))
 		r.Post("/holds", holds(cfg, holdStore, o.blocks))
 		r.Delete("/holds/{id}", releaseHold(holdStore))
-		r.Post("/bookings", createBooking(cfg, provider, routeProvider, holdStore, pay, bookingStore, o.blocks, notifier))
+		checkoutPhone := reservationAPI{cfg: cfg, sms: o.sms, holds: holdStore, simulated: o.devSMS != nil}
+		checkoutPhoneRoutes(r, checkoutPhone)
+		r.With(checkoutPhone.noStore).Post("/bookings", createBooking(cfg, provider, routeProvider, holdStore, pay, bookingStore, o.blocks, notifier, o.sms))
 		r.Get("/bookings/{id}", getBooking(cfg, bookingStore, o.sms))
 		manageCfg := cfg
 		fake, fakeActive := pay.(*payments.DevFake)

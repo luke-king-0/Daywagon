@@ -18,6 +18,7 @@ const (
 	CodeLength                    = 6
 	ChallengeTTL                  = 10 * time.Minute
 	SessionTTL                    = 2 * time.Hour
+	CheckoutGrantTTL              = 30 * time.Minute
 	ResendCooldown                = 30 * time.Second
 	RateWindow                    = 15 * time.Minute
 	MaxSendsPerBooking            = 5
@@ -36,6 +37,8 @@ var (
 	ErrNotFound = errors.New("sms item not found")
 	// ErrInvalidPhone means the input is not a valid 10-digit US phone number.
 	ErrInvalidPhone = errors.New("invalid phone number")
+	// ErrHoldExpired means checkout verification cannot start or finish for this hold.
+	ErrHoldExpired = errors.New("checkout hold is not pending")
 	// ErrInvalidCode means the verification code, challenge or browser binding did not match.
 	ErrInvalidCode = errors.New("invalid verification code")
 	// ErrTooManyAttempts means a send, lookup or verification limit was reached.
@@ -86,12 +89,14 @@ type Challenge struct {
 	ExpiresAt         time.Time
 }
 
-// Session is an expiring server-validated session bound to one booking, its token hash, and its phone hash.
+// Session is an expiring grant in one of the phone directory, reservation, or checkout hold scopes.
+// Checkout grants have a domain-separated TokenHash, a BrowserHash, and no BookingID.
 type Session struct {
-	BookingID string
-	TokenHash string
-	PhoneHash string
-	ExpiresAt time.Time
+	BookingID   string
+	TokenHash   string
+	PhoneHash   string
+	BrowserHash string
+	ExpiresAt   time.Time
 }
 
 // DevRecord is one fake SMS recorded in dev/local for private admin-only inspection.

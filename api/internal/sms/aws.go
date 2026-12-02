@@ -136,12 +136,15 @@ func (a *AWS) DeleteChallenge(ctx context.Context, key, challengeIDHash string) 
 	return err
 }
 
-// PutSession writes a customer manage session under sessionHash.
+// PutSession writes a customer verification grant under sessionHash.
 func (a *AWS) PutSession(ctx context.Context, sessionHash string, s Session) error {
 	item := ddbKey(kindSession, sessionHash)
 	item["bookingId"] = str(s.BookingID)
 	item["tokenHash"] = str(s.TokenHash)
 	item["phoneHash"] = str(s.PhoneHash)
+	if s.BrowserHash != "" {
+		item["browserHash"] = str(s.BrowserHash)
+	}
 	item["deleteAfter"] = num(s.ExpiresAt.Unix())
 	_, err := a.c.PutItem(ctx, &dynamodb.PutItemInput{TableName: &a.table, Item: item})
 	return err
@@ -159,10 +162,11 @@ func (a *AWS) GetSession(ctx context.Context, sessionHash string, now time.Time)
 		return Session{}, ErrNotFound
 	}
 	return Session{
-		BookingID: strVal(res.Item, "bookingId"),
-		TokenHash: strVal(res.Item, "tokenHash"),
-		PhoneHash: strVal(res.Item, "phoneHash"),
-		ExpiresAt: time.Unix(numVal(res.Item, "deleteAfter"), 0),
+		BookingID:   strVal(res.Item, "bookingId"),
+		TokenHash:   strVal(res.Item, "tokenHash"),
+		PhoneHash:   strVal(res.Item, "phoneHash"),
+		BrowserHash: strVal(res.Item, "browserHash"),
+		ExpiresAt:   time.Unix(numVal(res.Item, "deleteAfter"), 0),
 	}, nil
 }
 
