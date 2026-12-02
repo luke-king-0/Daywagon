@@ -398,6 +398,7 @@ export interface Booking {
   collectionSlot?: { start: string; end: string };
   packs?: Record<string, number>;
   paidCents?: number;
+  cardSaved?: boolean;
   status: BookingStatus;
   dropoffDate: string;
   dropoffWindow: string;
@@ -407,9 +408,10 @@ export interface Booking {
   pickupWindow: string;
   pickupWindowLabel: string;
   depositCents: number;
-  // The total and what is left after the deposit. Absent from an older API.
+  // The total and the remaining balance. Absent from an older API.
   totalCents?: number;
   balanceCents?: number;
+  balanceStatus?: string;
   // When a free cancel or date change ends (ISO, New York time). Absent from an older API.
   cancelDeadline?: string;
   // Self-pickup bookings only: the dropoff* fields are then the pickup appointment.
@@ -421,8 +423,6 @@ export interface Booking {
   handoffInstructions?: string;
   // Cancelled only: the deposit was refunded or is being refunded.
   refunded?: boolean;
-  // The customer's manage link (/?manage=<token>), sent only for a short while after the booking is confirmed.
-  managePath?: string;
   // "party" on a party rental, with its items (chairs, tables6, coolers). Absent on a tote rental.
   product?: string;
   items?: Record<string, number>;

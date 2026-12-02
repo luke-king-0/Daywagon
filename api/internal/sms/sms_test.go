@@ -541,6 +541,65 @@ func (f *fakeSMSDDB) DeleteItem(_ context.Context, in *dynamodb.DeleteItemInput,
 	return &dynamodb.DeleteItemOutput{}, nil
 }
 
+func (f *fakeSMSDDB) TransactWriteItems(_ context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	grant, session := in.TransactItems[0].Delete, in.TransactItems[1].Put
+	item := f.items[f.k(grant.Key)]
+	values := grant.ExpressionAttributeValues
+	if item == nil || numVal(item, "deleteAfter") <= numVal(values, ":now") ||
+		strVal(item, "bookingId") != "" || strVal(item, "tokenHash") != strVal(values, ":hold") ||
+		strVal(item, "phoneHash") != strVal(values, ":phone") || strVal(item, "browserHash") != strVal(values, ":browser") {
+		return nil, &types.TransactionCanceledException{CancellationReasons: []types.CancellationReason{{Code: ptr("ConditionalCheckFailed")}}}
+	}
+	if f.items[f.k(session.Item)] != nil {
+		return nil, &types.TransactionCanceledException{CancellationReasons: []types.CancellationReason{{Code: ptr("None")}, {Code: ptr("ConditionalCheckFailed")}}}
+	}
+	delete(f.items, f.k(grant.Key))
+	f.items[f.k(session.Item)] = session.Item
+	return &dynamodb.TransactWriteItemsOutput{}, nil
+}
+
+func TestCheckoutExchangeRequiresScopeAndRetainsGrantOnFailedIssuance(t *testing.T) {
+	for name, store := range map[string]Store{"memory": NewMemory(), "aws": newAWS(newFakeSMSDDB(), "admin")} {
+		t.Run(name, func(t *testing.T) {
+			now := newClock().Now()
+			scope := Session{TokenHash: "hold", PhoneHash: "phone", BrowserHash: "browser", ExpiresAt: now.Add(CheckoutGrantTTL)}
+			session := Session{BookingID: "booking", TokenHash: "manage", PhoneHash: scope.PhoneHash, ExpiresAt: now.Add(SessionTTL)}
+			if err := store.PutSession(t.Context(), "grant", scope); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.PutSession(t.Context(), "taken", session); err != nil {
+				t.Fatal(err)
+			}
+			wrongScopes := []Session{scope, scope, scope}
+			wrongScopes[0].TokenHash = "wrong"
+			wrongScopes[1].PhoneHash = "wrong"
+			wrongScopes[2].BrowserHash = "wrong"
+			for _, wrong := range wrongScopes {
+				if err := store.ExchangeCheckout(t.Context(), "grant", wrong, now, "new", session); !errors.Is(err, ErrNotFound) {
+					t.Fatalf("wrong scope got %v", err)
+				}
+			}
+			if err := store.ExchangeCheckout(t.Context(), "grant", scope, scope.ExpiresAt, "new", session); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("expired grant got %v", err)
+			}
+			if err := store.ExchangeCheckout(t.Context(), "grant", scope, now, "taken", session); err == nil || errors.Is(err, ErrNotFound) {
+				t.Fatalf("failed session issuance got %v", err)
+			}
+			if err := store.ExchangeCheckout(t.Context(), "grant", scope, now, "new", session); err != nil {
+				t.Fatalf("grant lost on issuance failure: %v", err)
+			}
+			if got, err := store.GetSession(t.Context(), "new", now); err != nil || got.BookingID != session.BookingID || got.TokenHash != session.TokenHash {
+				t.Fatalf("issued session = %+v, %v", got, err)
+			}
+			if err := store.ExchangeCheckout(t.Context(), "grant", scope, now, "next", session); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("replayed grant got %v", err)
+			}
+		})
+	}
+}
+
 func (f *fakeSMSDDB) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

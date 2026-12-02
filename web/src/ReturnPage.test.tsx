@@ -159,16 +159,15 @@ describe('return page', () => {
     expect(screen.queryByText('Your deposit is being refunded.')).toBeNull();
   });
 
-  it('says payment is received while a pay-link booking awaits confirmation, then confirms', async () => {
+  it('does not claim payment receipt before the pay-link booking confirms', async () => {
     vi.useFakeTimers();
     visit('?booking=b1&status=success', [
       () => json(booking({ status: 'awaiting_payment' })),
       () => json(booking({ status: 'confirmed' })),
     ]);
     await flush();
-    expect(
-      screen.getByText(/Payment received\. We're still confirming/),
-    ).toBeTruthy();
+    expect(screen.getByText('Checking your payment…')).toBeTruthy();
+    expect(screen.queryByText(/Payment received/)).toBeNull();
     expect(screen.queryByText('Booking confirmed')).toBeNull();
     await advance(2000);
     expect(screen.getByText('Booking confirmed')).toBeTruthy();
@@ -344,7 +343,7 @@ describe('return page', () => {
   it('does not count a confirmed view for a booking in review', async () => {
     vi.useFakeTimers();
     visit('?booking=b1&status=success', [
-      () => json(booking({ status: 'pending_review' })),
+      () => json(booking({ status: 'pending_review', cardSaved: true })),
     ]);
     await flush();
     expect(events.mock.calls.map(([b]) => JSON.parse(b).name)).toEqual([
@@ -373,13 +372,33 @@ describe('return page', () => {
 
   it('says card saved for a booking in review', async () => {
     vi.useFakeTimers();
-    visit('?booking=b1&status=success', [
-      () => json(booking({ status: 'pending_review' })),
+    const pending = booking({
+      status: 'pending_review',
+      reference: 'DW-PRIVATE',
+      dropAddress: 'Private dropoff',
+      collectionAddress: 'Private collection',
+      selfPickup: true,
+      handoffInstructions: 'Private instructions',
+    });
+    const f = visit('?booking=b1&status=success', [
+      () => json(pending),
+      () => json({ ...pending, cardSaved: true }),
     ]);
     await flush();
+    expect(screen.getByText('Checking your payment…')).toBeTruthy();
     expect(
-      screen.getByText("Card saved. We'll confirm your trip within a day."),
+      screen.queryByText(
+        /Card saved|Booking confirmed|DW-PRIVATE|Private instructions/,
+      ),
+    ).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Add to calendar' })).toBeNull();
+    await advance(2000);
+    expect(
+      screen.getByText("Card saved. We'll review your request within a day."),
     ).toBeTruthy();
+    expect(screen.getByText('DW-PRIVATE')).toBeTruthy();
+    await advance(10_000);
+    expect(f).toHaveBeenCalledTimes(2);
   });
 
   it('stops polling after 30 seconds and tells the customer to check back', async () => {
@@ -391,9 +410,10 @@ describe('return page', () => {
     await advance(60_000);
     expect(f.mock.calls.length).toBeLessThanOrEqual(16);
     expect(
-      screen.getByText(/We're still confirming your booking/),
+      screen.getByText("We haven't been able to verify your checkout yet."),
     ).toBeTruthy();
-    expect(screen.getByText(/Don't pay a second time/)).toBeTruthy();
+    expect(screen.getByText(/To avoid paying twice/)).toBeTruthy();
+    expect(screen.queryByText(/Payment received/)).toBeNull();
     const n = f.mock.calls.length;
     await advance(10_000);
     expect(f).toHaveBeenCalledTimes(n);
@@ -430,7 +450,7 @@ describe('return page', () => {
   it('handles needs_attention', async () => {
     vi.useFakeTimers();
     visit('?booking=b1&status=success', [
-      () => json(booking({ status: 'needs_attention' })),
+      () => json(booking({ status: 'needs_attention', paidCents: 2500 })),
     ]);
     await flush();
     expect(
@@ -465,6 +485,56 @@ describe('return page', () => {
         .getAttribute('href'),
     ).toBe('/');
   });
+
+  it('does not call an unverified needs-attention checkout paid', async () => {
+    visit('?booking=b1&status=success', [
+      () => json(booking({ status: 'needs_attention' })),
+    ]);
+    await screen.findByRole('heading', { name: 'Booking needs review' });
+    expect(screen.queryByText(/Payment received/)).toBeNull();
+  });
+
+  it('treats a cancelled unsaved review checkout as a hold, but shows a saved review receipt', async () => {
+    const f = visit('?booking=b1&status=cancel', [
+      () =>
+        json(booking({ status: 'pending_review', reference: 'DW-PRIVATE' })),
+    ]);
+    await screen.findByRole('heading', { name: 'Checkout cancelled' });
+    expect(screen.queryByText(/Card saved|DW-PRIVATE/)).toBeNull();
+    expect(f).toHaveBeenCalledTimes(1);
+    cleanup();
+    visit('?booking=b1&status=cancel', [
+      () => json(booking({ status: 'pending_review', cardSaved: true })),
+    ]);
+    await screen.findByRole('heading', { name: 'Card saved' });
+    expect(screen.queryByText(/dates are held/)).toBeNull();
+  });
+
+  it.each(['delivered', 'collected'] as const)(
+    'describes a held short-delivery balance on a %s booking',
+    async (status) => {
+      visit('?booking=b1&status=success', [
+        () =>
+          json(
+            booking({
+              status,
+              totalCents: 9900,
+              paidCents: 2500,
+              balanceCents: 0,
+              balanceStatus: 'held',
+              cancelDeadline: '2026-12-02T09:00:00-05:00',
+            }),
+          ),
+      ]);
+      await screen.findByText(/Fewer items were delivered/);
+      expect(screen.getByText('On hold')).toBeTruthy();
+      expect(
+        screen.queryByText(
+          /Cancel or change your dates free|normally charged|Paid in full|No remaining rental balance/,
+        ),
+      ).toBeNull();
+    },
+  );
 
   it('shows the cancel message without polling', async () => {
     const f = visit('?booking=b1&status=cancel', [
@@ -503,12 +573,10 @@ describe('return page', () => {
   it('after a cancelled pay link, directs to shared lookup instead of exposing any private managePath', async () => {
     visit('?booking=b1&status=cancel', [
       () =>
-        json(
-          booking({
-            status: 'awaiting_payment',
-            managePath: '/?manage=sample',
-          }),
-        ),
+        json({
+          ...booking({ status: 'awaiting_payment' }),
+          managePath: '/?manage=sample',
+        }),
     ]);
     expect(
       await screen.findByText(
@@ -558,7 +626,7 @@ describe('return page manage card', () => {
   it('points confirmed receipts to shared /?page=reservation without private link, copy, or open controls', async () => {
     vi.useFakeTimers();
     visit('?booking=b1&status=success', [
-      () => json(booking({ managePath: `/?manage=${TOKEN}` })),
+      () => json({ ...booking(), managePath: `/?manage=${TOKEN}` }),
     ]);
     await flush();
     expect(
@@ -591,12 +659,10 @@ describe('return page manage card', () => {
     vi.useFakeTimers();
     visit('?booking=b1&status=success', [
       () =>
-        json(
-          booking({
-            status: 'pending_review',
-            managePath: `/?manage=${TOKEN}`,
-          }),
-        ),
+        json({
+          ...booking({ status: 'pending_review', cardSaved: true }),
+          managePath: `/?manage=${TOKEN}`,
+        }),
     ]);
     await flush();
     expect(screen.getByRole('heading', { name: 'Card saved' })).toBeTruthy();
@@ -616,6 +682,59 @@ describe('return page manage card', () => {
     expect(manageSection.textContent).toMatch(
       /enter the phone number on your booking/i,
     );
+  });
+
+  it.each([
+    [200, { token: 'private + token' }, '/?manage=private%20%2B%20token'],
+    [401, { error: 'verification_required' }, '/?page=reservation'],
+  ] as const)(
+    'opens with verified checkout authorization or falls back (%i)',
+    async (status, body, destination) => {
+      const f = visit('?booking=b1&status=success', [
+        () => json(booking()),
+        () => json(body, status),
+      ]);
+      const link = await screen.findByRole('link', {
+        name: 'Manage my reservation',
+      });
+      const assign = vi.fn();
+      vi.stubGlobal('location', { ...window.location, assign });
+      fireEvent.click(link);
+      await waitFor(() => expect(assign).toHaveBeenCalledWith(destination));
+      expect(f).toHaveBeenLastCalledWith(
+        '/api/bookings/b1/open',
+        expect.objectContaining({
+          method: 'POST',
+          credentials: 'same-origin',
+        }),
+      );
+    },
+  );
+
+  it('preserves native modified clicks without opening a private receipt', async () => {
+    const f = visit('?booking=b1&status=success', [() => json(booking())]);
+    const link = await screen.findByRole('link', {
+      name: 'Manage my reservation',
+    });
+    for (const modifier of ['metaKey', 'ctrlKey', 'shiftKey', 'altKey']) {
+      const event = new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        [modifier]: true,
+      });
+      let intercepted: boolean | undefined;
+      document.addEventListener(
+        'click',
+        (e) => {
+          intercepted = e.defaultPrevented;
+          e.preventDefault(); // Keep jsdom from following the real fallback URL.
+        },
+        { once: true },
+      );
+      fireEvent(link, event);
+      expect(intercepted).toBe(false);
+    }
+    expect(f).toHaveBeenCalledTimes(1);
   });
 
   it('shows will-call handoff wording and return window for a self-pickup party booking', async () => {

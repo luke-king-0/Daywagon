@@ -98,16 +98,54 @@ func (s *Service) OpenReceipt(ctx context.Context, id, receiptKey, grant, browse
 	if err := s.AuthorizeCheckout(ctx, grant, browser, b.HoldID, b.Contact.Phone); err != nil {
 		return "", VerifyResult{}, err
 	}
-	token, _, err := s.bookings.ManageToken(ctx, b.ID)
+	token, err := s.receiptManageToken(ctx, b)
 	if err != nil {
 		return "", VerifyResult{}, err
 	}
-	if !equal(reservationTokenHash(token), b.ManageTokenHash) {
-		return "", VerifyResult{}, ErrUnauthorized
-	}
-	if err := s.store.DeleteSession(ctx, Hash(grant)); err != nil {
+	sessionID, err := randomToken()
+	if err != nil {
 		return "", VerifyResult{}, err
 	}
-	session, err := s.issueSession(ctx, Session{BookingID: id, TokenHash: b.ManageTokenHash, PhoneHash: bookings.HashPhone(b.Contact.Phone)}, SessionTTL)
-	return token, session, err
+	now := s.now()
+	scope := Session{
+		TokenHash: (checkoutScope{holdID: b.HoldID}).scopeHash(""),
+		PhoneHash: bookings.HashPhone(b.Contact.Phone), BrowserHash: Hash("browser:" + browser),
+	}
+	session := Session{BookingID: id, TokenHash: b.ManageTokenHash, PhoneHash: scope.PhoneHash, ExpiresAt: now.Add(SessionTTL)}
+	if err := s.store.ExchangeCheckout(ctx, Hash(grant), scope, now, Hash(sessionID), session); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return "", VerifyResult{}, ErrUnauthorized
+		}
+		return "", VerifyResult{}, err
+	}
+	return token, VerifyResult{SessionID: sessionID, ExpiresAt: session.ExpiresAt}, nil
+}
+
+// OpenReceiptSession uses an existing receipt-scoped booking session without renewing it.
+func (s *Service) OpenReceiptSession(ctx context.Context, id, sessionID string) (string, error) {
+	if s == nil || !bookings.ValidID(id) || !validBrowserSecret(sessionID) {
+		return "", ErrUnauthorized
+	}
+	b, err := s.VerifyCheckoutSession(ctx, sessionID, id)
+	if errors.Is(err, ErrNotFound) {
+		return "", ErrUnauthorized
+	}
+	if err != nil {
+		return "", err
+	}
+	return s.receiptManageToken(ctx, b)
+}
+
+func (s *Service) receiptManageToken(ctx context.Context, b bookings.Booking) (string, error) {
+	token, _, err := s.bookings.ManageToken(ctx, b.ID)
+	if errors.Is(err, bookings.ErrNotFound) {
+		return "", ErrUnauthorized
+	}
+	if err != nil {
+		return "", err
+	}
+	if id, ok := bookings.ParseManageToken(token); !ok || id != b.ID || !equal(reservationTokenHash(token), b.ManageTokenHash) {
+		return "", ErrUnauthorized
+	}
+	return token, nil
 }

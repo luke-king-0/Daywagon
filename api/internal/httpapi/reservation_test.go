@@ -307,12 +307,22 @@ func TestApprovedDepositCheckoutReturnsOnlyToVerifiedBrowser(t *testing.T) {
 			wantStatus(t, reservationRequest(h, "GET", path, ""), http.StatusUnauthorized, "verification_required")
 			receipt := reservationRequest(h, "GET", path, "", rc...)
 			wantStatus(t, receipt, http.StatusOK, "")
-			if got := decode(t, receipt); got["status"] != tc.bookingStatus || got["managePath"] != managePath(token) || got["payLink"] != nil {
+			if got := decode(t, receipt); got["status"] != tc.bookingStatus || got["managePath"] != nil || got["payLink"] != nil {
 				t.Fatal("return did not restore this booking or exposed a raw payment link")
 			}
 		})
 	}
-	wantStatus(t, reservationRequest(h, "GET", checkoutReturnPath(otherID), "", rc...), http.StatusUnauthorized, "verification_required")
+	path := checkoutReturnPath(id)
+	wantStatus(t, reservationRequest(h, "POST", path+"/open", "{}"), http.StatusUnauthorized, "verification_required")
+	opened := reservationRequest(h, "POST", path+"/open", "{}", rc...)
+	wantStatus(t, opened, http.StatusOK, "")
+	if decode(t, opened)["token"] != token || len(opened.Result().Cookies()) != 0 {
+		t.Fatal("approved deposit handoff did not reuse the session without renewing it")
+	}
+	otherPath := checkoutReturnPath(otherID)
+	wantStatus(t, reservationRequest(h, "GET", otherPath, "", rc...), http.StatusUnauthorized, "verification_required")
+	wantStatus(t, reservationRequest(h, "POST", otherPath+"/open", "{}", rc...), http.StatusUnauthorized, "verification_required")
 	clock = clock.Add(sms.SessionTTL)
-	wantStatus(t, reservationRequest(h, "GET", checkoutReturnPath(id), "", rc...), http.StatusUnauthorized, "verification_required")
+	wantStatus(t, reservationRequest(h, "GET", path, "", rc...), http.StatusUnauthorized, "verification_required")
+	wantStatus(t, reservationRequest(h, "POST", path+"/open", "{}", rc...), http.StatusUnauthorized, "verification_required")
 }

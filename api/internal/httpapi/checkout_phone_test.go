@@ -36,6 +36,12 @@ func startCheckoutVerification(t *testing.T, h http.Handler, fake *sms.FakeOTP, 
 	return fmt.Sprintf(`{"phone":"15135550100","challengeId":%q,"code":%q}`, challengeID, code), cookies[0]
 }
 
+func TestCheckoutGrantCoversLatestReceipt(t *testing.T) {
+	if sms.CheckoutGrantTTL < holdLifetime+checkoutSessionLifetime+bookings.ManagePublicWindow {
+		t.Fatal("phone verification can expire before the checkout receipt window closes")
+	}
+}
+
 func TestCheckoutPhoneGatesBothBookingModesAndReplay(t *testing.T) {
 	for _, tc := range []struct {
 		name, dropoff string
@@ -180,11 +186,19 @@ func TestCheckoutPhoneUsesSharedSendBudget(t *testing.T) {
 	}
 }
 
+type missingReceiptManageTokenStore struct{ bookings.Store }
+
+func (missingReceiptManageTokenStore) ManageToken(context.Context, string) (string, time.Time, error) {
+	return "", time.Time{}, bookings.ErrNotFound
+}
+
 func TestVerifiedCustomerCanOpenOnlyTheirCompletedCheckout(t *testing.T) {
 	e := newBookingEnv()
 	id, _ := e.hold(t)
 	fake := sms.NewFake()
-	svc := sms.NewService(sms.NewMemory(), e.bookings, fake, nil)
+	clock := time.Now()
+	state := sms.NewMemory()
+	svc := sms.NewService(state, e.bookings, fake, func() time.Time { return clock })
 	e.cfg.Stage = "dev"
 	e.cfg.FakePaymentsEnabled = true
 	h := NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, payments.NewDevFake(), e.bookings, nil, nil, nil, WithReservationSMS(svc, true))
@@ -200,16 +214,43 @@ func TestVerifiedCustomerCanOpenOnlyTheirCompletedCheckout(t *testing.T) {
 	wantStatus(t, reservationRequest(h, "POST", path, "{}", proof), 401, "verification_required")
 	wantStatus(t, reservationRequest(h, "POST", path, "{}", grant...), 401, "verification_required")
 	cookies := append(grant, proof)
-	w = reservationRequest(h, "POST", path, "{}", cookies...)
-	wantStatus(t, w, 200, "")
+	// The original 30-minute grant expired before a customer could still return from Checkout.
+	clock = clock.Add(2 * time.Hour)
+	missingTokenSMS := sms.NewService(state, missingReceiptManageTokenStore{e.bookings}, fake, func() time.Time { return clock })
+	missingTokenRouter := NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, payments.NewDevFake(), e.bookings, nil, nil, nil, WithReservationSMS(missingTokenSMS, true))
+	wantStatus(t, reservationRequest(missingTokenRouter, "POST", path, "{}", cookies...), 401, "verification_required")
+
+	const requests = 8
+	responses := make(chan *httptest.ResponseRecorder, requests)
+	for range requests {
+		go func() { responses <- reservationRequest(h, "POST", path, "{}", cookies...) }()
+	}
+	w = nil
+	for range requests {
+		res := <-responses
+		if res.Code != http.StatusOK {
+			wantStatus(t, res, http.StatusUnauthorized, "verification_required")
+			continue
+		}
+		if w != nil {
+			t.Fatal("one checkout grant created multiple booking sessions")
+		}
+		w = res
+	}
+	if w == nil {
+		t.Fatal("no checkout grant was redeemed")
+	}
 	token, ok := decode(t, w)["token"].(string)
 	if !ok || !bookings.ValidManageToken(token) {
 		t.Fatal("missing reservation token")
 	}
-	var session *http.Cookie
+	var session, returnSession *http.Cookie
 	for _, c := range w.Result().Cookies() {
-		if c.Name == reservationSessionCookie {
+		switch c.Name {
+		case reservationSessionCookie:
 			session = c
+		case depositReturnCookie:
+			returnSession = c
 		}
 	}
 	if session == nil || !session.HttpOnly || session.Path != reservationPath(token) {
@@ -217,4 +258,18 @@ func TestVerifiedCustomerCanOpenOnlyTheirCompletedCheckout(t *testing.T) {
 	}
 	wantStatus(t, reservationRequest(h, "GET", "/api/manage/"+token, "", session), 200, "")
 	wantStatus(t, reservationRequest(h, "POST", path, "{}", cookies...), 401, "verification_required")
+	if returnSession == nil || returnSession.Value != session.Value || returnSession.Path != checkoutReturnPath(booking.BookingID) ||
+		!returnSession.HttpOnly || !returnSession.Secure || returnSession.SameSite != http.SameSiteStrictMode {
+		t.Fatal("handoff did not set a private receipt session")
+	}
+	wantStatus(t, reservationRequest(h, "GET", checkoutReturnPath(booking.BookingID), "", returnSession), 200, "")
+	reopened := reservationRequest(h, "POST", path, "{}", returnSession)
+	wantStatus(t, reopened, 200, "")
+	if decode(t, reopened)["token"] != token || len(reopened.Result().Cookies()) != 0 {
+		t.Fatal("receipt reload did not reuse the session without renewing it")
+	}
+	otherID := strings.Repeat("a", 32)
+	wantStatus(t, reservationRequest(h, "POST", checkoutReturnPath(otherID)+"/open", "{}", returnSession), 401, "verification_required")
+	clock = clock.Add(sms.SessionTTL)
+	wantStatus(t, reservationRequest(h, "POST", path, "{}", returnSession), 401, "verification_required")
 }

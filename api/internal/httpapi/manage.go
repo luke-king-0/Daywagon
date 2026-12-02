@@ -21,19 +21,14 @@ var manageNow = time.Now
 // carries no Origin header, so the site origin is often unknown here. The page prefixes its own origin.
 func managePath(token string) string { return "/?manage=" + token }
 
-// bookingManagePath reads the booking's raw token and returns its path, or "" when it has none (or the read failed:
-// the page still works without the link, so a failure is logged by kind only). With publicOnly it returns the path
-// only within ManagePublicWindow of the token's issue, so a booking id does not stay a manage credential.
-func bookingManagePath(ctx context.Context, store bookings.Store, id string, publicOnly bool) string {
-	token, issued, err := store.ManageToken(ctx, id)
+// bookingManagePath returns the link for the signed-in owner.
+func bookingManagePath(ctx context.Context, store bookings.Store, id string) string {
+	token, _, err := store.ManageToken(ctx, id)
 	if errors.Is(err, bookings.ErrNotFound) {
 		return ""
 	}
 	if err != nil {
 		logErrorKind(ctx, "manage token read failed", err)
-		return ""
-	}
-	if publicOnly && time.Since(issued) > bookings.ManagePublicWindow {
 		return ""
 	}
 	return managePath(token)

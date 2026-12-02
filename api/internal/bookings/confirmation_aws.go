@@ -59,8 +59,8 @@ func (a *AWS) DueConfirmations(ctx context.Context, at time.Time, limit int32) (
 			":queue": str(confirmationQueue), ":at": num(at.Unix()),
 		},
 	}
+	in.Limit = ptr(max(limit, 50))
 	for {
-		in.Limit = ptr(limit)
 		page, err := a.c.Query(ctx, in)
 		if err != nil {
 			return nil, err
@@ -70,9 +70,11 @@ func (a *AWS) DueConfirmations(ctx context.Context, at time.Time, limit int32) (
 				BookingID: strAttr(row, "stopId"), Attempt: confirmationAttempt(row),
 				Sending: strAttr(row, "confirmationState") == ConfirmationSending,
 			})
-			limit--
+			if len(result) == int(limit) {
+				return result, nil
+			}
 		}
-		if limit <= 0 || len(page.LastEvaluatedKey) == 0 {
+		if len(page.LastEvaluatedKey) == 0 {
 			return result, nil
 		}
 		in.ExclusiveStartKey = page.LastEvaluatedKey

@@ -27,7 +27,6 @@ type View =
 
 const SETTLED = [
   'confirmed',
-  'pending_review',
   'needs_attention',
   'expired',
   'failed',
@@ -109,11 +108,13 @@ function Trip({ b }: { b: Booking }) {
   );
 }
 
-// What was paid, what is left and when it is charged, until when cancelling is free, and that an email follows. Only
-// for a confirmed booking whose money the API sent.
+// Payment details for confirmed and fulfilled bookings.
 function MoneyCard({ b }: { b: Booking }) {
   if (b.totalCents === undefined || b.balanceCents === undefined) return null;
-  const deadline = formatDeadline(b.cancelDeadline);
+  const deadline =
+    b.status === 'confirmed' ? formatDeadline(b.cancelDeadline) : '';
+  const held = b.balanceStatus === 'held';
+  const paid = b.paidCents ?? b.depositCents;
   return (
     <section class="rp-money" aria-labelledby="rp-money-h">
       <h2 id="rp-money-h">Your payment</h2>
@@ -124,26 +125,31 @@ function MoneyCard({ b }: { b: Booking }) {
         </div>
         <div>
           <dt>Paid</dt>
-          <dd>{formatMoney(b.paidCents ?? b.depositCents)}</dd>
+          <dd>{formatMoney(paid)}</dd>
         </div>
         <div>
           <dt>Remaining balance</dt>
-          <dd>{formatMoney(b.balanceCents)}</dd>
+          <dd>{held ? 'On hold' : formatMoney(b.balanceCents)}</dd>
         </div>
       </dl>
-      {b.balanceCents === 0 ? (
+      {held ? (
         <p>
-          {(b.paidCents ?? b.depositCents) >= b.totalCents
+          Fewer items were delivered than ordered, so your remaining balance is
+          on hold while we adjust it. You don't need to pay anything right now.
+        </p>
+      ) : b.balanceCents === 0 ? (
+        <p>
+          {paid >= b.totalCents
             ? 'Paid in full.'
             : 'No remaining rental balance.'}
         </p>
-      ) : (
+      ) : b.status === 'confirmed' ? (
         <p>
           The balance is normally charged to the card you paid with{' '}
           {balanceTiming(b.selfPickup)}. You don't need to do anything before
           then.
         </p>
-      )}
+      ) : null}
       {deadline && (
         <p>
           Cancel or change your dates free until <strong>{deadline}</strong>.
@@ -154,7 +160,7 @@ function MoneyCard({ b }: { b: Booking }) {
   );
 }
 
-// Shared reservation access card: always routes through /?page=reservation with phone verification, never a private link.
+// The link falls back to phone lookup. A normal click tries to open the reservation with current verification.
 function ManageCard({
   pendingReview,
   bookingId,
@@ -333,13 +339,10 @@ export function ReturnPage(props: {
       getBooking(bookingId, ctrl.signal).then(
         (b) => {
           if (ctrl.signal.aborted) return;
-          if (b.status === 'awaiting_payment') {
-            // The customer paid the pay link and the webhook has not confirmed it yet: say so and keep polling.
-            setView({ kind: 'slow' });
-            next();
-            return;
-          }
-          if (SETTLED.includes(b.status)) {
+          if (
+            SETTLED.includes(b.status) ||
+            (b.status === 'pending_review' && b.cardSaved)
+          ) {
             clearSubmission(); // the attempt is complete
             if (b.status === 'confirmed')
               track(
@@ -402,7 +405,7 @@ export function ReturnPage(props: {
 
   // Checkout was cancelled, but the booking may already be confirmed, cancelled or finished (a second tab, an old
   // link): then it is shown as it is, never as a hold.
-  if (outcome === 'cancel' && seen && !HELD.includes(seen.status))
+  if (outcome === 'cancel' && seen && !isHeld(seen))
     return <BookingView b={seen} bookingId={bookingId} />;
   const unpaid =
     outcome === 'cancel' && seen?.status === 'awaiting_payment' ? seen : null;
@@ -445,14 +448,11 @@ export function ReturnPage(props: {
   }
   if (view.kind === 'slow') {
     return (
-      <Shell title="Payment received">
+      <Shell title="Still checking your checkout">
+        <p>We haven't been able to verify your checkout yet.</p>
         <p>
-          Payment received. We're still confirming your booking, which can take
-          a few minutes.
-        </p>
-        <p>
-          Press Check again to look now, or come back to this page later. Don't
-          pay a second time: your first payment is safe.
+          Check again now or come back to this page later. To avoid paying
+          twice, check your reservation before trying another payment.
         </p>
         <button
           type="button"
@@ -480,7 +480,13 @@ export function ReturnPage(props: {
 }
 
 // Booking statuses where the dates are still held for a customer who left Checkout.
-const HELD = ['pending_payment', 'awaiting_payment'];
+function isHeld(b: Booking): boolean {
+  return (
+    b.status === 'pending_payment' ||
+    b.status === 'awaiting_payment' ||
+    (b.status === 'pending_review' && !b.cardSaved)
+  );
+}
 
 // A booking in the state the server has it in.
 function BookingView({ b, bookingId }: { b: Booking; bookingId: string }) {
@@ -529,7 +535,7 @@ function BookingView({ b, bookingId }: { b: Booking; bookingId: string }) {
     case 'pending_review':
       return (
         <Shell title="Card saved">
-          <p>Card saved. We'll confirm your trip within a day.</p>
+          <p>Card saved. We'll review your request within a day.</p>
           <Trip b={b} />
           <PartyCard b={b} />
           <ManageCard pendingReview bookingId={bookingId} />
@@ -538,8 +544,14 @@ function BookingView({ b, bookingId }: { b: Booking; bookingId: string }) {
       );
     case 'needs_attention':
       return (
-        <Shell title="Payment received">
-          <p>Payment received. We'll contact you about your dates.</p>
+        <Shell
+          title={b.paidCents ? 'Payment received' : 'Booking needs review'}
+        >
+          <p>
+            {b.paidCents
+              ? "Payment received. We'll contact you about your dates."
+              : "We couldn't confirm your checkout. We'll contact you about your dates."}
+          </p>
           <Home />
         </Shell>
       );

@@ -18,7 +18,7 @@ const (
 	CodeLength                    = 6
 	ChallengeTTL                  = 10 * time.Minute
 	SessionTTL                    = 2 * time.Hour
-	CheckoutGrantTTL              = 30 * time.Minute
+	CheckoutGrantTTL              = 3*time.Hour + 5*time.Minute // Covers the 30m hold, 31m Checkout, and 2h receipt window.
 	ResendCooldown                = 30 * time.Second
 	RateWindow                    = 15 * time.Minute
 	MaxSendsPerBooking            = 5
@@ -128,6 +128,7 @@ type Store interface {
 	GetSession(ctx context.Context, sessionHash string, now time.Time) (Session, error)
 	DeleteSession(ctx context.Context, sessionHash string) error
 	ConsumeDirectory(ctx context.Context, sessionHash string, now time.Time) error
+	ExchangeCheckout(ctx context.Context, grantHash string, scope Session, now time.Time, sessionHash string, session Session) error
 
 	CooldownUntil(ctx context.Context, scope string, now time.Time) (time.Time, error)
 	ClaimCooldown(ctx context.Context, scope string, now, until time.Time) (bool, error)

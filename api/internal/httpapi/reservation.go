@@ -209,12 +209,25 @@ func (h reservationAPI) openReceipt(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), reservationTimeout)
 	defer cancel()
-	token, session, err := h.sms.OpenReceipt(ctx, chi.URLParam(r, "id"), reservationCookie(r, checkoutReturnCookie), reservationCookie(r, checkoutGrantCookie), reservationCookie(r, checkoutBrowserCookie))
+	id := chi.URLParam(r, "id")
+	if proof := reservationCookie(r, depositReturnCookie); proof != "" {
+		token, err := h.sms.OpenReceiptSession(ctx, id, proof)
+		if err == nil {
+			writeJSON(w, http.StatusOK, map[string]string{"token": token})
+			return
+		}
+		if !errors.Is(err, sms.ErrUnauthorized) && writeDirectoryError(ctx, w, err) {
+			return
+		}
+	}
+	token, session, err := h.sms.OpenReceipt(ctx, id, reservationCookie(r, checkoutReturnCookie), reservationCookie(r, checkoutGrantCookie), reservationCookie(r, checkoutBrowserCookie))
 	if writeDirectoryError(ctx, w, err) {
 		return
 	}
 	h.setCookie(w, checkoutGrantPath, checkoutGrantCookie, "", -1)
-	h.setCookie(w, reservationPath(token), reservationSessionCookie, session.SessionID, int(sms.SessionTTL/time.Second))
+	maxAge := int(sms.SessionTTL / time.Second)
+	h.setCookie(w, reservationPath(token), reservationSessionCookie, session.SessionID, maxAge)
+	h.setCookie(w, checkoutReturnPath(id), depositReturnCookie, session.SessionID, maxAge)
 	writeJSON(w, http.StatusOK, map[string]string{"token": token})
 }
 

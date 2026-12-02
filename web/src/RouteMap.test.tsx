@@ -207,6 +207,16 @@ describe('RouteMap', () => {
     expect(createMap).not.toHaveBeenCalled();
   });
 
+  it('keeps the quote usable when WebGL initialization throws', async () => {
+    stubConfig();
+    createMap.mockImplementationOnce(() => {
+      throw new Error('WebGL unavailable');
+    });
+    render(<RouteMap freeMiles={12} quote={quote()} spots={spots} />);
+    openMap();
+    expect(await screen.findByText('Map unavailable')).toBeTruthy();
+  });
+
   it('reports an unavailable map when its style or WebGL fails', async () => {
     stubConfig();
     createMap.mockReturnValue(handle);

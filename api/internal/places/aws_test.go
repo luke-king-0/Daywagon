@@ -42,7 +42,7 @@ func TestSuggestRequestAndMapping(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := f.acIn
-	if *in.QueryText != "1 main" || *in.MaxResults != 5 {
+	if *in.QueryText != "1 main" || *in.MaxResults != 20 {
 		t.Fatalf("input = %+v", in)
 	}
 	if !slices.Equal(in.BiasPosition, []float64{-84.218, 39.028}) {
@@ -177,7 +177,7 @@ func TestLocalAutocomplete(t *testing.T) {
 	region := func(code string) *types.Address {
 		return &types.Address{Region: &types.Region{Code: sp(code)}, Label: sp("1 Main, Batavia, OH 45103-1234, United States")}
 	}
-	f := &fakeClient{acOut: &geoplaces.AutocompleteOutput{ResultItems: []types.AutocompleteResultItem{{PlaceId: sp("far"), Address: region("NY")}, {PlaceId: sp("far-title"), Title: sp("E Main St, Batavia, NY 14020, USA")}, {PlaceId: sp("local"), Address: region("OH")}}}}
+	f := &fakeClient{acOut: &geoplaces.AutocompleteOutput{ResultItems: []types.AutocompleteResultItem{{PlaceId: sp("far"), Address: region("NY")}, {PlaceId: sp("far-title"), Title: sp("E Main St, Batavia, NY, USA")}, {PlaceId: sp("local"), Address: region("US-OH")}}}}
 	got, err := newAWS(f, 39, -84).Suggest(context.Background(), "Main")
 	if err != nil || len(got) != 1 || got[0].PlaceID != "local" || got[0].Label != "1 Main, Batavia, OH 45103" {
 		t.Fatalf("suggestions = %v, %v", got, err)

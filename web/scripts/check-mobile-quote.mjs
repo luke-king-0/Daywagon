@@ -106,7 +106,7 @@ const pricing = {
     },
   },
   version: 'smoke',
-  termsVersion: '2026-12-01.draft',
+  termsVersion: '2026-12-02.preview.1',
 };
 
 const types = {

@@ -11,7 +11,7 @@ import (
 )
 
 // Key kinds in the admin table (pk=kind, sk=id, TTL=deleteAfter). Uses only GetItem, PutItem, UpdateItem,
-// DeleteItem and Query, matching the table's existing least-privilege IAM policy.
+// DeleteItem and Query permissions, including the Put and Delete actions in the checkout exchange.
 const (
 	kindChallenge   = "sms-challenge"
 	kindSession     = "sms-session"
@@ -26,6 +26,7 @@ type client interface {
 	GetItem(ctx context.Context, in *dynamodb.GetItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error)
 	UpdateItem(ctx context.Context, in *dynamodb.UpdateItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error)
 	DeleteItem(ctx context.Context, in *dynamodb.DeleteItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error)
+	TransactWriteItems(ctx context.Context, in *dynamodb.TransactWriteItemsInput, optFns ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error)
 	Query(ctx context.Context, in *dynamodb.QueryInput, optFns ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error)
 }
 
@@ -138,6 +139,11 @@ func (a *AWS) DeleteChallenge(ctx context.Context, key, challengeIDHash string) 
 
 // PutSession writes a customer verification grant under sessionHash.
 func (a *AWS) PutSession(ctx context.Context, sessionHash string, s Session) error {
+	_, err := a.c.PutItem(ctx, &dynamodb.PutItemInput{TableName: &a.table, Item: sessionItem(sessionHash, s)})
+	return err
+}
+
+func sessionItem(sessionHash string, s Session) map[string]types.AttributeValue {
 	item := ddbKey(kindSession, sessionHash)
 	item["bookingId"] = str(s.BookingID)
 	item["tokenHash"] = str(s.TokenHash)
@@ -146,8 +152,7 @@ func (a *AWS) PutSession(ctx context.Context, sessionHash string, s Session) err
 		item["browserHash"] = str(s.BrowserHash)
 	}
 	item["deleteAfter"] = num(s.ExpiresAt.Unix())
-	_, err := a.c.PutItem(ctx, &dynamodb.PutItemInput{TableName: &a.table, Item: item})
-	return err
+	return item
 }
 
 // GetSession reads a live session strongly consistently.
@@ -186,6 +191,32 @@ func (a *AWS) ConsumeDirectory(ctx context.Context, sessionHash string, now time
 		ExpressionAttributeValues: map[string]types.AttributeValue{":now": num(now.Unix()), ":empty": str("")},
 	})
 	if isConditional(err) {
+		return ErrNotFound
+	}
+	return err
+}
+
+// ExchangeCheckout atomically consumes a scoped checkout grant and issues one booking session.
+func (a *AWS) ExchangeCheckout(ctx context.Context, grantHash string, scope Session, now time.Time, sessionHash string, session Session) error {
+	_, err := a.c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+		TransactItems: []types.TransactWriteItem{
+			{Delete: &types.Delete{
+				TableName: &a.table, Key: ddbKey(kindSession, grantHash),
+				ConditionExpression: ptr("deleteAfter > :now AND bookingId = :empty AND tokenHash = :hold AND phoneHash = :phone AND browserHash = :browser"),
+				ExpressionAttributeValues: map[string]types.AttributeValue{
+					":now": num(now.Unix()), ":empty": str(""), ":hold": str(scope.TokenHash),
+					":phone": str(scope.PhoneHash), ":browser": str(scope.BrowserHash),
+				},
+			}},
+			{Put: &types.Put{
+				TableName: &a.table, Item: sessionItem(sessionHash, session),
+				ConditionExpression: ptr("attribute_not_exists(id)"),
+			}},
+		},
+	})
+	var cancelled *types.TransactionCanceledException
+	if errors.As(err, &cancelled) && len(cancelled.CancellationReasons) != 0 &&
+		cancelled.CancellationReasons[0].Code != nil && *cancelled.CancellationReasons[0].Code == "ConditionalCheckFailed" {
 		return ErrNotFound
 	}
 	return err

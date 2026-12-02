@@ -39,7 +39,7 @@ func newAWS(c client, hubLat, hubLng float64) *AWS {
 func (a *AWS) Suggest(ctx context.Context, query string) ([]Suggestion, error) {
 	out, err := a.c.Autocomplete(ctx, &geoplaces.AutocompleteInput{
 		QueryText:    &query,
-		MaxResults:   int32Ptr(maxSuggestions),
+		MaxResults:   int32Ptr(20), // Fetch candidates before filtering neighboring states.
 		BiasPosition: a.bias,
 		Filter: &types.AutocompleteFilter{
 			IncludeCountries: []string{"USA"},
@@ -123,12 +123,12 @@ func label(addr *types.Address, title *string) string {
 
 func int32Ptr(v int32) *int32 { return &v }
 
-var stateAndZIP = regexp.MustCompile(`, ([A-Z]{2}) [0-9]{5}$`)
+var stateAndZIP = regexp.MustCompile(`, ([A-Z]{2})( [0-9]{5})?$`)
 
 func localRegion(addr *types.Address, display string) bool {
 	var region string
 	if addr != nil && addr.Region != nil && addr.Region.Code != nil {
-		region = strings.ToUpper(*addr.Region.Code)
+		region = strings.TrimPrefix(strings.ToUpper(*addr.Region.Code), "US-")
 	}
 	if region == "" {
 		if parts := stateAndZIP.FindStringSubmatch(display); parts != nil {

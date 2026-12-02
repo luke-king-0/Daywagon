@@ -1022,11 +1022,12 @@ type bookingStatusJSON struct {
 	DeliverySlot      *receiptStop    `json:"deliverySlot,omitempty"`
 	CollectionSlot    *receiptStop    `json:"collectionSlot,omitempty"`
 	Packs             *itemCountsJSON `json:"packs,omitempty"`
-	PaidCents         int64           `json:"paidCents,omitempty"`
+	PaidCents         *int64          `json:"paidCents,omitempty"`
 	Product           string          `json:"product,omitempty"`
 	Items             map[string]int  `json:"items,omitempty"`
 	PartyDate         string          `json:"partyDate,omitempty"`
 	Status            string          `json:"status"`
+	CardSaved         bool            `json:"cardSaved,omitempty"`
 	DropoffDate       string          `json:"dropoffDate"`
 	DropoffWindow     string          `json:"dropoffWindow"`
 	// The window labels come from the calendar config, e.g. "Sat 8–11 AM".
@@ -1035,10 +1036,11 @@ type bookingStatusJSON struct {
 	PickupWindow       string `json:"pickupWindow"`
 	PickupWindowLabel  string `json:"pickupWindowLabel"`
 	DepositCents       int64  `json:"depositCents"`
-	// TotalCents and BalanceCents (the total minus the deposit) let the confirmation page show the money. CancelDeadline
-	// is when a free cancel or date change ends (RFC 3339, New York time); it is omitted when the drop-off is unknown.
+	// BalanceCents is the remaining quoted balance, zero when settled or on hold. CancelDeadline is when a
+	// free cancel or date change ends (RFC 3339, New York time), when applicable.
 	TotalCents     int64  `json:"totalCents"`
 	BalanceCents   int64  `json:"balanceCents"`
+	BalanceStatus  string `json:"balanceStatus,omitempty"`
 	CancelDeadline string `json:"cancelDeadline,omitempty"`
 	// SelfPickup is omitted when false, so a doorstep booking reads exactly as before. When true the handoff fields are set
 	// from the booking's snapshot and the drop-off window label is the appointment label.
@@ -1050,10 +1052,6 @@ type bookingStatusJSON struct {
 	HandoffInstructions string `json:"handoffInstructions,omitempty"`
 	// Refunded is set on a cancelled booking whose deposit was refunded or is being refunded.
 	Refunded bool `json:"refunded,omitempty"`
-	// ManagePath is the customer's private manage link (/?manage=<token>), shown only within two hours of the token
-	// being issued, for the return page. The booking id must not stay a cancel or reschedule credential, so later the
-	// owner's admin detail is the only place that returns it.
-	ManagePath string `json:"managePath,omitempty"`
 }
 
 // windowLabel is the calendar's label for a window id (including legacy launch windows so older bookings still
@@ -1068,7 +1066,7 @@ func windowLabel(ws []calendar.Window, id string) string {
 // getBooking serves the Checkout receipt only to a customer with the separate Checkout return proof.
 func getBooking(cfg config.Config, store bookings.Store, sessions *sms.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// The answer can carry the manage link, a credential: keep every answer out of caches.
+		// Receipts contain private booking details.
 		w.Header().Set("Cache-Control", "no-store")
 		id := chi.URLParam(r, "id")
 		if !bookings.ValidID(id) {
@@ -1121,6 +1119,7 @@ func getBooking(cfg config.Config, store bookings.Store, sessions *sms.Service) 
 		out := bookingStatusJSON{
 			PartyDate:          b.Trip.PartyDate.String(),
 			Status:             b.Status,
+			CardSaved:          b.Status == bookings.StatusPendingReview && b.CardSaved,
 			DropoffDate:        b.Trip.DropoffDate.String(),
 			DropoffWindow:      b.Trip.DropoffWindow,
 			DropoffWindowLabel: windowLabel(dropWindows, b.Trip.DropoffWindow),
@@ -1133,7 +1132,9 @@ func getBooking(cfg config.Config, store bookings.Store, sessions *sms.Service) 
 			SelfPickup:         b.SelfPickup,
 			SelfReturn:         b.SelfReturn,
 		}
-		if bookings.BalanceChargeable(b.Status) || b.Status == bookings.StatusPendingReview {
+		unsavedReview := b.Status == bookings.StatusPendingReview && !out.CardSaved
+		receiptReady := bookings.BalanceChargeable(b.Status) || out.CardSaved
+		if receiptReady {
 			out.Reference = "DW-" + strings.ToUpper(id[:10])
 			if verified || sessions != nil && sessions.AuthorizeCheckout(ctx, reservationCookie(r, checkoutGrantCookie), reservationCookie(r, checkoutBrowserCookie), b.HoldID, b.Contact.Phone) == nil {
 				out.DropAddress = b.Dropoff.Label
@@ -1159,29 +1160,39 @@ func getBooking(cfg config.Config, store bookings.Store, sessions *sms.Service) 
 			if !b.SelfReturn || isParty(b) {
 				out.CollectionSlot = receiptWindow(cal, b.Trip.PickupDate, b.Trip.PickupWindow, b.SelfReturn)
 			}
-			if bookings.BalanceChargeable(b.Status) {
-				out.PaidCents = out.DepositCents
-			}
+		}
+		paid := int64(0)
+		if b.DepositPaymentIntentID != "" {
+			paid = out.DepositCents
 		}
 		balanceState := bookings.EffectiveBalanceStatus(b)
 		if balanceState == bookings.BalancePaid {
-			out.PaidCents += out.BalanceCents
+			paid += out.BalanceCents
 		}
-		if balanceState == bookings.BalanceNone || balanceState == bookings.BalancePaid {
+		if bookings.BalanceChargeable(b.Status) || paid > 0 {
+			out.PaidCents = &paid
+		}
+		if bookings.BalanceChargeable(b.Status) {
+			out.BalanceStatus = balanceState
+			if b.IsShortDelivery() && balanceState != bookings.BalancePaid && balanceState != bookings.BalanceNone {
+				out.BalanceStatus = "held"
+			}
+		}
+		if b.Status == bookings.StatusCancelled || balanceState == bookings.BalanceNone ||
+			balanceState == bookings.BalancePaid || out.BalanceStatus == "held" {
 			out.BalanceCents = 0
 		}
 		if isParty(b) {
 			out.Product, out.Items = productParty, partyItemsOf(b)
 		}
-		if at, ok := cancelPolicyFor(b).Deadline(cal, b); ok {
-			out.CancelDeadline = at.Format(time.RFC3339)
+		if !b.HandoffConfirmed() && b.Status != bookings.StatusCancelled && !unsavedReview {
+			if at, ok := cancelPolicyFor(b).Deadline(cal, b); ok {
+				out.CancelDeadline = at.Format(time.RFC3339)
+			}
 		}
 		out.Refunded = b.Status == bookings.StatusCancelled && (b.DepositRefundID != "" || b.DepositRefundFailed)
-		if b.SelfPickup && b.Handoff != nil {
+		if !unsavedReview && b.SelfPickup && b.Handoff != nil {
 			out.HandoffLabel, out.HandoffAddress, out.HandoffInstructions = b.Handoff.Label, b.Handoff.Address, b.Handoff.Instructions
-		}
-		if bookings.WantsToken(b.Status, b.CardSaved) {
-			out.ManagePath = bookingManagePath(ctx, store, id, !verified)
 		}
 		writeJSON(w, http.StatusOK, out)
 	}
