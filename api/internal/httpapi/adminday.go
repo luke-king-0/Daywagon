@@ -324,6 +324,7 @@ type handoffJSON struct {
 }
 
 type bookingDetailJSON struct {
+	CancelFreeHours    int              `json:"cancelFreeHours"`
 	Revision           int              `json:"revision"`
 	ID                 string           `json:"id"`
 	Status             string           `json:"status"`
@@ -443,7 +444,8 @@ func adminBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 		cal := calendarFor(cfg)
 		q := b.Quote
 		out := bookingDetailJSON{
-			ID: b.ID, Status: b.Status, Revision: b.Revision, Mode: b.Mode, Plan: b.Trip.Plan,
+			CancelFreeHours: cancelPolicyFor(b).FullRefundHours,
+			ID:              b.ID, Status: b.Status, Revision: b.Revision, Mode: b.Mode, Plan: b.Trip.Plan,
 			DropoffDate: b.Trip.DropoffDate.String(), DropoffWindow: b.Trip.DropoffWindow,
 			DropoffWindowLabel: windowLabel(cal.DropoffWindows(b.SelfPickup), b.Trip.DropoffWindow),
 			PickupDate:         b.Trip.PickupDate.String(), PickupWindow: b.Trip.PickupWindow,

@@ -538,8 +538,8 @@ const HISTORY_LABEL: Record<string, string> = {
 };
 
 const HISTORY_REASON_LABEL: Record<string, string> = {
-  full_refund: 'Full refund (72+ hours before delivery)',
-  late_cancel: 'Inside 72-hour cutoff',
+  full_refund: 'Full refund under cancellation policy',
+  late_cancel: 'Inside cancellation cutoff',
   no_deposit_paid: 'No deposit was paid',
 };
 

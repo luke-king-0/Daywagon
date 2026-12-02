@@ -8,9 +8,9 @@ Baseline `983d5bc`. S1–S6 refer to Sol’s numbered findings. N1–N12 refer t
 - [x] S5/N10b — Compute the restored quote key once. Verify refresh/back navigation and stale results.
 - [x] S5/N10c — Extract moving controls, retaining keyboard navigation, focus and quote orchestration.
 - [x] N10d — Consolidate the three address slots and isolate quote fetching where useful. Verify independent pickup, collection, party address and stale responses.
-- [ ] N11a — Group the frontend by feature in incremental moves. Put shared item presentation in a neutral home. Verify customer, manage and owner entry points after each move.
-- [ ] N11b — Give feature CSS clear owners. Check load order and responsive layouts before and after each move.
-- [ ] S/N architecture drafts — Publish the extension recipes in ARCHITECTURE.md using the verified final paths.
+- [x] N11a — Group the frontend by feature in incremental moves. Put shared item presentation in a neutral home. Verify customer, manage and owner entry points after each move.
+- [x] N11b — Give feature CSS clear owners. Check load order and responsive layouts before and after each move.
+- [x] S/N architecture drafts — Publish the extension recipes in ARCHITECTURE.md using the verified final paths.
 
 ## Remaining findings
 
@@ -53,6 +53,8 @@ Each entry records the individual checklist item, test result, deployed revision
 - S5/N10c · PR #46, code `6135d96`, deployed main `c8b19b4`. Local tests, lint, build and CI passed. Dev health and assets matched. A browser verified arrow-key selection and focus, three-bedroom preset quantities, manual override clearing the preset, and a refreshed server quote reflecting the new counts.
 
 - N10d · PR #47, code `af0f62d`, deployed main `2e6be89`. Local tests, lint, build and CI passed. Dev health and assets matched. Browser verified separate drafts across product switches, selected both moving addresses, and cancelled a delivery edit without losing either selection. Retained quote fetching beside its state in QuotePage: it coordinates the active input key, result, persisted quote and stale-response cleanup; splitting that effect alone would require passing those dependencies back and forth.
+
+- N11a, N11b, architecture guide · PR #48, code `c1857a3`, deployed main `ed0ab50`. Local test/lint/build and CI passed. Health and homepage assets matched. All 12 screenshots (moving, party, reservation lookup and owner sign-in at 390, 768 and 1280 px) matched the prior deployment byte-for-byte. Owner coverage here was the sign-in screen; authenticated views were covered by local tests.
 
 ## Before and after scorecard
 

@@ -1028,9 +1028,11 @@ export function QuotePage() {
                   </li>
                   <li>
                     <Check />
-                    {party
-                      ? 'Free reschedule or a full deposit back if you cancel 48 hours ahead'
-                      : 'Full deposit back if you cancel 72 hours ahead'}
+                    {pricing.cancelFreeHours
+                      ? party
+                        ? `Free reschedule or a full deposit back if you cancel ${pricing.cancelFreeHours.party} hours ahead`
+                        : `Full deposit back if you cancel ${pricing.cancelFreeHours.moving} hours ahead`
+                      : 'See rental terms for cancellation and refund timing'}
                   </li>
                   <li>
                     <Check />

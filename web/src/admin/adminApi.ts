@@ -114,6 +114,7 @@ export interface AdminPlace {
 }
 
 export interface BookingDetail {
+  cancelFreeHours?: number;
   id: string;
   revision: number;
   status: string;

@@ -966,9 +966,11 @@ func TestPartialAmount(t *testing.T) {
 }
 
 func TestCancelPartialRefundUnderAnotherPolicy(t *testing.T) {
-	orig := cancelPolicy
-	cancelPolicy = func() bookings.CancelPolicy { return bookings.CancelPolicy{FullRefundHours: 72, LateRefundCents: 1000} }
-	t.Cleanup(func() { cancelPolicy = orig })
+	orig := cancelPolicyFor
+	cancelPolicyFor = func(bookings.Booking) bookings.CancelPolicy {
+		return bookings.CancelPolicy{FullRefundHours: 72, LateRefundCents: 1000}
+	}
+	t.Cleanup(func() { cancelPolicyFor = orig })
 	e := newActEnv(t, true)
 	id, _ := e.seedTrip(bookings.StatusConfirmed, today().AddDays(1), today().AddDays(8), "wke-0800", true)
 	tok := e.token(id)
