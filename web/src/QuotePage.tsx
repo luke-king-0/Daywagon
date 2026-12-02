@@ -308,7 +308,7 @@ export function QuotePage() {
   );
   const [result, setResult] = useState<Quote | null>(saved?.result ?? null);
   // The inputs the current result was priced for. Only a result that matches the current inputs is saved.
-  const [resultKey, setResultKey] = useState<string | null>(
+  const [resultKey, setResultKey] = useState<string | null>(() =>
     saved
       ? quoteInputKey({
           dropoff: saved.dropoff,
@@ -360,23 +360,7 @@ export function QuotePage() {
       : '',
   );
   // Skip one initial /api/quote call when restoring a persisted quote unchanged.
-  const restoredKey = useRef<string | null>(
-    saved
-      ? quoteInputKey({
-          dropoff: saved.dropoff,
-          pickup: saved.pickup,
-          selfReturn: saved.party
-            ? saved.pricing.selfPickupAvailable === true && saved.party.self
-            : saved.selfReturn,
-          selfPickup:
-            saved.pricing.selfPickupAvailable === true &&
-            (saved.party ? saved.party.self : saved.selfPickupOn),
-          plan: saved.plan,
-          addOns: saved.addOns,
-          party: saved.party?.items ?? null,
-        })
-      : null,
-  );
+  const restoredKey = useRef(resultKey);
   // The address being edited from its summary row. The field replaces the row until it is confirmed again.
   const [editing, setEditing] = useState<'drop' | 'pickup' | null>(null);
   const savedEdit = useRef<PickedAddress | null>(null);
