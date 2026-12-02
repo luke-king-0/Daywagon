@@ -75,6 +75,7 @@ func writeSelfPickupUnavailable(w http.ResponseWriter) {
 }
 
 type windowJSON struct {
+	EndMinute int    `json:"endMinute"`
 	ID        string `json:"id"`
 	Label     string `json:"label"`
 	Available bool   `json:"available"`
@@ -294,14 +295,16 @@ func serveAvailability(w http.ResponseWriter, r *http.Request, cfg config.Config
 	buildWindows := func(d calendar.Date, list []calendar.Window) []windowJSON {
 		out := make([]windowJSON, 0, len(list))
 		for _, win := range list {
+			window := windowJSON{ID: win.ID, Label: win.Label, EndMinute: win.EndMinute}
 			switch {
 			case blocked.WindowBlocked(d, win.ID):
-				out = append(out, windowJSON{ID: win.ID, Label: win.Label, Available: false, Reason: "blocked"})
+				window.Reason = "blocked"
 			case slotUsage[stock.Slot{Date: d, WindowID: win.ID}] >= capPerWindow:
-				out = append(out, windowJSON{ID: win.ID, Label: win.Label, Available: false, Reason: "full"})
+				window.Reason = "full"
 			default:
-				out = append(out, windowJSON{ID: win.ID, Label: win.Label, Available: true})
+				window.Available = true
 			}
+			out = append(out, window)
 		}
 		return out
 	}

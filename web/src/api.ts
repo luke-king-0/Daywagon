@@ -240,6 +240,7 @@ export function quote(req: QuoteRequest, signal?: AbortSignal): Promise<Quote> {
 }
 
 export interface AvailabilityWindow {
+  endMinute?: number;
   id: string;
   label: string;
   // Omitted in older fixtures: treat undefined as available.

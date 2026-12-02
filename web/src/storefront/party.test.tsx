@@ -9,7 +9,11 @@ import {
 } from '@testing-library/preact';
 import { App } from '../App';
 import { resetTracking } from '../api';
-import { partyCollectionDays, partyOptions, endsByNoon } from './DatePicker';
+import {
+  partyCollectionDays,
+  partyOptions,
+  partyDeliveryDays,
+} from './DatePicker';
 import { itemsForGuests } from './PartyPicker';
 import { resetSource } from '../source';
 
@@ -56,22 +60,22 @@ const QUOTE = {
   pricingVersion: 'v1',
 };
 
-const day = (date: string, windows: [string, string][]) => ({
+const day = (date: string, windows: [string, string, number][]) => ({
   date,
-  windows: windows.map(([id, label]) => ({ id, label })),
+  windows: windows.map(([id, label, endMinute]) => ({ id, label, endMinute })),
   available: true,
   fits: true,
   pickupFits: true,
 });
 // 2026-12-12 is a Saturday.
 const DAYS = [
-  day('2026-12-11', [['fri-pm', 'Fri 5–8 PM']]),
+  day('2026-12-11', [['fri-pm', 'Fri 5–8 PM', 1200]]),
   day('2026-12-12', [
-    ['sat-am', 'Sat 8–11 AM'],
-    ['sat-pm', 'Sat 1–4 PM'],
+    ['sat-am', 'Sat 8–11 AM', 660],
+    ['sat-pm', 'Sat 1–4 PM', 960],
   ]),
-  day('2026-12-13', [['sun-pm', 'Sun 1–4 PM']]),
-  day('2026-12-14', [['mon-pm', 'Mon 5–8 PM']]),
+  day('2026-12-13', [['sun-pm', 'Sun 1–4 PM', 960]]),
+  day('2026-12-14', [['mon-pm', 'Mon 5–8 PM', 1200]]),
 ];
 
 function stub(pricing: unknown = PARTY_PRICING) {
@@ -127,10 +131,18 @@ afterEach(() => {
 });
 
 describe('party date rules', () => {
-  it('reads whether a window ends by noon', () => {
-    expect(endsByNoon('Sat 8–11 AM')).toBe(true);
-    expect(endsByNoon('Sat 1–4 PM')).toBe(false);
-    expect(endsByNoon('Sun 8 AM–12 PM')).toBe(true);
+  it('includes a window ending exactly at noon regardless of its label', () => {
+    const date = '2026-12-12';
+    const options = partyDeliveryDays(
+      [
+        day(date, [
+          ['early', 'Handoff', 720],
+          ['late', 'Handoff', 721],
+        ]),
+      ],
+      date,
+    );
+    expect(options[0].windows.map((w) => w.id)).toEqual(['early']);
   });
 
   it('offers Friday, Saturday and Sunday parties that fit', () => {

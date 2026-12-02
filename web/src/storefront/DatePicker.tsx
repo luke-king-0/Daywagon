@@ -146,17 +146,6 @@ function weekdayOf(date: string): number {
   return new Date(`${date}T12:00:00Z`).getUTCDay();
 }
 
-// True when a window label such as "Sat 8–11 AM" ends at or before noon.
-export function endsByNoon(label: string): boolean {
-  const m = /[–-]\s*(\d{1,2})(?::(\d{2}))?\s*(AM|PM)/i.exec(label);
-  if (!m) return false;
-  const end =
-    (Number(m[1]) % 12) * 60 +
-    Number(m[2] ?? 0) +
-    (m[3].toUpperCase() === 'PM' ? 720 : 0);
-  return end <= 720;
-}
-
 // The delivery days for a party, each with the windows that may be used on it.
 export function partyDeliveryDays(
   days: AvailabilityDay[],
@@ -168,7 +157,9 @@ export function partyDeliveryDays(
     if (!day) return [];
     const windows =
       date === party
-        ? day.windows.filter((w) => endsByNoon(w.label))
+        ? day.windows.filter(
+            (w) => w.endMinute !== undefined && w.endMinute <= 12 * 60,
+          )
         : day.windows;
     return windows.length > 0 ? [{ ...day, windows }] : [];
   });
