@@ -18,9 +18,9 @@ const (
 	BigTotes   = "bigTotes"
 	SmallTotes = "smallTotes"
 	Dollies    = "dollies"
-	Chairs     = "chairs"
-	Tables6    = "tables6"
-	Coolers    = "coolers"
+	Chairs     = pricing.Chairs
+	Tables6    = pricing.Tables6
+	Coolers    = pricing.Coolers
 )
 
 // Types lists every stock type in a fixed order.

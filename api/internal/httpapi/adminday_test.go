@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -190,7 +192,7 @@ func (e *dayEnv) seed(hold string, status string, mut func(*bookings.Booking)) s
 func TestAdminDayEndpointsNeedASession(t *testing.T) {
 	e := newDayEnv(t)
 	id := e.seed("a0000000000000000000000000000001", bookings.StatusConfirmed, nil)
-	for _, path := range []string{"/day?date=2026-12-05", "/upcoming?from=2026-12-05", "/bookings/" + id} {
+	for _, path := range []string{"/week?from=2026-12-05", "/day?date=2026-12-05", "/upcoming?from=2026-12-05", "/bookings/" + id} {
 		wantStatus(t, e.do(adminReq{method: http.MethodGet, path: path}), http.StatusUnauthorized, "unauthorized")
 		wantStatus(t, e.do(adminReq{method: http.MethodGet, path: path, cookie: "nope"}), http.StatusUnauthorized, "unauthorized")
 	}
@@ -443,7 +445,7 @@ func TestAdminDayLogsNoPersonalData(t *testing.T) {
 	id := e.seed("a0000000000000000000000000000001", bookings.StatusConfirmed, nil)
 	e.log.Reset()
 	e.h = NewRouter(RouterDeps{Config: config.Config{}, Bookings: failingGet{e.store}, Admin: e.svc})
-	for _, path := range []string{"/day?date=2026-12-05", "/bookings/" + id} {
+	for _, path := range []string{"/week?from=2026-12-05", "/day?date=2026-12-05", "/bookings/" + id} {
 		wantStatus(t, e.do(adminReq{method: http.MethodGet, path: path, cookie: e.cookie}), http.StatusServiceUnavailable, "booking_unavailable")
 	}
 	for _, secret := range []string{"Pat Doe", "5135550100", "pat@example.com", "1 Main St", "Gate code"} {
@@ -572,5 +574,26 @@ func TestAdminDayKindTieBreakAtSameStart(t *testing.T) {
 	first, second := got[0].(map[string]any), got[1].(map[string]any)
 	if first["bookingId"] != drop || first["kind"] != "dropoff" || second["bookingId"] != pick || second["kind"] != "pickup" {
 		t.Fatalf("order = %+v", got)
+	}
+}
+
+func TestWeekMatchesDailyStopsAcrossMonthBoundary(t *testing.T) {
+	e := newDayEnv(t)
+	e.seed("a0000000000000000000000000000001", bookings.StatusConfirmed, nil)
+	start := calendar.Date("2026-11-30")
+	w := e.do(adminReq{method: http.MethodGet, path: "/week?from=" + start.String(), cookie: e.cookie})
+	wantStatus(t, w, http.StatusOK, "")
+	var days []struct {
+		Date  string
+		Stops []any
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &days); err != nil || len(days) != 7 {
+		t.Fatalf("week length %d, error %v", len(days), err)
+	}
+	for i, day := range days {
+		date := start.AddDays(i).String()
+		if day.Date != date || !reflect.DeepEqual(day.Stops, e.get("/day?date=" + date)["stops"]) {
+			t.Fatalf("week differs from day %s", date)
+		}
 	}
 }

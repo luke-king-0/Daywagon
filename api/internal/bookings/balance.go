@@ -1,9 +1,8 @@
 package bookings
 
 import (
-	"encoding/hex"
 	"errors"
-	"strings"
+	"regexp"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
@@ -113,16 +112,7 @@ func balanceInit(b Booking, u *types.Update) {
 	}
 }
 
-// ValidSubmissionID reports whether a client submission ID is a lowercase UUID v4.
-func ValidSubmissionID(id string) bool {
-	if len(id) != 36 || id[8] != '-' || id[13] != '-' || id[18] != '-' || id[23] != '-' ||
-		id[14] != '4' || (id[19] != '8' && id[19] != '9' && id[19] != 'a' && id[19] != 'b') {
-		return false
-	}
-	for _, part := range []string{id[:8], id[9:13], id[14:18], id[19:23], id[24:]} {
-		if _, err := hex.DecodeString(part); err != nil || part != strings.ToLower(part) {
-			return false
-		}
-	}
-	return true
-}
+var submissionIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+// ValidSubmissionID reports whether id is a lowercase UUID v4.
+func ValidSubmissionID(id string) bool { return submissionIDPattern.MatchString(id) }

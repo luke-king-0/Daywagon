@@ -35,6 +35,11 @@ func parseSlotKey(k string) (Slot, bool) {
 	return s, s.Valid()
 }
 
+// ReturnNeedsWindow reports whether collection or handoff return requires an owner appointment.
+func ReturnNeedsWindow(plan string, selfReturn bool) bool {
+	return !selfReturn || plan == pricing.PartyPlan
+}
+
 // TripSlots returns the window slots occupied by a trip's owner stops. Drop-off (doorstep delivery or self-pickup
 // handoff appointment) counts as one stop; doorstep collection counts as one stop; party self-return also claims its
 // handoff return window so the owner can count returned items; moving tote self-return needs no owner appointment.
@@ -44,7 +49,7 @@ func TripSlots(t Trip) map[Slot]int {
 	if t.DropoffDate.Valid() && t.DropoffWindow != "" {
 		out[Slot{Date: t.DropoffDate, WindowID: t.DropoffWindow}]++
 	}
-	if (!t.SelfReturn || t.Plan == pricing.PartyPlan) && t.PickupDate.Valid() && t.PickupWindow != "" {
+	if ReturnNeedsWindow(t.Plan, t.SelfReturn) && t.PickupDate.Valid() && t.PickupWindow != "" {
 		out[Slot{Date: t.PickupDate, WindowID: t.PickupWindow}]++
 	}
 	return out
@@ -116,7 +121,7 @@ func tripBlockWindows(t Trip) map[calendar.Date][]string {
 		if _, ok := out[t.PickupDate]; !ok {
 			out[t.PickupDate] = nil
 		}
-		if (!t.SelfReturn || t.Plan == pricing.PartyPlan) && t.PickupWindow != "" && !slices.Contains(out[t.PickupDate], t.PickupWindow) {
+		if ReturnNeedsWindow(t.Plan, t.SelfReturn) && t.PickupWindow != "" && !slices.Contains(out[t.PickupDate], t.PickupWindow) {
 			out[t.PickupDate] = append(out[t.PickupDate], t.PickupWindow)
 		}
 	}

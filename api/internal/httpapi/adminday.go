@@ -134,21 +134,67 @@ func adminDay(cfg config.Config, store bookings.Store) http.HandlerFunc {
 	}
 }
 
+// adminWeek reads exactly seven business dates, sharing the booking reads across stops.
+func adminWeek(cfg config.Config, store bookings.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if store == nil {
+			storeUnavailable(w, "booking_unavailable")
+			return
+		}
+		start, ok := parseDay(w, r.URL.Query().Get("from"))
+		if !ok {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), dayTimeout)
+		defer cancel()
+		items, err := store.Schedule(ctx, start, start.AddDays(6))
+		if err != nil {
+			scheduleReadFailed(ctx, w, "admin week read failed", err)
+			return
+		}
+		byDate := map[calendar.Date][]bookings.ScheduleItem{}
+		for _, item := range items {
+			byDate[item.Date] = append(byDate[item.Date], item)
+		}
+		type weekDay struct {
+			Date  calendar.Date `json:"date"`
+			Stops []stopJSON    `json:"stops"`
+		}
+		days := make([]weekDay, 7)
+		cache := map[string]bookings.Booking{}
+		cal := calendarFor(cfg)
+		for i := range days {
+			date := start.AddDays(i)
+			stops, err := scheduleStops(ctx, cal, store, byDate[date], cache)
+			if err != nil {
+				scheduleReadFailed(ctx, w, "admin week read failed", err)
+				return
+			}
+			days[i] = weekDay{Date: date, Stops: stops}
+		}
+		writeJSON(w, http.StatusOK, days)
+	}
+}
+
 // dayStops lists one day's stops, by window start then kind.
 func dayStops(ctx context.Context, cal calendar.Config, store bookings.Store, date calendar.Date) ([]stopJSON, error) {
 	items, err := store.Schedule(ctx, date, date)
 	if err != nil {
 		return nil, err
 	}
+	return scheduleStops(ctx, cal, store, items, map[string]bookings.Booking{})
+}
+
+func scheduleStops(ctx context.Context, cal calendar.Config, store bookings.Store, items []bookings.ScheduleItem, cache map[string]bookings.Booking) ([]stopJSON, error) {
 	type keyed struct {
 		start int
 		stop  stopJSON
 	}
-	cache := map[string]bookings.Booking{}
 	var rows []keyed
 	for _, it := range items {
 		b, seen := cache[it.BookingID]
 		if !seen {
+			var err error
 			b, err = store.Get(ctx, it.BookingID)
 			if errors.Is(err, bookings.ErrNotFound) {
 				RequestLogger(ctx).WarnContext(ctx, "schedule item without booking", "event", "schedule.orphan", "kind", "schedule_orphan")

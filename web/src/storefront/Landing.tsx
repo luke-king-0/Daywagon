@@ -108,9 +108,11 @@ function faqs(p: Pricing): { q: string; a: string }[] {
 export function Landing({
   pricing,
   party = false,
+  showWaitlist = false,
 }: {
   pricing: Pricing;
   party?: boolean;
+  showWaitlist?: boolean;
 }) {
   const { owner } = SITE_CONTENT;
   return (
@@ -149,7 +151,7 @@ export function Landing({
         </div>
       </section>
 
-      {!pricing.party && <SeatingWaitlist />}
+      {showWaitlist && <SeatingWaitlist />}
 
       {owner && (
         <section class="land-section owner" id="owner" aria-labelledby="own-h">

@@ -12,7 +12,7 @@ import (
 	"net/http"
 	"net/mail"
 	"net/url"
-	"regexp"
+
 	"strconv"
 	"strings"
 	"time"
@@ -100,11 +100,6 @@ func (r bookingRequest) datesMatch(t stock.Trip) bool {
 		same(r.PickupDate, t.PickupDate.String()) && same(r.PickupWindow, t.PickupWindow)
 }
 
-var submissionIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-
-// validSubmissionID is a lowercase UUID v4.
-func validSubmissionID(id string) bool { return submissionIDPattern.MatchString(id) }
-
 // fingerprint is the SHA-256 (hex) of the normalized request: everything that makes one customer's booking differ
 // from another's on the same hold. The contact is normalized the way it is stored, with the email lowercased. The trip
 // dates are not hashed as sent: the hold id fixes the held dates and datesMatch has already required any sent date to
@@ -125,7 +120,7 @@ func (r bookingRequest) fingerprint(c bookings.Contact, plan string) string {
 		c.Name, c.Phone, strings.ToLower(c.Email), c.Notes, r.TermsVersion,
 	}
 	if r.Product == pricing.Party {
-		for _, k := range []string{"chairs", "tables6", "coolers"} {
+		for _, k := range pricing.PartySKUs() {
 			fields = append(fields, strconv.Itoa(r.Items[k]))
 		}
 	}
@@ -241,7 +236,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 			return
 		}
-		if !validSubmissionID(req.SubmissionID) {
+		if !bookings.ValidSubmissionID(req.SubmissionID) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_submission"})
 			return
 		}

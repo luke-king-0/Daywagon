@@ -18,7 +18,7 @@ Baseline `983d5bc`. S1–S6 refer to Sol’s numbered findings. N1–N12 refer t
 - [x] S2/N1 — Remove obsolete confirmation callbacks and evaluate the unused balance-failure template separately. Preserve failure diagnostics and verify exactly-once queue insertion on replay.
 - [ ] S3 — Share return-window classification across HTTP and stock while preserving transaction conditions. Test hybrid trips, self-return and blocked windows.
 - [x] S4/N2 — Use named router dependencies. Verify middleware order, missing providers and configured routes.
-- [ ] N5 — Derive noon eligibility from actual window end times. Verify boundary and label independence.
+- [x] N5 — Derive noon eligibility from actual window end times. Verify boundary and label independence.
 - [ ] N3 — Resolve the pricing fallback waitlist flash. Check endpoint consumers before retiring signup and preserve existing leads.
 - [ ] N7 — Share SMS error presentation and consent wording where semantics match. Verify both checkout and lookup flows.
 - [ ] N8a — Consolidate submission ID validation. Verify acceptance and rejection at each boundary.
@@ -62,6 +62,21 @@ Each entry records the individual checklist item, test result, deployed revision
 - S4/N2 · PR #50, code `c9e959a`, deployed main `3e4a691`. Tests, lint, build and CI passed. Dev served the expected revision and assets. A real quote restored and expired as expected. Reservation results, the owner day and the private SMS outbox returned 401 without credentials.
 
 - S2/N1 · PR #51, code `46dc5ca`, deployed main `287427f`. Replay and balance diagnostic tests, lint, build and CI passed. Dev health/assets matched. Verified fake checkout, private confirmation email capture, reservation lookup and cancellation.
+
+- N5 · PR #52, code `0afb40c`, deployed main `5dcd511`. Dev health and assets matched. Live weekend availability for delivery and self-pickup returned 720 and 840 minutes for windows ending at noon and 2 pm. The calendar regression covers noon versus 12:01 with identical labels.
+
+### Final combined batch (pending review and dev verification)
+
+| Finding | Decision and verification |
+| --- | --- |
+| S3 | Share the attended-return rule across HTTP block checks, slot counting and transaction conditions. Retain the separate legacy migration logic. Run blocked-window, hybrid trip and stock tests. |
+| N3 | Show the waitlist only after live pricing confirms party rentals are unavailable. Keep the signup API and existing leads for clients that still use them. |
+| N7 | Share verification consent and error wording. Checkout and lookup keep their distinct invalid-phone instructions and help links. |
+| N8a | Use the same lowercase UUID-v4 validator at checkout and in the booking store. |
+| N9a | The hold fixes the product and item counts. A changed quantity on the same hold is refused by the API. A new hold gets a new retry ID. Preserve existing saved digests and fingerprints. |
+| S6/N9b | Retain synchronous SHA-256. Web Crypto digest requires a secure context and a promise. Removing the existing implementation would drop the supported fallback or change how the submit handler captures an attempt before its first await. A second implementation would add complexity. Existing vectors, saved-entry migration and storage failure tests exercise the current path. |
+| N4 | Put ordered party SKU identifiers in pricing and reuse them in stock, owner counts, quote lines and fingerprints. Preserve persisted identifiers and historical order. |
+| N12 | Add an authenticated fixed seven-day read. Group one schedule range by business date, reuse booking reads across days, and fail the entire request if hydration fails. Compare with daily responses across a month boundary and verify unauthenticated denial. |
 
 ## Before and after scorecard
 

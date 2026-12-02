@@ -41,9 +41,7 @@ export function AdminWeek({ onExpired }: { onExpired: () => void }) {
   const state = useAdminData(
     async () => {
       const [days, blocked] = await Promise.all([
-        Promise.all(
-          Array.from({ length: 7 }, (_, i) => adminApi.day(addDays(start, i))),
-        ),
+        adminApi.week(start),
         adminApi.blocks(start, end),
       ]);
       const timed = days

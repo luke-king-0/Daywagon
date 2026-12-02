@@ -73,6 +73,25 @@ describe('requestDigest', () => {
 });
 
 describe('submissionIdFor', () => {
+  it('reuses a party attempt on retry and issues a new id for a replacement hold', () => {
+    const party = {
+      ...REQ,
+      product: 'party',
+      plan: 'party-weekend',
+      items: { chairs: 24, tables6: 4 },
+    };
+    const first = submissionIdFor(party);
+    expect(
+      submissionIdFor({ ...party, items: { ...party.items } } as typeof party),
+    ).toBe(first);
+    const amended = {
+      ...party,
+      holdId: 'new-hold',
+      items: { chairs: 25, tables6: 4 },
+    };
+    expect(submissionIdFor(amended)).not.toBe(first);
+  });
+
   it('stores the id and digest only', () => {
     const id = submissionIdFor(REQ);
     expect(

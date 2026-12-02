@@ -284,6 +284,7 @@ export function QuotePage() {
   const [pricing, setPricing] = useState<Pricing>(
     saved?.pricing ?? FALLBACK_PRICING,
   );
+  const [pricingLoaded, setPricingLoaded] = useState(false);
   const [pricingFailed, setPricingFailed] = useState(false);
   // True once /api/pricing has answered, either way. Until then a party link waits instead of flashing the tote page.
   const [pricingSettled, setPricingSettled] = useState(Boolean(saved));
@@ -315,6 +316,7 @@ export function QuotePage() {
       (p) => {
         if (!cancelled) {
           setPricing(p);
+          setPricingLoaded(true);
           setPricingFailed(false);
           setPricingSettled(true);
         }
@@ -1269,7 +1271,13 @@ export function QuotePage() {
           </aside>
         )}
       </div>
-      {onQuoteStep && <Landing pricing={pricing} party={party} />}
+      {onQuoteStep && (
+        <Landing
+          pricing={pricing}
+          party={party}
+          showWaitlist={pricingLoaded && !pricingFailed && !pricing.party}
+        />
+      )}
     </>
   );
 }

@@ -1,3 +1,4 @@
+import { addDays } from '../shared/dates';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   cleanup,
@@ -738,14 +739,14 @@ describe('booking detail', () => {
 });
 
 it('opens a seven-day owner calendar with booking links in time order and navigates weeks', async () => {
-  let dayReads = 0;
+  let weekReads = 0;
   stub(
     signedIn({
       'GET /api/admin/blocks': json({ blocks: [] }),
-      'GET /api/admin/day': (_, url) => {
-        const date = url!.searchParams.get('date');
+      'GET /api/admin/week': (_, url) => {
+        const date = url!.searchParams.get('from')!;
         const stops =
-          dayReads++ === 0
+          weekReads++ === 0
             ? [
                 {
                   ...STOPS[0],
@@ -755,7 +756,12 @@ it('opens a seven-day owner calendar with booking links in time order and naviga
                 { ...STOPS[1], startMinute: 480, customerName: 'Morning stop' },
               ]
             : [];
-        return json({ date, stops })({});
+        return json(
+          Array.from({ length: 7 }, (_, i) => ({
+            date: addDays(date, i),
+            stops: i === 0 ? stops : [],
+          })),
+        )({});
       },
     }),
   );
@@ -778,7 +784,7 @@ it('opens a seven-day owner calendar with booking links in time order and naviga
     expect(document.querySelectorAll('.week-column')).toHaveLength(7),
   );
   expect(screen.queryByRole('link', { name: /Morning stop/ })).toBeNull();
-  expect(dayReads).toBe(14);
+  expect(weekReads).toBe(2);
 });
 
 describe('devices', () => {

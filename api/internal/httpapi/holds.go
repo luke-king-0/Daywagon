@@ -124,12 +124,11 @@ func blockedIndex(ctx context.Context, blk blocks.Store, from, to calendar.Date)
 
 // tripBlocked reports whether either stop of a trip falls on a whole-day block or a single-window block. Moving
 // self-return has no window stop, so only a whole-day block stops it; party self-return uses an attended return window.
-func tripBlocked(ix blocks.Index, drop calendar.Date, dropWin string, pick calendar.Date, pickWin string, selfReturn bool, plan ...string) bool {
+func tripBlocked(ix blocks.Index, drop calendar.Date, dropWin string, pick calendar.Date, pickWin string, selfReturn bool, plan string) bool {
 	if ix.WindowBlocked(drop, dropWin) {
 		return true
 	}
-	party := len(plan) > 0 && plan[0] == pricing.PartyPlan
-	if selfReturn && !party {
+	if !stock.ReturnNeedsWindow(plan, selfReturn) {
 		return ix.DayBlocked(pick)
 	}
 	return ix.WindowBlocked(pick, pickWin)

@@ -12,7 +12,7 @@ import {
 } from '../api';
 import { SiteHeader } from '../shared/SiteHeader';
 import { formatDay } from '../shared/dates';
-import { SMSPolicyLinks } from '../shared/SMSPolicyLinks';
+import { SMSConsent, smsError } from '../shared/SMSConsent';
 import { SupportContact } from '../shared/SupportContact';
 import { SITE_CONTENT } from '../shared/siteContent';
 
@@ -38,22 +38,6 @@ export function ReservationHelp() {
   );
 }
 
-function smsError(err: unknown): string {
-  if (err instanceof RequestError) {
-    switch (err.code) {
-      case 'invalid_phone':
-        return 'Enter the 10-digit US phone number used for the booking.';
-      case 'invalid_code':
-        return 'That code didn’t work or has expired. Check it or request a new code.';
-      case 'resend_too_soon':
-        return 'Wait a moment before asking for another code.';
-      case 'too_many_attempts':
-        return 'Too many attempts. Wait a few minutes and try again.';
-    }
-  }
-  return 'Text messaging is unavailable right now. Try again later or contact us for help.';
-}
-
 export function ReservationLookup(props: { oldCheckout?: boolean }) {
   const [results, setResults] = useState<ReservationDirectoryEntry[] | null>();
   const [working, setWorking] = useState(false);
@@ -70,7 +54,12 @@ export function ReservationLookup(props: { oldCheckout?: boolean }) {
       if (!current()) return;
       setResults(null);
       if (!(err instanceof RequestError && err.status === 401))
-        setError(smsError(err));
+        setError(
+          smsError(
+            err,
+            'Enter the 10-digit US phone number used for the booking.',
+          ),
+        );
     }
   };
   useEffect(() => {
@@ -100,7 +89,12 @@ export function ReservationLookup(props: { oldCheckout?: boolean }) {
         setResults(null);
         setError('Verify your phone again to open a reservation.');
       } else {
-        setError(smsError(err));
+        setError(
+          smsError(
+            err,
+            'Enter the 10-digit US phone number used for the booking.',
+          ),
+        );
       }
       setWorking(false);
     }
@@ -114,7 +108,12 @@ export function ReservationLookup(props: { oldCheckout?: boolean }) {
       reads.current++;
       setResults(null);
     } catch (err) {
-      setError(smsError(err));
+      setError(
+        smsError(
+          err,
+          'Enter the 10-digit US phone number used for the booking.',
+        ),
+      );
     } finally {
       setWorking(false);
     }
@@ -235,7 +234,12 @@ export function ReservationSignIn(props: {
       setResendAt(Date.now() + next.resendAfter * 1000);
       setCode('');
     } catch (err) {
-      setError(smsError(err));
+      setError(
+        smsError(
+          err,
+          'Enter the 10-digit US phone number used for the booking.',
+        ),
+      );
     } finally {
       setBusy(false);
     }
@@ -261,7 +265,12 @@ export function ReservationSignIn(props: {
             await verifyReservationCode(props.token, phone, challenge, code);
             props.onVerified();
           } catch (err) {
-            setError(smsError(err));
+            setError(
+              smsError(
+                err,
+                'Enter the 10-digit US phone number used for the booking.',
+              ),
+            );
           } finally {
             setBusy(false);
           }
@@ -282,10 +291,7 @@ export function ReservationSignIn(props: {
           />
         </div>
         <p class="verification-disclosure">
-          When you request a code, you consent to one automated verification
-          text from Daywagon at this number. Message and data rates may apply.
-          Message frequency varies with your requests. Reply HELP for help or
-          STOP to cancel. <SMSPolicyLinks />
+          <SMSConsent />
         </p>
         {challenge ? (
           <>
