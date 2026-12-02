@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/bookings"
 )
 
 func adminHandoffReminders(store bookings.Store) http.HandlerFunc {

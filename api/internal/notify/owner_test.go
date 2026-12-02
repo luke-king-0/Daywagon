@@ -12,7 +12,7 @@ import (
 
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/Daywagon/api/internal/calendar"
 )
 
 type summarySNS struct {
@@ -91,7 +91,7 @@ func TestOwnerSummaryPublishesOnlyOncePerDateWithCountsAndAdminLink(t *testing.T
 	got := client.inputs[0]
 	want := "Handoffs to confirm: 2\nBalances still outstanding after handoff: 1\n\nOpen owner admin: https://dev.example/#/admin"
 	if aws.ToString(got.Message) != want ||
-		aws.ToString(got.Subject) != "ReadyBorrow owner reminder · 2026-12-01" ||
+		aws.ToString(got.Subject) != "Daywagon owner reminder · 2026-12-01" ||
 		aws.ToString(got.TopicArn) != "arn:aws:sns:us-east-2:123456789012:reminders" ||
 		client.retryer.MaxAttempts() != 1 {
 		t.Fatalf("publish = %+v, message = %q", got, aws.ToString(got.Message))

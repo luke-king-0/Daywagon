@@ -13,9 +13,9 @@ import (
 	"github.com/aws/aws-lambda-go/events"
 	"github.com/awslabs/aws-lambda-go-api-proxy/httpadapter"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/httpapi"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/secrets"
+	"github.com/luke-king-0/Daywagon/api/internal/config"
+	"github.com/luke-king-0/Daywagon/api/internal/httpapi"
+	"github.com/luke-king-0/Daywagon/api/internal/secrets"
 )
 
 func TestLambdaOriginVerification(t *testing.T) {

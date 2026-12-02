@@ -90,7 +90,7 @@ func TestCreateSessionPaymentMode(t *testing.T) {
 		"line_items[0][quantity]":                "1",
 		"line_items[0][price_data][currency]":    "usd",
 		"line_items[0][price_data][unit_amount]": "2500",
-		"line_items[0][price_data][product_data][name]": "ReadyBorrow deposit",
+		"line_items[0][price_data][product_data][name]": "Daywagon deposit",
 		"payment_intent_data[setup_future_usage]":       "off_session",
 		"payment_intent_data[metadata][bookingId]":      "b0b1",
 	}

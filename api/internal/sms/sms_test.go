@@ -13,9 +13,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
+	"github.com/luke-king-0/Daywagon/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/pricing"
+	"github.com/luke-king-0/Daywagon/api/internal/stock"
 )
 
 var otpRe = regexp.MustCompile(`\b(\d{6})\b`)

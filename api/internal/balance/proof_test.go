@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
+	"github.com/luke-king-0/Daywagon/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/payments"
+	"github.com/luke-king-0/Daywagon/api/internal/reqlog"
 )
 
 const submission = "01234567-1234-4567-a123-0123456789ab"

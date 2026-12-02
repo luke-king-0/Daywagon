@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
+	"github.com/luke-king-0/Daywagon/api/internal/calendar"
+	"github.com/luke-king-0/Daywagon/api/internal/stock"
 )
 
 // Memory is an in-memory Store with the same conditional semantics as AWS. Used by tests. With a stock.Memory it claims

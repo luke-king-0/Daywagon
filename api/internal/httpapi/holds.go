@@ -11,12 +11,12 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/blocks"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
+	"github.com/luke-king-0/Daywagon/api/internal/blocks"
+	"github.com/luke-king-0/Daywagon/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/calendar"
+	"github.com/luke-king-0/Daywagon/api/internal/config"
+	"github.com/luke-king-0/Daywagon/api/internal/pricing"
+	"github.com/luke-king-0/Daywagon/api/internal/stock"
 )
 
 // Expiry rule for the *Lifetime constants here and in bookings.go and adminmoney.go: a Lifetime is how long something

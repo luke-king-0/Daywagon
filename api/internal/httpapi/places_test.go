@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
+	"github.com/luke-king-0/Daywagon/api/internal/config"
+	"github.com/luke-king-0/Daywagon/api/internal/places"
 )
 
 type fakeProvider struct {

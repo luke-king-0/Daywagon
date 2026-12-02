@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/sms"
+	"github.com/luke-king-0/Daywagon/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/calendar"
+	"github.com/luke-king-0/Daywagon/api/internal/config"
+	"github.com/luke-king-0/Daywagon/api/internal/pricing"
+	"github.com/luke-king-0/Daywagon/api/internal/sms"
 )
 
 // manageNow is the clock for the customer change rules. Tests replace it.

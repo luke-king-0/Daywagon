@@ -148,7 +148,7 @@ describe('return page', () => {
 
   it.each([
     ['delivered', 'Delivered'],
-    ['collected', 'All done. Thanks for renting with ReadyBorrow.'],
+    ['collected', 'All done. Thanks for renting with Daywagon.'],
     ['declined', "We couldn't take this trip. You weren't charged."],
   ] as const)('shows a %s booking', async (status, text) => {
     vi.useFakeTimers();
@@ -418,7 +418,7 @@ describe('return page', () => {
       await flush();
       expect(
         screen
-          .getByRole('link', { name: 'Back to ReadyBorrow' })
+          .getByRole('link', { name: 'Back to Daywagon' })
           .getAttribute('href'),
       ).toBe('/');
     },
@@ -433,7 +433,7 @@ describe('return page', () => {
     expect(screen.getByText("We couldn't find that booking.")).toBeTruthy();
     expect(
       screen
-        .getByRole('link', { name: 'Back to ReadyBorrow' })
+        .getByRole('link', { name: 'Back to Daywagon' })
         .getAttribute('href'),
     ).toBe('/');
   });
@@ -449,7 +449,7 @@ describe('return page', () => {
     ).toBeTruthy();
     expect(
       screen
-        .getByRole('link', { name: 'Back to ReadyBorrow' })
+        .getByRole('link', { name: 'Back to Daywagon' })
         .getAttribute('href'),
     ).toBe('/');
     await waitFor(() => expect(f).toHaveBeenCalledTimes(1));

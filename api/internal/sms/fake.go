@@ -26,7 +26,7 @@ func NewDevOTP(store Store, now func() time.Time) *DevOTP {
 	return &DevOTP{store: store, now: now}
 }
 
-const fakeCodePrefix = "ReadyBorrow test verification code: "
+const fakeCodePrefix = "Daywagon test verification code: "
 
 // Start stores a freshly generated fake code under the same opaque reference used by Check.
 func (d *DevOTP) Start(ctx context.Context, to, reference string) error {
@@ -51,6 +51,9 @@ func (d *DevOTP) Check(ctx context.Context, to, reference, code string) (bool, e
 		return false, err
 	}
 	stored, ok := strings.CutPrefix(record.Body, fakeCodePrefix)
+	if !ok {
+		stored, ok = strings.CutPrefix(record.Body, "ReadyBorrow test verification code: ")
+	}
 	return ok && equal(to, record.To) && equal(code, stored), nil
 }
 

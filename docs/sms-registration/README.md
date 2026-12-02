@@ -1,7 +1,6 @@
-# ReadyBorrow managed verification codes
+# Daywagon managed verification codes
 
-**Setup draft.** No AWS resource was created, no deployment was performed, and no live code was sent. ReadyBorrow
-remains the working name. The application does not text booking links, confirmations, or reminders. Owner email and
+**Setup draft.** No AWS resource was created, no deployment was performed, and no live code was sent. The approved customer-facing brand is Daywagon. The application does not text booking links, confirmations, or reminders. Owner email and
 its schedule remain separate in PR #34.
 
 ## What customers do
@@ -16,7 +15,7 @@ its schedule remain separate in PR #34.
   the one-code disclosure beside the submit action, with Terms, Privacy, and an alternate support page.
 
 The backend asks AWS to generate and validate codes. It stores the opaque request reference, not the real code.
-ReadyBorrow still owns browser/booking binding, attempt limits, resend cooldowns, and one-use exchange. The
+Daywagon still owns browser/booking binding, attempt limits, resend cooldowns, and one-use exchange. The
 challenge expires after 10 minutes and permits up to five checks. The booking session lasts up to two hours.
 For matched explicit requests, the consent evidence row records the hashed phone, disclosure version
 `notify-otp-v1`, timestamp, opaque reference, and a 90-day TTL. It contains no raw phone or code. Confirm the
@@ -44,7 +43,7 @@ retention policy before launch. The dev code inbox is separate and short-lived.
    Under **Notify → Notify configurations** create a configuration with the approved display name (up to 15
    characters), **Code verification**, and **SMS**. Select **US** as the enabled destination and the approved US/English
    verification template `notify-code-verification-english-004`, the shortest active US English SMS option found.
-   AWS fixes the text as `Notify: Your OTP code sent by {{brandName}} is {{code}}.` and fills the ReadyBorrow
+   AWS fixes the text as `Notify: Your OTP code sent by {{brandName}} is {{code}}.` and fills the Daywagon
    name and generated code. Do not associate a phone
    pool. Record the `arn:aws:sms-voice:us-east-2:…:notify-configuration/nc-…` once status is **Active**.
    [AWS configuration steps](https://docs.aws.amazon.com/end-user-messaging/latest/userguide/nx-notify-get-set-up-create.html)

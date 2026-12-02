@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
+	"github.com/luke-king-0/Daywagon/api/internal/pricing"
 )
 
 // line is a path due north from the equator: one degree of latitude is about 69.09 mi.

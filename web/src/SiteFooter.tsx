@@ -1,4 +1,4 @@
-const BUSINESS_NAME = 'ReadyBorrow Rentals';
+const BUSINESS_NAME = 'Daywagon Rentals';
 
 // On every view, so the terms and privacy pages are always one tap away.
 export function SiteFooter() {

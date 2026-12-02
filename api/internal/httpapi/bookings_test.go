@@ -14,16 +14,16 @@ import (
 
 	"github.com/stripe/stripe-go/v87"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/attribution"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/blocks"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/routes"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
+	"github.com/luke-king-0/Daywagon/api/internal/attribution"
+	"github.com/luke-king-0/Daywagon/api/internal/blocks"
+	"github.com/luke-king-0/Daywagon/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/calendar"
+	"github.com/luke-king-0/Daywagon/api/internal/config"
+	"github.com/luke-king-0/Daywagon/api/internal/payments"
+	"github.com/luke-king-0/Daywagon/api/internal/places"
+	"github.com/luke-king-0/Daywagon/api/internal/pricing"
+	"github.com/luke-king-0/Daywagon/api/internal/routes"
+	"github.com/luke-king-0/Daywagon/api/internal/stock"
 )
 
 // fakePlaces resolves a place ID to a fixed position and records which lookups used the Storage intent.

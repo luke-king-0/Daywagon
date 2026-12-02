@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/bookings"
 )
 
 // Message is the subject and plain-text body of one email. Nothing sends it yet (see Noop): these are the words, so
@@ -105,10 +105,10 @@ func Confirmation(b bookings.Booking, d Details) Message {
 	if d.ManageURL != "" {
 		fmt.Fprintf(&s, "\nTo view or manage your reservation, open your sign-in link and verify the phone number on your booking: %s\n", d.ManageURL)
 	}
-	s.WriteString("\n" + CrossSell(b, d.SiteURL) + "\n\nThanks,\nReadyBorrow\n")
-	subject := "Your ReadyBorrow booking is confirmed"
+	s.WriteString("\n" + CrossSell(b, d.SiteURL) + "\n\nThanks,\nDaywagon\n")
+	subject := "Your Daywagon booking is confirmed"
 	if isParty(b) {
-		subject = "Your ReadyBorrow party rental is confirmed"
+		subject = "Your Daywagon party rental is confirmed"
 	}
 	return Message{Subject: subject, Body: s.String()}
 }
@@ -134,5 +134,5 @@ func BalanceFailedCustomer(b bookings.Booking, d Details) Message {
 	} else {
 		body += " Please reply to this email and we'll sort it out."
 	}
-	return Message{Subject: "We couldn't charge your balance", Body: body + "\n\nThanks,\nReadyBorrow\n"}
+	return Message{Subject: "We couldn't charge your balance", Body: body + "\n\nThanks,\nDaywagon\n"}
 }

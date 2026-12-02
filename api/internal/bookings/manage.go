@@ -12,7 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/Daywagon/api/internal/calendar"
 )
 
 // The manage token is the customer's private link to their booking: "<bookingId>.<secret>", where the secret is 32

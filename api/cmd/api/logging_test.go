@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/Daywagon/api/internal/config"
 )
 
 func TestLoggerEmitsDeploymentFields(t *testing.T) {
@@ -19,7 +19,7 @@ func TestLoggerEmitsDeploymentFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	for field, want := range map[string]string{
-		"service": "readyborrow-api", "stage": "dev", "version": "test-build", "event": "startup.test", "level": "INFO",
+		"service": "daywagon-api", "stage": "dev", "version": "test-build", "event": "startup.test", "level": "INFO",
 	} {
 		if record[field] != want {
 			t.Errorf("%s = %v, want %q", field, record[field], want)
@@ -57,7 +57,7 @@ func TestInitLoggingAndConfigLogsInvalidHubCoordAsJSON(t *testing.T) {
 		t.Fatalf("records = %v, want 1", records)
 	}
 	for field, want := range map[string]string{
-		"service": "readyborrow-api",
+		"service": "daywagon-api",
 		"stage":   "dev",
 		"version": "test-build",
 		"event":   "startup.invalid_hub_coord",

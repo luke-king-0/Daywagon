@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
+	"github.com/luke-king-0/Daywagon/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/calendar"
 )
 
 func outstandingBalance(b bookings.Booking) bool {

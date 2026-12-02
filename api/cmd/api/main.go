@@ -1,4 +1,4 @@
-// Command api serves the ReadyBorrow HTTP API, as a Lambda or a local server.
+// Command api serves the Daywagon HTTP API, as a Lambda or a local server.
 package main
 
 import (
@@ -26,24 +26,24 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/awslabs/aws-lambda-go-api-proxy/httpadapter"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/balance"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/blocks"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/demand"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/funnel"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/httpapi"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/mapkey"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/routes"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/secrets"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/sms"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/waitlist"
+	"github.com/luke-king-0/Daywagon/api/internal/admin"
+	"github.com/luke-king-0/Daywagon/api/internal/balance"
+	"github.com/luke-king-0/Daywagon/api/internal/blocks"
+	"github.com/luke-king-0/Daywagon/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/calendar"
+	"github.com/luke-king-0/Daywagon/api/internal/config"
+	"github.com/luke-king-0/Daywagon/api/internal/demand"
+	"github.com/luke-king-0/Daywagon/api/internal/funnel"
+	"github.com/luke-king-0/Daywagon/api/internal/httpapi"
+	"github.com/luke-king-0/Daywagon/api/internal/mapkey"
+	"github.com/luke-king-0/Daywagon/api/internal/notify"
+	"github.com/luke-king-0/Daywagon/api/internal/payments"
+	"github.com/luke-king-0/Daywagon/api/internal/places"
+	"github.com/luke-king-0/Daywagon/api/internal/routes"
+	"github.com/luke-king-0/Daywagon/api/internal/secrets"
+	"github.com/luke-king-0/Daywagon/api/internal/sms"
+	"github.com/luke-king-0/Daywagon/api/internal/stock"
+	"github.com/luke-king-0/Daywagon/api/internal/waitlist"
 )
 
 // Each stepper or plan change re-quotes, so unchanged addresses reuse their paid route lookups.

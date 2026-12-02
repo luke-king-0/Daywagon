@@ -72,7 +72,7 @@ const (
     statusCode: 404,
     statusDescription: 'Not Found',
     headers: h,
-    body: '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Page not found | ReadyBorrow Rentals</title><link rel="icon" href="/favicon.svg"></head><body><main><h1>We couldn\'t find that page</h1><p>The link may be old or mistyped.</p><p><a href="/">Go to ReadyBorrow Rentals</a></p></main></body></html>'
+    body: '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Page not found | Daywagon Rentals</title><link rel="icon" href="/favicon.svg"></head><body><main><h1>We couldn\'t find that page</h1><p>The link may be old or mistyped.</p><p><a href="/">Go to Daywagon Rentals</a></p></main></body></html>'
   };
 }`
 )
@@ -110,6 +110,8 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	}
 
 	stack := awscdk.NewStack(scope, jsii.String("ReadyBorrow-"+p.Stage), &awscdk.StackProps{Env: p.Env})
+
+	awscdk.Tags_Of(stack).Add(jsii.String("Project"), jsii.String("Daywagon"), nil)
 
 	tablePrefix := "readyborrow-" + p.Stage
 	tables := map[string]awsdynamodb.Table{}
@@ -246,7 +248,7 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	}))
 
 	api := awsapigatewayv2.NewHttpApi(stack, jsii.String("HttpApi"), &awsapigatewayv2.HttpApiProps{
-		ApiName: jsii.String("ReadyBorrow-" + p.Stage),
+		ApiName: jsii.String("Daywagon-" + p.Stage),
 	})
 	api.AddRoutes(&awsapigatewayv2.AddRoutesOptions{
 		Path:    jsii.String("/api/{proxy+}"),

@@ -22,12 +22,12 @@ export function ReservationHelp() {
         <h1>Reservation help</h1>
         <p>
           If you can no longer use the phone number on your booking, contact
-          ReadyBorrow for help. Don’t share any sign-in code or card details.
+          Daywagon for help. Don’t share any sign-in code or card details.
         </p>
         {contact ? (
           <p>
             <a href={`sms:${contact.replace(/[^\d+]/g, '')}`}>
-              Text ReadyBorrow at {contact}
+              Text Daywagon at {contact}
             </a>
           </p>
         ) : (
@@ -275,9 +275,9 @@ export function ReservationSignIn(props: {
         </div>
         <p>
           When you request a code, you consent to one automated verification
-          text from ReadyBorrow at this number. Message and data rates may
-          apply. Message frequency varies with your requests. Reply HELP for
-          help or STOP to cancel. <SMSPolicyLinks />
+          text from Daywagon at this number. Message and data rates may apply.
+          Message frequency varies with your requests. Reply HELP for help or
+          STOP to cancel. <SMSPolicyLinks />
         </p>
         {challenge ? (
           <>

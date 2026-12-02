@@ -5,8 +5,8 @@ package notify
 import (
 	"context"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/reqlog"
+	"github.com/luke-king-0/Daywagon/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/reqlog"
 )
 
 // Notifier sends booking notifications. Implementations must not fail the caller: a lost notification never

@@ -8,10 +8,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/balance"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
+	"github.com/luke-king-0/Daywagon/api/internal/balance"
+	"github.com/luke-king-0/Daywagon/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/notify"
+	"github.com/luke-king-0/Daywagon/api/internal/payments"
 )
 
 const (

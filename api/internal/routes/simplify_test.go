@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
+	"github.com/luke-king-0/Daywagon/api/internal/pricing"
 )
 
 func TestSimplify(t *testing.T) {

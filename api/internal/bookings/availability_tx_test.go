@@ -7,8 +7,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/schedule"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
+	"github.com/luke-king-0/Daywagon/api/internal/schedule"
+	"github.com/luke-king-0/Daywagon/api/internal/stock"
 )
 
 func TestCreateFencesBlockInsertedAfterHoldRead(t *testing.T) {

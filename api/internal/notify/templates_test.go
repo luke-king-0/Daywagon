@@ -4,13 +4,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
+	"github.com/luke-king-0/Daywagon/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/calendar"
+	"github.com/luke-king-0/Daywagon/api/internal/stock"
 )
 
 //nolint:gosec // a fake manage link, not a credential
-var details = Details{SiteURL: "https://readyborrow.example", ManageURL: "https://readyborrow.example/?manage=link", DropoffWindowLabel: "Fri 5–8 PM", PickupWindowLabel: "Mon 5–8 PM"}
+var details = Details{SiteURL: "https://daywagon.example", ManageURL: "https://daywagon.example/?manage=link", DropoffWindowLabel: "Fri 5–8 PM", PickupWindowLabel: "Mon 5–8 PM"}
 
 func party() bookings.Booking {
 	return bookings.Booking{

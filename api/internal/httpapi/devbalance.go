@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/balance"
+	"github.com/luke-king-0/Daywagon/api/internal/balance"
 )
 
 // devRunBalance runs the balance job once, for local testing. It is registered only on stage "local".

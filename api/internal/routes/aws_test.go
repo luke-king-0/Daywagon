@@ -9,7 +9,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/georoutes"
 	"github.com/aws/aws-sdk-go-v2/service/georoutes/types"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
+	"github.com/luke-king-0/Daywagon/api/internal/pricing"
 )
 
 type fakeClient struct {

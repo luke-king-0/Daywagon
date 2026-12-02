@@ -11,9 +11,9 @@ import (
 
 	"github.com/stripe/stripe-go/v87"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
+	"github.com/luke-king-0/Daywagon/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/payments"
+	"github.com/luke-king-0/Daywagon/api/internal/stock"
 )
 
 func serverErr() error { return &stripe.Error{HTTPStatusCode: http.StatusInternalServerError} }

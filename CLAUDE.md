@@ -1,4 +1,4 @@
-# ReadyBorrow Rentals
+# Daywagon Rentals
 
 ## Layout
 

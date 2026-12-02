@@ -3,7 +3,7 @@ package httpapi
 import (
 	"net/http"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/Daywagon/api/internal/config"
 )
 
 func health(cfg config.Config) http.HandlerFunc {

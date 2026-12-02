@@ -626,7 +626,7 @@ function ManageLink(props: { b: BookingDetail; path: string }) {
           class="admin-btn admin-btn--link"
           href={smsLink(
             props.b.contact.phone,
-            `Here's your ReadyBorrow booking link: ${url}`,
+            `Here's your Daywagon booking link: ${url}`,
           )}
         >
           Text it to the customer

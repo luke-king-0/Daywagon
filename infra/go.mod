@@ -1,4 +1,4 @@
-module github.com/luke-king-0/ReadyBorrow/infra
+module github.com/luke-king-0/Daywagon/infra
 
 go 1.27.4
 

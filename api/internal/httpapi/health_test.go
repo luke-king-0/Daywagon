@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
+	"github.com/luke-king-0/Daywagon/api/internal/config"
 )
 
 func TestHealth(t *testing.T) {

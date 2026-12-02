@@ -12,9 +12,9 @@ import (
 
 	"github.com/stripe/stripe-go/v87"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
-	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
+	"github.com/luke-king-0/Daywagon/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/payments"
+	"github.com/luke-king-0/Daywagon/api/internal/stock"
 )
 
 const otherSubmissionID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"

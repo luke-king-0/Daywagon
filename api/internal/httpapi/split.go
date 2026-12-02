@@ -1,7 +1,7 @@
 package httpapi
 
 import (
-	"github.com/luke-king-0/ReadyBorrow/api/internal/pricing"
+	"github.com/luke-king-0/Daywagon/api/internal/pricing"
 )
 
 // splitPath cuts path where the free miles end and returns both parts as [lng, lat] lists sharing the split point.

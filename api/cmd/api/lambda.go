@@ -9,7 +9,7 @@ import (
 
 	"github.com/aws/aws-lambda-go/events"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/balance"
+	"github.com/luke-king-0/Daywagon/api/internal/balance"
 )
 
 // balanceJob is the payload of the EventBridge Scheduler target that runs the evening balance and owner reminder sweep.
