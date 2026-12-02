@@ -72,8 +72,8 @@ func TestPartyQuotePricingAndDemand(t *testing.T) {
 	if err := json.Unmarshal(qw.Body.Bytes(), &q); err != nil {
 		t.Fatalf("decode quote: %v", err)
 	}
-	if q.TotalCents != 15799 || q.DepositCents != 2500 {
-		t.Errorf("quote total=%d dep=%d, want 15799 2500", q.TotalCents, q.DepositCents)
+	if q.TotalCents != 18575 || q.DepositCents != 2500 {
+		t.Errorf("quote total=%d dep=%d, want 18575 2500", q.TotalCents, q.DepositCents)
 	}
 	if len(rec.got) != 1 || rec.got[0].Product != pricing.Party || rec.got[0].Items["chairs"] != 24 {
 		t.Errorf("demand entry = %+v", rec.got)
@@ -397,5 +397,75 @@ func TestPartyWebhookConfirmAndExpire(t *testing.T) {
 	}
 	if st := e.holdStatus(t, hold2); st != stock.StatusReleased {
 		t.Errorf("released hold status = %q", st)
+	}
+}
+
+func TestConfirmedPartyPickupReplaysBelowNewMinimum(t *testing.T) {
+	req := bookingRequest{
+		Product: pricing.Party, Plan: pricing.PartyPlan, Items: map[string]int{pricing.Chairs: 4},
+		SelfPickup: true, SelfReturn: true, HoldID: strings.Repeat("a", 32), SubmissionID: testSubmissionID,
+		Contact:     contactJSON{Name: "Pat Party", Phone: "5135550199", Email: "pat@example.com"},
+		AgreedTerms: true, TermsVersion: pricing.DefaultConfig().TermsVersion,
+	}
+	contact, ok := validContact(req.Contact, "")
+	if !ok {
+		t.Fatal("invalid fixture contact")
+	}
+	bs := bookings.NewMemory()
+	id, err := bs.Create(context.Background(), bookings.Booking{
+		HoldID: req.HoldID, Status: bookings.StatusConfirmed, SubmissionID: req.SubmissionID,
+		Fingerprint: req.fingerprint(contact, req.Plan), Product: req.Product, Items: req.Items,
+		SelfPickup: true, SelfReturn: true, Contact: contact,
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := fixtureRouter(RouterDeps{
+		Config: config.Config{Stage: "dev", SelfPickupEnabled: true, PublicBaseURL: "https://rent.example.test"},
+		Stock:  stock.NewMemory(stock.DefaultConfig().Limits), Bookings: bs, Payments: &payments.Fake{},
+	})
+	body, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, postBooking(string(body)))
+	if w.Code != http.StatusOK || decodeBookingResp(t, w).BookingID != id {
+		t.Fatalf("replay = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestPartyAvailabilityKeepsBookedPickupBelowMinimum(t *testing.T) {
+	ctx := context.Background()
+	d := nextSaturday(10)
+	items := map[string]int{pricing.Chairs: 4}
+	st := stock.NewMemory(stock.DefaultConfig().Limits)
+	hold, err := st.Hold(ctx, stock.HoldReq{Days: []calendar.Date{d}, Need: items, ExpiresAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := bookings.Booking{ID: "pickup-booking", HoldID: hold, Product: pricing.Party, Items: items, SelfPickup: true, SelfReturn: true}
+	if err := st.ClaimForBooking(ctx, hold, "", b.ID, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ConfirmForBooking(ctx, hold, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, chairs string
+		booking      *bookings.Booking
+		status       int
+		code         string
+	}{
+		{"booked items", "4", &b, http.StatusOK, ""},
+		{"different items", "5", &b, http.StatusBadRequest, "party_pickup_minimum"},
+		{"new order", "4", nil, http.StatusBadRequest, "party_pickup_minimum"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/?product=party&selfPickup=true&chairs="+tc.chairs+"&from="+d.String()+"&to="+d.String(), nil)
+			w := httptest.NewRecorder()
+			serveAvailability(w, req, config.Config{Stage: "dev", SelfPickupEnabled: true}, st, nil, tc.booking)
+			wantStatus(t, w, tc.status, tc.code)
+		})
 	}
 }

@@ -37,12 +37,13 @@ const PARTY_PRICING = {
   addOns: [],
   party: {
     items: {
-      chairs: { label: 'White folding chair', priceCents: 250, max: 48 },
-      tables6: { label: '6 ft folding table', priceCents: 1200, max: 8 },
+      chairs: { label: 'White folding chair', priceCents: 325, max: 48 },
+      tables6: { label: '6 ft folding table', priceCents: 1400, max: 8 },
       coolers: { label: 'Large cooler', priceCents: 1500, max: 4 },
     },
     deliveryCents: 4000,
     minOrderCents: 5000,
+    pickupMinimumCents: 3500,
   },
   version: 'v',
   termsVersion: '2026-12-01.draft',
@@ -159,8 +160,8 @@ describe('party date rules', () => {
   });
 
   it('fills the steppers from a guest count', () => {
-    expect(itemsForGuests(24, PARTY_PRICING.party)).toEqual({
-      chairs: 24,
+    expect(itemsForGuests(16, PARTY_PRICING.party)).toEqual({
+      chairs: 16,
       tables6: 4,
       coolers: 0,
     });
@@ -217,7 +218,7 @@ describe('party rentals', () => {
     const { bodies, urls } = stub();
     window.history.replaceState(null, '', '/?rent=party');
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: /^24 guests/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^16 guests/ }));
     fireEvent.input(screen.getByLabelText('Party address'), {
       target: { value: '10 Drop' },
     });
@@ -226,7 +227,7 @@ describe('party rentals', () => {
     await waitFor(() => expect(bodies['/api/quote']).toBeTruthy());
     expect(bodies['/api/quote'][0]).toMatchObject({
       product: 'party',
-      items: { chairs: 24, tables6: 4 },
+      items: { chairs: 16, tables6: 4 },
       plan: 'party-weekend',
       selfReturn: false,
       dropoff: { lat: 39.07, lng: -84.17 },
@@ -240,12 +241,12 @@ describe('party rentals', () => {
     );
     await screen.findByText('1. Party day');
     const order = screen.getByRole('region', { name: 'Your rental' });
-    expect(within(order).getByText('24 chairs, 4 6 ft tables')).toBeTruthy();
+    expect(within(order).getByText('16 chairs, 4 6 ft tables')).toBeTruthy();
     expect(within(order).getByText('10 Drop St, Batavia')).toBeTruthy();
     expect(within(order).getByText(/Fri–Sun party dates/)).toBeTruthy();
     const avail = urls.find((u) => u.startsWith('/api/availability'))!;
     expect(avail).toContain('product=party');
-    expect(avail).toContain('chairs=24');
+    expect(avail).toContain('chairs=16');
     expect(avail).toContain('tables6=4');
     expect(avail).not.toContain('bigTotes');
 
@@ -266,7 +267,7 @@ describe('party rentals', () => {
     await waitFor(() => expect(bodies['/api/holds']).toBeTruthy());
     expect(bodies['/api/holds'][0]).toMatchObject({
       product: 'party',
-      items: { chairs: 24, tables6: 4 },
+      items: { chairs: 16, tables6: 4 },
       partyDate: '2026-12-12',
       plan: 'party-weekend',
       dropoffDate: '2026-12-11',
@@ -293,7 +294,7 @@ describe('party rentals', () => {
     ).toBeTruthy();
     expect(
       screen.getByRole('radio', {
-        name: /Party tables & chairs.*Chairs \$2\.50 each.*Tables \$12 each/,
+        name: /Party tables & chairs.*Chairs \$3\.25 each.*Tables \$14 each/,
       }),
     ).toBeTruthy();
     expect(
@@ -317,11 +318,13 @@ describe('party rentals', () => {
       within(equipment).getByRole('spinbutton', { name: 'Add a cooler count' }),
       { target: { value: '1' } },
     );
-    expect(within(equipment).getByText('$39')).toBeTruthy();
-    expect(screen.getByText('$79.00')).toBeTruthy();
+    expect(within(equipment).getByText('$43')).toBeTruthy();
+    expect(screen.getByText('$83.00')).toBeTruthy();
     expect(bodies['/api/quote']).toBeUndefined();
     fireEvent.click(screen.getByRole('switch', { name: /pick up and return/ }));
-    expect(screen.getByText('No minimum for pick-up and return.')).toBeTruthy();
+    expect(
+      screen.getByText('$35 equipment minimum for pick-up and return.'),
+    ).toBeTruthy();
     expect(screen.queryByText(/flat for delivery and collection/)).toBeNull();
     expect(screen.queryByText('View route map')).toBeNull();
   });
@@ -425,7 +428,7 @@ describe('party rentals', () => {
     );
     window.history.replaceState(null, '', '/?rent=party');
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: /^24 guests/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^16 guests/ }));
     fireEvent.click(
       await screen.findByRole('switch', { name: /I'll pick up and return/i }),
     );

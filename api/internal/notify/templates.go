@@ -162,5 +162,5 @@ func CrossSell(b bookings.Booking, siteURL string) string {
 	if isParty(b) {
 		return "Moving soon? Rent a tote kit, delivered to your door: " + siteURL + "/?rent=moving"
 	}
-	return "Hosting a housewarming or party? Tables and chairs from $2.50: " + siteURL + "/?rent=party"
+	return "Hosting a housewarming or party? Rent tables and chairs: " + siteURL + "/?rent=party"
 }

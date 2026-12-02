@@ -17,10 +17,10 @@ func TestPartyQuotesMatchDesignTable(t *testing.T) {
 		deposit  int64
 		dueLater int64
 	}{
-		{"16 guests", map[string]int{"chairs": 16, "tables6": 3}, 11600, 783, 12383, 2500, 9883},
-		{"24 guests", map[string]int{"chairs": 24, "tables6": 4}, 14800, 999, 15799, 2500, 13299},
-		{"40 guests", map[string]int{"chairs": 40, "tables6": 6}, 21200, 1431, 22631, 2500, 20131},
-		{"with cooler", map[string]int{"chairs": 20, "tables6": 2, "coolers": 1}, 12900, 871, 13771, 2500, 11271},
+		{"16 guests", map[string]int{"chairs": 16, "tables6": 4}, 14800, 999, 15799, 2500, 13299},
+		{"24 guests", map[string]int{"chairs": 24, "tables6": 4}, 17400, 1175, 18575, 2500, 16075},
+		{"40 guests", map[string]int{"chairs": 40, "tables6": 6}, 25400, 1715, 27115, 2500, 24615},
+		{"with cooler", map[string]int{"chairs": 20, "tables6": 2, "coolers": 1}, 14800, 999, 15799, 2500, 13299},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -46,11 +46,11 @@ func TestPartyQuotesMatchDesignTable(t *testing.T) {
 	}
 }
 
-func TestPartySelfPickupNoMinimumAndDepositCap(t *testing.T) {
+func TestPartySelfPickupWeekendPackage(t *testing.T) {
 	cfg := DefaultConfig()
 	res, err := Quote(cfg, Input{
 		Product:    Party,
-		Items:      map[string]int{"chairs": 4},
+		Items:      map[string]int{"chairs": 16, "tables6": 4},
 		Plan:       PartyPlan,
 		SelfPickup: true,
 		SelfReturn: true,
@@ -58,8 +58,8 @@ func TestPartySelfPickupNoMinimumAndDepositCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Quote: %v", err)
 	}
-	// 4 chairs * $2.50 = $10.00 + 6.75% tax = $10.68, deposit capped at total.
-	if res.SubtotalCents != 1000 || res.TotalCents != 1068 || res.DepositCents != 1068 || res.DueLaterCents != 0 {
+	// 16 chairs and four tables cost $108 before tax.
+	if res.SubtotalCents != 10800 || res.TotalCents != 11529 || res.DepositCents != 2500 || res.DueLaterCents != 9029 {
 		t.Errorf("got sub=%d tot=%d dep=%d due=%d", res.SubtotalCents, res.TotalCents, res.DepositCents, res.DueLaterCents)
 	}
 	for _, l := range res.Lines {
@@ -82,9 +82,9 @@ func TestPartyDistanceAndReview(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Quote: %v", err)
 	}
-	// 20 chairs ($50) + delivery ($40) + 2 trips * (32 - 12 = 20 mi * $2 = $40) = $170.
-	if res.SubtotalCents != 17000 || !res.NeedsReview {
-		t.Errorf("sub=%d review=%v, want 17000 true", res.SubtotalCents, res.NeedsReview)
+	// 20 chairs ($65) + delivery ($40) + 2 trips * (32 - 12 = 20 mi * $2 = $40) = $185.
+	if res.SubtotalCents != 18500 || !res.NeedsReview {
+		t.Errorf("sub=%d review=%v, want 18500 true", res.SubtotalCents, res.NeedsReview)
 	}
 }
 
@@ -97,6 +97,7 @@ func TestPartyValidationErrors(t *testing.T) {
 		want error
 	}{
 		{"cooler only", Input{Product: Party, Plan: PartyPlan, Items: map[string]int{"coolers": 2}, SelfPickup: true, SelfReturn: true}, ErrPartyItems},
+		{"below pickup minimum", Input{Product: Party, Plan: PartyPlan, Items: map[string]int{"chairs": 10}, SelfPickup: true, SelfReturn: true}, ErrPartyPickupMinimum},
 		{"empty items", Input{Product: Party, Plan: PartyPlan, Items: map[string]int{}, SelfPickup: true, SelfReturn: true}, ErrPartyItems},
 		{"below delivery minimum", Input{Product: Party, Plan: PartyPlan, Items: map[string]int{"chairs": 10}, DropoffMiles: near, PickupMiles: &near}, ErrPartyMinimum},
 		{"over max chairs", Input{Product: Party, Plan: PartyPlan, Items: map[string]int{"chairs": 49}, SelfPickup: true, SelfReturn: true}, ErrPartyItems},
@@ -105,7 +106,7 @@ func TestPartyValidationErrors(t *testing.T) {
 		{"mixed self flags", Input{Product: Party, Plan: PartyPlan, Items: map[string]int{"chairs": 20}, SelfPickup: true, SelfReturn: false}, ErrPartyItems},
 		{"tote add-ons on party", Input{Product: Party, Plan: PartyPlan, Items: map[string]int{"chairs": 20}, AddOns: AddOns{BigTotePacks: 1}, SelfPickup: true, SelfReturn: true}, ErrPartyItems},
 		{"wrong plan", Input{Product: Party, Plan: "1w", Items: map[string]int{"chairs": 20}, SelfPickup: true, SelfReturn: true}, ErrInvalidPlan},
-		{"party items on moving", Input{Plan: "1w", Items: map[string]int{"chairs": 4}, DropoffMiles: near, PickupMiles: &near}, ErrPartyItems},
+		{"party items on moving", Input{Plan: "1w", Items: map[string]int{"chairs": 16, "tables6": 4}, DropoffMiles: near, PickupMiles: &near}, ErrPartyItems},
 		{"unknown product", Input{Product: "tents", Plan: "1w", DropoffMiles: near, PickupMiles: &near}, ErrPartyItems},
 	}
 	for _, tc := range cases {

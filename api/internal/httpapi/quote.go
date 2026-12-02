@@ -271,6 +271,7 @@ func writeQuoteError(ctx context.Context, w http.ResponseWriter, err error) {
 		err  error
 		code string
 	}{
+		{pricing.ErrPartyPickupMinimum, "party_pickup_minimum"},
 		{pricing.ErrPartyMinimum, "party_delivery_minimum"},
 		{pricing.ErrPartyItems, "invalid_party_items"},
 		{pricing.ErrInvalidPlan, "invalid_plan"},

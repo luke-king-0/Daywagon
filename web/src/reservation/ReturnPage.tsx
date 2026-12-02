@@ -265,7 +265,7 @@ function CrossSell({ b }: { b: Booking }) {
     <p class="rp-cross">
       {party
         ? 'Moving soon? Rent a tote kit, delivered to your door. '
-        : 'Hosting a housewarming or party? Tables and chairs from $2.50. '}
+        : 'Hosting a housewarming or party? Rent tables and chairs. '}
       <a class="rp-link" href={party ? '/?rent=moving' : '/?rent=party'}>
         {party ? 'See moving totes' : 'See party rentals'}
       </a>

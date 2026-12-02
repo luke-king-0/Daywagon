@@ -33,7 +33,7 @@ function partyFaqs(p: Pricing): { q: string; a: string }[] {
     },
     {
       q: 'Is there a minimum order?',
-      a: `Delivery needs at least ${min} of items. There is no minimum if you pick up and return them yourself.`,
+      a: `Delivery needs at least ${min} of items. Pickup needs at least ${dollars(p.party?.pickupMinimumCents ?? 0)} of items.`,
     },
     {
       q: 'Do you set up the tables and chairs?',

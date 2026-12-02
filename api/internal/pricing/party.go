@@ -32,8 +32,8 @@ type PartyEquipment struct {
 }
 
 var partyCatalogue = [...]PartyEquipment{
-	{Chairs, "chair", "chairs", PartyItem{"White folding chair", 250, 48}},
-	{Tables6, "6 ft table", "6 ft tables", PartyItem{"6 ft folding table", 1200, 8}},
+	{Chairs, "chair", "chairs", PartyItem{"White folding chair", 325, 48}},
+	{Tables6, "6 ft table", "6 ft tables", PartyItem{"6 ft folding table", 1400, 8}},
 	{Coolers, "cooler", "coolers", PartyItem{"Large cooler", 1500, 4}},
 }
 
@@ -45,6 +45,9 @@ const PartyPlan = "party-weekend"
 
 // ErrPartyItems reports an invalid party product, SKU, item count or self-pickup combination.
 var ErrPartyItems = errors.New("invalid party items")
+
+// ErrPartyPickupMinimum reports a pickup order below the equipment minimum.
+var ErrPartyPickupMinimum = errors.New("party pickup minimum")
 
 // ErrPartyMinimum reports a delivered party order below the minimum item subtotal.
 var ErrPartyMinimum = errors.New("party delivery minimum")
@@ -58,9 +61,10 @@ type PartyItem struct {
 
 // PartyConfig holds the party rental catalogue, flat delivery/collection fee and delivery item minimum.
 type PartyConfig struct {
-	Items         map[string]PartyItem `json:"items"`
-	DeliveryCents int64                `json:"deliveryCents"`
-	MinOrderCents int64                `json:"minOrderCents"`
+	PickupMinimumCents int64                `json:"pickupMinimumCents"`
+	Items              map[string]PartyItem `json:"items"`
+	DeliveryCents      int64                `json:"deliveryCents"`
+	MinOrderCents      int64                `json:"minOrderCents"`
 }
 
 func defaultParty() PartyConfig {
@@ -68,7 +72,7 @@ func defaultParty() PartyConfig {
 	for _, item := range partyCatalogue {
 		items[item.Key] = item.Pricing
 	}
-	return PartyConfig{Items: items, DeliveryCents: 4000, MinOrderCents: 5000}
+	return PartyConfig{Items: items, DeliveryCents: 4000, MinOrderCents: 5000, PickupMinimumCents: 3500}
 }
 
 // ValidateSelection checks product, plan, add-ons, party items and delivery minimum before routing or quoting.
@@ -92,6 +96,9 @@ func ValidateSelection(cfg Config, in Input) error {
 			return ErrPartyItems
 		}
 		amount += int64(n) * item.PriceCents
+	}
+	if in.SelfPickup && amount < cfg.Party.PickupMinimumCents {
+		return ErrPartyPickupMinimum
 	}
 	if !in.SelfPickup && amount < cfg.Party.MinOrderCents {
 		return ErrPartyMinimum

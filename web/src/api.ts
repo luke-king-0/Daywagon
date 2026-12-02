@@ -84,8 +84,9 @@ export interface PartyItemPricing {
 export interface PartyPricing {
   items: Record<string, PartyItemPricing>;
   deliveryCents: number;
-  // The least a delivered party order may cost in items. Pick-up and return has no minimum.
+  // The least a delivered party order may cost in items.
   minOrderCents: number;
+  pickupMinimumCents: number;
 }
 
 export interface PricingPlan {
