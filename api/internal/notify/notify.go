@@ -1,5 +1,4 @@
-// Package notify tells people about booking events. The only implementation so far logs the event kind: sending
-// real email needs a verified SES sender, which the founder sets up later.
+// Package notify renders and delivers booking notifications.
 package notify
 
 import (
@@ -9,8 +8,8 @@ import (
 	"github.com/luke-king-0/Daywagon/api/internal/reqlog"
 )
 
-// Notifier sends booking notifications. Implementations must not fail the caller: a lost notification never
-// justifies undoing a confirmed booking.
+// Notifier hooks run after booking operations. The confirmation outbox is written by the store, so the
+// synchronous confirmation hook does not control customer email delivery.
 type Notifier interface {
 	BookingConfirmed(ctx context.Context, b bookings.Booking)
 	// BalanceFailed tells the owner that a balance charge was declined or needs the customer, so the customer should

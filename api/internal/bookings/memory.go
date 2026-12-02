@@ -14,18 +14,19 @@ import (
 // Memory is an in-memory Store with the same conditional semantics as AWS. Used by tests. With a stock.Memory it claims
 // and moves the real hold through that store's own transaction conditions; without one it keeps a plain claim map.
 type Memory struct {
-	mu       sync.Mutex
-	bookings map[string]Booking
-	events   map[string]struct{}
-	claims   map[string]string // holdID to bookingID, only without a stock store
-	schedule map[StopKey]ScheduleItem
-	stock    *stock.Memory
-	now      func() time.Time
+	mu            sync.Mutex
+	bookings      map[string]Booking
+	events        map[string]struct{}
+	claims        map[string]string // holdID to bookingID, only without a stock store
+	schedule      map[StopKey]ScheduleItem
+	confirmations map[string]memoryConfirmation
+	stock         *stock.Memory
+	now           func() time.Time
 }
 
 // NewMemory returns an empty store with no stock store.
 func NewMemory() *Memory {
-	return &Memory{bookings: map[string]Booking{}, events: map[string]struct{}{}, claims: map[string]string{}, schedule: map[StopKey]ScheduleItem{}, now: time.Now}
+	return &Memory{bookings: map[string]Booking{}, events: map[string]struct{}{}, claims: map[string]string{}, schedule: map[StopKey]ScheduleItem{}, confirmations: map[string]memoryConfirmation{}, now: time.Now}
 }
 
 // NewMemoryWithStock returns an empty store whose claims and reschedules run against the stock store's holds.
@@ -137,6 +138,10 @@ func (m *Memory) put(prev, next Booking) {
 	}
 	next.StopKeys = StopKeys(sched)
 	next.Revision = prev.Revision + 1
+	if shouldQueueConfirmation(prev, next) {
+		next.confirmationQueued = true
+		m.confirmations[next.ID] = memoryConfirmation{snapshot: confirmationSnapshot(next), due: m.now()}
+	}
 	m.bookings[next.ID] = next
 }
 

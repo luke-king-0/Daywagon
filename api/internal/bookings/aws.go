@@ -375,6 +375,13 @@ func (a *AWS) mutate(ctx context.Context, id string, missing error, edit func(pa
 		if err != nil {
 			return err
 		}
+		if shouldQueueConfirmation(b, next) {
+			outbox, err := a.confirmationWrite(next, u)
+			if err != nil {
+				return err
+			}
+			items = append(items, outbox)
+		}
 		err = wrongStatus(a.transact(ctx, items))
 		if !errors.Is(err, ErrWrongStatus) && !onlyConflicts(err) {
 			return err
@@ -535,6 +542,8 @@ func (a *AWS) Apply(ctx context.Context, id string, t Transition) error {
 		}
 		if t.Payment != nil {
 			b.BalanceRefundStatus = cmp.Or(t.Payment.BalanceRefundStatus, b.BalanceRefundStatus)
+			b.DepositPaymentIntentID = cmp.Or(t.Payment.DepositPaymentIntentID, b.DepositPaymentIntentID)
+			b.DepositPaidAt = cmp.Or(t.Payment.DepositPaidAt, b.DepositPaidAt)
 			if t.Payment.BalanceRefundStatus == BalanceRefundOwed {
 				expr += ", moneyQueue = :queue, moneyCheckedAt = if_not_exists(moneyCheckedAt, :unchecked)"
 				u.ExpressionAttributeValues[":queue"], u.ExpressionAttributeValues[":unchecked"] = str("pending"), str("0")
@@ -841,6 +850,7 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	b.CheckoutKeysBurned = int(n("checkoutKeysBurned"))
 	b.CardSaved, b.MissingItems, b.SelfReturn, b.DepositRefundFailed = flag("cardSaved"), flag("missingItems"), flag("selfReturn"), flag("refundFailed")
 	b.SelfPickup = flag("selfPickup")
+	b.confirmationQueued = flag("confirmationQueued")
 	b.Trip.SelfPickup = b.SelfPickup
 	b.Trip.SelfReturn = b.SelfReturn
 	if av, ok := it["source"]; ok {

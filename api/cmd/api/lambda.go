@@ -10,21 +10,29 @@ import (
 	"github.com/aws/aws-lambda-go/events"
 
 	"github.com/luke-king-0/Daywagon/api/internal/balance"
+	"github.com/luke-king-0/Daywagon/api/internal/notify"
 )
 
 // balanceJob is the payload of the EventBridge Scheduler target that runs the evening balance and owner reminder sweep.
-const balanceJob = "balance"
+const (
+	balanceJob      = "balance"
+	confirmationJob = "confirmation-email"
+)
 
-// lambdaHandler routes the dated balance scheduler payload separately from API Gateway HTTP requests.
-// job may be nil when the stores did not load.
-func lambdaHandler(proxy func(context.Context, events.APIGatewayV2HTTPRequest) (events.APIGatewayV2HTTPResponse, error), job *balance.Job) func(context.Context, json.RawMessage) (any, error) {
+// lambdaHandler routes scheduler payloads separately from API Gateway HTTP requests.
+// Jobs may be nil when the stores did not load.
+func lambdaHandler(proxy func(context.Context, events.APIGatewayV2HTTPRequest) (events.APIGatewayV2HTTPResponse, error), job *balance.Job, confirmation *notify.ConfirmationJob) func(context.Context, json.RawMessage) (any, error) {
 	return func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var probe struct {
 			Job           string `json:"job"`
 			ScheduledTime string `json:"scheduledTime"`
 		}
 		// An API Gateway event has no top-level "job" key, so it never matches.
-		if json.Unmarshal(raw, &probe) == nil && probe.Job == balanceJob {
+		decoded := json.Unmarshal(raw, &probe) == nil
+		if decoded && probe.Job == confirmationJob {
+			return confirmation.Run(ctx)
+		}
+		if decoded && probe.Job == balanceJob {
 			if job == nil {
 				slog.Error("balance job unavailable", "event", "balance.skipped", "reason", "no_job")
 				return nil, errors.New("balance job unavailable")

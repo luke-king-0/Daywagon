@@ -981,7 +981,7 @@ func TestBalanceSchedule(t *testing.T) {
 			tpl.ResourcePropertiesCountIs(jsii.String("AWS::IAM::Policy"), m(map[string]any{
 				"Roles": assertions.Match_ArrayWith(&[]any{map[string]any{"Ref": *roleID}}),
 			}), jsii.Number(0))
-			tpl.ResourceCountIs(jsii.String("AWS::Scheduler::Schedule"), jsii.Number(1))
+			tpl.ResourceCountIs(jsii.String("AWS::Scheduler::Schedule"), jsii.Number(2))
 			tpl.HasResourceProperties(jsii.String("AWS::Scheduler::Schedule"), m(map[string]any{
 				"Name":                       "ReadyBorrow-" + stage + "-balance",
 				"GroupName":                  map[string]any{"Ref": *groupID},
@@ -999,11 +999,72 @@ func TestBalanceSchedule(t *testing.T) {
 	}
 }
 
+func TestConfirmationScheduleAndProductionSESPermission(t *testing.T) {
+	const site = "https://rent.example.test"
+	const from = "reservations@example.test"
+	for _, stage := range []string{"dev", "prod"} {
+		t.Run(stage, func(t *testing.T) {
+			tpl := synthProps(t, StackProps{Stage: stage, SiteOrigin: site})
+			tpl.HasResourceProperties(jsii.String("AWS::Scheduler::Schedule"), m(map[string]any{
+				"Name":               "ReadyBorrow-" + stage + "-confirmation-email",
+				"ScheduleExpression": "rate(1 minute)",
+				"FlexibleTimeWindow": map[string]any{"Mode": "OFF"},
+				"Target":             map[string]any{"Input": `{"job":"confirmation-email"}`},
+			}))
+			rendered, err := json.Marshal(tpl.ToJSON())
+			if err != nil || strings.Contains(string(rendered), "ses:SendEmail") || strings.Contains(string(rendered), "CONFIRMATION_EMAIL_FROM") {
+				t.Fatal("unconfigured deployment has active SES send permissions")
+			}
+		})
+	}
+	tpl := synthProps(t, StackProps{Stage: "prod", SiteOrigin: site, ConfirmationEmailFrom: from, ConfirmationIdentity: "example.test",
+		Env: &awscdk.Environment{Account: jsii.String("111122223333"), Region: jsii.String("us-east-2")}})
+	tpl.HasResourceProperties(jsii.String("AWS::Lambda::Function"), m(map[string]any{
+		"Handler": "bootstrap",
+		"Environment": map[string]any{"Variables": map[string]any{
+			"CONFIRMATION_EMAIL_FROM": from,
+		}},
+	}))
+	found := false
+	for _, statement := range statements(tpl) {
+		if statement["Action"] == "ses:SendEmail" {
+			resource := fmt.Sprint(statement["Resource"])
+			if !strings.Contains(resource, "ses:us-east-2:111122223333:identity/example.test") || strings.Contains(resource, "*") ||
+				!reflect.DeepEqual(statement["Condition"], map[string]any{"StringEquals": map[string]any{"ses:FromAddress": from}}) {
+				t.Fatalf("SES permission is not scoped to the configured identity and exact sender: %+v", statement)
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no SES send grant")
+	}
+}
+
+func TestConfirmationSenderValidation(t *testing.T) {
+	const site = "https://rent.example.test"
+	for _, p := range []StackProps{
+		{Stage: "dev", SiteOrigin: site, ConfirmationEmailFrom: "reservations@example.test"},
+		{Stage: "prod", ConfirmationEmailFrom: "reservations@example.test"},
+		{Stage: "prod", SiteOrigin: site, ConfirmationIdentity: "example.test"},
+		{Stage: "prod", SiteOrigin: site, ConfirmationEmailFrom: "Daywagon <reservations@example.test>"},
+		{Stage: "prod", SiteOrigin: site, ConfirmationEmailFrom: "reserv*ations@example.test"},
+		{Stage: "prod", SiteOrigin: site, ConfirmationEmailFrom: "reservations@example.test", ConfirmationIdentity: "other.test"},
+	} {
+		if _, err := confirmationSenderIdentity(p); err == nil {
+			t.Fatalf("accepted invalid live sender configuration %+v", p)
+		}
+	}
+	if s, err := confirmationSenderIdentity(StackProps{Stage: "prod", SiteOrigin: site, ConfirmationEmailFrom: "r@example.test"}); err != nil || s != "r@example.test" {
+		t.Fatalf("default identity wasn't the exact configured sender: %q, %v", s, err)
+	}
+}
+
 func TestAlarms(t *testing.T) {
 	tpl := synth(t, "dev")
-	tpl.ResourceCountIs(jsii.String("AWS::CloudWatch::Alarm"), jsii.Number(6))
-	tpl.ResourceCountIs(jsii.String("AWS::Logs::MetricFilter"), jsii.Number(3))
-	for _, name := range []string{"lambda-errors", "lambda-throttles", "http-5xx", "dynamodb-throttles", "hold-sweep-failed", "balance-charge-failed"} {
+	tpl.ResourceCountIs(jsii.String("AWS::CloudWatch::Alarm"), jsii.Number(7))
+	tpl.ResourceCountIs(jsii.String("AWS::Logs::MetricFilter"), jsii.Number(4))
+	for _, name := range []string{"lambda-errors", "lambda-throttles", "http-5xx", "dynamodb-throttles", "hold-sweep-failed", "balance-charge-failed", "confirmation-email-failed"} {
 		alarms := tpl.FindResources(jsii.String("AWS::CloudWatch::Alarm"), m(map[string]any{
 			"Properties": map[string]any{"AlarmName": "ReadyBorrow-dev-" + name},
 		}))
@@ -1023,6 +1084,9 @@ func TestAlarms(t *testing.T) {
 	}
 	tpl.HasResourceProperties(jsii.String("AWS::Logs::MetricFilter"), m(map[string]any{
 		"FilterPattern": `{ $.level = "ERROR" && $.operation = "sweep_expired" }`,
+	}))
+	tpl.HasResourceProperties(jsii.String("AWS::Logs::MetricFilter"), m(map[string]any{
+		"FilterPattern": `{ $.level = "ERROR" && $.event = "confirmation.email_failed" }`,
 	}))
 	tpl.HasResourceProperties(jsii.String("AWS::Logs::MetricFilter"), m(map[string]any{
 		"FilterPattern": `{ $.level = "ERROR" && ($.event = "balance.charge" || $.event = "extra.charge" || $.event = "balance.reconcile" || $.event = "balance.run" || $.event = "balance.skipped") }`,
@@ -1084,7 +1148,7 @@ func TestReservationNotifyDeployModes(t *testing.T) {
 			}),
 		},
 	}))
-	tpl.ResourceCountIs(jsii.String("AWS::Scheduler::Schedule"), jsii.Number(1))
+	tpl.ResourceCountIs(jsii.String("AWS::Scheduler::Schedule"), jsii.Number(2))
 }
 
 func TestOwnerReminderEmailIsOptionalAndPublishIsScoped(t *testing.T) {

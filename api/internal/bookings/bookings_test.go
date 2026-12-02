@@ -355,6 +355,9 @@ func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ 
 	}
 	applyUpdateExpr(cur, *in.UpdateExpression, in.ExpressionAttributeNames, in.ExpressionAttributeValues)
 	f.items[k] = cur
+	if in.ReturnValues == types.ReturnValueAllNew {
+		return &dynamodb.UpdateItemOutput{Attributes: maps.Clone(cur)}, nil
+	}
 	return &dynamodb.UpdateItemOutput{}, nil
 }
 
@@ -416,6 +419,15 @@ func evalAtom(row map[string]types.AttributeValue, atom string, names map[string
 		ws, ok2 := want.(*types.AttributeValueMemberS)
 		return ok1 && ok2 && gs.Value > ws.Value
 	case "<=":
+		if gn, ok := got.(*types.AttributeValueMemberN); ok {
+			wn, ok := want.(*types.AttributeValueMemberN)
+			if !ok {
+				return false
+			}
+			g, gerr := strconv.ParseInt(gn.Value, 10, 64)
+			w, werr := strconv.ParseInt(wn.Value, 10, 64)
+			return gerr == nil && werr == nil && g <= w
+		}
 		gs, ok1 := got.(*types.AttributeValueMemberS)
 		ws, ok2 := want.(*types.AttributeValueMemberS)
 		return ok1 && ok2 && gs.Value <= ws.Value
@@ -702,6 +714,21 @@ func (f *fakeDDB) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*d
 	}
 	f.ops = append(f.ops, "Query")
 	f.qrys = append(f.qrys, in)
+	if in.ExpressionAttributeValues[":queue"] != nil {
+		var rows, kept []map[string]types.AttributeValue
+		for _, row := range f.items {
+			if evalCondition(row, *in.KeyConditionExpression, in.ExpressionAttributeNames, in.ExpressionAttributeValues) {
+				rows = append(rows, row)
+			}
+		}
+		page, last := f.page(rows, in.ExclusiveStartKey)
+		for _, row := range page {
+			if evalCondition(row, *in.FilterExpression, in.ExpressionAttributeNames, in.ExpressionAttributeValues) {
+				kept = append(kept, row)
+			}
+		}
+		return &dynamodb.QueryOutput{Items: kept, LastEvaluatedKey: last}, nil
+	}
 	pk := in.ExpressionAttributeValues[":pk"].(*types.AttributeValueMemberS).Value
 	lo := in.ExpressionAttributeValues[":lo"].(*types.AttributeValueMemberS).Value
 	hi := in.ExpressionAttributeValues[":hi"].(*types.AttributeValueMemberS).Value

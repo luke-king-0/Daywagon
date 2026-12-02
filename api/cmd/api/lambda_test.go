@@ -11,6 +11,8 @@ import (
 	"github.com/luke-king-0/Daywagon/api/internal/balance"
 	"github.com/luke-king-0/Daywagon/api/internal/bookings"
 	"github.com/luke-king-0/Daywagon/api/internal/calendar"
+	"github.com/luke-king-0/Daywagon/api/internal/config"
+	"github.com/luke-king-0/Daywagon/api/internal/notify"
 	"github.com/luke-king-0/Daywagon/api/internal/payments"
 )
 
@@ -21,7 +23,7 @@ func TestLambdaHandlerRoutesSchedulerAndHTTP(t *testing.T) {
 		return events.APIGatewayV2HTTPResponse{StatusCode: 200, Body: "ok"}, nil
 	}
 	job := &balance.Job{Store: bookings.NewMemory(), Pay: &payments.Fake{}, Cal: calendar.DefaultConfig(), Now: time.Now}
-	h := lambdaHandler(proxy, job)
+	h := lambdaHandler(proxy, job, &notify.ConfirmationJob{Store: bookings.NewMemory(), Capture: true})
 
 	out, err := h(context.Background(), json.RawMessage(`{"job":"balance"}`))
 	if err != nil {
@@ -36,6 +38,10 @@ func TestLambdaHandlerRoutesSchedulerAndHTTP(t *testing.T) {
 	}
 	if _, err := h(context.Background(), json.RawMessage(`{"job":"balance","scheduledTime":"invalid"}`)); err == nil {
 		t.Fatal("invalid scheduler time was accepted")
+	}
+	out, err = h(context.Background(), json.RawMessage(`{"job":"confirmation-email"}`))
+	if _, ok := out.(notify.ConfirmationSummary); !ok || len(proxied) != 0 || err != nil {
+		t.Fatalf("confirmation scheduler: out = %#v, proxied = %v, err = %v", out, proxied, err)
 	}
 
 	out, err = h(context.Background(), json.RawMessage(`{"version":"2.0","rawPath":"/api/health","requestContext":{"http":{"method":"GET","path":"/api/health"}}}`))
@@ -53,8 +59,22 @@ func TestLambdaHandlerRoutesSchedulerAndHTTP(t *testing.T) {
 }
 
 func TestLambdaHandlerBalanceWithoutJobFails(t *testing.T) {
-	h := lambdaHandler(nil, nil)
+	h := lambdaHandler(nil, nil, nil)
 	if _, err := h(context.Background(), json.RawMessage(`{"job":"balance"}`)); err == nil {
 		t.Fatal("want an error so the Lambda reports it")
+	}
+	if _, err := h(context.Background(), json.RawMessage(`{"job":"confirmation-email"}`)); err == nil {
+		t.Fatal("missing mail job did not report an error")
+	}
+}
+
+func TestConfirmationJobCaptureIsRestrictedToDevAndLocal(t *testing.T) {
+	for _, stage := range []string{"dev", "local", "prod", "unknown"} {
+		j := newConfirmationJob(config.Config{
+			Stage: stage, PublicBaseURL: "https://example.test", ConfirmationEmailFrom: "sender@example.test",
+		}, bookings.NewMemory(), nil)
+		if j == nil || j.Capture != (stage == "dev" || stage == "local") || j.Sender != nil {
+			t.Fatalf("%s capture mode = %+v", stage, j)
+		}
 	}
 }
