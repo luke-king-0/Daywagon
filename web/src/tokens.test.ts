@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { COLOR_FALLBACKS } from './map';
+import { COLOR_FALLBACKS } from './shared/map';
 import css from './styles.css?raw';
+import responsive from './responsive.css?raw';
 
 const root = /:root\s*{([^}]*)}/.exec(css)?.[1] ?? '';
 
@@ -48,7 +49,7 @@ describe('Porch Light contrast', () => {
 });
 
 describe('18b-W3 layout and target rules', () => {
-  const w3 = css.slice(css.indexOf('/* 18b-W3 */'));
+  const w3 = responsive.slice(responsive.indexOf('/* 18b-W3 */'));
 
   it('includes landscape height media query unsticking the bar and capping the map', () => {
     expect(w3).toContain('@media (max-height: 500px)');
