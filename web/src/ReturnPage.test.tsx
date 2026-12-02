@@ -242,7 +242,9 @@ describe('return page', () => {
     expect(text).toMatch(/Total\$157\.00/);
     expect(text).toMatch(/Deposit paid\$25\.00/);
     expect(text).toMatch(/Balance\$132\.00/);
-    expect(text).toMatch(/charged to the card you paid with on delivery day/);
+    expect(text).toMatch(
+      /normally charged to the card you paid with within one business day after we deliver/,
+    );
     expect(text).toMatch(/Wed Dec 2, 9 AM/);
     expect(text).toMatch(/Keep your manage link/);
   });
@@ -262,7 +264,9 @@ describe('return page', () => {
     ]);
     await flush();
     const text = document.body.textContent ?? '';
-    expect(text).toMatch(/on pick-up day/);
+    expect(text).toMatch(
+      /within one business day after you pick up your equipment/,
+    );
     expect(text).not.toMatch(/delivery/i);
     cleanup();
     vi.unstubAllGlobals();

@@ -419,7 +419,7 @@ func balanceView(b bookings.Booking) balanceJSON {
 	}
 	switch out.Status {
 	case bookings.BalanceDue, bookings.BalanceFailed, bookings.BalanceActionRequired, bookings.BalanceCharging:
-		out.CanCharge = bookings.BalanceChargeable(b.Status) && !b.BalanceBlocked()
+		out.CanCharge = !b.BalanceBlocked()
 		out.CanSettle = b.IsShortDelivery() && bookings.BalanceChargeable(b.Status)
 	}
 	return out

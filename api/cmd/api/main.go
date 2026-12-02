@@ -21,6 +21,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/geoplaces"
 	"github.com/aws/aws-sdk-go-v2/service/georoutes"
 	"github.com/aws/aws-sdk-go-v2/service/location"
+	"github.com/aws/aws-sdk-go-v2/service/sns"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	"github.com/aws/smithy-go"
 	"github.com/awslabs/aws-lambda-go-api-proxy/httpadapter"
@@ -125,6 +126,13 @@ func newAPI(cfg config.Config, standalone bool) (http.Handler, *balance.Job) {
 
 	job := &balance.Job{Store: bookingStore, Pay: pay, StripeConfigured: cfg.StripeConfigured(),
 		Notifier: notify.Noop{}, Cal: calendar.DefaultConfig(), Now: time.Now}
+	if bookingStore != nil && cfg.OwnerReminderTopicARN != "" {
+		job.Owner = notify.NewSNSOwner(notify.NewDynamoOwnerClaims(dynamodb.NewFromConfig(awsCfg), cfg.Table("admin")),
+			sns.NewFromConfig(awsCfg), cfg.OwnerReminderTopicARN, cfg.AdminOrigin)
+		if job.Owner == nil {
+			slog.Warn("owner reminder has no valid admin origin", "event", "startup.owner_reminder_disabled")
+		}
+	}
 	opts := []httpapi.RouterOption{httpapi.WithAdmin(adminSvc), httpapi.WithBlocks(blockStore),
 		httpapi.WithReservationSMS(reservationSMS, fakeSMS), httpapi.WithOriginGuard(verifyOrigin)}
 	if standalone {

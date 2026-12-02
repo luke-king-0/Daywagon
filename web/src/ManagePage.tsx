@@ -38,7 +38,6 @@ import { ReservationSignIn } from './ReservationAccess';
 import { SiteHeader } from './SiteHeader';
 import {
   balanceChargeText,
-  balanceDay,
   firstStopLabel,
   handedOverWord,
   stopName,
@@ -360,7 +359,6 @@ function Money({
   token: string;
   refresh: () => void;
 }) {
-  const day = balanceDay(b.selfPickup);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [submitted, setSubmitted] = useState(false);
@@ -391,7 +389,7 @@ function Money({
   }, [b.balanceStatus]);
   const needsYou =
     b.balanceStatus === 'failed' || b.balanceStatus === 'action_required';
-  // Confirmed, not yet paid, and nothing wrong: the card on file is charged on the day.
+  // A confirmed booking is waiting for the outbound handoff.
   const collecting =
     b.status === 'confirmed' &&
     b.dueLaterCents > 0 &&
@@ -415,7 +413,13 @@ function Money({
           ) : b.balanceStatus === 'held' ? (
             <Row label="Balance">On hold pending review</Row>
           ) : (
-            <Row label={needsYou ? 'Balance' : `Balance due on ${day}`}>
+            <Row
+              label={
+                b.status === 'confirmed' && !needsYou
+                  ? 'Balance after handoff'
+                  : 'Balance'
+              }
+            >
               {formatMoney(b.dueLaterCents)}
             </Row>
           ))}
@@ -429,8 +433,8 @@ function Money({
       )}
       {collecting && (
         <p>
-          {balanceChargeText(b.dueLaterCents, b.selfPickup)}, to the card you
-          paid the deposit with. You don't need to do anything before then.
+          {balanceChargeText(b.dueLaterCents, b.selfPickup)} using the card you
+          paid the deposit with. You don't need to do anything right now.
         </p>
       )}
       {needsYou && (

@@ -223,7 +223,7 @@ describe('manage page', () => {
     expect(screen.getByText('20 Pick Rd, Mt Orab')).toBeTruthy();
     expect(screen.getByText('Deposit paid')).toBeTruthy();
     expect(screen.getByText('$25')).toBeTruthy();
-    expect(screen.getByText('Balance due on delivery day')).toBeTruthy();
+    expect(screen.getByText('Balance after handoff')).toBeTruthy();
     expect(screen.getByText('$132.00')).toBeTruthy();
     const text = container.textContent ?? '';
     expect(text).not.toMatch(/@|\d{3}-\d{4}|lat|lng|39\.0/);
@@ -241,7 +241,7 @@ describe('manage page', () => {
     open();
     await screen.findByText('Hi Dana');
     expect(screen.getByText('Balance paid')).toBeTruthy();
-    expect(screen.queryByText('Balance due on delivery day')).toBeNull();
+    expect(screen.queryByText('Balance after handoff')).toBeNull();
     expect(screen.queryByRole('button', { name: /Pay balance/ })).toBeNull();
   });
 
@@ -486,7 +486,7 @@ describe('manage page', () => {
     expect(screen.getAllByText('Amelia hub').length).toBeGreaterThan(0);
     expect(screen.getByText('1 Hub Way, Amelia')).toBeTruthy();
     expect(screen.getByText('Ring the bell')).toBeTruthy();
-    expect(screen.getByText('Balance due on pick-up day')).toBeTruthy();
+    expect(screen.getByText('Balance after handoff')).toBeTruthy();
   });
 
   it('says what the reschedule allowance is', async () => {
@@ -565,7 +565,9 @@ describe('money, refund and wording', () => {
     open();
     await screen.findByText('Hi Dana');
     expect(
-      screen.getByText(/\$132\.00 is charged to your card on delivery day/),
+      screen.getByText(
+        /We normally charge \$132\.00 within one business day after we deliver/,
+      ),
     ).toBeTruthy();
     expect(screen.getAllByText('Wed Dec 9, 9 AM').length).toBeGreaterThan(0);
   });
@@ -1401,7 +1403,7 @@ describe('party rentals', () => {
     await screen.findByText('Your party rental');
     expect(screen.getByText('On hold pending review')).toBeTruthy();
     expect(screen.getByText(/remaining balance is on hold/)).toBeTruthy();
-    expect(screen.queryByText(/Balance due on/)).toBeNull();
+    expect(screen.queryByText(/Balance after handoff/)).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByRole('button', { name: /Pay balance/ })).toBeNull();
   });
@@ -1420,6 +1422,6 @@ describe('party rentals', () => {
     open();
     await screen.findByText('Your party rental');
     expect(screen.getByText('Nothing due')).toBeTruthy();
-    expect(screen.queryByText(/Balance due on/)).toBeNull();
+    expect(screen.queryByText(/Balance after handoff/)).toBeNull();
   });
 });

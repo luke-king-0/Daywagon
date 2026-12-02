@@ -757,14 +757,17 @@ describe('action errors', () => {
 
   it('reuses the same extra submission after an unanswered request', async () => {
     let sends = 0;
-    const { calls } = openBooking(BOOKING, {
-      'POST /api/admin/bookings/abc/charges': (body) => {
-        sends++;
-        return sends === 1
-          ? json({ error: 'booking_unavailable' }, 503)(body)
-          : json({ id: body.submissionId, status: 'paid' }, 201)(body);
+    const { calls } = openBooking(
+      { ...BOOKING, status: 'delivered' },
+      {
+        'POST /api/admin/bookings/abc/charges': (body) => {
+          sends++;
+          return sends === 1
+            ? json({ error: 'booking_unavailable' }, 503)(body)
+            : json({ id: body.submissionId, status: 'paid' }, 201)(body);
+        },
       },
-    });
+    );
     click(await find('Add an extra charge'));
     fireEvent.input(screen.getByLabelText('Amount in dollars'), {
       target: { value: '25' },
@@ -804,7 +807,11 @@ describe('action errors', () => {
           note: extra.note,
         }),
       );
-      const { calls } = openBooking({ ...BOOKING, extras: [extra] });
+      const { calls } = openBooking({
+        ...BOOKING,
+        status: 'delivered',
+        extras: [extra],
+      });
       click(await find('Add an extra charge'));
       await waitFor(() => expect(sessionStorage.getItem(key)).toBeNull());
       expect(
@@ -826,9 +833,12 @@ describe('action errors', () => {
     [429, 'rate_limited', true],
   ])('handles an extra response of %i %s', async (status, code, keep) => {
     const key = 'readyborrow.extra.abc';
-    openBooking(BOOKING, {
-      'POST /api/admin/bookings/abc/charges': json({ error: code }, status),
-    });
+    openBooking(
+      { ...BOOKING, status: 'delivered' },
+      {
+        'POST /api/admin/bookings/abc/charges': json({ error: code }, status),
+      },
+    );
     click(await find('Add an extra charge'));
     fireEvent.input(screen.getByLabelText('Amount in dollars'), {
       target: { value: '25' },

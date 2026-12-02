@@ -353,7 +353,11 @@ describe('party rentals', () => {
     fireEvent.click(
       await screen.findByRole('switch', { name: /I'll pick up and return/i }),
     );
-    expect(await screen.findByText(/charged on pick-up day/)).toBeTruthy();
+    expect(
+      await screen.findByText(
+        /normally charged within one business day after you pick up your equipment/,
+      ),
+    ).toBeTruthy();
   });
 
   it('uses handoff windows rather than deliveryWindows for party self-return days', () => {

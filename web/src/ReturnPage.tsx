@@ -14,7 +14,7 @@ import { formatMoney } from './money';
 import { SiteHeader } from './SiteHeader';
 import { clearSubmission } from './submission';
 import {
-  balanceDay,
+  balanceTiming,
   firstStopLabel,
   handedOverWord,
   stopName,
@@ -111,8 +111,9 @@ function MoneyCard({ b }: { b: Booking }) {
         </div>
       </dl>
       <p>
-        The balance is charged to the card you paid with on{' '}
-        {balanceDay(b.selfPickup)}. You don't need to do anything before then.
+        The balance is normally charged to the card you paid with{' '}
+        {balanceTiming(b.selfPickup)}. You don't need to do anything before
+        then.
       </p>
       {deadline && (
         <p>

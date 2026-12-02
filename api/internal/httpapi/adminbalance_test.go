@@ -187,6 +187,8 @@ func TestAdminChargeBalanceNowRetriesPastTheCap(t *testing.T) {
 func TestAdminChargeBalanceRefusals(t *testing.T) {
 	e := newOpsEnv(t)
 	id, _ := e.seedOps(t, today().AddDays(1), today().AddDays(8), bookings.StatusConfirmed)
+	wantStatus(t, e.act(id, "charge-balance", nil), http.StatusConflict, "wrong_status")
+	wantStatus(t, e.act(id, "delivered", nil), http.StatusOK, "")
 	wantStatus(t, e.act(id, "charge-balance", nil), http.StatusServiceUnavailable, "payments_unavailable")
 	wantStatus(t, e.act("not-an-id", "charge-balance", nil), http.StatusBadRequest, "invalid_booking")
 	review, _ := e.seedOps(t, today().AddDays(20), today().AddDays(27), bookings.StatusPendingReview)
@@ -195,6 +197,9 @@ func TestAdminChargeBalanceRefusals(t *testing.T) {
 
 func TestAdminExtraChargesPaidDeclinedAndStored(t *testing.T) {
 	e, pay, id := payOpsEnv(t)
+	if err := e.store.SetStatus(context.Background(), id, bookings.StatusConfirmed, bookings.StatusDelivered); err != nil {
+		t.Fatal(err)
+	}
 	body := map[string]any{"submissionId": "11223344-0000-4000-8000-112233445566", "kind": "late", "amountCents": 2500, "note": "Two days late"}
 	w := e.act(id, "charges", body)
 	wantStatus(t, w, http.StatusCreated, "")
@@ -239,6 +244,9 @@ func TestAdminExtraChargesPaidDeclinedAndStored(t *testing.T) {
 
 func TestAdminExtraChargeValidationAndRefusals(t *testing.T) {
 	e, pay, id := payOpsEnv(t)
+	if err := e.store.SetStatus(context.Background(), id, bookings.StatusConfirmed, bookings.StatusDelivered); err != nil {
+		t.Fatal(err)
+	}
 	long := strings.Repeat("x", 201)
 	for name, body := range map[string]map[string]any{
 		"unknown kind": {"kind": "tip", "amountCents": 100},
@@ -259,13 +267,16 @@ func TestAdminExtraChargeValidationAndRefusals(t *testing.T) {
 	}
 	review, _ := e.seedOps(t, today().AddDays(20), today().AddDays(27), bookings.StatusPendingReview)
 	wantStatus(t, e.act(review, "charges", map[string]any{"submissionId": "11223344-0000-4000-8000-112233445566", "kind": "late", "amountCents": 100}), http.StatusConflict, "wrong_status")
-	noCard, _ := e.seedOps(t, today().AddDays(30), today().AddDays(37), bookings.StatusConfirmed)
+	noCard, _ := e.seedOps(t, today().AddDays(30), today().AddDays(37), bookings.StatusDelivered)
 	wantStatus(t, e.act(noCard, "charges", map[string]any{"submissionId": "11223344-0000-4000-8000-112233445566", "kind": "late", "amountCents": 100}), http.StatusConflict, "no_saved_card")
 	wantStatus(t, e.act("a0000000000000000000000000000fff", "charges", map[string]any{"submissionId": "11223344-0000-4000-8000-112233445566", "kind": "late", "amountCents": 100}), http.StatusNotFound, "not_found")
 }
 
 func TestAdminExtraChargeNeverLogsTheNoteOrStripeMessage(t *testing.T) {
 	e, pay, id := payOpsEnv(t)
+	if err := e.store.SetStatus(context.Background(), id, bookings.StatusConfirmed, bookings.StatusDelivered); err != nil {
+		t.Fatal(err)
+	}
 	pay.ChargeErr = fmt.Errorf("%w: card for pat@example.com refused", payments.ErrCardDeclined)
 	e.act(id, "charges", map[string]any{"submissionId": "11223344-0000-4000-8000-112233445566", "kind": "damage", "amountCents": 500, "note": "Broke the SECRETNOTE tote"})
 	out := e.log.String()
@@ -359,6 +370,9 @@ func TestDeliveredRejectsAnOlderTripRevision(t *testing.T) {
 
 func TestExtraResubmissionRecoversLostResponse(t *testing.T) {
 	e, pay, id := payOpsEnv(t)
+	if err := e.store.SetStatus(context.Background(), id, bookings.StatusConfirmed, bookings.StatusDelivered); err != nil {
+		t.Fatal(err)
+	}
 	body := map[string]any{"submissionId": "11223344-0000-4000-8000-112233445566", "kind": "late", "amountCents": 2500}
 	pay.QueueIntentOutcomes(payments.FakeLostResponse)
 	for range 2 {
@@ -372,5 +386,29 @@ func TestExtraResubmissionRecoversLostResponse(t *testing.T) {
 	wantStatus(t, e.act(id, "charges", body), http.StatusConflict, "submission_conflict")
 	if pay.CreatedCharges() != 1 || len(e.booking(t, id).Extras) != 1 {
 		t.Fatal("resubmission charged or recorded more than once")
+	}
+}
+
+func TestOwnerReminderLinksToBookingAndResolvesOnHandoff(t *testing.T) {
+	e, pay, id := payOpsEnv(t)
+	ctx := context.Background()
+	b := e.booking(t, id)
+	if opened, err := e.store.FlagHandoffReminder(ctx, b); err != nil || !opened {
+		t.Fatalf("flag = %v, %v", opened, err)
+	}
+	open := e.get("/handoff-reminders")["reminders"].([]any)
+	if len(open) != 1 || open[0].(map[string]any)["bookingId"] != id {
+		t.Fatalf("reminders = %v", open)
+	}
+	wantStatus(t, e.act(id, "charge-balance", nil), http.StatusConflict, "wrong_status")
+	wantStatus(t, e.act(id, "charges", map[string]any{
+		"submissionId": "11223344-0000-4000-8000-112233445566", "kind": "late", "amountCents": 500,
+	}), http.StatusConflict, "wrong_status")
+	if pay.CreatedCharges() != 0 {
+		t.Fatal("unmarked booking reached provider")
+	}
+	wantStatus(t, e.act(id, "delivered", nil), http.StatusOK, "")
+	if open := e.get("/handoff-reminders")["reminders"].([]any); len(open) != 0 || pay.CreatedCharges() != 1 {
+		t.Fatalf("reminders after handoff = %v, charges = %d", open, pay.CreatedCharges())
 	}
 }

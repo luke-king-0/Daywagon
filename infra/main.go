@@ -3,8 +3,10 @@ package main
 
 import (
 	"fmt"
+	"net/mail"
 	"os"
 	"regexp"
+	"strings"
 
 	"github.com/aws/aws-cdk-go/awscdk/v2"
 	"github.com/aws/jsii-runtime-go"
@@ -46,7 +48,16 @@ func main() {
 	if targetAccount != "" {
 		env = &awscdk.Environment{Account: jsii.String(targetAccount), Region: jsii.String("us-east-2")}
 	}
+	ownerReminderEmail := strings.TrimSpace(os.Getenv("OWNER_REMINDER_EMAIL"))
+	if ownerReminderEmail != "" {
+		addr, err := mail.ParseAddress(ownerReminderEmail)
+		if err != nil || addr.Address != ownerReminderEmail {
+			fmt.Fprintln(os.Stderr, "OWNER_REMINDER_EMAIL must be a single email address")
+			os.Exit(1)
+		}
+	}
 	NewSiteStack(app, StackProps{
+		OwnerReminderEmail:     ownerReminderEmail,
 		Env:                    env,
 		Stage:                  stage,
 		Version:                version,

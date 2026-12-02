@@ -168,6 +168,15 @@ func TestRescheduleWindowOnlyMoveBothStores(t *testing.T) {
 				t.Fatal(err)
 			}
 			before, _ := s.Get(ctx, id)
+			if opened, err := s.FlagHandoffReminder(ctx, before); err != nil || !opened {
+				t.Fatalf("flag = %v, %v", opened, err)
+			}
+			if opened, err := s.FlagHandoffReminder(ctx, before); err != nil || opened {
+				t.Fatalf("replay = %v, %v", opened, err)
+			}
+			if open, err := s.HandoffReminders(ctx); err != nil || len(open) != 1 || open[0].ID != id {
+				t.Fatalf("reminders = %v, %v", open, err)
+			}
 			to := DatesOf(before.Trip)
 			to.DropoffWindow = "sat-pm"
 			days := calendar.HeldDays(to.DropoffDate, to.PickupDate, 1)
@@ -179,6 +188,21 @@ func TestRescheduleWindowOnlyMoveBothStores(t *testing.T) {
 				t.Fatalf("schedule = %+v", got)
 			}
 			after, _ := s.Get(ctx, id)
+			if opened, err := s.FlagHandoffReminder(ctx, before); err != nil || opened {
+				t.Fatalf("stale sweep = %v, %v", opened, err)
+			}
+			if open, err := s.HandoffReminders(ctx); err != nil || len(open) != 0 {
+				t.Fatalf("reminders after move = %v, %v", open, err)
+			}
+			if opened, err := s.FlagHandoffReminder(ctx, after); err != nil || !opened {
+				t.Fatalf("flag for moved outbound stop = %v, %v", opened, err)
+			}
+			if err := s.SetStatus(ctx, id, StatusConfirmed, StatusDelivered); err != nil {
+				t.Fatal(err)
+			}
+			if open, err := s.HandoffReminders(ctx); err != nil || len(open) != 0 {
+				t.Fatalf("reminders after delivery = %v, %v", open, err)
+			}
 			if after.Revision != before.Revision+1 {
 				t.Errorf("revision = %d, want %d", after.Revision, before.Revision+1)
 			}

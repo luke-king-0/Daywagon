@@ -97,22 +97,61 @@ func (e *env) get(t *testing.T, id string) bookings.Booking {
 	return b
 }
 
-func TestRunLeavesDropoffDayConfirmedBookingForDeliveredMark(t *testing.T) {
-	e := newEnv()
-	id := e.confirmed(t, today, nil)
-	if sum, err := e.job.Run(context.Background()); err != nil || sum.Considered != 0 || len(e.pay.Confirmations()) != 0 {
-		t.Fatalf("summary = %+v, %v", sum, err)
+func (e *env) markDelivered(t *testing.T, id string) string {
+	t.Helper()
+	if err := e.store.SetStatus(context.Background(), id, bookings.StatusConfirmed, bookings.StatusDelivered); err != nil {
+		t.Fatal(err)
 	}
-	// The next evening the kit is assumed to have gone out.
-	e.job.Now = fixed("2026-12-06", 19)
-	if sum, _ := e.job.Run(context.Background()); sum.Paid != 1 || e.get(t, id).BalanceStatus != bookings.BalancePaid {
-		t.Fatalf("summary = %+v", sum)
+	return id
+}
+
+func (e *env) delivered(t *testing.T, date string, mut func(*bookings.Booking)) string {
+	t.Helper()
+	return e.markDelivered(t, e.confirmed(t, date, mut))
+}
+
+func TestRunOpensOnlyDueHandoffRemindersAndNeverCharges(t *testing.T) {
+	e := newEnv()
+	ctx := quietContext()
+	e.job.Now = fixed("2026-12-07", 21)
+	old := e.confirmed(t, yesterday, nil)
+	before := e.confirmed(t, "2026-12-07", func(b *bookings.Booking) {
+		b.Trip.DropoffWindow = "wkd-1700"
+		b.Quote.DepositCents = b.Quote.TotalCents
+	})
+	later := e.confirmed(t, "2026-12-07", func(b *bookings.Booking) {
+		b.Trip.DropoffWindow = "unknown-legacy-window"
+	})
+	future := e.confirmed(t, "2026-12-09", nil)
+	if sum, err := e.job.Run(ctx); err != nil || sum.Reminders != 2 || sum.Considered != 0 {
+		t.Fatalf("sweep = %+v, %v", sum, err)
+	}
+	if !e.get(t, old).HandoffReminder || !e.get(t, before).HandoffReminder ||
+		e.get(t, later).HandoffReminder || e.get(t, future).HandoffReminder {
+		t.Fatal("wrong reminder eligibility")
+	}
+	if sum, _ := e.job.Run(ctx); sum.Reminders != 0 {
+		t.Fatalf("repeat sweep = %+v", sum)
+	}
+	e.job.Now = fixed("2026-12-08", 21)
+	if sum, _ := e.job.Run(ctx); sum.Reminders != 1 || !e.get(t, later).HandoffReminder {
+		t.Fatalf("next evening = %+v", sum)
+	}
+	if e.pay.CreatedCharges() != 0 || len(e.pay.Confirmations()) != 0 || e.note.failed != 0 {
+		t.Fatal("reminders touched payment or customer notification")
+	}
+	e.markDelivered(t, old)
+	if e.get(t, old).HandoffReminder {
+		t.Fatal("handoff did not resolve the reminder")
+	}
+	if sum, _ := e.job.Run(ctx); sum.Paid != 1 {
+		t.Fatalf("marked handoff not charged: %+v", sum)
 	}
 }
 
-func TestRunChargesBalanceAfterDropoffDay(t *testing.T) {
+func TestRunRetriesAfterMarkedHandoff(t *testing.T) {
 	e := newEnv()
-	id := e.confirmed(t, yesterday, nil)
+	id := e.delivered(t, yesterday, nil)
 	future := e.confirmed(t, "2026-12-06", nil)
 	sum, err := e.job.Run(context.Background())
 	if err != nil {
@@ -143,7 +182,7 @@ func TestRunChargesBalanceAfterDropoffDay(t *testing.T) {
 
 func TestRunConcurrentRunsChargeOnce(t *testing.T) {
 	e := newEnv()
-	id := e.confirmed(t, yesterday, nil)
+	id := e.delivered(t, yesterday, nil)
 	var wg sync.WaitGroup
 	for range 6 {
 		wg.Add(1)
@@ -165,7 +204,7 @@ func TestRunConcurrentRunsChargeOnce(t *testing.T) {
 
 func TestRunAmbiguousThenOKCreatesOneCharge(t *testing.T) {
 	e := newEnv()
-	id := e.confirmed(t, yesterday, nil)
+	id := e.delivered(t, yesterday, nil)
 	e.pay.ChargeErr = errors.New("connection reset")
 	sum, err := e.job.Run(context.Background())
 	if err != nil || sum.Ambiguous != 1 {
@@ -201,7 +240,7 @@ func TestRunDeclinedAndSCARetryUpToFiveThenStop(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv()
-			id := e.confirmed(t, "2026-12-01", nil) // dropped off days ago: still retried
+			id := e.delivered(t, "2026-12-01", nil) // dropped off days ago: still retried
 			e.pay.ChargeErr = tc.err
 			for day := range 7 {
 				now := fixed(today, 7)().AddDate(0, 0, day)
@@ -239,7 +278,7 @@ func TestRunDeclinedAndSCARetryUpToFiveThenStop(t *testing.T) {
 
 func TestRunLeavesAnIntentAwaitingAuthenticationAlone(t *testing.T) {
 	e := newEnv()
-	id := e.confirmed(t, yesterday, nil)
+	id := e.delivered(t, yesterday, nil)
 	e.pay.QueueIntentOutcomes(payments.FakeAuthenticate)
 	for range 7 {
 		if _, err := e.job.Run(context.Background()); err != nil {
@@ -287,8 +326,8 @@ func TestRunChargesDeliveredBookings(t *testing.T) {
 func TestRunSettlesAnExtraInOldestCheckedOrder(t *testing.T) {
 	e := newEnv()
 	ctx := quietContext()
-	newer := e.confirmed(t, yesterday, nil)
-	older := e.confirmed(t, today, nil)
+	newer := e.delivered(t, yesterday, nil)
+	older := e.delivered(t, today, func(b *bookings.Booking) { b.Quote.DepositCents = b.Quote.TotalCents })
 	for _, id := range []string{newer, older} {
 		b := e.get(t, id)
 		next := b.Money()
@@ -350,8 +389,8 @@ func (s failMoneySave) SaveMoney(ctx context.Context, b bookings.Booking, next b
 
 func TestRunLogsBookingErrorsWithoutAskingSchedulerToRetry(t *testing.T) {
 	e := newEnv()
-	bad := e.confirmed(t, yesterday, nil)
-	good := e.confirmed(t, yesterday, nil)
+	bad := e.delivered(t, yesterday, nil)
+	good := e.delivered(t, yesterday, nil)
 	e.job.Store = failMoneySave{Store: e.store, id: bad}
 	logs := captureLogs(t)
 	if sum, err := e.job.Run(context.Background()); err != nil || sum.Errors != 1 || sum.Paid != 1 {
@@ -388,20 +427,20 @@ func TestCandidatesClearStaleQueueRowsAndPreserveFutureWork(t *testing.T) {
 	}
 	store := &staleMoneyQueue{Store: e.store, ids: []string{stale, future}}
 	e.job.Store = store
-	if candidates, truncated, err := e.job.candidates(ctx, time.Now(), today); err != nil || truncated != 0 || len(candidates) != 0 {
+	if candidates, truncated, err := e.job.candidates(ctx, time.Now(), e.job.Now()); err != nil || truncated != 0 || len(candidates) != 0 {
 		t.Fatalf("candidates = %d, truncated = %d, err = %v", len(candidates), truncated, err)
 	}
 	if len(store.saved) != 1 || store.saved[0] != stale || !e.get(t, future).HasPendingMoney() {
 		t.Fatalf("saved %v, future still pending = %v", store.saved, e.get(t, future).HasPendingMoney())
 	}
-	if _, truncated, _ := e.job.candidates(ctx, time.Now().Add(-startWorkBudget), today); truncated != 2 {
+	if _, truncated, _ := e.job.candidates(ctx, time.Now().Add(-startWorkBudget), e.job.Now()); truncated != 2 {
 		t.Fatalf("truncated = %d, want 2", truncated)
 	}
 }
 
 func TestExtraSubmissionConflictKeepsOriginalCharge(t *testing.T) {
 	e := newEnv()
-	id := e.confirmed(t, today, nil)
+	id := e.delivered(t, today, nil)
 	extra := bookings.ExtraCharge{ID: submission, Kind: bookings.ExtraDamage, AmountCents: 1200, Status: bookings.ExtraCharging}
 	engine := newEngine(e)
 	if _, err := engine.AddExtra(quietContext(), id, extra); err != nil {
@@ -426,7 +465,7 @@ func TestRunNothingDueWhenDepositCoversTotal(t *testing.T) {
 
 func TestRunMissingSavedCardFails(t *testing.T) {
 	e := newEnv()
-	id := e.confirmed(t, yesterday, func(b *bookings.Booking) { b.StripeCustomerID, b.PaymentMethodID = "", "" })
+	id := e.delivered(t, yesterday, func(b *bookings.Booking) { b.StripeCustomerID, b.PaymentMethodID = "", "" })
 	if _, err := e.job.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +479,7 @@ func TestRunSkipsWithoutPayments(t *testing.T) {
 	id := e.confirmed(t, yesterday, nil)
 	e.job.Pay = nil
 	logs := captureLogs(t)
-	if sum, err := e.job.Run(context.Background()); err != nil || sum.Considered != 0 {
+	if sum, err := e.job.Run(context.Background()); err != nil || sum.Considered != 0 || sum.Reminders != 1 {
 		t.Fatalf("sum = %+v, %v", sum, err)
 	}
 	if !strings.Contains(logs.String(), `"event":"balance.skipped"`) || !strings.Contains(logs.String(), `"reason":"no_payments"`) {
@@ -470,7 +509,7 @@ func captureLogs(t *testing.T) *bytes.Buffer {
 
 func TestFailureLogsKindOnlyAndMatchAlarmFields(t *testing.T) {
 	e := newEnv()
-	e.confirmed(t, yesterday, nil)
+	e.delivered(t, yesterday, nil)
 	logs := captureLogs(t)
 	e.pay.ChargeErr = fmt.Errorf("%w: Your card was declined for pat@example.com", payments.ErrCardDeclined)
 	ctx := reqlog.WithLogger(context.Background(), slog.Default())
@@ -500,7 +539,7 @@ func TestFailureLogsKindOnlyAndMatchAlarmFields(t *testing.T) {
 
 func TestAmbiguousLogsErrorLine(t *testing.T) {
 	e := newEnv()
-	e.confirmed(t, yesterday, nil)
+	e.delivered(t, yesterday, nil)
 	logs := captureLogs(t)
 	e.pay.ChargeErr = errors.New("timeout talking to card@example.com")
 	if _, err := e.job.Run(context.Background()); err != nil {

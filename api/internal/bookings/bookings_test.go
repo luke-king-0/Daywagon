@@ -669,6 +669,16 @@ func (f *fakeDDB) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*d
 		}
 		return &dynamodb.QueryOutput{Items: rows}, nil
 	}
+	if strAttr(in.ExpressionAttributeValues, ":partition") == handoffReminderPartition {
+		var rows []map[string]types.AttributeValue
+		for k, row := range f.items {
+			if strings.HasPrefix(k, "schedule|") && evalCondition(row, *in.KeyConditionExpression, in.ExpressionAttributeNames, in.ExpressionAttributeValues) {
+				rows = append(rows, row)
+			}
+		}
+		page, next := f.page(rows, in.ExclusiveStartKey)
+		return &dynamodb.QueryOutput{Items: page, LastEvaluatedKey: next}, nil
+	}
 	if in.IndexName != nil && *in.IndexName == "pending-money" {
 		order := func(row map[string]types.AttributeValue) string {
 			return strAttr(row, "moneyCheckedAt") + "#" + strAttr(row, "bookingId")

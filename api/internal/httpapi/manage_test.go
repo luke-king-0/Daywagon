@@ -131,7 +131,7 @@ func TestManageViewFieldsAndNoPII(t *testing.T) {
 		"depositCents": float64(2500), "depositPaid": true, "dueLaterCents": float64(7400),
 		"reschedulesUsed": float64(0), "reschedulesLeft": float64(2), "canReschedule": true, "canCancel": true,
 		"cancelRefundCents": float64(2500), "cancelFreeHours": float64(72),
-		"balanceCents": float64(7400), "balanceStatus": "due", "canPayBalance": false,
+		"balanceCents": float64(7400), "balanceStatus": "awaiting_handoff", "canPayBalance": false,
 		"addOns": nil, "heldDays": nil, "cancelDeadline": nil, // checked below (the deadline in manageoutcome_test.go)
 		"cancelPolicyText": "Cancel 72+ hours before delivery for a full $25 refund. Inside 72 hours the deposit is kept.",
 	}

@@ -165,7 +165,7 @@ export function BalanceCard(props: {
     if (recovered) resetExtra();
   }, [recovered, resetExtra]);
   if (!bal) return null;
-  const canExtra = ['confirmed', 'delivered', 'collected'].includes(b.status);
+  const canExtra = ['delivered', 'collected'].includes(b.status);
   const canAdjust = Boolean(b.shortDelivery && bal.status === 'none');
   if (bal.status === 'none' && !canExtra && b.extras.length === 0) return null;
 
@@ -222,11 +222,12 @@ export function BalanceCard(props: {
     <section class="admin-card" aria-label="Balance and extra charges">
       <h2 class="admin-window">Balance</h2>
       <BalanceStatusRows bal={bal} />
-      {b.product === 'party' &&
-        b.status === 'confirmed' &&
-        bal.status === 'due' && (
+      {b.status === 'confirmed' &&
+        bal.status !== 'paid' &&
+        bal.status !== 'none' && (
           <p class="due">
-            Record delivered item counts before charging the balance.
+            {b.selfPickup ? 'Mark picked up' : 'Mark delivered'} before
+            collecting the balance.
           </p>
         )}
       {mode === null && (
