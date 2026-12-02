@@ -47,7 +47,7 @@ func (e *balanceManageEnv) charge(id, outcome string) bookings.Booking {
 		e.t.Fatal(err)
 	}
 	e.pay.QueueIntentOutcomes(outcome)
-	if _, err := balance.Charge(ctx, e.store, e.pay, nil, bookings.Booking{ID: id}, 0); err != nil {
+	if _, err := balance.Charge(ctx, e.store, e.pay, bookings.Booking{ID: id}, 0); err != nil {
 		e.t.Fatal(err)
 	}
 	b, err := e.store.Get(ctx, id)
@@ -116,7 +116,7 @@ func TestManageFakeBalanceFormConfirmsAndSettlesTheSameIntent(t *testing.T) {
 		Bookings: e.store,
 	})
 	ctx := context.Background()
-	if res, err := balance.Charge(ctx, e.store, fake, nil, bookings.Booking{ID: id}, 0); res != balance.ResultActionRequired || err != nil {
+	if res, err := balance.Charge(ctx, e.store, fake, bookings.Booking{ID: id}, 0); res != balance.ResultActionRequired || err != nil {
 		t.Fatalf("charge = %s, %v", res, err)
 	}
 	token := e.token(id)

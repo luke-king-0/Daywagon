@@ -1,3 +1,4 @@
+import { PARTY_SKUS } from '../shared/items';
 import type { PartyItems, Pricing, Quote, QuoteRequest } from '../api';
 import type { PickedAddress } from './AddressField';
 import type { QuotedSpots } from './RouteMap';
@@ -57,11 +58,12 @@ export function readSavedQuote(): SavedQuote | null {
       party:
         parsed.party && parsed.party.items
           ? {
-              items: {
-                chairs: Number(parsed.party.items.chairs) || 0,
-                tables6: Number(parsed.party.items.tables6) || 0,
-                coolers: Number(parsed.party.items.coolers) || 0,
-              },
+              items: Object.fromEntries(
+                PARTY_SKUS.map((key) => [
+                  key,
+                  Number(parsed.party?.items[key]) || 0,
+                ]),
+              ),
               self: Boolean(parsed.party.self),
             }
           : undefined,

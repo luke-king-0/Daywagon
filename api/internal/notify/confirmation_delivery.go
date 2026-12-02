@@ -1,3 +1,4 @@
+// Package notify renders and delivers booking notifications.
 package notify
 
 import (

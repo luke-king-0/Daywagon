@@ -14,25 +14,11 @@ import (
 
 	"github.com/luke-king-0/Daywagon/api/internal/bookings"
 	"github.com/luke-king-0/Daywagon/api/internal/calendar"
-	"github.com/luke-king-0/Daywagon/api/internal/notify"
 	"github.com/luke-king-0/Daywagon/api/internal/payments"
 	"github.com/luke-king-0/Daywagon/api/internal/pricing"
 	"github.com/luke-king-0/Daywagon/api/internal/reqlog"
 	"github.com/luke-king-0/Daywagon/api/internal/stock"
 )
-
-type countNotifier struct {
-	mu     sync.Mutex
-	failed int
-}
-
-func (c *countNotifier) BalanceFailed(context.Context, bookings.Booking) {
-	c.mu.Lock()
-	c.failed++
-	c.mu.Unlock()
-}
-
-var _ notify.Notifier = (*countNotifier)(nil)
 
 const (
 	today     = "2026-12-05"
@@ -47,13 +33,12 @@ func fixed(day string, hour int) func() time.Time {
 type env struct {
 	store *bookings.Memory
 	pay   *payments.Fake
-	note  *countNotifier
 	job   *Job
 }
 
 func newEnv() *env {
-	e := &env{store: bookings.NewMemory(), pay: &payments.Fake{}, note: &countNotifier{}}
-	e.job = &Job{Store: e.store, Pay: e.pay, Notifier: e.note, Cal: calendar.DefaultConfig(), Now: fixed(today, 7)}
+	e := &env{store: bookings.NewMemory(), pay: &payments.Fake{}}
+	e.job = &Job{Store: e.store, Pay: e.pay, Cal: calendar.DefaultConfig(), Now: fixed(today, 7)}
 	return e
 }
 
@@ -110,6 +95,7 @@ func (e *env) delivered(t *testing.T, date string, mut func(*bookings.Booking)) 
 }
 
 func TestRunOpensOnlyDueHandoffRemindersAndNeverCharges(t *testing.T) {
+	logs := captureLogs(t)
 	e := newEnv()
 	ctx := quietContext()
 	e.job.Now = fixed("2026-12-07", 21)
@@ -136,7 +122,7 @@ func TestRunOpensOnlyDueHandoffRemindersAndNeverCharges(t *testing.T) {
 	if sum, _ := e.job.Run(ctx); sum.Reminders != 1 || !e.get(t, later).HandoffReminder {
 		t.Fatalf("next evening = %+v", sum)
 	}
-	if e.pay.CreatedCharges() != 0 || len(e.pay.Confirmations()) != 0 || e.note.failed != 0 {
+	if e.pay.CreatedCharges() != 0 || len(e.pay.Confirmations()) != 0 || strings.Count(logs.String(), "notification.skipped") != 0 {
 		t.Fatal("reminders touched payment or customer notification")
 	}
 	e.markDelivered(t, old)
@@ -202,6 +188,7 @@ func TestRunConcurrentRunsChargeOnce(t *testing.T) {
 }
 
 func TestRunAmbiguousThenOKCreatesOneCharge(t *testing.T) {
+	logs := captureLogs(t)
 	e := newEnv()
 	id := e.delivered(t, yesterday, nil)
 	e.pay.ChargeErr = errors.New("connection reset")
@@ -224,7 +211,7 @@ func TestRunAmbiguousThenOKCreatesOneCharge(t *testing.T) {
 	if len(cs) != 2 || cs[0].IntentID != cs[1].IntentID || cs[0].IdempotencyKey == cs[1].IdempotencyKey || e.pay.CreatedCharges() != 1 {
 		t.Fatalf("charges = %+v created %d", cs, e.pay.CreatedCharges())
 	}
-	if e.note.failed != 0 {
+	if strings.Count(logs.String(), "notification.skipped") != 0 {
 		t.Fatal("an unanswered charge is not a customer-facing failure")
 	}
 }
@@ -238,6 +225,7 @@ func TestRunDeclinedAndSCARetryUpToFiveThenStop(t *testing.T) {
 		{"declined", payments.ErrCardDeclined, bookings.BalanceFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			logs := captureLogs(t)
 			e := newEnv()
 			id := e.delivered(t, "2026-12-01", nil) // dropped off days ago: still retried
 			e.pay.ChargeErr = tc.err
@@ -262,12 +250,12 @@ func TestRunDeclinedAndSCARetryUpToFiveThenStop(t *testing.T) {
 			if len(keys) != MaxAttempts {
 				t.Fatalf("keys = %v", keys)
 			}
-			if e.note.failed != MaxAttempts {
-				t.Fatalf("notified %d times", e.note.failed)
+			if strings.Count(logs.String(), "notification.skipped") != MaxAttempts {
+				t.Fatalf("notified %d times", strings.Count(logs.String(), "notification.skipped"))
 			}
 			// A later success (the owner's forced try) still works.
 			e.pay.ChargeErr = nil
-			res, err := Charge(context.Background(), e.store, e.pay, e.note, b, 0)
+			res, err := Charge(context.Background(), e.store, e.pay, b, 0)
 			if err != nil || res != ResultPaid || e.get(t, id).BalanceStatus != bookings.BalancePaid {
 				t.Fatalf("forced charge = %v, %v", res, err)
 			}
@@ -306,7 +294,7 @@ func TestRunSkipsCancelledAndUnconfirmed(t *testing.T) {
 	if len(e.pay.Confirmations()) != 0 {
 		t.Fatalf("charges = %+v", e.pay.Confirmations())
 	}
-	if res, _ := Charge(context.Background(), e.store, e.pay, e.note, e.get(t, cancelled), 0); res != ResultSkipped {
+	if res, _ := Charge(context.Background(), e.store, e.pay, e.get(t, cancelled), 0); res != ResultSkipped {
 		t.Fatalf("direct charge on cancelled = %v", res)
 	}
 }
@@ -574,7 +562,7 @@ func TestDailyJobSkipsConfirmedPartyAndPinnedShortDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res, err := Charge(ctx, e.store, e.pay, e.note, bPre, 0); err != nil || res != ResultSkipped || len(e.pay.Confirmations()) != 0 {
+	if res, err := Charge(ctx, e.store, e.pay, bPre, 0); err != nil || res != ResultSkipped || len(e.pay.Confirmations()) != 0 {
 		t.Fatalf("confirmed party manual Charge = (%s, %v) confirmations=%+v, want skipped", res, err, e.pay.Confirmations())
 	}
 
@@ -619,7 +607,7 @@ func TestDailyJobSkipsConfirmedPartyAndPinnedShortDelivery(t *testing.T) {
 	}
 
 	b, _ = e.store.Get(ctx, partyID)
-	res, err := Charge(ctx, e.store, e.pay, e.note, b, 0)
+	res, err := Charge(ctx, e.store, e.pay, b, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -655,7 +643,7 @@ func TestDailyJobSkipsConfirmedPartyAndPinnedShortDelivery(t *testing.T) {
 		t.Fatalf("after settle: status=%s intent=%s", bAfter.BalanceStatus, bAfter.BalancePaymentIntentID)
 	}
 	// Settled ("none") state is terminal: direct Charge cannot create or confirm a fresh full-quote intent.
-	if res, err := Charge(ctx, e.store, e.pay, e.note, bAfter, 0); err != nil || res != ResultSkipped || len(e.pay.Confirmations()) != 0 {
+	if res, err := Charge(ctx, e.store, e.pay, bAfter, 0); err != nil || res != ResultSkipped || len(e.pay.Confirmations()) != 0 {
 		t.Fatalf("Charge after settle = (%s, %v) confirmations=%+v, want skipped", res, err, e.pay.Confirmations())
 	}
 	// Adjustment is now allowed once the original balance is cleared.

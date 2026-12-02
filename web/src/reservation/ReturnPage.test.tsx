@@ -227,9 +227,7 @@ describe('return page', () => {
     expect(
       screen.getByRole('heading', { name: 'Your party rental' }),
     ).toBeTruthy();
-    expect(
-      screen.getByText('24 chairs, 4 6-foot tables, 1 cooler'),
-    ).toBeTruthy();
+    expect(screen.getByText('24 chairs, 4 6 ft tables, 1 cooler')).toBeTruthy();
     expect(screen.getByText(/stacked at a ground-level spot/)).toBeTruthy();
     expect(screen.getByText(/at least 48 hours before delivery/)).toBeTruthy();
     expect(

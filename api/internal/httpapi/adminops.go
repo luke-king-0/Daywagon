@@ -18,7 +18,6 @@ import (
 	"github.com/luke-king-0/Daywagon/api/internal/bookings"
 	"github.com/luke-king-0/Daywagon/api/internal/calendar"
 	"github.com/luke-king-0/Daywagon/api/internal/config"
-	"github.com/luke-king-0/Daywagon/api/internal/notify"
 	"github.com/luke-king-0/Daywagon/api/internal/payments"
 	"github.com/luke-king-0/Daywagon/api/internal/reqlog"
 	"github.com/luke-king-0/Daywagon/api/internal/stock"
@@ -89,7 +88,7 @@ func applyResult(ctx context.Context, w http.ResponseWriter, err error, action s
 
 // adminDelivered records delivery against the displayed trip revision and then attempts the pinned balance intent.
 // The delivery stands regardless of the payment outcome, which is returned separately.
-func adminDelivered(store bookings.Store, pay payments.Checkout, notifier notify.Notifier) http.HandlerFunc {
+func adminDelivered(store bookings.Store, pay payments.Checkout) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), dayTimeout)
 		defer cancel()
@@ -137,20 +136,20 @@ func adminDelivered(store bookings.Store, pay payments.Checkout, notifier notify
 			// Pause automatic balance collection when fewer items were left than ordered, so the owner adjusts before charging.
 			resp["balance"] = "held"
 		} else {
-			resp["balance"] = chargeOnDelivery(r.Context(), store, pay, notifier, b)
+			resp["balance"] = chargeOnDelivery(r.Context(), store, pay, b)
 		}
 		writeJSON(w, http.StatusOK, resp)
 	}
 }
 
 // chargeOnDelivery charges the balance of a booking just marked delivered and names the outcome for the admin.
-func chargeOnDelivery(ctx context.Context, store bookings.Store, pay payments.Checkout, notifier notify.Notifier, b bookings.Booking) string {
+func chargeOnDelivery(ctx context.Context, store bookings.Store, pay payments.Checkout, b bookings.Booking) string {
 	if pay == nil || bookings.EffectiveBalanceStatus(b) == bookings.BalanceNone {
 		return bookings.BalanceNone
 	}
 	ctx, cancel := context.WithTimeout(ctx, moneyTimeout)
 	defer cancel()
-	res, err := balance.Charge(ctx, store, pay, notifier, b, balance.MaxAttempts)
+	res, err := balance.Charge(ctx, store, pay, b, balance.MaxAttempts)
 	if err != nil {
 		logOperationError(ctx, "balance.charge", "settle", "balance charge could not be reconciled", err)
 		return string(balance.ResultAmbiguous) // the job picks it up

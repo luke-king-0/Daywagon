@@ -9,12 +9,7 @@ import (
 )
 
 // Party rentals are counted per item at delivery and again at collection. The item keys are the stock SKUs.
-const (
-	productParty = pricing.Party
-	itemChairs   = pricing.Chairs
-	itemTables6  = pricing.Tables6
-	itemCoolers  = pricing.Coolers
-)
+const productParty = pricing.Party
 
 // partyItemKeys and toteItemKeys are the counts an admin must give for each kind of booking, in display order.
 var (

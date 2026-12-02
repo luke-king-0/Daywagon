@@ -240,7 +240,7 @@ describe('party rentals', () => {
     );
     await screen.findByText('1. Party day');
     const order = screen.getByRole('region', { name: 'Your rental' });
-    expect(within(order).getByText('24 chairs, 4 6-foot tables')).toBeTruthy();
+    expect(within(order).getByText('24 chairs, 4 6 ft tables')).toBeTruthy();
     expect(within(order).getByText('10 Drop St, Batavia')).toBeTruthy();
     expect(within(order).getByText(/Fri–Sun party dates/)).toBeTruthy();
     const avail = urls.find((u) => u.startsWith('/api/availability'))!;

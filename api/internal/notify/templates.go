@@ -7,6 +7,7 @@ import (
 
 	"github.com/luke-king-0/Daywagon/api/internal/bookings"
 	"github.com/luke-king-0/Daywagon/api/internal/calendar"
+	"github.com/luke-king-0/Daywagon/api/internal/pricing"
 )
 
 // Message is the subject and plain-text body of one email.
@@ -16,6 +17,7 @@ type Message struct {
 }
 
 // Details are the customer-facing facts a template needs that the booking only holds as ids.
+// TODO: When changing window wording, remove unused label overrides after testing legacy window names.
 type Details struct {
 	// SiteURL is the public site, for the cross-sell link, with no trailing slash.
 	SiteURL string
@@ -24,24 +26,17 @@ type Details struct {
 	PickupWindowLabel  string
 }
 
-// Party items, keyed by stock SKU, with their names.
-var partyItemNames = []struct{ key, one, many string }{
-	{"chairs", "chair", "chairs"},
-	{"tables6", "6 ft table", "6 ft tables"},
-	{"coolers", "cooler", "coolers"},
-}
-
 func isParty(b bookings.Booking) bool { return b.Product == "party" }
 
 // PartyItemsLine is "24 chairs, 4 6 ft tables and 1 cooler".
 func PartyItemsLine(items map[string]int) string {
 	var parts []string
-	for _, it := range partyItemNames {
-		switch n := items[it.key]; {
+	for _, it := range pricing.PartyCatalogue() {
+		switch n := items[it.Key]; {
 		case n == 1:
-			parts = append(parts, "1 "+it.one)
+			parts = append(parts, "1 "+it.Singular)
 		case n > 1:
-			parts = append(parts, fmt.Sprintf("%d %s", n, it.many))
+			parts = append(parts, fmt.Sprintf("%d %s", n, it.Plural))
 		}
 	}
 	switch len(parts) {

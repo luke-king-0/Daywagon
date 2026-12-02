@@ -3,6 +3,7 @@ package pricing
 import (
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // Party is the product code for party rentals (tables, chairs, coolers).
@@ -16,7 +17,28 @@ const (
 )
 
 // PartySKUs returns the catalogue order used by quotes and saved request fingerprints.
-func PartySKUs() []string { return []string{Chairs, Tables6, Coolers} }
+func PartySKUs() []string {
+	keys := make([]string, len(partyCatalogue))
+	for i, item := range partyCatalogue {
+		keys[i] = item.Key
+	}
+	return keys
+}
+
+// PartyEquipment defines one stable item in quote, inventory and email order.
+type PartyEquipment struct {
+	Key, Singular, Plural string
+	Pricing               PartyItem
+}
+
+var partyCatalogue = [...]PartyEquipment{
+	{Chairs, "chair", "chairs", PartyItem{"White folding chair", 250, 48}},
+	{Tables6, "6 ft table", "6 ft tables", PartyItem{"6 ft folding table", 1200, 8}},
+	{Coolers, "cooler", "coolers", PartyItem{"Large cooler", 1500, 4}},
+}
+
+// PartyCatalogue returns a copy so callers cannot change the canonical order.
+func PartyCatalogue() []PartyEquipment { return slices.Clone(partyCatalogue[:]) }
 
 // PartyPlan is the single weekend/overnight rental plan code for party rentals.
 const PartyPlan = "party-weekend"
@@ -42,11 +64,11 @@ type PartyConfig struct {
 }
 
 func defaultParty() PartyConfig {
-	return PartyConfig{Items: map[string]PartyItem{
-		Chairs:  {"White folding chair", 250, 48},
-		Tables6: {"6 ft folding table", 1200, 8},
-		Coolers: {"Large cooler", 1500, 4},
-	}, DeliveryCents: 4000, MinOrderCents: 5000}
+	items := make(map[string]PartyItem, len(partyCatalogue))
+	for _, item := range partyCatalogue {
+		items[item.Key] = item.Pricing
+	}
+	return PartyConfig{Items: items, DeliveryCents: 4000, MinOrderCents: 5000}
 }
 
 // ValidateSelection checks product, plan, add-ons, party items and delivery minimum before routing or quoting.

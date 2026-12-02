@@ -9,7 +9,6 @@ import (
 
 	"github.com/luke-king-0/Daywagon/api/internal/bookings"
 	"github.com/luke-king-0/Daywagon/api/internal/calendar"
-	"github.com/luke-king-0/Daywagon/api/internal/notify"
 	"github.com/luke-king-0/Daywagon/api/internal/payments"
 	"github.com/luke-king-0/Daywagon/api/internal/reqlog"
 )
@@ -25,9 +24,8 @@ var (
 
 // Engine reconciles a booking with the provider before acting on its pinned payment intent IDs.
 type Engine struct {
-	Store    bookings.Store
-	Pay      payments.Checkout
-	Notifier notify.Notifier
+	Store bookings.Store
+	Pay   payments.Checkout
 }
 
 type target struct {
@@ -249,8 +247,8 @@ func (e Engine) saveObservation(ctx context.Context, b bookings.Booking, t targe
 	}
 	if res == ResultDeclined || res == ResultActionRequired {
 		reqlog.Logger(ctx).ErrorContext(ctx, "saved card payment needs attention", "event", t.event(), "outcome", status, "kind", kind)
-		if i < 0 && b.HandoffConfirmed() && e.Notifier != nil {
-			e.Notifier.BalanceFailed(ctx, b)
+		if i < 0 && b.HandoffConfirmed() {
+			reqlog.Logger(ctx).InfoContext(ctx, "notification skipped", "event", "notification.skipped", "kind", "balance_failed")
 		}
 	}
 	return res, nil
@@ -428,12 +426,12 @@ func (e Engine) logError(ctx context.Context, t target, err error) {
 }
 
 // Charge attempts the balance after delivery (or at the owner's request when limit is 0).
-func Charge(ctx context.Context, store bookings.Store, pay payments.Checkout, notifier notify.Notifier, b bookings.Booking, limit int) (Result, error) {
+func Charge(ctx context.Context, store bookings.Store, pay payments.Checkout, b bookings.Booking, limit int) (Result, error) {
 	w := work{confirm: true, limit: limit}
 	if limit > 0 {
 		w.autoDate = calendar.DefaultConfig().Today(time.Now())
 	}
-	res, _, err := (Engine{Store: store, Pay: pay, Notifier: notifier}).run(ctx, b.ID, target{}, w)
+	res, _, err := (Engine{Store: store, Pay: pay}).run(ctx, b.ID, target{}, w)
 	return res, err
 }
 

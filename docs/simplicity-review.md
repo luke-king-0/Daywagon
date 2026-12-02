@@ -120,3 +120,7 @@ The original twenty decisions were verified within their recorded scopes. N4 is 
 | When receipt or checkout changes | Go handler file boundaries | Sol | Move receipt reads and checkout reconciliation into named files in the existing HTTP package. Preserve behavior. |
 | When retiring the prelaunch offer | Seating waitlist | Neon | Current pricing makes the form unreachable in normal use. Check direct endpoint consumers and retain prior leads before removing the public route. |
 | Nit | Unused fields, constants and similar DTOs | Neon | Remove unused template overrides and SKU aliases with nearby work. Similar JSON shapes alone do not warrant coupling owner counts to customer add-ons. |
+
+### Follow-up implementation
+
+The three fix-now items are implemented together, pending independent PR review and dev rollout. Party metadata drives customer selection, quote identity, snapshot restoration and receipts, and the Go catalogue supplies email and stock order. A temporary fourth frontend item passed pricing, refresh and receipt checks. The receipt and Manage views share paid amount and short-delivery classification, with parity assertions over the same stored bookings. Balance failures write the existing structured diagnostic directly at the original trigger. The remaining findings have local TODOs at their next edit points.

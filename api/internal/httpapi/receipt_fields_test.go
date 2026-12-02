@@ -93,10 +93,24 @@ func TestReceiptPaidAndRemainingAmounts(t *testing.T) {
 		{"cancelled paid balance", bookings.Booking{Status: bookings.StatusCancelled, DepositPaymentIntentID: "pi_deposit", BalancePaymentIntentID: "pi_balance", BalanceStatus: bookings.BalancePaid}, float64(9900), 0, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, read := checkoutReceipt(t, tc.b)
+			store, id, read := checkoutReceipt(t, tc.b)
 			got := read()
 			if got["paidCents"] != tc.wantPaid || got["balanceCents"] != tc.wantDue || got["balanceStatus"] != tc.wantStatus {
 				t.Errorf("receipt amounts = %v", got)
+			}
+			stored, err := store.Get(context.Background(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manage := buildManageView(config.Config{}, stored, time.Now())
+			if float64(manage.PaidCents) != tc.wantPaid || manage.TotalCents != stored.Quote.TotalCents {
+				t.Errorf("manage paid %d and total %d disagree with recorded payment", manage.PaidCents, manage.TotalCents)
+			}
+			if tc.b.Status == bookings.StatusConfirmed && manage.BalanceStatus != "awaiting_handoff" {
+				t.Errorf("manage status = %s", manage.BalanceStatus)
+			}
+			if (tc.wantStatus == "held" || tc.wantStatus == "none" || tc.wantStatus == "paid" || tc.b.Status == bookings.StatusCancelled) && manage.RemainingCents != 0 {
+				t.Errorf("manage remaining %d, want 0", manage.RemainingCents)
 			}
 			if tc.b.HandoffConfirmed() && got["cancelDeadline"] != nil {
 				t.Errorf("fulfilled receipt has cancellation deadline: %v", got)

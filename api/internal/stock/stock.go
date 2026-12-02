@@ -24,7 +24,7 @@ const (
 )
 
 // Types lists every stock type in a fixed order.
-var Types = []string{BigTotes, SmallTotes, Dollies, Chairs, Tables6, Coolers}
+var Types = append([]string{BigTotes, SmallTotes, Dollies}, pricing.PartySKUs()...)
 
 // Errors; callers map them to API error codes.
 var (

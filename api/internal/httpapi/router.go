@@ -22,7 +22,6 @@ import (
 	"github.com/luke-king-0/Daywagon/api/internal/demand"
 	"github.com/luke-king-0/Daywagon/api/internal/funnel"
 	"github.com/luke-king-0/Daywagon/api/internal/mapkey"
-	"github.com/luke-king-0/Daywagon/api/internal/notify"
 	"github.com/luke-king-0/Daywagon/api/internal/payments"
 	"github.com/luke-king-0/Daywagon/api/internal/places"
 	"github.com/luke-king-0/Daywagon/api/internal/routes"
@@ -41,7 +40,6 @@ type RouterDeps struct {
 	Stock          stock.Store
 	Payments       payments.Checkout
 	Bookings       bookings.Store
-	Notifier       notify.Notifier
 	Funnel         funnel.Counter
 	Waitlist       waitlist.Store
 	Admin          *admin.Service
@@ -57,9 +55,6 @@ func NewRouter(d RouterDeps) http.Handler {
 	var devSMS *sms.Service
 	if d.PrivateFakeSMS {
 		devSMS = d.SMS
-	}
-	if d.Notifier == nil {
-		d.Notifier = notify.Noop{}
 	}
 	r := chi.NewRouter()
 	// no RealIP: chi marks it deprecated (spoofable X-Forwarded-For), and nothing reads the client IP yet.
@@ -101,11 +96,11 @@ func NewRouter(d RouterDeps) http.Handler {
 		r.Post("/events", recordEvent(d.Funnel))
 		r.Post("/waitlist", joinWaitlist(d.Waitlist))
 		r.Post("/csp-report", cspReport())
-		r.Post("/stripe/webhook", stripeWebhook(d.Payments, d.Bookings, d.Stock, d.Notifier))
+		r.Post("/stripe/webhook", stripeWebhook(d.Payments, d.Bookings, d.Stock))
 		if d.Config.Stage == "local" && d.BalanceJob != nil {
 			r.Post("/dev/run-balance", devRunBalance(d.BalanceJob))
 		}
-		r.Route("/admin", adminRoutes(d.Admin, d.Config, d.Bookings, d.Stock, d.Blocks, d.Payments, d.Notifier, devSMS))
+		r.Route("/admin", adminRoutes(d.Admin, d.Config, d.Bookings, d.Stock, d.Blocks, d.Payments, devSMS))
 	})
 
 	r.NotFound(func(w http.ResponseWriter, req *http.Request) {

@@ -1,3 +1,4 @@
+import { PARTY_SKUS, partyEquipment } from '../shared/items';
 import { flushSync } from 'preact/compat';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import {
@@ -34,7 +35,6 @@ import {
   EMPTY_PARTY,
   hasPartyBasics,
   itemsCents,
-  partyEquipment,
   PartyPicker,
 } from './PartyPicker';
 import { RentSwitch, type Rent } from './RentSwitch';
@@ -191,7 +191,7 @@ function quoteInputKey(input: {
   const { dropoff, pickup, selfReturn, selfPickup, plan, addOns, party } =
     input;
   if (party) {
-    return `party|${selfPickup ? '' : `${dropoff?.lat},${dropoff?.lng}`}|${selfPickup}|${party.chairs ?? 0},${party.tables6 ?? 0},${party.coolers ?? 0}`;
+    return `party|${selfPickup ? '' : `${dropoff?.lat},${dropoff?.lng}`}|${selfPickup}|${PARTY_SKUS.map((key) => party[key] ?? 0).join(',')}`;
   }
   return `${selfPickup ? '' : `${dropoff?.lat},${dropoff?.lng}`}|${selfReturn ? '' : `${pickup?.lat},${pickup?.lng}`}|${selfReturn}|${plan}|${addOns.bigTotes},${addOns.smallTotes},${addOns.dollies}${selfPickup ? '|pickup' : ''}`;
 }
