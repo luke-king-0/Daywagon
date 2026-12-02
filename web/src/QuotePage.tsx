@@ -10,7 +10,8 @@ import {
   type Quote,
   type QuoteRequest,
 } from './api';
-import { AddressField, type PickedAddress } from './AddressField';
+import type { PickedAddress } from './AddressField';
+import { AddressSlot } from './AddressSlot';
 import {
   BookingForm,
   BookingSubmit,
@@ -113,29 +114,6 @@ function Check() {
 }
 
 // A confirmed address, collapsed to one row. Edit opens the field again, prefilled.
-function AddressRow(props: {
-  label: string;
-  value: string;
-  onEdit: () => void;
-}) {
-  return (
-    <div class="addr-row">
-      <span class="addr-text">
-        <span class="addr-label">{props.label}</span>
-        <span class="addr-value">{props.value}</span>
-      </span>
-      <button
-        type="button"
-        class="addr-edit"
-        aria-label={`Edit ${props.label.toLowerCase()}${props.label.toLowerCase().endsWith(' address') ? '' : ' address'}`}
-        onClick={props.onEdit}
-      >
-        Edit
-      </button>
-    </div>
-  );
-}
-
 function ServiceSwitch(props: {
   label: string;
   checked: boolean;
@@ -964,108 +942,63 @@ export function QuotePage() {
                     </p>
                   )}
                   {/* Separate hidden slots keep moving and party addresses (and typed drafts) independent across mode switches. */}
-                  <div class="slot" hidden={party || selfPickup}>
-                    {movingDropoff && editing !== 'drop' ? (
-                      <AddressRow
-                        label="Delivery"
-                        value={movingDropoff.label}
-                        onEdit={() => startEdit('drop')}
-                      />
-                    ) : (
-                      <AddressField
-                        id="dropoff"
-                        label="Delivery address (where you're moving from)"
-                        placeholder="e.g. 125 Main St, Batavia, OH"
-                        value={movingDropoff}
-                        onChange={(v) => {
-                          setMovingDropoff(v);
-                          if (v) {
-                            savedEdit.current = null;
-                            setEditing(null);
-                          }
-                        }}
-                        onLeave={
-                          editing === 'drop'
-                            ? () => closeEdit('drop')
-                            : undefined
-                        }
-                        onCancel={
-                          editing === 'drop'
-                            ? () => cancelEdit('drop')
-                            : undefined
-                        }
-                        autoFocus={!party && editing === 'drop'}
-                      />
-                    )}
-                  </div>
-                  <div class="slot" hidden={selfReturn || party}>
-                    {pickup && editing !== 'pickup' ? (
-                      <AddressRow
-                        label="Collection"
-                        value={pickup.label}
-                        onEdit={() => startEdit('pickup')}
-                      />
-                    ) : (
-                      <AddressField
-                        id="pickup"
-                        label="Collection address (where you're moving to)"
-                        placeholder="e.g. 418 W Main St, Mt Orab, OH"
-                        value={pickup}
-                        onChange={(v) => {
-                          setPickup(v);
-                          if (v) {
-                            savedEdit.current = null;
-                            setEditing(null);
-                          }
-                        }}
-                        onLeave={
-                          editing === 'pickup'
-                            ? () => closeEdit('pickup')
-                            : undefined
-                        }
-                        onCancel={
-                          editing === 'pickup'
-                            ? () => cancelEdit('pickup')
-                            : undefined
-                        }
-                        autoFocus={editing === 'pickup'}
-                      />
-                    )}
-                  </div>
-                  <div class="slot" hidden={!party || selfPickup}>
-                    {partyAddress && editing !== 'drop' ? (
-                      <AddressRow
-                        label="Party address"
-                        value={partyAddress.label}
-                        onEdit={() => startEdit('drop')}
-                      />
-                    ) : (
-                      <AddressField
-                        id="party-address"
-                        label="Party address"
-                        placeholder="e.g. 125 Main St, Batavia, OH"
-                        value={partyAddress}
-                        onChange={(v) => {
-                          setPartyAddress(v);
-                          if (v) {
-                            savedEdit.current = null;
-                            setEditing(null);
-                          }
-                        }}
-                        onLeave={
-                          editing === 'drop'
-                            ? () => closeEdit('drop')
-                            : undefined
-                        }
-                        onCancel={
-                          editing === 'drop'
-                            ? () => cancelEdit('drop')
-                            : undefined
-                        }
-                        autoFocus={party && editing === 'drop'}
-                      />
-                    )}
-                  </div>
+                  <AddressSlot
+                    id="dropoff"
+                    label="Delivery address (where you're moving from)"
+                    summaryLabel="Delivery"
+                    placeholder="e.g. 125 Main St, Batavia, OH"
+                    hidden={party || selfPickup}
+                    editing={editing === 'drop'}
+                    value={movingDropoff}
+                    onEdit={() => startEdit('drop')}
+                    onChange={(v) => {
+                      setMovingDropoff(v);
+                      if (v) {
+                        savedEdit.current = null;
+                        setEditing(null);
+                      }
+                    }}
+                    onLeave={() => closeEdit('drop')}
+                    onCancel={() => cancelEdit('drop')}
+                  />
+                  <AddressSlot
+                    id="pickup"
+                    label="Collection address (where you're moving to)"
+                    summaryLabel="Collection"
+                    placeholder="e.g. 418 W Main St, Mt Orab, OH"
+                    hidden={selfReturn || party}
+                    editing={editing === 'pickup'}
+                    value={pickup}
+                    onEdit={() => startEdit('pickup')}
+                    onChange={(v) => {
+                      setPickup(v);
+                      if (v) {
+                        savedEdit.current = null;
+                        setEditing(null);
+                      }
+                    }}
+                    onLeave={() => closeEdit('pickup')}
+                    onCancel={() => cancelEdit('pickup')}
+                  />
+                  <AddressSlot
+                    id="party-address"
+                    label="Party address"
+                    summaryLabel="Party address"
+                    placeholder="e.g. 125 Main St, Batavia, OH"
+                    hidden={!party || selfPickup}
+                    editing={editing === 'drop'}
+                    value={partyAddress}
+                    onEdit={() => startEdit('drop')}
+                    onChange={(v) => {
+                      setPartyAddress(v);
+                      if (v) {
+                        savedEdit.current = null;
+                        setEditing(null);
+                      }
+                    }}
+                    onLeave={() => closeEdit('drop')}
+                    onCancel={() => cancelEdit('drop')}
+                  />
                 </section>
                 {pricingFailed && (
                   <div class="pricing-error" role="alert">
