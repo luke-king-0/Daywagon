@@ -389,8 +389,11 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 		referers = append(referers, jsii.String("http://localhost:5173/*"))
 	}
 	awslocation.NewCfnAPIKey(stack, jsii.String("MapKey"), &awslocation.CfnAPIKeyProps{
-		KeyName:  jsii.String(mapKeyName),
-		NoExpiry: jsii.Bool(true),
+		// Updating the distribution can refresh its domain reference even when the
+		// resolved referer is identical. Location requires confirmation on a recently used dev key.
+		ForceUpdate: jsii.Bool(!isProd),
+		KeyName:     jsii.String(mapKeyName),
+		NoExpiry:    jsii.Bool(true),
 		Restrictions: &awslocation.CfnAPIKey_ApiKeyRestrictionsProperty{
 			AllowActions:   &[]*string{jsii.String("geo-maps:*")},
 			AllowResources: &[]*string{jsii.String("arn:aws:geo-maps:" + *stack.Region() + "::provider/default")},
