@@ -37,6 +37,12 @@ require the founder or explicit approval in chat.
 
 GitHub Actions runs `make lint test synth` on pushes and pull requests using read-only repository access.
 
+### Customer confirmation email
+
+A confirmed booking queues its receipt in the same transaction. A worker runs every minute. In dev, an authorized operator can inspect the synthetic booking's `confirmationDelivery` and `confirmationCapture` attributes on the bookings table. The customer UI never exposes that private capture.
+
+For production, verify the sender with SES in the deployment region and set `CONFIRMATION_EMAIL_FROM` at deploy time. Set `CONFIRMATION_EMAIL_IDENTITY` to the verified lowercase domain when using a domain identity. The worker keeps pending receipts while sender configuration is missing. Investigate `confirmation.email_failed` alarms using the booking's delivery status and the schedule table's `confirmation-email-attention` partition. Check the provider outcome before reissuing a receipt after an interrupted send.
+
 ### Evening owner reminders
 
 The scheduled sweep runs at 9 pm in `America/New_York`, including after daylight saving changes. It opens
