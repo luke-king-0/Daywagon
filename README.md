@@ -3,7 +3,7 @@
 Daywagon was previously called ReadyBorrow. Existing AWS stacks, tables, parameter paths and alarm names retain their original identifiers. The site stack tags supported resources with `Project=Daywagon`. Local AWS profiles with the `daywagon-` prefix use the same accounts as their original `readyborrow-` aliases.
 
 Daywagon is a moving box and party rental site for Amelia and Batavia, Ohio. The site quotes a rental, takes a
-card-backed booking with delivery and collection windows, lets customers manage a booking from an emailed link, and
+card-backed booking with delivery and collection windows, lets customers verify their booking phone and manage reservations from the site header, and
 has a passkey-protected admin for the day's route, approvals, refunds and date blocks. It runs on CloudFront, S3,
 API Gateway, Lambda and DynamoDB.
 
@@ -250,7 +250,7 @@ Request-path code never logs an `err` key; the operator CLIs in `api/cmd` are te
 | `dependency.error` | A store, Stripe, route or map call failed. `kind` says which error. WARN when the request survives. |
 | `security.csp_violation` | A browser reported a CSP violation (scheme and host only). |
 | `schedule.orphan` | A schedule stop whose booking is missing. |
-| `notification.skipped` | The confirmation email was not sent. |
+| `confirmation.email_failed` | Confirmation email delivery needs attention. Check the recorded reason before retrying. |
 | `origin.secret_unavailable` | The origin-verify secret could not be read or is unusable. |
 | `startup.*` | Lambda or server start: `listening`, `server_failed`, `aws_config_failed`, `table_unset`, `admin_disabled`, `payments_disabled`, `fake_payments`, `self_pickup_disabled`, `invalid_hub_coord`, `timezone_unavailable`. |
 | `cli.*` | `cli.qr_failed`, `cli.seed_failed` and `cli.seed_complete`, from the operator tools (terminal only). |
