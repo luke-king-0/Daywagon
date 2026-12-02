@@ -3775,64 +3775,167 @@ label,
   max-width: 75rem;
   min-width: 0;
 }
-.week-toolbar {
+
+.week-toolbar,
+.week-nav {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-8);
 }
-.week-scroll {
-  max-width: 100%;
-  overflow-x: auto;
+.week-toolbar {
+  justify-content: space-between;
+  flex-wrap: wrap;
 }
-.week-table {
-  width: 100%;
-  min-width: 54rem;
-  border-collapse: collapse;
-  table-layout: fixed;
+.week-toolbar h2 {
+  font-size: clamp(1.15rem, 3vw, 1.75rem);
+  margin: 0;
+}
+.week-nav .admin-btn {
+  min-width: 44px;
+}
+.week-scroll {
+  max-height: 72vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-12);
   background: var(--surface);
 }
-.week-table th,
-.week-table td {
-  padding: var(--space-8);
-  border: 1px solid var(--border);
-  vertical-align: top;
-  text-align: left;
-  overflow-wrap: anywhere;
+.week-sheet {
+  --hour-height: 64px;
+  --rail: 4.25rem;
+  min-width: 58rem;
 }
-.week-table th {
+.week-head,
+.week-band,
+.week-body {
+  display: grid;
+  grid-template-columns: var(--rail) repeat(7, minmax(0, 1fr));
+}
+.week-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.week-head a {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 48px;
+  text-decoration: none;
+  color: var(--fg);
+}
+.week-head a:hover {
+  text-decoration: underline;
+}
+.week-head b {
+  display: grid;
+  place-items: center;
+  min-width: 1.8rem;
+  height: 1.8rem;
+}
+.week-head [aria-current='date'] b {
+  border-radius: 50%;
+  background: var(--green);
+  color: white;
+}
+.week-band {
+  border-bottom: 1px solid var(--border);
   font-size: var(--fs-13);
+}
+.week-band > * {
+  padding: var(--space-6);
+  border-right: 1px solid var(--hairline);
+}
+.week-block {
   background: var(--bg);
+  padding: 0.2rem 0.4rem;
+  border-radius: var(--radius-6);
 }
-.week-table th a {
-  color: var(--green);
+.week-zone,
+.week-band > span,
+.week-ruler {
+  position: sticky;
+  left: 0;
+  background: var(--surface);
+  z-index: 1;
+  color: var(--subtle);
+  font-size: var(--fs-13);
 }
-.week-table [aria-current='date'] {
-  text-decoration-thickness: 3px;
+.week-zone {
+  align-content: center;
+  text-align: center;
+}
+.week-ruler span {
+  display: block;
+  height: var(--hour-height);
+  text-align: right;
+  padding: 4px 8px;
+  box-sizing: border-box;
+}
+.week-column {
+  display: grid;
+  grid-template-rows: repeat(calc(var(--hours) * 12), 1fr);
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column dense;
+  height: calc(var(--hours) * var(--hour-height));
+  border-left: 1px solid var(--hairline);
+  background: repeating-linear-gradient(
+    to bottom,
+    var(--hairline) 0 1px,
+    transparent 1px var(--hour-height)
+  );
+}
+.week-slot {
+  min-width: 0;
+  min-height: 0;
+  padding: 2px;
 }
 .week-event {
-  display: grid;
-  gap: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: auto;
+  gap: 3px;
   background: var(--green-tint);
   border-left: 3px solid var(--green);
   border-radius: var(--radius-6);
-  padding: var(--space-8);
+  padding: var(--space-6);
   font-size: var(--fs-13);
+  line-height: 1.25;
   color: var(--fg);
   text-decoration: none;
-}
-.week-event + .week-event {
-  margin-top: var(--space-6);
+  overflow-wrap: anywhere;
 }
 .week-event[data-kind='pickup'],
 .week-event[data-kind='handoff_return'],
 .week-event[data-kind='self_return'] {
-  border-color: var(--fg);
-  background: var(--bg);
+  background: #eaf0fa;
+  border-color: #446795;
 }
 .week-event:hover strong {
   text-decoration: underline;
 }
-
+.balance-controls {
+  display: grid;
+  gap: var(--space-16);
+}
+.balance-controls .admin-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--space-12);
+}
+.balance-controls .admin-actions > button {
+  min-height: 48px;
+  padding: var(--space-10) var(--space-16);
+  line-height: 1.35;
+  width: 100%;
+}
+.balance-controls .admin-actions:empty {
+  display: none;
+}
 .dp-scroll-hint {
   display: grid;
   gap: var(--space-4);

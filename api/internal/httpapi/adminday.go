@@ -54,6 +54,7 @@ func packsOf(b bookings.Booking) itemCountsJSON {
 
 type stopJSON struct {
 	StartMinute   int            `json:"startMinute"`
+	EndMinute     int            `json:"endMinute,omitempty"`
 	Revision      int            `json:"revision"`
 	BookingID     string         `json:"bookingId"`
 	Kind          string         `json:"kind"`
@@ -81,13 +82,6 @@ type stopJSON struct {
 // party return, else the delivery windows.
 func windowsFor(cal calendar.Config, kind string) []calendar.Window {
 	return cal.DropoffWindows(kind == bookings.KindHandoffPickup || kind == bookings.KindHandoffReturn)
-}
-
-func windowStart(ws []calendar.Window, id string) int {
-	if w, ok := calendar.LookupWindow(id, ws, calendar.LegacyWindows); ok {
-		return w.StartMinute
-	}
-	return 24 * 60 // an unknown window goes last
 }
 
 // parseDay reads a yyyy-mm-dd query value, answering 400 invalid_date itself.
@@ -173,7 +167,10 @@ func dayStops(ctx context.Context, cal calendar.Config, store bookings.Store, da
 		ws := windowsFor(cal, it.Kind)
 		st := stopJSON{
 			BookingID: it.BookingID, Revision: b.Revision, Kind: it.Kind, WindowID: it.WindowID, WindowLabel: windowLabel(ws, it.WindowID),
-			StartMinute: windowStart(ws, it.WindowID), Status: b.Status, CustomerName: b.Contact.Name, CustomerPhone: b.Contact.Phone, Packs: packsView(b),
+			StartMinute: 24 * 60, Status: b.Status, CustomerName: b.Contact.Name, CustomerPhone: b.Contact.Phone, Packs: packsView(b),
+		}
+		if window, ok := calendar.LookupWindow(it.WindowID, ws, calendar.LegacyWindows); ok {
+			st.StartMinute, st.EndMinute = window.StartMinute, window.EndMinute
 		}
 		if isParty(b) {
 			st.Product, st.Items = productParty, partyItemsOf(b)

@@ -215,7 +215,7 @@ export function BalanceCard(props: {
   };
 
   return (
-    <div aria-label="Balance and extra charges">
+    <div class="balance-controls" aria-label="Balance and extra charges">
       <BalanceStatusRows bal={bal} />
       {b.status === 'confirmed' &&
         bal.status !== 'paid' &&
