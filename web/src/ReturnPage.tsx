@@ -64,7 +64,6 @@ function LastStop({ b }: { b: Booking }) {
     <li class="route-stop" data-route-tone="pickup">
       Collection: {formatDay(b.pickupDate)}, {shortLabel(b.pickupWindowLabel)}
       {b.collectionAddress &&
-        !(b.selfPickup && b.handoffAddress) &&
         !(b.product === 'party' && b.collectionAddress === b.dropAddress) && (
           <span class="receipt-address">{b.collectionAddress}</span>
         )}

@@ -331,7 +331,7 @@ describe('return page', () => {
     expect(screen.queryByText('Delivered')).toBeNull();
   });
 
-  it('shows the handoff spot, address and instructions for a self-pickup booking', async () => {
+  it('shows both the pickup hub and the doorstep collection address', async () => {
     vi.useFakeTimers();
     visit('?booking=b1&status=success', [
       () =>
@@ -340,6 +340,8 @@ describe('return page', () => {
             selfPickup: true,
             dropoffWindow: 'pickup-sat-am',
             dropoffWindowLabel: 'Sat 9–10 AM',
+            selfReturn: false,
+            collectionAddress: '42 Oak Lane',
             handoffLabel: 'Amelia Library lot',
             handoffAddress: '1 Main St, Amelia, OH',
             handoffInstructions: 'Park by the blue sign and text us.',
@@ -349,6 +351,9 @@ describe('return page', () => {
     await flush();
     expect(screen.getByText('Pick-up: Sat Dec 5, 9–10 AM')).toBeTruthy();
     expect(screen.getByText('Collection: Sat Dec 12, 1–4 PM')).toBeTruthy();
+    expect(
+      screen.getByText('42 Oak Lane').closest('li')?.textContent,
+    ).toContain('Collection: Sat Dec 12, 1–4 PM');
     expect(screen.getByText('Amelia Library lot')).toBeTruthy();
     expect(screen.getByText('1 Main St, Amelia, OH')).toBeTruthy();
     expect(screen.getByText('Park by the blue sign and text us.')).toBeTruthy();
