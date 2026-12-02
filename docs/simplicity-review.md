@@ -4,7 +4,7 @@ Baseline `983d5bc`. S1–S6 refer to Sol’s numbered findings. N1–N12 refer t
 
 ## Storefront first
 
-- [ ] S5/N10a — Extract quote snapshot persistence. Verify a restored quote and expiry, product selection and prices.
+- [x] S5/N10a — Extract quote snapshot persistence. Verify a restored quote and expiry, product selection and prices.
 - [ ] S5/N10b — Compute the restored quote key once. Verify refresh/back navigation and stale results.
 - [ ] S5/N10c — Extract moving controls, retaining keyboard navigation, focus and quote orchestration.
 - [ ] N10d — Consolidate the three address slots and isolate quote fetching where useful. Verify independent pickup, collection, party address and stale responses.
@@ -31,6 +31,8 @@ Baseline `983d5bc`. S1–S6 refer to Sol’s numbered findings. N1–N12 refer t
 ## Verification log
 
 Each entry records the individual checklist item, test result, deployed revision, observed behavior and any blocker.
+
+- S5/N10a · PR #44, code `1f3a601`, deployed main `9007f29`. Local test/lint/build and CI passed. Dev health and homepage assets matched. Browser smoke restored a moving quote at its original price and timestamp, then rejected and removed the same snapshot aged to 31 minutes.
 
 ## Before and after scorecard
 
