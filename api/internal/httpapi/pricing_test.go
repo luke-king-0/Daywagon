@@ -12,7 +12,7 @@ import (
 
 func TestPricingEndpoint(t *testing.T) {
 	w := httptest.NewRecorder()
-	NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/pricing", nil))
+	NewRouter(RouterDeps{Config: config.Config{}}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/pricing", nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d", w.Code)
 	}
@@ -40,7 +40,7 @@ func TestPricingEndpoint(t *testing.T) {
 func TestPricingSelfPickupAvailable(t *testing.T) {
 	get := func(cfg config.Config) pricingResponse {
 		w := httptest.NewRecorder()
-		NewRouter(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/pricing", nil))
+		NewRouter(RouterDeps{Config: cfg}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/pricing", nil))
 		var got pricingResponse
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)

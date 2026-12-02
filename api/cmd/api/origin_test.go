@@ -44,8 +44,10 @@ func TestLambdaOriginVerification(t *testing.T) {
 			if tc.loader != nil {
 				loader = tc.loader
 			}
-			handler := httpapi.NewRouter(config.Config{Version: "test"}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
-				httpapi.WithOriginGuard(originGuard(ctx, tc.param, loader)))
+			handler := httpapi.NewRouter(httpapi.RouterDeps{
+				Config:      config.Config{Version: "test"},
+				OriginGuard: originGuard(ctx, tc.param, loader),
+			})
 			adapter := httpadapter.NewV2(handler)
 			req := events.APIGatewayV2HTTPRequest{
 				Version: "2.0",

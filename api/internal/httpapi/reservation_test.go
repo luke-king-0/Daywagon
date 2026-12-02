@@ -42,8 +42,14 @@ func TestReservationLinkRequiresSeparateSMSForReadsAndAllActions(t *testing.T) {
 	clock := time.Now()
 	fake := sms.NewFake()
 	svc := sms.NewService(sms.NewMemory(), e.store, fake, func() time.Time { return clock })
-	h := NewRouter(config.Config{Stage: "dev", PublicBaseURL: "https://rent.example.test"},
-		nil, nil, nil, nil, newMem(), payments.NewDevFake(), e.store, nil, nil, nil, WithReservationSMS(svc, true))
+	h := NewRouter(RouterDeps{
+		Config:         config.Config{Stage: "dev", PublicBaseURL: "https://rent.example.test"},
+		Stock:          newMem(),
+		Payments:       payments.NewDevFake(),
+		Bookings:       e.store,
+		SMS:            svc,
+		PrivateFakeSMS: true,
+	})
 
 	// A forwarded or saved link contains a booking id, but neither it nor the original token authorizes anything.
 	for _, route := range []struct{ method, suffix string }{
@@ -109,8 +115,13 @@ func TestReservationDirectoryDoesNotConfirmMatchAndOutboxIsPrivate(t *testing.T)
 	state := sms.NewMemory()
 	s := sms.NewService(state, e2.store, sms.NewDevOTP(state, nil), nil)
 	makeRouter := func(stage string) http.Handler {
-		return NewRouter(config.Config{Stage: stage, PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil,
-			nil, nil, e2.store, nil, nil, nil, WithAdmin(e.svc), WithReservationSMS(s, true))
+		return NewRouter(RouterDeps{
+			Config:         config.Config{Stage: stage, PublicBaseURL: "https://rent.example.test"},
+			Bookings:       e2.store,
+			Admin:          e.svc,
+			SMS:            s,
+			PrivateFakeSMS: true,
+		})
 	}
 	h := makeRouter("dev")
 	const path = "/api/reservations"
@@ -159,7 +170,7 @@ func TestCheckoutReceiptRequiresItsOwnSecretAndNeverReturnsDepositLink(t *testin
 	e := newManageEnv(t)
 	id := e.seed(bookings.StatusAwaitingPayment, 14, nil)
 	path := "/api/bookings/" + id
-	h := NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, e.store, nil, nil, nil)
+	h := NewRouter(RouterDeps{Config: config.Config{}, Bookings: e.store})
 	w := reservationRequest(h, "GET", path, "")
 	wantStatus(t, w, http.StatusUnauthorized, "verification_required")
 	r := httptest.NewRequest("GET", path, nil)
@@ -197,7 +208,7 @@ func TestReservationVerificationDoesNotRevealMatchBeforeValidCode(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			fake := sms.NewFake()
 			svc := sms.NewService(sms.NewMemory(), e.store, tc.provider(fake), nil)
-			h := NewRouter(config.Config{Stage: "dev"}, nil, nil, nil, nil, nil, nil, e.store, nil, nil, nil, WithReservationSMS(svc, false))
+			h := NewRouter(RouterDeps{Config: config.Config{Stage: "dev"}, Bookings: e.store, SMS: svc})
 			path := "/api/reservations"
 			phoneA, phoneB := "5135550100", "5135550199"
 			request := func(phone string) *httptest.ResponseRecorder {
@@ -236,7 +247,7 @@ func TestUnboundReservationChecksDoNotSpendCustomerBudget(t *testing.T) {
 	id := e.seed(bookings.StatusConfirmed, 14, nil)
 	fake := sms.NewFake()
 	svc := sms.NewService(sms.NewMemory(), e.store, fake, nil)
-	h := NewRouter(config.Config{Stage: "dev"}, nil, nil, nil, nil, nil, nil, e.store, nil, nil, nil, WithReservationSMS(svc, false))
+	h := NewRouter(RouterDeps{Config: config.Config{Stage: "dev"}, Bookings: e.store, SMS: svc})
 	path := "/api/manage/" + e.token(id)
 	sent := reservationRequest(h, "POST", path+"/send-code", `{"phone":"5135550100"}`)
 	wantStatus(t, sent, http.StatusAccepted, "")
@@ -269,7 +280,7 @@ func TestApprovedDepositCheckoutReturnsOnlyToVerifiedBrowser(t *testing.T) {
 	fake := sms.NewFake()
 	clock := time.Now()
 	svc := sms.NewService(sms.NewMemory(), e.store, fake, func() time.Time { return clock })
-	h := NewRouter(config.Config{Stage: "dev"}, nil, nil, nil, nil, nil, nil, e.store, nil, nil, nil, WithReservationSMS(svc, false))
+	h := NewRouter(RouterDeps{Config: config.Config{Stage: "dev"}, Bookings: e.store, SMS: svc})
 	manageAPI := "/api/manage/" + token
 	sent := reservationRequest(h, "POST", manageAPI+"/send-code", fmt.Sprintf(`{"phone":%q}`, e.booking(t, id).Contact.Phone))
 	wantStatus(t, sent, http.StatusAccepted, "")

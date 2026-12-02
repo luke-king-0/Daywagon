@@ -19,7 +19,7 @@ import (
 )
 
 func TestLambdaAdapterV2Health(t *testing.T) {
-	adapter := httpadapter.NewV2(NewRouter(config.Config{Version: "abc123"}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil))
+	adapter := httpadapter.NewV2(NewRouter(RouterDeps{Config: config.Config{Version: "abc123"}}))
 
 	req := events.APIGatewayV2HTTPRequest{
 		Version:  "2.0",
@@ -55,8 +55,12 @@ func TestLambdaAdapterV2Health(t *testing.T) {
 // every real delivery fails verification. This goes through the real adapter with a signed, ignored event type.
 func TestLambdaAdapterV2StripeSignature(t *testing.T) {
 	const secret = "whsec_adapter_test" //nolint:gosec // fake test value
-	router := NewRouter(config.Config{}, nil, nil, nil, nil, stock.NewMemory(map[string]int{}),
-		payments.NewStripe("sk_test_adapter", secret), bookings.NewMemory(), nil, nil, nil)
+	router := NewRouter(RouterDeps{
+		Config:   config.Config{},
+		Stock:    stock.NewMemory(map[string]int{}),
+		Payments: payments.NewStripe("sk_test_adapter", secret),
+		Bookings: bookings.NewMemory(),
+	})
 	adapter := httpadapter.NewV2(router)
 	payload := []byte(`{"id":"evt_adapter","object":"event","type":"customer.created","data":{"object":{}}}`)
 	signed := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: payload, Secret: secret, Timestamp: time.Now()})

@@ -480,7 +480,11 @@ func TestQuoteSelfPickupUnavailableWhenOff(t *testing.T) {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(`{"selfPickup":true,"selfReturn":true}`))
 	r.Header.Set("Content-Type", "application/json")
-	NewRouter(config.Config{Hub: testHub, Stage: "prod", SelfPickupEnabled: true}, nil, newFakeRoutes(), nil, rec, nil, nil, nil, nil, nil, nil).ServeHTTP(w, r)
+	NewRouter(RouterDeps{
+		Config: config.Config{Hub: testHub, Stage: "prod", SelfPickupEnabled: true},
+		Routes: newFakeRoutes(),
+		Demand: rec,
+	}).ServeHTTP(w, r)
 	if w.Code != http.StatusBadRequest || errCode(t, w) != "self_pickup_unavailable" || len(rec.got) != 0 {
 		t.Errorf("status %d body %s rows %d", w.Code, w.Body, len(rec.got))
 	}
@@ -489,7 +493,7 @@ func TestQuoteSelfPickupUnavailableWhenOff(t *testing.T) {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(`{"selfReturn":true,"dropoff":{"lat":39.036,"lng":-84.23}}`))
 		r.Header.Set("Content-Type", "application/json")
-		NewRouter(config.Config{Hub: testHub}, nil, newFakeRoutes(), nil, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(w, r)
+		NewRouter(RouterDeps{Config: config.Config{Hub: testHub}, Routes: newFakeRoutes()}).ServeHTTP(w, r)
 		return w
 	}()); res.SubtotalCents != 11900 {
 		t.Errorf("doorstep subtotal = %d", res.SubtotalCents)

@@ -60,7 +60,16 @@ func TestCheckoutPhoneGatesBothBookingModesAndReplay(t *testing.T) {
 			clock := time.Now()
 			fake := sms.NewFake()
 			svc := sms.NewService(sms.NewMemory(), e.bookings, fake, func() time.Time { return clock })
-			h := NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil, WithReservationSMS(svc, true))
+			h := NewRouter(RouterDeps{
+				Config:         e.cfg,
+				Places:         e.places,
+				Routes:         e.routes,
+				Stock:          e.stock,
+				Payments:       e.pay,
+				Bookings:       e.bookings,
+				SMS:            svc,
+				PrivateFakeSMS: true,
+			})
 			body := bookBody(id, tc.dropoff, "near", goodContact, "")
 			post := func(body string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
 				return reservationRequest(h, "POST", "/api/bookings", body, cookies...)
@@ -126,7 +135,16 @@ func TestCheckoutPhoneRefusesStaleHoldsAndCrossOrigin(t *testing.T) {
 	fake := sms.NewFake()
 	clock := time.Now()
 	svc := sms.NewService(sms.NewMemory(), e.bookings, fake, func() time.Time { return clock })
-	h := NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil, WithReservationSMS(svc, true))
+	h := NewRouter(RouterDeps{
+		Config:         e.cfg,
+		Places:         e.places,
+		Routes:         e.routes,
+		Stock:          e.stock,
+		Payments:       e.pay,
+		Bookings:       e.bookings,
+		SMS:            svc,
+		PrivateFakeSMS: true,
+	})
 	for _, target := range []string{checkoutPhonePath(id, "send-code"), checkoutPhonePath(id, "verify-code"), "/api/bookings"} {
 		r := httptest.NewRequest("POST", target, strings.NewReader(checkoutTestPhone))
 		r.Header.Set("Content-Type", "application/json")
@@ -159,7 +177,16 @@ func TestCheckoutPhoneProviderFailureCannotIssueGrant(t *testing.T) {
 	fake := sms.NewFake()
 	fake.FailNext(1, errors.New("SMS provider failure"))
 	svc := sms.NewService(sms.NewMemory(), e.bookings, fake, nil)
-	h := NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil, WithReservationSMS(svc, true))
+	h := NewRouter(RouterDeps{
+		Config:         e.cfg,
+		Places:         e.places,
+		Routes:         e.routes,
+		Stock:          e.stock,
+		Payments:       e.pay,
+		Bookings:       e.bookings,
+		SMS:            svc,
+		PrivateFakeSMS: true,
+	})
 	w := reservationRequest(h, "POST", checkoutPhonePath(id, "send-code"), checkoutTestPhone)
 	wantStatus(t, w, http.StatusServiceUnavailable, "sms_unavailable")
 	if len(w.Result().Cookies()) != 0 || len(fake.Sent()) != 0 {
@@ -174,7 +201,16 @@ func TestCheckoutPhoneUsesSharedSendBudget(t *testing.T) {
 	id, _ := e.hold(t)
 	fake := sms.NewFake()
 	svc := sms.NewService(sms.NewMemory(), e.bookings, fake, nil)
-	h := NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil, WithReservationSMS(svc, true))
+	h := NewRouter(RouterDeps{
+		Config:         e.cfg,
+		Places:         e.places,
+		Routes:         e.routes,
+		Stock:          e.stock,
+		Payments:       e.pay,
+		Bookings:       e.bookings,
+		SMS:            svc,
+		PrivateFakeSMS: true,
+	})
 	// A distinct browser each time avoids cooldown and exercises the shared phone-level cap.
 	for range sms.MaxSendsPerPhone {
 		wantStatus(t, reservationRequest(h, "POST", "/api/reservations/send-code", checkoutTestPhone), http.StatusAccepted, "")
@@ -201,7 +237,16 @@ func TestVerifiedCustomerCanOpenOnlyTheirCompletedCheckout(t *testing.T) {
 	svc := sms.NewService(state, e.bookings, fake, func() time.Time { return clock })
 	e.cfg.Stage = "dev"
 	e.cfg.FakePaymentsEnabled = true
-	h := NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, payments.NewDevFake(), e.bookings, nil, nil, nil, WithReservationSMS(svc, true))
+	h := NewRouter(RouterDeps{
+		Config:         e.cfg,
+		Places:         e.places,
+		Routes:         e.routes,
+		Stock:          e.stock,
+		Payments:       payments.NewDevFake(),
+		Bookings:       e.bookings,
+		SMS:            svc,
+		PrivateFakeSMS: true,
+	})
 	verify, browser := startCheckoutVerification(t, h, fake, id)
 	w := reservationRequest(h, "POST", checkoutPhonePath(id, "verify-code"), verify, browser)
 	wantStatus(t, w, 204, "")
@@ -217,7 +262,16 @@ func TestVerifiedCustomerCanOpenOnlyTheirCompletedCheckout(t *testing.T) {
 	// The original 30-minute grant expired before a customer could still return from Checkout.
 	clock = clock.Add(2 * time.Hour)
 	missingTokenSMS := sms.NewService(state, missingReceiptManageTokenStore{e.bookings}, fake, func() time.Time { return clock })
-	missingTokenRouter := NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, payments.NewDevFake(), e.bookings, nil, nil, nil, WithReservationSMS(missingTokenSMS, true))
+	missingTokenRouter := NewRouter(RouterDeps{
+		Config:         e.cfg,
+		Places:         e.places,
+		Routes:         e.routes,
+		Stock:          e.stock,
+		Payments:       payments.NewDevFake(),
+		Bookings:       e.bookings,
+		SMS:            missingTokenSMS,
+		PrivateFakeSMS: true,
+	})
 	wantStatus(t, reservationRequest(missingTokenRouter, "POST", path, "{}", cookies...), 401, "verification_required")
 
 	const requests = 8

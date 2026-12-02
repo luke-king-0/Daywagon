@@ -90,8 +90,13 @@ func TestRescheduleWindowFullAndFreesOldSlot(t *testing.T) {
 	e.stock = bigStockMem()
 	e.flaky.Store = e.stock
 	e.store = bookings.NewMemoryWithStock(e.stock)
-	e.h = fixtureRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil, e.flaky, e.pay, e.store, nil, nil, nil,
-		WithBlocks(e.blocks))
+	e.h = fixtureRouter(RouterDeps{
+		Config:   config.Config{PublicBaseURL: "https://rent.example.test"},
+		Stock:    e.flaky,
+		Payments: e.pay,
+		Bookings: e.store,
+		Blocks:   e.blocks,
+	})
 
 	s := nextSaturday(10)
 	id1, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "wke-0800", true)
@@ -123,7 +128,13 @@ func TestSingleWindowBlocksLifecycleAndEnforcement(t *testing.T) {
 	e.stock = bigStockMem()
 	e.flaky.Store = e.stock
 	e.store = bookings.NewMemoryWithStock(e.stock)
-	e.h = fixtureRouter(config.Config{}, nil, nil, nil, nil, e.flaky, nil, e.store, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	e.h = fixtureRouter(RouterDeps{
+		Config:   config.Config{},
+		Stock:    e.flaky,
+		Bookings: e.store,
+		Admin:    e.svc,
+		Blocks:   e.blocks,
+	})
 
 	mon := nextMonday(5)
 	tue := mon.AddDays(1)
@@ -406,7 +417,7 @@ func TestBlockedCollectionAllowsReturnOrOtherWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := fixtureRouter(cfg, nil, nil, nil, nil, store, nil, nil, nil, nil, nil, WithBlocks(blk))
+	router := fixtureRouter(RouterDeps{Config: cfg, Stock: store, Blocks: blk})
 	do := func(method, path, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		if body != "" {

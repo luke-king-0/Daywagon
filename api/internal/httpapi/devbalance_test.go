@@ -14,7 +14,7 @@ func TestDevRunBalanceOnlyOnLocal(t *testing.T) {
 	ran := 0
 	run := func(context.Context) (balance.Summary, error) { ran++; return balance.Summary{Paid: 2}, nil }
 	for stage, want := range map[string]int{"local": http.StatusOK, "dev": http.StatusNotFound, "prod": http.StatusNotFound} {
-		h := NewRouter(config.Config{Stage: stage}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, WithBalanceJob(run))
+		h := NewRouter(RouterDeps{Config: config.Config{Stage: stage}, BalanceJob: run})
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/dev/run-balance", nil))
 		if rec.Code != want {
@@ -24,7 +24,7 @@ func TestDevRunBalanceOnlyOnLocal(t *testing.T) {
 	if ran != 1 {
 		t.Fatalf("job ran %d times", ran)
 	}
-	h := NewRouter(config.Config{Stage: "local"}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := NewRouter(RouterDeps{Config: config.Config{Stage: "local"}})
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/dev/run-balance", nil))
 	if rec.Code != http.StatusNotFound {

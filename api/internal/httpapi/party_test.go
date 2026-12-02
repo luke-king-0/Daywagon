@@ -37,7 +37,11 @@ func dateAtNY(t *testing.T, d calendar.Date, hour int) time.Time {
 
 func TestPartyQuotePricingAndDemand(t *testing.T) {
 	rec := &fakeRecorder{}
-	r := fixtureRouter(config.Config{Hub: testHub, Stage: "dev", SelfPickupEnabled: true}, nil, newFakeRoutes(), nil, rec, nil, nil, nil, nil, nil, nil)
+	r := fixtureRouter(RouterDeps{
+		Config: config.Config{Hub: testHub, Stage: "dev", SelfPickupEnabled: true},
+		Routes: newFakeRoutes(),
+		Demand: rec,
+	})
 
 	// GET /api/pricing exposes party catalogue.
 	pw := httptest.NewRecorder()
@@ -106,7 +110,15 @@ func TestPartyAvailabilityHoldBookingAndManageFlow(t *testing.T) {
 	pl := newFakePlaces()
 	cfg := config.Config{Hub: testHub, PublicBaseURL: "https://rent.example.test"}
 	fc := funnel.NewMemory()
-	r := fixtureRouter(cfg, pl, newFakeRoutes(), nil, nil, st, pay, bs, nil, fc, nil)
+	r := fixtureRouter(RouterDeps{
+		Config:   cfg,
+		Places:   pl,
+		Routes:   newFakeRoutes(),
+		Stock:    st,
+		Payments: pay,
+		Bookings: bs,
+		Funnel:   fc,
+	})
 
 	// 1. Availability for party SKUs.
 	aw := httptest.NewRecorder()
@@ -313,7 +325,15 @@ func TestPartyWebhookConfirmAndExpire(t *testing.T) {
 	fri, sun := sat.AddDays(-1), sat.AddDays(1)
 
 	e := newWebhookEnv()
-	r := fixtureRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, e.notify, nil, nil)
+	r := fixtureRouter(RouterDeps{
+		Config:   e.cfg,
+		Places:   e.places,
+		Routes:   e.routes,
+		Stock:    e.stock,
+		Payments: e.pay,
+		Bookings: e.bookings,
+		Notifier: e.notify,
+	})
 
 	mkParty := func(subID, dropWin, pickWin string) (string, string) {
 		t.Helper()

@@ -27,7 +27,7 @@ func TestCSPReportLogsDirectiveAndHostOnly(t *testing.T) {
 	} {
 		buf.Reset()
 		w := httptest.NewRecorder()
-		NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/csp-report", strings.NewReader(tc.body)))
+		NewRouter(RouterDeps{Config: config.Config{}}).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/csp-report", strings.NewReader(tc.body)))
 		if w.Code != http.StatusNoContent {
 			t.Fatalf("status %d", w.Code)
 		}
@@ -47,7 +47,7 @@ func TestCSPReportLogsDirectiveAndHostOnly(t *testing.T) {
 
 func TestCSPReportIgnoresBadBody(t *testing.T) {
 	w := httptest.NewRecorder()
-	NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/csp-report", strings.NewReader("not json")))
+	NewRouter(RouterDeps{Config: config.Config{}}).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/csp-report", strings.NewReader("not json")))
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("status %d", w.Code)
 	}
@@ -61,7 +61,7 @@ func TestCSPReportOversizeBodyIs204AndNotLogged(t *testing.T) {
 
 	body := `{"csp-report":{"effective-directive":"img-src","blocked-uri":"inline","pad":"` + strings.Repeat("x", 9<<10) + `"}}`
 	w := httptest.NewRecorder()
-	NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/csp-report", strings.NewReader(body)))
+	NewRouter(RouterDeps{Config: config.Config{}}).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/csp-report", strings.NewReader(body)))
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("status %d", w.Code)
 	}

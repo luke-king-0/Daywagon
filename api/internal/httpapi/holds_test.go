@@ -47,7 +47,7 @@ func serve(store stock.Store, method, target, body string) *httptest.ResponseRec
 	if body != "" {
 		r.Header.Set("Content-Type", "application/json")
 	}
-	NewRouter(config.Config{}, nil, nil, nil, nil, store, nil, nil, nil, nil, nil).ServeHTTP(w, r)
+	NewRouter(RouterDeps{Config: config.Config{}, Stock: store}).ServeHTTP(w, r)
 	return w
 }
 

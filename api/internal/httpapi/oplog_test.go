@@ -59,7 +59,14 @@ func TestAdminApproveOffSessionLogsBookingTransition(t *testing.T) {
 		buf := requestLogBuffer(t)
 		id, _ := e.seedReview(t, true)
 		fb := &failApply{Store: e.store, fail: true}
-		e.h = fixtureRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, fb, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+		e.h = fixtureRouter(RouterDeps{
+			Config:   config.Config{PublicBaseURL: "https://rb.test"},
+			Stock:    e.flaky,
+			Payments: e.pay,
+			Bookings: fb,
+			Admin:    e.svc,
+			Blocks:   e.blocks,
+		})
 
 		w := e.act(id, "approve", nil)
 		wantStatus(t, w, http.StatusServiceUnavailable, "booking_unavailable")
@@ -76,7 +83,7 @@ func TestApplyOrFailLogsTransitionActionOnFailure(t *testing.T) {
 	buf := requestLogBuffer(t)
 	id, _ := e.seedOps(t, today().AddDays(3), today().AddDays(10), bookings.StatusConfirmed)
 	fb := &failApply{Store: e.store, fail: true}
-	e.h = fixtureRouter(config.Config{}, nil, nil, nil, nil, e.flaky, nil, fb, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+	e.h = fixtureRouter(RouterDeps{Config: config.Config{}, Stock: e.flaky, Bookings: fb, Admin: e.svc, Blocks: e.blocks})
 
 	w := e.act(id, "delivered", nil)
 	wantStatus(t, w, http.StatusServiceUnavailable, "booking_unavailable")
@@ -110,7 +117,14 @@ func TestRefundDepositLogsBookingTransition(t *testing.T) {
 		buf.Reset()
 
 		fb := &failApply{Store: e.store, fail: true}
-		e.h = fixtureRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, fb, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+		e.h = fixtureRouter(RouterDeps{
+			Config:   config.Config{PublicBaseURL: "https://rb.test"},
+			Stock:    e.flaky,
+			Payments: e.pay,
+			Bookings: fb,
+			Admin:    e.svc,
+			Blocks:   e.blocks,
+		})
 		w := e.act(id, "cancel", map[string]any{"refund": true})
 		wantStatus(t, w, http.StatusServiceUnavailable, "booking_unavailable")
 		reqID := w.Header().Get("X-Request-Id")
@@ -128,7 +142,14 @@ func TestRefundDepositLogsBookingTransition(t *testing.T) {
 		buf.Reset()
 
 		fb := &failApply{Store: e.store, twin: true}
-		e.h = fixtureRouter(config.Config{PublicBaseURL: "https://rb.test"}, nil, nil, nil, nil, e.flaky, e.pay, fb, nil, nil, nil, WithAdmin(e.svc), WithBlocks(e.blocks))
+		e.h = fixtureRouter(RouterDeps{
+			Config:   config.Config{PublicBaseURL: "https://rb.test"},
+			Stock:    e.flaky,
+			Payments: e.pay,
+			Bookings: fb,
+			Admin:    e.svc,
+			Blocks:   e.blocks,
+		})
 		w := e.act(id, "cancel", map[string]any{"refund": true})
 		wantStatus(t, w, http.StatusOK, "")
 		reqID := w.Header().Get("X-Request-Id")
@@ -253,9 +274,13 @@ func TestManageRescheduleOperationLogs(t *testing.T) {
 				e := newActEnv(t, true)
 				buf := requestLogBuffer(t)
 				id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "wke-0800", true)
-				e.h = fixtureRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil,
-					e.stock, e.pay, &rescheduleBookingErr{Store: e.store, err: tc.err}, nil, nil, nil,
-					WithBlocks(e.blocks))
+				e.h = fixtureRouter(RouterDeps{
+					Config:   config.Config{PublicBaseURL: "https://rent.example.test"},
+					Stock:    e.stock,
+					Payments: e.pay,
+					Bookings: &rescheduleBookingErr{Store: e.store, err: tc.err},
+					Blocks:   e.blocks,
+				})
 
 				w := e.reschedule(id, s.AddDays(14), "wke-0800", s.AddDays(21), "wke-1400")
 				wantStatus(t, w, tc.status, tc.errCode)
@@ -272,9 +297,13 @@ func TestManageRescheduleOperationLogs(t *testing.T) {
 		e := newActEnv(t, true)
 		buf := requestLogBuffer(t)
 		id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "wke-0800", true)
-		e.h = fixtureRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil,
-			e.flaky, e.pay, &rescheduleBookingErr{Store: e.store, err: errors.New("ddb down")}, nil, nil, nil,
-			WithBlocks(e.blocks))
+		e.h = fixtureRouter(RouterDeps{
+			Config:   config.Config{PublicBaseURL: "https://rent.example.test"},
+			Stock:    e.flaky,
+			Payments: e.pay,
+			Bookings: &rescheduleBookingErr{Store: e.store, err: errors.New("ddb down")},
+			Blocks:   e.blocks,
+		})
 
 		w := e.reschedule(id, s.AddDays(14), "wke-0800", s.AddDays(21), "wke-1400")
 		wantStatus(t, w, http.StatusServiceUnavailable, "booking_unavailable")
@@ -294,7 +323,7 @@ func TestWebhookExpiredOperationLogs(t *testing.T) {
 		e.expiredEvent(t, "evt_exp_1", id)
 
 		w := httptest.NewRecorder()
-		fixtureRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil).
+		fixtureRouter(RouterDeps{Config: e.cfg, Stock: e.stock, Payments: e.pay, Bookings: e.bookings}).
 			ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/stripe/webhook", strings.NewReader("{}")))
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d", w.Code)
@@ -316,7 +345,12 @@ func TestWebhookExpiredOperationLogs(t *testing.T) {
 		e.expiredEvent(t, "evt_exp_race", id)
 
 		w := httptest.NewRecorder()
-		fixtureRouter(e.cfg, nil, nil, nil, nil, e.stock, e.pay, &failBookings{Store: e.bookings, setStatusErr: bookings.ErrWrongStatus}, nil, nil, nil).
+		fixtureRouter(RouterDeps{
+			Config:   e.cfg,
+			Stock:    e.stock,
+			Payments: e.pay,
+			Bookings: &failBookings{Store: e.bookings, setStatusErr: bookings.ErrWrongStatus},
+		}).
 			ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/stripe/webhook", strings.NewReader("{}")))
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d", w.Code)
@@ -369,9 +403,13 @@ func TestRescheduleAtomicOperationLogs(t *testing.T) {
 	t.Run("conflict answers hold_busy and logs", func(t *testing.T) {
 		e := newActEnv(t, true)
 		id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "wke-0800", true)
-		e.h = fixtureRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil,
-			e.flaky, e.pay, &rescheduleBookingErr{Store: e.store, err: stock.ErrConflict}, nil, nil, nil,
-			WithBlocks(e.blocks))
+		e.h = fixtureRouter(RouterDeps{
+			Config:   config.Config{PublicBaseURL: "https://rent.example.test"},
+			Stock:    e.flaky,
+			Payments: e.pay,
+			Bookings: &rescheduleBookingErr{Store: e.store, err: stock.ErrConflict},
+			Blocks:   e.blocks,
+		})
 		buf := requestLogBuffer(t)
 
 		w := e.reschedule(id, s.AddDays(14), "wke-0800", s.AddDays(21), "wke-1400")

@@ -29,8 +29,7 @@ type manageEnv struct {
 func newManageEnv(t *testing.T) *manageEnv {
 	t.Helper()
 	store := bookings.NewMemory()
-	return &manageEnv{t: t, store: store, h: fixtureRouter(config.Config{PublicBaseURL: "https://rent.example.test"},
-		nil, nil, nil, nil, nil, nil, store, nil, nil, nil)}
+	return &manageEnv{t: t, store: store, h: fixtureRouter(RouterDeps{Config: config.Config{PublicBaseURL: "https://rent.example.test"}, Bookings: store})}
 }
 
 // seed makes a booking in the given status, dropping off in daysAhead days (window sat-am) and picking up 7 days later.
@@ -400,7 +399,16 @@ func TestDevFakePaymentsCreateManageTokens(t *testing.T) {
 		t.Run(dropoff, func(t *testing.T) {
 			ops := newOpsEnv(t)
 			cfg := config.Config{Stage: "dev", Hub: testHub, PublicBaseURL: "https://rent.example.test", FakePaymentsEnabled: true}
-			h := fixtureRouter(cfg, newFakePlaces(), newFakeRoutes(), nil, nil, ops.stock, payments.NewDevFake(), ops.store, nil, nil, nil, WithAdmin(ops.svc), WithBlocks(ops.blocks))
+			h := fixtureRouter(RouterDeps{
+				Config:   cfg,
+				Places:   newFakePlaces(),
+				Routes:   newFakeRoutes(),
+				Stock:    ops.stock,
+				Payments: payments.NewDevFake(),
+				Bookings: ops.store,
+				Admin:    ops.svc,
+				Blocks:   ops.blocks,
+			})
 			sat := nextSaturday(3)
 			w := httptest.NewRecorder()
 			r := httptest.NewRequest(http.MethodPost, "/api/holds", strings.NewReader(holdBody(sat, sat.AddDays(1), "")))
