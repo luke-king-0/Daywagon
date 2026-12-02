@@ -3,6 +3,8 @@ package places
 import (
 	"context"
 	"errors"
+	"regexp"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/geoplaces"
 	"github.com/aws/aws-sdk-go-v2/service/geoplaces/types"
@@ -37,7 +39,7 @@ func newAWS(c client, hubLat, hubLng float64) *AWS {
 func (a *AWS) Suggest(ctx context.Context, query string) ([]Suggestion, error) {
 	out, err := a.c.Autocomplete(ctx, &geoplaces.AutocompleteInput{
 		QueryText:    &query,
-		MaxResults:   int32Ptr(maxSuggestions),
+		MaxResults:   int32Ptr(20), // Fetch candidates before filtering neighboring states.
 		BiasPosition: a.bias,
 		Filter: &types.AutocompleteFilter{
 			IncludeCountries: []string{"USA"},
@@ -53,10 +55,11 @@ func (a *AWS) Suggest(ctx context.Context, query string) ([]Suggestion, error) {
 	}
 	res := make([]Suggestion, 0, len(out.ResultItems))
 	for _, it := range out.ResultItems {
-		if it.PlaceId == nil {
+		display := shortLabel(label(it.Address, it.Title))
+		if it.PlaceId == nil || !localRegion(it.Address, display) {
 			continue
 		}
-		res = append(res, Suggestion{PlaceID: *it.PlaceId, Label: label(it.Address, it.Title)})
+		res = append(res, Suggestion{PlaceID: *it.PlaceId, Label: display})
 		if len(res) == maxSuggestions {
 			break
 		}
@@ -94,7 +97,7 @@ func (a *AWS) getPlace(ctx context.Context, placeID string, use types.GetPlaceIn
 	if out.PlaceId != nil {
 		id = *out.PlaceId
 	}
-	return Place{PlaceID: id, Label: label(out.Address, out.Title), Lng: out.Position[0], Lat: out.Position[1]}, nil
+	return Place{PlaceID: id, Label: shortLabel(label(out.Address, out.Title)), Lng: out.Position[0], Lat: out.Position[1]}, nil
 }
 
 // isNotFound treats a validation error as not found: the SDK models no not-found error for GetPlace,
@@ -119,3 +122,25 @@ func label(addr *types.Address, title *string) string {
 }
 
 func int32Ptr(v int32) *int32 { return &v }
+
+var stateAndZIP = regexp.MustCompile(`, ([A-Z]{2})( [0-9]{5})?$`)
+
+func localRegion(addr *types.Address, display string) bool {
+	var region string
+	if addr != nil && addr.Region != nil && addr.Region.Code != nil {
+		region = strings.TrimPrefix(strings.ToUpper(*addr.Region.Code), "US-")
+	}
+	if region == "" {
+		if parts := stateAndZIP.FindStringSubmatch(display); parts != nil {
+			region = parts[1]
+		}
+	}
+	return region == "" || region == "OH" || region == "KY" || region == "IN"
+}
+
+var zipExtension = regexp.MustCompile(`(\b[0-9]{5})-[0-9]{4}$`)
+
+func shortLabel(label string) string {
+	label = strings.TrimSuffix(strings.TrimSuffix(label, ", United States"), ", USA")
+	return zipExtension.ReplaceAllString(label, "$1")
+}

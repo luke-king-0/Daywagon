@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
+
 	"strings"
 	"testing"
 	"time"
@@ -124,6 +124,8 @@ func TestManageViewFieldsAndNoPII(t *testing.T) {
 	b, _ := e.store.Get(context.Background(), id)
 	want := map[string]any{ //nolint:gosec // response fields, not credentials
 		"firstName": "Pat", "status": "confirmed", "plan": "1w",
+		"reference": "DW-" + strings.ToUpper(id[:10]), "totalCents": float64(9900), "paidCents": float64(2500), "remainingCents": float64(7400),
+		"deliverySlot": nil, "collectionSlot": nil, // checked below
 		"dropoffDate": b.Trip.DropoffDate.String(), "dropoffWindow": "sat-am", "dropoffWindowLabel": "Sat 8–11 AM",
 		"pickupDate": b.Trip.PickupDate.String(), "pickupWindow": "sat-pm", "pickupWindowLabel": "Sat 1–4 PM",
 		"packs":        map[string]any{"bigTotes": float64(10), "smallTotes": float64(0), "dollies": float64(1)},
@@ -136,7 +138,7 @@ func TestManageViewFieldsAndNoPII(t *testing.T) {
 		"cancelPolicyText": "Cancel 72+ hours before delivery for a full $25 refund. Inside 72 hours the deposit is kept.",
 	}
 	for k, v := range want {
-		if k == "packs" || k == "addOns" || k == "heldDays" || k == "cancelDeadline" {
+		if k == "packs" || k == "addOns" || k == "heldDays" || k == "cancelDeadline" || k == "deliverySlot" || k == "collectionSlot" {
 			continue // the unit counts depend on pack sizing; checked below for presence
 		}
 		if got[k] != v {
@@ -158,6 +160,14 @@ func TestManageViewFieldsAndNoPII(t *testing.T) {
 	for i, d := range wantHeld {
 		if held[i] != d.String() {
 			t.Errorf("heldDays[%d] = %v, want %s", i, held[i], d)
+		}
+	}
+	for _, name := range []string{"deliverySlot", "collectionSlot"} {
+		slot, _ := got[name].(map[string]any)
+		start, _ := time.Parse(time.RFC3339, fmt.Sprint(slot["start"]))
+		end, _ := time.Parse(time.RFC3339, fmt.Sprint(slot["end"]))
+		if start.IsZero() || !end.After(start) {
+			t.Errorf("%s = %v, want an event window", name, slot)
 		}
 	}
 	if len(got) != len(want) {
@@ -295,9 +305,6 @@ func TestManageNotFound(t *testing.T) {
 	}
 }
 
-// managePathRe is the shape of the manage link path (<bookingId>.<secret>).
-var managePathRe = regexp.MustCompile(`^/\?manage=([0-9a-f]{32}\.[A-Za-z0-9_-]{43})$`)
-
 func getManagePath(t *testing.T, e *bookingEnv, id string) string {
 	t.Helper()
 	w := e.do(http.MethodGet, "/api/bookings/"+id, "")
@@ -331,9 +338,8 @@ func TestWebhookCreatesManageTokenOnEveryConfirmPath(t *testing.T) {
 			t.Fatalf("status = %d", w.Code)
 		}
 		tok := tokenOf(t, e, id)
-		m := managePathRe.FindStringSubmatch(getManagePath(t, e.bookingEnv, id))
-		if m == nil || m[1] != tok {
-			t.Fatalf("public manage url does not carry the token")
+		if getManagePath(t, e.bookingEnv, id) != "" {
+			t.Fatal("receipt disclosed manage token")
 		}
 		// Retries (the same event, then a new one) keep the first token.
 		e.hook("{}")
@@ -355,8 +361,8 @@ func TestWebhookCreatesManageTokenOnEveryConfirmPath(t *testing.T) {
 			t.Fatalf("status = %d", w.Code)
 		}
 		tok := tokenOf(t, e, id)
-		if managePathRe.FindStringSubmatch(getManagePath(t, e.bookingEnv, id)) == nil {
-			t.Error("review booking with a saved card has no manage url")
+		if getManagePath(t, e.bookingEnv, id) != "" {
+			t.Error("review receipt disclosed manage token")
 		}
 		e.pay.ParseEvent.ID = "evt_s2"
 		e.hook("{}")
@@ -413,10 +419,10 @@ func TestDevFakePaymentsCreateManageTokens(t *testing.T) {
 			if err != nil {
 				t.Fatalf("no token: %v", err)
 			}
-			// The public status shows the link, and the admin detail does too.
+			// Fake checkout uses the same private receipt contract.
 			w = httptest.NewRecorder()
 			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/bookings/"+out.BookingID, nil))
-			if m := managePathRe.FindStringSubmatch(decode(t, w)["managePath"].(string)); m == nil || m[1] != tok {
+			if decode(t, w)["managePath"] != nil {
 				t.Errorf("public manage url wrong: %s", w.Body)
 			}
 			w = httptest.NewRecorder()
@@ -456,36 +462,6 @@ func TestAdminBookingDetailShowsManageURL(t *testing.T) {
 	pending := e.seed("a0000000000000000000000000000002", bookings.StatusPendingPayment, nil)
 	if _, ok := e.get("/bookings/" + pending)["managePath"]; ok {
 		t.Error("a pending booking shows a manage url")
-	}
-}
-
-func TestManagePathOnlyPublicWithinTwoHours(t *testing.T) {
-	publicPath := func(e *manageEnv, id string) string {
-		w := httptest.NewRecorder()
-		e.h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/bookings/"+id, nil))
-		wantStatus(t, w, http.StatusOK, "")
-		p, _ := decode(t, w)["managePath"].(string)
-		return p
-	}
-	e := newManageEnv(t)
-	// Issued just now: shown.
-	fresh := e.seed(bookings.StatusConfirmed, 30, nil)
-	if got := publicPath(e, fresh); got != "/?manage="+e.token(fresh) {
-		t.Errorf("fresh path = %q", got)
-	}
-	// Issued 1h59m ago: still shown. Issued 2h01m ago: hidden, yet the link itself keeps working.
-	for name, c := range map[string]struct {
-		age  time.Duration
-		want bool
-	}{"inside": {119 * time.Minute, true}, "outside": {121 * time.Minute, false}, "days later": {72 * time.Hour, false}} {
-		e.store.SetNow(func() time.Time { return time.Now().Add(-c.age) })
-		id := e.seed(bookings.StatusConfirmed, 30, nil)
-		e.store.SetNow(time.Now)
-		got := publicPath(e, id)
-		if (got != "") != c.want {
-			t.Errorf("%s: public path = %q, want shown=%v", name, got, c.want)
-		}
-		wantStatus(t, e.get(e.token(id)), http.StatusOK, "")
 	}
 }
 

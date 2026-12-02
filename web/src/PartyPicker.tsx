@@ -30,6 +30,19 @@ export function itemsCents(items: PartyItems, cfg: PartyPricing): number {
 export const hasPartyBasics = (items: PartyItems) =>
   (items.chairs ?? 0) > 0 || (items.tables6 ?? 0) > 0;
 
+export function partyEquipment(items: PartyItems): string {
+  return PARTY_SKUS.flatMap((sku) => {
+    const count = items[sku] ?? 0;
+    const name =
+      sku === 'chairs'
+        ? 'chair'
+        : sku === 'tables6'
+          ? '6-foot table'
+          : 'cooler';
+    return count > 0 ? [`${count} ${name}${count === 1 ? '' : 's'}`] : [];
+  }).join(', ');
+}
+
 const NOUN: Record<string, (n: number) => string> = {
   chairs: (n) => (n === 1 ? 'a chair' : `${n} chairs`),
   tables6: (n) => (n === 1 ? 'a table' : `${n} tables`),
@@ -42,6 +55,7 @@ export function PartyPicker(props: {
   onChange: (items: PartyItems) => void;
   // Pick-up and return skips the delivery minimum.
   selfService: boolean;
+  selfServiceAvailable?: boolean;
 }) {
   const { cfg, items } = props;
   const chairRef = useRef<HTMLInputElement>(null);
@@ -57,7 +71,15 @@ export function PartyPicker(props: {
   });
   const isCustom = matchedPreset === undefined && hasPartyBasics(items);
   return (
-    <section class="party-picker" aria-label="Party items">
+    <section
+      class="party-picker storefront-panel"
+      aria-labelledby="party-items-title"
+    >
+      <h2 id="party-items-title">Choose your equipment</h2>
+      <p class="storefront-hint">
+        One rental price for the whole weekend. Party dates run Friday through
+        Sunday.
+      </p>
       <div class="group">
         <span class="group-label" id="guests-label">
           How many guests?
@@ -68,10 +90,13 @@ export function PartyPicker(props: {
               key={g}
               type="button"
               class={matchedPreset === g ? 'guest-pick on' : 'guest-pick'}
+              aria-label={`${g} guests, ${partyEquipment(itemsForGuests(g, cfg))}, ${dollars(itemsCents(itemsForGuests(g, cfg), cfg))}`}
               aria-pressed={matchedPreset === g}
               onClick={() => props.onChange(itemsForGuests(g, cfg))}
             >
-              {g}
+              {g} guests
+              <span>{partyEquipment(itemsForGuests(g, cfg))}</span>
+              <span>{dollars(itemsCents(itemsForGuests(g, cfg), cfg))}</span>
             </button>
           ))}
           <button
@@ -104,7 +129,7 @@ export function PartyPicker(props: {
               noun={NOUN[sku]?.(1) ?? item.label}
               max={item.max}
               count={n}
-              editable={sku === 'chairs'}
+              editable
               inputRef={sku === 'chairs' ? chairRef : undefined}
               onChange={(v) =>
                 props.onChange({
@@ -116,6 +141,15 @@ export function PartyPicker(props: {
           );
         })}
       </div>
+      <div class="party-subtotal" aria-live="polite">
+        <span>Equipment subtotal</span>{' '}
+        <strong>{total ? dollars(total) : '—'}</strong>
+      </div>
+      <p class="storefront-hint">
+        {props.selfService
+          ? 'No minimum for pick-up and return.'
+          : `${dollars(cfg.minOrderCents)} equipment minimum for delivery.`}
+      </p>
       {!hasPartyBasics(items) && (items.coolers ?? 0) > 0 && (
         <p class="party-help" role="status">
           Add at least one chair or table. We don&apos;t deliver a cooler on its
@@ -124,8 +158,11 @@ export function PartyPicker(props: {
       )}
       {short && (
         <p class="party-help" role="status">
-          Add {dollars(cfg.minOrderCents - total)} more for delivery, or pick up
-          and return it yourself.
+          Add {dollars(cfg.minOrderCents - total)} more for delivery
+          {props.selfServiceAvailable
+            ? ', or pick up and return it yourself'
+            : ''}
+          .
         </p>
       )}
     </section>

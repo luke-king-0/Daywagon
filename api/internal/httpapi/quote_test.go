@@ -166,7 +166,7 @@ func TestQuoteResponseHasPaths(t *testing.T) {
 	}
 	found := false
 	for _, l := range res.Lines {
-		found = found || l.Why == "Collection: 21 road mi, 9 mi past free delivery"
+		found = found || l.Why == "Collection: 21 road mi, 9 mi beyond included mileage"
 	}
 	if !found {
 		t.Fatalf("lines = %+v", res.Lines)

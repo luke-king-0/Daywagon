@@ -1,0 +1,154 @@
+.support-contact {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  color: var(--subtle);
+  font-size: 0.875rem;
+}
+.support-contact a,
+.rp-card a:not(.rp-btn),
+.reservation-access a,
+.legal a {
+  color: var(--green);
+  text-underline-offset: 0.16em;
+}
+.receipt-address {
+  display: block;
+  margin-top: 0.25rem;
+  color: var(--subtle);
+}
+.rp-reference {
+  font-variant-numeric: tabular-nums;
+}
+.rp-card h1:focus:not(:focus-visible) {
+  outline: none;
+}
+.reservation-access .verification-disclosure,
+.bf-verify-consent {
+  font-size: 0.875rem;
+  color: var(--subtle);
+  line-height: 1.5;
+}
+.reservation-access button[type='submit'],
+.bf-verify .verify-actions button:first-child {
+  background: var(--green);
+  color: white;
+  border-color: var(--green);
+}
+.reservation-access button:disabled,
+.bf-verify .verify-actions button:disabled {
+  color: var(--subtle);
+  background: var(--hairline);
+  border-color: var(--border);
+  cursor: default;
+}
+button:enabled {
+  cursor: pointer;
+}
+:where(a, button, input, textarea, select):focus-visible {
+  outline: 3px solid var(--green);
+  outline-offset: 2px;
+}
+@media (max-width: 520px) {
+  .site-header .header-inner {
+    min-height: 56px;
+    padding-block: 0;
+  }
+  .header-inner > .header-nav {
+    flex-wrap: nowrap;
+  }
+  .rp-card .rp-manage-actions {
+    gap: 0.75rem;
+  }
+}
+
+.switch-row .track:not(.on) {
+  background: var(--border);
+  box-shadow: inset 0 0 0 1px var(--subtle);
+}
+
+.address-popover {
+  position: relative;
+  min-width: 0;
+}
+.address-popover .suggestions {
+  position: absolute;
+  z-index: 8;
+  inset: 100% 0 auto;
+  margin: 2px 0 0;
+  background: var(--surface);
+  box-shadow: 0 8px 20px rgb(20 32 26 / 14%);
+}
+.owner-signin {
+  width: min(100%, 26rem);
+  margin: 2rem auto;
+  padding: clamp(1rem, 4vw, 2rem);
+  display: grid;
+  gap: 1rem;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: var(--radius-16);
+}
+.owner-signin .brand {
+  justify-self: start;
+}
+.storefront .storefront-intro h1 {
+  letter-spacing: -0.025em;
+  font-weight: 700;
+}
+.footer-inner {
+  align-items: center;
+}
+@media (min-width: 850px) {
+  .landing #faq {
+    display: grid;
+    grid-template-columns: minmax(10rem, 1fr) minmax(0, 2fr);
+    gap: 2rem;
+    align-items: start;
+  }
+  .landing #faq .faq {
+    width: 100%;
+    max-width: none;
+    margin: 0;
+  }
+}
+@media (max-width: 849px) {
+  .site-header .header-nav nav:has(.nav-extra),
+  .site-header .nav-extra[href='#faq'] {
+    display: inline-flex;
+  }
+  .site-header .header-nav {
+    align-items: center;
+    flex-direction: row;
+  }
+}
+[data-booking-direction]::view-transition-old(booking-step),
+[data-booking-direction]::view-transition-old(booking-title) {
+  animation: none;
+  opacity: 0;
+}
+[data-booking-direction]::view-transition-new(booking-step),
+[data-booking-direction]::view-transition-new(booking-title) {
+  animation: none;
+}
+
+.storefront .storefront-controls > .storefront-panel {
+  background: transparent;
+  border-width: 1px 0 0;
+  border-radius: 0;
+  padding-inline: 0;
+}
+.storefront .storefront-price {
+  border-top: 3px solid var(--green);
+  box-shadow: 0 4px 16px rgb(30 55 37 / 6%);
+}
+.storefront .storefront-price strong,
+.bf-order-list dd,
+.dc-day {
+  font-variant-numeric: tabular-nums;
+}
+.map-box .maplibregl-ctrl-attrib-button {
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+}

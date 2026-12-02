@@ -1,10 +1,10 @@
 # Daywagon managed verification codes
 
-**Setup draft.** No AWS resource was created, no deployment was performed, and no live code was sent. The approved customer-facing brand is Daywagon. The application does not text booking links, confirmations, or reminders. Owner email and
-its schedule remain separate in PR #34.
+**Live activation is pending.** The Ohio Sandbox account has a six-digit code policy; AWS denied sender creation. In temporary dev AWS created the policy and rejected the sender during activation with `ACCESS_DENIED_CONTACT_SUPPORT`. Luke opened a support case. No live code has been sent. Dev uses the private test-code inbox. The managed sender is for verification; booking confirmations go by email.
 
 ## What customers do
 
+- Before paying a deposit or submitting a booking for owner review, customers request a code on the mobile number entered for their active hold. Correcting the number requires verifying it again.
 - A saved or forwarded reservation link opens a sign-in screen. A customer explicitly asks for a one-time code on
   the number on the booking. Opening the link does not text anyone or disclose booking details.
 - Without a link, the customer uses **Find my reservation**. The same explicit code request verifies their phone.

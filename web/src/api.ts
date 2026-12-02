@@ -219,6 +219,7 @@ async function postJSON<T>(
 ): Promise<T> {
   const res = await fetch(url, {
     method: 'POST',
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     signal: withTimeout(signal, timeoutMs),
@@ -390,6 +391,14 @@ export type BookingStatus =
 
 // dropoff/pickup are Delivery/Collection (see HoldRequest).
 export interface Booking {
+  reference?: string;
+  dropAddress?: string;
+  collectionAddress?: string;
+  deliverySlot?: { start: string; end: string };
+  collectionSlot?: { start: string; end: string };
+  packs?: Record<string, number>;
+  paidCents?: number;
+  cardSaved?: boolean;
   status: BookingStatus;
   dropoffDate: string;
   dropoffWindow: string;
@@ -399,9 +408,10 @@ export interface Booking {
   pickupWindow: string;
   pickupWindowLabel: string;
   depositCents: number;
-  // The total and what is left after the deposit. Absent from an older API.
+  // The total and the remaining balance. Absent from an older API.
   totalCents?: number;
   balanceCents?: number;
+  balanceStatus?: string;
   // When a free cancel or date change ends (ISO, New York time). Absent from an older API.
   cancelDeadline?: string;
   // Self-pickup bookings only: the dropoff* fields are then the pickup appointment.
@@ -413,12 +423,14 @@ export interface Booking {
   handoffInstructions?: string;
   // Cancelled only: the deposit was refunded or is being refunded.
   refunded?: boolean;
-  // The customer's manage link (/?manage=<token>), sent only for a short while after the booking is confirmed.
-  managePath?: string;
   // "party" on a party rental, with its items (chairs, tables6, coolers). Absent on a tote rental.
   product?: string;
   items?: Record<string, number>;
   partyDate?: string;
+}
+
+export function openReceipt(id: string): Promise<{ token: string }> {
+  return postJSON('/api/bookings/' + encodeURIComponent(id) + '/open', {});
 }
 
 export async function getBooking(
@@ -435,6 +447,12 @@ export async function getBooking(
 
 // What the customer's manage link shows. The server sends no email, phone, coordinates or Stripe ids.
 export interface ManageBooking {
+  reference?: string;
+  deliverySlot?: Booking['deliverySlot'];
+  collectionSlot?: Booking['collectionSlot'];
+  totalCents?: number;
+  paidCents?: number;
+  remainingCents?: number;
   product?: 'party';
   items?: PartyItems;
   partyDate?: string;
@@ -541,11 +559,37 @@ export function sendReservationCode(
 async function reservationPost(url: string, body: unknown): Promise<void> {
   const res = await fetch(url, {
     method: 'POST',
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     signal: withTimeout(),
   });
   if (!res.ok) throw await failure(res);
+}
+
+const bookingHoldVerificationURL = (holdId: string) =>
+  `/api/bookings/holds/${encodeURIComponent(holdId)}`;
+
+export function sendBookingHoldCode(
+  holdId: string,
+  phone: string,
+): Promise<ReservationChallenge> {
+  return postJSON(`${bookingHoldVerificationURL(holdId)}/send-code`, {
+    phone,
+  });
+}
+
+export function verifyBookingHoldCode(
+  holdId: string,
+  phone: string,
+  challengeId: string,
+  code: string,
+): Promise<void> {
+  return reservationPost(`${bookingHoldVerificationURL(holdId)}/verify-code`, {
+    phone,
+    challengeId,
+    code,
+  });
 }
 
 export function verifyReservationCode(

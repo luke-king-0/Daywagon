@@ -1,3 +1,4 @@
+import { readyQuoteAction } from './test-quote-action';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   cleanup,
@@ -153,6 +154,15 @@ function stub(available: boolean) {
       }
       if (url.startsWith('/api/holds/'))
         return Promise.resolve(new Response(null, { status: 204 }));
+      if (url.startsWith('/api/bookings/holds/') && url.endsWith('/send-code'))
+        return Promise.resolve(
+          json({ challengeId: 'ch-1', expiresIn: 600, resendAfter: 30 }, 202),
+        );
+      if (
+        url.startsWith('/api/bookings/holds/') &&
+        url.endsWith('/verify-code')
+      )
+        return Promise.resolve(new Response(null, { status: 204 }));
       if (url === '/api/bookings') {
         bookings.push(body());
         return Promise.resolve(
@@ -223,7 +233,7 @@ describe('self-pickup unavailable', () => {
     expect(screen.queryByRole('switch', PICKUP_SWITCH)).toBeNull();
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
-    await screen.findByRole('heading', { name: 'Your price' });
+    await readyQuoteAction();
     expect(screen.queryByRole('switch', PICKUP_SWITCH)).toBeNull();
     expect(screen.queryByText(/handoff/i)).toBeNull();
     expect(quotes.at(-1)).not.toHaveProperty('selfPickup');
@@ -237,8 +247,8 @@ describe('self-pickup on the quote screen', () => {
     render(<App />);
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
-    await screen.findByRole('heading', { name: 'Your price' });
-    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    await readyQuoteAction();
+    await readyQuoteAction();
     return s;
   }
 
@@ -265,7 +275,7 @@ describe('self-pickup on the quote screen', () => {
     expect((slots[1] as HTMLElement).hidden).toBe(false);
     // the credit line renders from the server's lines
     await screen.findByText('You pick it up at our spot');
-    expect(screen.getByText(/You pick it up at our spot ·/)).toBeTruthy();
+    expect(screen.queryByText('Delivery · Free')).toBeNull();
     // toggling back shows the typed address again and delivers
     fireEvent.click(screen.getByRole('switch', PICKUP_SWITCH));
     await waitFor(() => expect(quotes.at(-1)).toHaveProperty('dropoff'));
@@ -276,24 +286,18 @@ describe('self-pickup on the quote screen', () => {
     ).toBeTruthy();
   });
 
-  it('keeps the same map when alternating doorstep and self-service trips', async () => {
-    stub(true);
-    render(<App />);
-    await pick(DROP, 'drop st');
-    await pick(PICK, 'pick rd');
-    await screen.findByRole('button', { name: 'Expand map' });
-    const canvas = document.querySelector('.map-canvas');
+  it('restores route access when switching back from both self-service handoffs', async () => {
+    await quoted();
     for (let i = 0; i < 2; i++) {
+      await screen.findByText('View route map');
       fireEvent.click(screen.getByRole('switch', PICKUP_SWITCH));
       fireEvent.click(screen.getByRole('switch', RETURN_SWITCH));
-      await screen.findByText('You return it to our spot');
-      expect(document.querySelector('.map-canvas')).toBe(canvas);
+      await readyQuoteAction('Pick your dates');
+      expect(screen.queryByText('View route map')).toBeNull();
       fireEvent.click(screen.getByRole('switch', RETURN_SWITCH));
       fireEvent.click(screen.getByRole('switch', PICKUP_SWITCH));
-      await waitFor(() =>
-        expect(screen.queryByText('You return it to our spot')).toBeNull(),
-      );
-      expect(document.querySelector('.map-canvas')).toBe(canvas);
+      await readyQuoteAction();
+      expect(screen.getByText('View route map')).toBeTruthy();
     }
   });
 
@@ -303,7 +307,7 @@ describe('self-pickup on the quote screen', () => {
     fireEvent.click(await screen.findByRole('switch', PICKUP_SWITCH));
     expect(quotes).toHaveLength(0);
     fireEvent.click(screen.getByRole('switch', RETURN_SWITCH));
-    await screen.findByRole('heading', { name: 'Your price' });
+    await readyQuoteAction('Pick your dates');
     expect(quotes).toHaveLength(1);
     expect(quotes[0]).toEqual(
       expect.objectContaining({ selfPickup: true, selfReturn: true }),
@@ -312,9 +316,7 @@ describe('self-pickup on the quote screen', () => {
     expect(quotes[0]).not.toHaveProperty('pickup');
     expect(screen.getByText('You pick it up at our spot')).toBeTruthy();
     expect(screen.getByText('You return it to our spot')).toBeTruthy();
-    expect(
-      await screen.findByRole('button', { name: 'Expand map' }),
-    ).toBeTruthy();
+    expect(screen.queryByText('View route map')).toBeNull();
     // nothing is delivered, so the button does not say delivery
     expect(
       screen.getByRole('button', { name: 'Pick your dates' }),
@@ -338,9 +340,7 @@ describe('self-pickup dates and booking', () => {
     render(<App />);
     fireEvent.click(await screen.findByRole('switch', PICKUP_SWITCH));
     await pick(PICK, 'pick rd');
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Pick delivery dates' }),
-    );
+    fireEvent.click(await readyQuoteAction());
     await screen.findByRole('button', { name: /Saturday, December 5$/ });
     return s;
   }
@@ -383,18 +383,7 @@ describe('self-pickup dates and booking', () => {
       screen.getAllByText(/^Pick-up Sat Dec 5 · 9–10 AM/).length,
     ).toBeGreaterThan(0);
 
-    const form = within(screen.getByRole('form', { name: 'Booking details' }));
-    fireEvent.input(form.getByLabelText('Full name'), {
-      target: { value: 'Pat Lee' },
-    });
-    fireEvent.input(form.getByLabelText('Mobile phone'), {
-      target: { value: '(513) 555-0142' },
-    });
-    fireEvent.input(form.getByLabelText('Email'), {
-      target: { value: 'pat@example.com' },
-    });
-    fireEvent.click(form.getByLabelText('I agree to the rental terms'));
-    fireEvent.click(screen.getByRole('button', { name: /Pay \$25 deposit/ }));
+    await fillContactAndPay();
     await waitFor(() => expect(bookings).toHaveLength(1));
     expect(bookings[0]).toMatchObject({ selfPickup: true, holdId: 'h1' });
     expect(bookings[0]).not.toHaveProperty('dropoff');
@@ -402,7 +391,7 @@ describe('self-pickup dates and booking', () => {
   });
 });
 
-function fillContactAndPay() {
+async function fillContactAndPay() {
   const form = within(screen.getByRole('form', { name: 'Booking details' }));
   fireEvent.input(form.getByLabelText('Full name'), {
     target: { value: 'Pat Lee' },
@@ -414,6 +403,11 @@ function fillContactAndPay() {
     target: { value: 'pat@example.com' },
   });
   fireEvent.click(form.getByLabelText('I agree to the rental terms'));
+  fireEvent.click(form.getByRole('button', { name: 'Text me a code' }));
+  const code = await form.findByLabelText('One-time code');
+  fireEvent.input(code, { target: { value: '123456' } });
+  fireEvent.click(form.getByRole('button', { name: 'Verify code' }));
+  await form.findByText('Phone number verified for this hold.');
   fireEvent.click(screen.getByRole('button', { name: /Pay \$25 deposit/ }));
 }
 
@@ -423,9 +417,7 @@ describe('self-pickup changed after dates were chosen', () => {
     render(<App />);
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Pick delivery dates' }),
-    );
+    fireEvent.click(await readyQuoteAction());
     fireEvent.click(
       await screen.findByRole('button', { name: /Saturday, December 5$/ }),
     );
@@ -484,9 +476,7 @@ describe('self-pickup changed after dates were chosen', () => {
     render(<App />);
     fireEvent.click(await screen.findByRole('switch', PICKUP_SWITCH));
     fireEvent.click(screen.getByRole('switch', RETURN_SWITCH));
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Pick your dates' }),
-    );
+    fireEvent.click(await readyQuoteAction('Pick your dates'));
     fireEvent.click(
       await screen.findByRole('button', { name: /Saturday, December 5$/ }),
     );
@@ -505,7 +495,7 @@ describe('self-pickup changed after dates were chosen', () => {
       dropoffWindow: 'pickup-sat-am',
       pickupWindow: 'sat-pm',
     });
-    fillContactAndPay();
+    await fillContactAndPay();
     await waitFor(() => expect(bookings).toHaveLength(1));
     expect(bookings[0]).toMatchObject({ selfPickup: true, selfReturn: true });
     expect(bookings[0]).not.toHaveProperty('dropoff');

@@ -104,7 +104,7 @@ func TestPickupWhyAndSubtotal(t *testing.T) {
 		t.Fatal(err)
 	}
 	l, _ := lineByCode(r, "pickup_distance")
-	if l.Label != "Collection distance" || l.Why != "Collection: 21 road mi, 9 mi past free delivery" || r.SubtotalCents != 13900+1800 {
+	if l.Label != "Collection distance" || l.Why != "Collection: 21 road mi, 9 mi beyond included mileage" || r.SubtotalCents != 13900+1800 {
 		t.Fatalf("line %+v subtotal %d", l, r.SubtotalCents)
 	}
 	if _, ok := lineByCode(r, "dropoff_distance"); ok {

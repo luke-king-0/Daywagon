@@ -140,6 +140,8 @@ type Booking struct {
 	// CardSaved is true once a setup-mode Checkout has saved the card.
 	CardSaved bool
 	CreatedAt string
+	// confirmationQueued is the durable, private, once-per-booking outbox marker.
+	confirmationQueued bool
 	// CountsOut is what went out (the kit plus add-ons), set when the kit is collected. CountsReturned is what came
 	// back, and MissingItems is true when any returned count is below its CountsOut.
 	CountsOut      *Counts
@@ -351,6 +353,7 @@ type Store interface {
 	SetStatus(ctx context.Context, id, from, to string) error
 	// Apply moves the booking from t.From to t.To like SetStatus (ErrWrongStatus when it is not in From, or missing)
 	// and in the same transaction appends t.Entry to its history, stores any counts, and writes any t.Payment fields.
+	// The first paid confirmation also enqueues the customer's confirmation snapshot atomically.
 	// With t.OnlyIfNoRefund, Apply fails with ErrRefundRecorded if a refund is already recorded.
 	Apply(ctx context.Context, id string, t Transition) error
 	// SetPayment stores the payment fields without a status change. It is idempotent. An unknown id returns ErrNotFound.

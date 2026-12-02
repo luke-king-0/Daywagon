@@ -661,7 +661,7 @@ func TestBookingBaseURL(t *testing.T) {
 		name, origin, base string
 		want               string // empty means 503
 	}{
-		{"configured wins", "https://evil.example", "https://rent.example.test", "https://rent.example.test"},
+		{"configured origin", "https://rent.example.test", "https://rent.example.test", "https://rent.example.test"},
 		{"https origin", "https://dev.example.net", "", "https://dev.example.net"},
 		{"localhost", "http://localhost:5173", "", "http://localhost:5173"},
 		{"127.0.0.1", "http://127.0.0.1:5173", "", "http://127.0.0.1:5173"},
@@ -709,7 +709,7 @@ func TestBookingBaseURLProdIgnoresOrigin(t *testing.T) {
 		t.Fatalf("prod without base url: %d %s", w.Code, w.Body)
 	}
 	e.cfg.PublicBaseURL = "https://rent.example.test"
-	w = e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, ""), "Origin", "https://evil.example")
+	w = e.do(http.MethodPost, "/api/bookings", bookBody(holdID, "near", "near", goodContact, ""))
 	if w.Code != http.StatusCreated || !strings.HasPrefix(e.pay.Inputs()[0].SuccessURL, "https://rent.example.test/?booking=") {
 		t.Fatalf("prod with base url: %d %s", w.Code, w.Body)
 	}
@@ -1072,7 +1072,7 @@ func TestCreateBookingRefusesABlockedDay(t *testing.T) {
 		}
 		r := postBooking(bookBody(holdID, "near", "near", goodContact, ""))
 		w := httptest.NewRecorder()
-		NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil, WithBlocks(blk)).ServeHTTP(w, r)
+		fixtureRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil, WithBlocks(blk)).ServeHTTP(w, r)
 		wantStatus(t, w, http.StatusConflict, "date_blocked")
 		if len(e.pay.Inputs()) != 0 {
 			t.Error("a session was created for a blocked day")
@@ -1088,7 +1088,7 @@ func TestCreateBookingBlocksReadFailureFailsClosed(t *testing.T) {
 	holdID, _ := e.hold(t)
 	r := postBooking(bookBody(holdID, "near", "near", goodContact, ""))
 	w := httptest.NewRecorder()
-	NewRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil, WithBlocks(failBlocks{})).ServeHTTP(w, r)
+	fixtureRouter(e.cfg, e.places, e.routes, nil, nil, e.stock, e.pay, e.bookings, nil, nil, nil, WithBlocks(failBlocks{})).ServeHTTP(w, r)
 	wantStatus(t, w, http.StatusServiceUnavailable, "hold_unavailable")
 	if len(e.pay.Inputs()) != 0 {
 		t.Error("a session was created on block read failure")
@@ -1110,7 +1110,7 @@ func TestDevFakeBookingEndToEnd(t *testing.T) {
 			PublicBaseURL:       "https://rent.example.test",
 			FakePaymentsEnabled: fakeOn,
 		}
-		h := NewRouter(cfg, newFakePlaces(), newFakeRoutes(), nil, nil, ops.stock, pay, st, n, nil, nil, WithAdmin(ops.svc), WithBlocks(ops.blocks))
+		h := fixtureRouter(cfg, newFakePlaces(), newFakeRoutes(), nil, nil, ops.stock, pay, st, n, nil, nil, WithAdmin(ops.svc), WithBlocks(ops.blocks))
 		ops.h = h
 		return h, ops, n
 	}

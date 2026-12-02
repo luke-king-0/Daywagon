@@ -58,6 +58,8 @@ func main() {
 	}
 	NewSiteStack(app, StackProps{
 		OwnerReminderEmail:     ownerReminderEmail,
+		ConfirmationEmailFrom:  strings.TrimSpace(os.Getenv("CONFIRMATION_EMAIL_FROM")),
+		ConfirmationIdentity:   strings.TrimSpace(os.Getenv("CONFIRMATION_EMAIL_IDENTITY")),
 		Env:                    env,
 		Stage:                  stage,
 		Version:                version,

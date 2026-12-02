@@ -1010,8 +1010,8 @@ func TestBookingStatusIsNeverCached(t *testing.T) {
 	}
 }
 
-// Paying the pay link restarts the two-hour public window for the manage link.
-func TestManagePathPublicAfterThePayLinkIsPaid(t *testing.T) {
+// A receipt must keep raw management credentials private even immediately after payment.
+func TestReceiptHidesManagePathAfterThePayLinkIsPaid(t *testing.T) {
 	e := newManageEnv(t)
 	t0 := time.Now().Add(-5 * time.Hour)
 	e.store.SetNow(func() time.Time { return t0 })
@@ -1030,7 +1030,7 @@ func TestManagePathPublicAfterThePayLinkIsPaid(t *testing.T) {
 	if err := e.store.Apply(context.Background(), id, bookings.Transition{From: bookings.StatusAwaitingPayment, To: bookings.StatusConfirmed}); err != nil {
 		t.Fatal(err)
 	}
-	if publicPath() != "/?manage="+e.token(id) {
-		t.Error("managePath not shown after payment")
+	if publicPath() != "" {
+		t.Error("managePath disclosed after payment")
 	}
 }

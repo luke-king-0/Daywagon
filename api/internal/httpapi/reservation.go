@@ -13,6 +13,7 @@ import (
 	"github.com/luke-king-0/Daywagon/api/internal/config"
 	"github.com/luke-king-0/Daywagon/api/internal/reqlog"
 	"github.com/luke-king-0/Daywagon/api/internal/sms"
+	"github.com/luke-king-0/Daywagon/api/internal/stock"
 )
 
 const (
@@ -21,6 +22,9 @@ const (
 	directorySessionCookie   = "rb_reservation_directory"
 	directoryCookiePath      = "/api/reservations"
 	reservationTimeout       = 8 * time.Second
+	checkoutBrowserCookie    = "rb_checkout_browser"
+	checkoutGrantCookie      = "rb_checkout_phone"
+	checkoutGrantPath        = "/api/bookings"
 )
 
 type reservationKey struct{}
@@ -37,10 +41,17 @@ func reservationRoutes(r chi.Router, cfg config.Config, svc *sms.Service, simula
 	r.With(h.noStore).Post("/manage/{token}/logout", h.logout)
 }
 
+func checkoutPhoneRoutes(r chi.Router, h reservationAPI) {
+	r.With(h.noStore).Post("/bookings/{id}/open", h.openReceipt)
+	r.With(h.noStore).Post("/bookings/holds/{holdID}/send-code", h.send)
+	r.With(h.noStore).Post("/bookings/holds/{holdID}/verify-code", h.verify)
+}
+
 type reservationAPI struct {
 	simulated bool
 	cfg       config.Config
 	sms       *sms.Service
+	holds     stock.Store
 }
 
 func (h reservationAPI) noStore(next http.Handler) http.Handler {
@@ -75,12 +86,20 @@ func (h reservationAPI) send(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := chi.URLParam(r, "token")
+	holdID := chi.URLParam(r, "holdID")
 	ctx, cancel := context.WithTimeout(r.Context(), reservationTimeout)
 	defer cancel()
-	out, err := h.sms.SendCode(ctx, sms.SendCodeInput{
-		Token: token, Phone: in.Phone, BrowserSecret: reservationCookie(r, reservationBrowserCookie), ClientIP: clientIP(r),
-	})
-	if errors.Is(err, sms.ErrUnavailable) && out.ChallengeID != "" {
+	input := sms.SendCodeInput{Token: token, Phone: in.Phone, ClientIP: clientIP(r)}
+	var out sms.SendCodeResult
+	var err error
+	if holdID != "" {
+		input.BrowserSecret = reservationCookie(r, checkoutBrowserCookie)
+		out, err = h.sms.SendCheckoutCode(ctx, h.holds, holdID, input)
+	} else {
+		input.BrowserSecret = reservationCookie(r, reservationBrowserCookie)
+		out, err = h.sms.SendCode(ctx, input)
+	}
+	if holdID == "" && errors.Is(err, sms.ErrUnavailable) && out.ChallengeID != "" {
 		// A provider failure is not a signal that a reservation matched.
 		logWarnKind(ctx, "reservation code could not send", err)
 		err = nil
@@ -89,6 +108,8 @@ func (h reservationAPI) send(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, sms.ErrInvalidPhone):
 		reservationError(w, http.StatusBadRequest, "invalid_phone")
+	case errors.Is(err, sms.ErrHoldExpired):
+		reservationError(w, http.StatusConflict, "hold_expired")
 	case errors.As(err, &cooldown):
 		w.Header().Set("Retry-After", strconv.Itoa(cooldown.RetryAfterSeconds()))
 		reservationError(w, http.StatusTooManyRequests, "resend_too_soon")
@@ -96,10 +117,12 @@ func (h reservationAPI) send(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(sms.RateWindow/time.Second)))
 		reservationError(w, http.StatusTooManyRequests, "too_many_attempts")
 	case err != nil:
-		logWarnKind(ctx, "reservation code request failed", err)
+		logWarnKind(ctx, "verification code request failed", err)
 		reservationError(w, http.StatusServiceUnavailable, "sms_unavailable")
 	default:
-		if token == "" || bookings.ValidManageToken(token) {
+		if holdID != "" {
+			h.setCookie(w, checkoutGrantPath, checkoutBrowserCookie, out.BrowserSecret, int(sms.CheckoutGrantTTL/time.Second))
+		} else if token == "" || bookings.ValidManageToken(token) {
 			h.setCookie(w, reservationPath(token), reservationBrowserCookie, out.BrowserSecret, int(sms.ChallengeTTL/time.Second))
 		}
 		writeJSON(w, http.StatusAccepted, map[string]any{
@@ -123,25 +146,40 @@ func (h reservationAPI) verify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := chi.URLParam(r, "token")
+	holdID := chi.URLParam(r, "holdID")
 	ctx, cancel := context.WithTimeout(r.Context(), reservationTimeout)
 	defer cancel()
-	result, err := h.sms.VerifyCode(ctx, sms.VerifyCodeInput{
-		Token: token, Phone: in.Phone, Code: in.Code, ChallengeID: in.ChallengeID,
-		BrowserSecret: reservationCookie(r, reservationBrowserCookie), ClientIP: clientIP(r),
-	})
+	input := sms.VerifyCodeInput{
+		Token: token, Phone: in.Phone, Code: in.Code, ChallengeID: in.ChallengeID, ClientIP: clientIP(r),
+	}
+	var result sms.VerifyResult
+	var err error
+	if holdID != "" {
+		input.BrowserSecret = reservationCookie(r, checkoutBrowserCookie)
+		result, err = h.sms.VerifyCheckoutCode(ctx, h.holds, holdID, input)
+	} else {
+		input.BrowserSecret = reservationCookie(r, reservationBrowserCookie)
+		result, err = h.sms.VerifyCode(ctx, input)
+	}
 	switch {
 	case errors.Is(err, sms.ErrCodeCheckUnavailable):
-		logWarnKind(ctx, "reservation code check unavailable", err)
+		logWarnKind(ctx, "verification code check unavailable", err)
 		reservationError(w, http.StatusUnauthorized, "invalid_code")
+	case errors.Is(err, sms.ErrHoldExpired):
+		reservationError(w, http.StatusConflict, "hold_expired")
 	case errors.Is(err, sms.ErrInvalidCode), errors.Is(err, sms.ErrInvalidPhone):
 		reservationError(w, http.StatusUnauthorized, "invalid_code")
 	case errors.Is(err, sms.ErrTooManyAttempts):
 		reservationError(w, http.StatusTooManyRequests, "too_many_attempts")
 	case err != nil:
-		logWarnKind(ctx, "reservation verification failed", err)
+		logWarnKind(ctx, "phone verification failed", err)
 		reservationError(w, http.StatusServiceUnavailable, "sms_unavailable")
 	default:
-		if token == "" {
+		if holdID != "" {
+			maxAge := int(sms.CheckoutGrantTTL / time.Second)
+			h.setCookie(w, checkoutGrantPath, checkoutBrowserCookie, input.BrowserSecret, maxAge)
+			h.setCookie(w, checkoutGrantPath, checkoutGrantCookie, result.SessionID, maxAge)
+		} else if token == "" {
 			h.setCookie(w, directoryCookiePath, directorySessionCookie, result.SessionID, int(sms.DirectoryTTL/time.Second))
 		} else {
 			h.setCookie(w, reservationPath(token), reservationSessionCookie, result.SessionID, int(sms.SessionTTL/time.Second))
@@ -162,6 +200,35 @@ func (h reservationAPI) directory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, rows)
+}
+
+func (h reservationAPI) openReceipt(w http.ResponseWriter, r *http.Request) {
+	var empty struct{}
+	if !decodeJSON(w, r, 32, &empty) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), reservationTimeout)
+	defer cancel()
+	id := chi.URLParam(r, "id")
+	if proof := reservationCookie(r, depositReturnCookie); proof != "" {
+		token, err := h.sms.OpenReceiptSession(ctx, id, proof)
+		if err == nil {
+			writeJSON(w, http.StatusOK, map[string]string{"token": token})
+			return
+		}
+		if !errors.Is(err, sms.ErrUnauthorized) && writeDirectoryError(ctx, w, err) {
+			return
+		}
+	}
+	token, session, err := h.sms.OpenReceipt(ctx, id, reservationCookie(r, checkoutReturnCookie), reservationCookie(r, checkoutGrantCookie), reservationCookie(r, checkoutBrowserCookie))
+	if writeDirectoryError(ctx, w, err) {
+		return
+	}
+	h.setCookie(w, checkoutGrantPath, checkoutGrantCookie, "", -1)
+	maxAge := int(sms.SessionTTL / time.Second)
+	h.setCookie(w, reservationPath(token), reservationSessionCookie, session.SessionID, maxAge)
+	h.setCookie(w, checkoutReturnPath(id), depositReturnCookie, session.SessionID, maxAge)
+	writeJSON(w, http.StatusOK, map[string]string{"token": token})
 }
 
 func (h reservationAPI) open(w http.ResponseWriter, r *http.Request) {

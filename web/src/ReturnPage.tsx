@@ -1,17 +1,13 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import {
-  absoluteManageUrl,
-  ApiError,
-  getBooking,
-  track,
-  type Booking,
-} from './api';
+import { ApiError, getBooking, openReceipt, track, type Booking } from './api';
 import { countsText } from './adminItems';
-import { CopyButton } from './CopyButton';
+import { partyEquipment } from './PartyPicker';
 import { formatDay, formatDeadline, shortLabel } from './dates';
 import { formatMoney } from './money';
 import { SiteHeader } from './SiteHeader';
+import { CalendarDownload } from './CalendarDownload';
+import { SupportContact } from './SupportContact';
 import { clearSubmission } from './submission';
 import {
   balanceTiming,
@@ -32,7 +28,6 @@ type View =
 
 const SETTLED = [
   'confirmed',
-  'pending_review',
   'needs_attention',
   'expired',
   'failed',
@@ -50,14 +45,28 @@ function LastStop({ b }: { b: Booking }) {
       return (
         <li class="route-stop">
           Return: {formatDay(b.pickupDate)}, {shortLabel(b.pickupWindowLabel)}
+          {b.collectionAddress && !(b.selfPickup && b.handoffAddress) && (
+            <span class="receipt-address">{b.collectionAddress}</span>
+          )}
         </li>
       );
     }
-    return <li class="route-stop">Return by: {formatDay(b.pickupDate)}</li>;
+    return (
+      <li class="route-stop">
+        Return by: {formatDay(b.pickupDate)}
+        {b.collectionAddress && !(b.selfPickup && b.handoffAddress) && (
+          <span class="receipt-address">{b.collectionAddress}</span>
+        )}
+      </li>
+    );
   }
   return (
     <li class="route-stop" data-route-tone="pickup">
       Collection: {formatDay(b.pickupDate)}, {shortLabel(b.pickupWindowLabel)}
+      {b.collectionAddress &&
+        !(b.product === 'party' && b.collectionAddress === b.dropAddress) && (
+          <span class="receipt-address">{b.collectionAddress}</span>
+        )}
     </li>
   );
 }
@@ -65,6 +74,21 @@ function LastStop({ b }: { b: Booking }) {
 function Trip({ b }: { b: Booking }) {
   return (
     <>
+      {b.reference && (
+        <p class="rp-reference">
+          Booking reference <strong>{b.reference}</strong>
+        </p>
+      )}
+      {(b.packs || b.items) && (
+        <p>
+          <strong>Equipment</strong> ·{' '}
+          <span>
+            {b.product === 'party'
+              ? partyEquipment(b.items ?? {})
+              : countsText(b.packs ?? {})}
+          </span>
+        </p>
+      )}
       <ul class="rp-trip route-rail" aria-label="Booking stops">
         <li
           class="route-stop"
@@ -72,6 +96,9 @@ function Trip({ b }: { b: Booking }) {
         >
           {firstStopLabel(b.selfPickup)}: {formatDay(b.dropoffDate)},{' '}
           {shortLabel(b.dropoffWindowLabel)}
+          {b.dropAddress && !(b.selfPickup && b.handoffAddress) && (
+            <span class="receipt-address">{b.dropAddress}</span>
+          )}
         </li>
         <LastStop b={b} />
       </ul>
@@ -88,72 +115,117 @@ function Trip({ b }: { b: Booking }) {
   );
 }
 
-// What was paid, what is left and when it is charged, until when cancelling is free, and that an email follows. Only
-// for a confirmed booking whose money the API sent.
+// Payment details for confirmed and fulfilled bookings.
 function MoneyCard({ b }: { b: Booking }) {
   if (b.totalCents === undefined || b.balanceCents === undefined) return null;
-  const deadline = formatDeadline(b.cancelDeadline);
+  const pendingReview = b.status === 'pending_review';
+  const deadline =
+    b.status === 'confirmed' ? formatDeadline(b.cancelDeadline) : '';
+  const held = b.balanceStatus === 'held';
+  const paid = b.paidCents ?? (pendingReview ? 0 : b.depositCents);
   return (
     <section class="rp-money" aria-labelledby="rp-money-h">
       <h2 id="rp-money-h">Your payment</h2>
       <dl class="rp-money-list">
         <div>
-          <dt>Total</dt>
+          <dt>{pendingReview ? 'Estimated total' : 'Total'}</dt>
           <dd>{formatMoney(b.totalCents)}</dd>
         </div>
         <div>
-          <dt>Deposit paid</dt>
-          <dd>{formatMoney(b.depositCents)}</dd>
+          <dt>Paid</dt>
+          <dd>{formatMoney(paid)}</dd>
         </div>
         <div>
-          <dt>Balance</dt>
-          <dd>{formatMoney(b.balanceCents)}</dd>
+          <dt>Remaining balance</dt>
+          <dd>
+            {held
+              ? 'On hold'
+              : formatMoney(pendingReview ? b.totalCents : b.balanceCents)}
+          </dd>
         </div>
       </dl>
-      <p>
-        The balance is normally charged to the card you paid with{' '}
-        {balanceTiming(b.selfPickup)}. You don't need to do anything before
-        then.
-      </p>
+      {pendingReview ? (
+        <p>
+          No payment was taken. If approved, we’ll charge the deposit to your
+          saved card.
+        </p>
+      ) : held ? (
+        <p>
+          Fewer items were delivered than ordered, so your remaining balance is
+          on hold while we adjust it. You don't need to pay anything right now.
+        </p>
+      ) : b.balanceCents === 0 ? (
+        <p>
+          {paid >= b.totalCents
+            ? 'Paid in full.'
+            : 'No remaining rental balance.'}
+        </p>
+      ) : b.status === 'confirmed' ? (
+        <p>
+          The balance is normally charged to the card you paid with{' '}
+          {balanceTiming(b.selfPickup)}. You don't need to do anything before
+          then.
+        </p>
+      ) : null}
       {deadline && (
         <p>
           Cancel or change your dates free until <strong>{deadline}</strong>.
           After that the deposit is kept.
         </p>
       )}
-      <p>
-        You can return here anytime through{' '}
-        <a href="/?page=reservation">Manage my reservation</a> using the phone
-        number on your booking.
-      </p>
     </section>
   );
 }
 
-// The sign-in link shown for a short window after authenticated Checkout.
-function ManageCard({ path }: { path: string }) {
-  const url = absoluteManageUrl(path);
+// The link falls back to phone lookup. A normal click tries to open the reservation with current verification.
+function ManageCard({
+  pendingReview,
+  bookingId,
+}: {
+  pendingReview?: boolean;
+  bookingId: string;
+}) {
+  const [opening, setOpening] = useState(false);
+  const resume = async () => {
+    if (opening) return;
+    setOpening(true);
+    try {
+      const { token } = await openReceipt(bookingId);
+      window.location.assign('/?manage=' + encodeURIComponent(token));
+    } catch {
+      window.location.assign('/?page=reservation');
+    }
+  };
   return (
     <section class="rp-manage" aria-labelledby="rp-manage-h">
       <h2 id="rp-manage-h">Manage your booking</h2>
-
+      <p>
+        {pendingReview
+          ? "Your request is pending review and isn't confirmed yet. We'll email your confirmation once we approve your trip."
+          : "Your booking is confirmed. We'll email your confirmation details shortly."}
+      </p>
       <div class="rp-manage-actions">
-        <a class="rp-btn rp-btn--primary" href={path}>
-          Open reservation
+        <a
+          class="rp-btn rp-btn--primary"
+          href="/?page=reservation"
+          aria-busy={opening}
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            e.preventDefault();
+            void resume();
+          }}
+        >
+          Manage my reservation
         </a>
-        <CopyButton
-          text={url}
-          label="Copy link"
-          buttonClass="rp-btn"
-          noteClass="rp-copied"
-        />
       </div>
       <p class="rp-manage-hint">
-        To view or manage your reservation, open your link and verify the phone
-        number on your booking. Keep your sign-in code private.{' '}
+        On this device, you can open your reservation while your phone
+        verification is current. On another device, enter the phone number on
+        your booking and verify the code. Keep your sign-in code private.{' '}
         <a href="/?page=reservation-help">Contact us</a> if you no longer have
         that number.
       </p>
+      <SupportContact />
     </section>
   );
 }
@@ -164,9 +236,6 @@ function PartyCard({ b }: { b: Booking }) {
   return (
     <section class="rp-money" aria-labelledby="rp-party-h">
       <h2 id="rp-party-h">Your party rental</h2>
-      <p>
-        <strong>{countsText(b.items ?? {}, 'party')}</strong>
-      </p>
       {b.selfPickup ? (
         <p>
           One price covers the weekend. Pick up and return your items at our
@@ -284,13 +353,10 @@ export function ReturnPage(props: {
       getBooking(bookingId, ctrl.signal).then(
         (b) => {
           if (ctrl.signal.aborted) return;
-          if (b.status === 'awaiting_payment') {
-            // The customer paid the pay link and the webhook has not confirmed it yet: say so and keep polling.
-            setView({ kind: 'slow' });
-            next();
-            return;
-          }
-          if (SETTLED.includes(b.status)) {
+          if (
+            SETTLED.includes(b.status) ||
+            (b.status === 'pending_review' && b.cardSaved)
+          ) {
             clearSubmission(); // the attempt is complete
             if (b.status === 'confirmed')
               track(
@@ -339,7 +405,10 @@ export function ReturnPage(props: {
   if (view.kind === 'verification') {
     return (
       <Shell title="Verify to view your reservation">
-        <p>This checkout receipt is no longer available here.</p>
+        <p>
+          This checkout receipt is no longer available here. Enter the phone
+          number on your booking to view or manage your reservation.
+        </p>
         <p>
           <a href="/?page=reservation">Find my reservation</a>
         </p>
@@ -350,8 +419,8 @@ export function ReturnPage(props: {
 
   // Checkout was cancelled, but the booking may already be confirmed, cancelled or finished (a second tab, an old
   // link): then it is shown as it is, never as a hold.
-  if (outcome === 'cancel' && seen && !HELD.includes(seen.status))
-    return <BookingView b={seen} />;
+  if (outcome === 'cancel' && seen && !isHeld(seen))
+    return <BookingView b={seen} bookingId={bookingId} />;
   const unpaid =
     outcome === 'cancel' && seen?.status === 'awaiting_payment' ? seen : null;
   if (unpaid) {
@@ -359,11 +428,11 @@ export function ReturnPage(props: {
       <Shell title="Payment not completed">
         <p>Payment wasn't completed. Your dates are held for now.</p>
         <p>
-          <a class="rp-link" href={unpaid.managePath ?? '/?page=reservation'}>
-            {unpaid.managePath
-              ? 'Back to your reservation'
-              : 'Sign in to pay the deposit'}
+          Enter the phone number on your booking at{' '}
+          <a class="rp-link" href="/?page=reservation">
+            Sign in to pay the deposit
           </a>
+          .
         </p>
         <Home />
       </Shell>
@@ -393,14 +462,11 @@ export function ReturnPage(props: {
   }
   if (view.kind === 'slow') {
     return (
-      <Shell title="Payment received">
+      <Shell title="Still checking your checkout">
+        <p>We haven't been able to verify your checkout yet.</p>
         <p>
-          Payment received. We're still confirming your booking, which can take
-          a few minutes.
-        </p>
-        <p>
-          Press Check again to look now, or come back to this page later. Don't
-          pay a second time: your first payment is safe.
+          Check again now or come back to this page later. To avoid paying
+          twice, check your reservation before trying another payment.
         </p>
         <button
           type="button"
@@ -424,14 +490,20 @@ export function ReturnPage(props: {
       </Shell>
     );
   }
-  return <BookingView b={view.booking} />;
+  return <BookingView b={view.booking} bookingId={bookingId} />;
 }
 
 // Booking statuses where the dates are still held for a customer who left Checkout.
-const HELD = ['pending_payment', 'awaiting_payment'];
+function isHeld(b: Booking): boolean {
+  return (
+    b.status === 'pending_payment' ||
+    b.status === 'awaiting_payment' ||
+    (b.status === 'pending_review' && !b.cardSaved)
+  );
+}
 
 // A booking in the state the server has it in.
-function BookingView({ b }: { b: Booking }) {
+function BookingView({ b, bookingId }: { b: Booking; bookingId: string }) {
   switch (b.status) {
     case 'confirmed':
       return (
@@ -439,7 +511,8 @@ function BookingView({ b }: { b: Booking }) {
           <Trip b={b} />
           <PartyCard b={b} />
           <MoneyCard b={b} />
-          {b.managePath && <ManageCard path={b.managePath} />}
+          <CalendarDownload booking={b} />
+          <ManageCard bookingId={bookingId} />
           <CrossSell b={b} />
           <Home />
         </Shell>
@@ -454,6 +527,7 @@ function BookingView({ b }: { b: Booking }) {
               : 'All done. Thanks for renting with Daywagon.'}
           </p>
           <Trip b={b} />
+          <MoneyCard b={b} />
           <Home />
         </Shell>
       );
@@ -475,17 +549,24 @@ function BookingView({ b }: { b: Booking }) {
     case 'pending_review':
       return (
         <Shell title="Card saved">
-          <p>Card saved. We'll confirm your trip within a day.</p>
+          <p>Card saved. We'll review your request within a day.</p>
           <Trip b={b} />
           <PartyCard b={b} />
-          {b.managePath && <ManageCard path={b.managePath} />}
+          <MoneyCard b={b} />
+          <ManageCard pendingReview bookingId={bookingId} />
           <Home />
         </Shell>
       );
     case 'needs_attention':
       return (
-        <Shell title="Payment received">
-          <p>Payment received. We'll contact you about your dates.</p>
+        <Shell
+          title={b.paidCents ? 'Payment received' : 'Booking needs review'}
+        >
+          <p>
+            {b.paidCents
+              ? "Payment received. We'll contact you about your dates."
+              : "We couldn't confirm your checkout. We'll contact you about your dates."}
+          </p>
           <Home />
         </Shell>
       );

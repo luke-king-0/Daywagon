@@ -467,7 +467,7 @@ func adminBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 		if b.Status == bookings.StatusAwaitingPayment {
 			out.PayLink = b.CheckoutURL
 		}
-		out.ManagePath = bookingManagePath(ctx, store, b.ID, false)
+		out.ManagePath = bookingManagePath(ctx, store, b.ID)
 		out.Balance, out.Extras = balanceView(b), extrasView(b)
 		out.History = append([]bookings.HistoryEntry{}, b.History...)
 		if out.Quote.Lines == nil {

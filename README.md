@@ -3,7 +3,7 @@
 Daywagon was previously called ReadyBorrow. Existing AWS stacks, tables, parameter paths and alarm names retain their original identifiers. The site stack tags supported resources with `Project=Daywagon`. Local AWS profiles with the `daywagon-` prefix use the same accounts as their original `readyborrow-` aliases.
 
 Daywagon is a moving box and party rental site for Amelia and Batavia, Ohio. The site quotes a rental, takes a
-card-backed booking with delivery and collection windows, lets customers manage a booking from an emailed link, and
+card-backed booking with delivery and collection windows, lets customers verify their booking phone and manage reservations from the site header, and
 has a passkey-protected admin for the day's route, approvals, refunds and date blocks. It runs on CloudFront, S3,
 API Gateway, Lambda and DynamoDB.
 
@@ -36,6 +36,12 @@ Agents may run checks, deploy to dev, and seed dev inventory after deployment. T
 require the founder or explicit approval in chat.
 
 GitHub Actions runs `make lint test synth` on pushes and pull requests using read-only repository access.
+
+### Customer confirmation email
+
+A confirmed booking queues its receipt in the same transaction. A worker runs every minute. In dev, an authorized operator can inspect the synthetic booking's `confirmationDelivery` and `confirmationCapture` attributes on the bookings table. The customer UI never exposes that private capture.
+
+For production, verify the sender with SES in the deployment region and set `CONFIRMATION_EMAIL_FROM` at deploy time. Set `CONFIRMATION_EMAIL_IDENTITY` to the verified lowercase domain when using a domain identity. The worker keeps pending receipts while sender configuration is missing. Investigate `confirmation.email_failed` alarms using the booking's delivery status and the schedule table's `confirmation-email-attention` partition. Check the provider outcome before reissuing a receipt after an interrupted send.
 
 ### Evening owner reminders
 
@@ -250,7 +256,7 @@ Request-path code never logs an `err` key; the operator CLIs in `api/cmd` are te
 | `dependency.error` | A store, Stripe, route or map call failed. `kind` says which error. WARN when the request survives. |
 | `security.csp_violation` | A browser reported a CSP violation (scheme and host only). |
 | `schedule.orphan` | A schedule stop whose booking is missing. |
-| `notification.skipped` | The confirmation email was not sent. |
+| `confirmation.email_failed` | Confirmation email delivery needs attention. Check the recorded reason before retrying. |
 | `origin.secret_unavailable` | The origin-verify secret could not be read or is unusable. |
 | `startup.*` | Lambda or server start: `listening`, `server_failed`, `aws_config_failed`, `table_unset`, `admin_disabled`, `payments_disabled`, `fake_payments`, `self_pickup_disabled`, `invalid_hub_coord`, `timezone_unavailable`. |
 | `cli.*` | `cli.qr_failed`, `cli.seed_failed` and `cli.seed_complete`, from the operator tools (terminal only). |

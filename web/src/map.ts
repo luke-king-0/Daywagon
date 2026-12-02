@@ -48,12 +48,12 @@ export const COLOR_FALLBACKS = {
   '--surface': '#ffffff',
   '--green': '#1e5b3e',
   '--pickup': '#c2410c',
-  '--drop': '#2563eb',
-  '--muted-pin': '#9aa5b1',
-  '--map-drop': '#90b9ff',
-  '--map-free': '#75d79b',
-  '--map-paid': '#ffad71',
-  '--map-casing': '#1b2420',
+  '--drop': '#1e5b3e',
+  '--muted-pin': '#697874',
+  '--map-drop': '#1e5b3e',
+  '--map-free': '#24754b',
+  '--map-paid': '#ae461c',
+  '--map-casing': '#ffffff',
 } as const;
 
 function color(name: keyof typeof COLOR_FALLBACKS): string {
@@ -137,6 +137,35 @@ function lineFeature(
   };
 }
 
+// AWS basemap tiles omit optional numeric properties such as population and z_level.
+// Exclude features missing those values before MapLibre evaluates a numeric comparison.
+function guardNumericFilter(expression: unknown): unknown {
+  if (!Array.isArray(expression) || expression[0] === 'literal')
+    return expression;
+  const [op, field, threshold] = expression;
+  if (
+    ['>', '>=', '<', '<='].includes(op) &&
+    Array.isArray(field) &&
+    field[0] === 'get' &&
+    typeof threshold === 'number'
+  ) {
+    return ['case', ['==', ['typeof', field], 'number'], expression, false];
+  }
+  return expression.map(guardNumericFilter);
+}
+
+const prepareBasemap: maplibregl.TransformStyleFunction = (_old, style) => ({
+  ...style,
+  layers: style.layers.map((layer) =>
+    'filter' in layer && layer.filter
+      ? {
+          ...layer,
+          filter: guardNumericFilter(layer.filter) as typeof layer.filter,
+        }
+      : layer,
+  ),
+});
+
 export function createMap(
   container: HTMLElement,
   styleUrl: string,
@@ -144,10 +173,11 @@ export function createMap(
   onFail: () => void,
 ): MapHandle {
   const style = new URL(styleUrl, document.baseURI);
-  style.searchParams.set('color-scheme', 'Dark');
+  style.searchParams.set('color-scheme', 'Light');
   const map = new maplibregl.Map({
     container,
     style: style.href,
+    transformStyle: prepareBasemap,
     center: [hub.lng, hub.lat],
     zoom: HUB_ZOOM,
     // Two-finger / ctrl+scroll, so the map never hijacks page scroll.
@@ -290,7 +320,7 @@ export function createMap(
         const wrap = el('div', 'map-split');
         wrap.append(
           el('span', 'map-split-dot'),
-          el('span', 'map-label', `${t.freeMiles} mi free`),
+          el('span', 'map-label', `${t.freeMiles} mi included`),
         );
         addMarker(wrap, { lat, lng }, 'center');
       }

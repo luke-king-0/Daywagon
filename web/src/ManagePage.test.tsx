@@ -179,7 +179,7 @@ describe('manage page', () => {
       },
     });
     open();
-    await screen.findByRole('heading', { name: 'Verify your phone number' });
+    await screen.findByRole('heading', { name: 'Sign in by text' });
     expect(calls.map(({ method, url }) => [method, url])).toEqual([
       ['GET', MANAGE],
     ]);
@@ -204,7 +204,7 @@ describe('manage page', () => {
       calls.filter(({ url }) => url.endsWith('/verify-code')).at(-1)?.body,
     ).toEqual({ phone: '5135550100', challengeId: 'fixture', code: '654321' });
     click('Sign out');
-    await screen.findByRole('heading', { name: 'Verify your phone number' });
+    await screen.findByRole('heading', { name: 'Sign in by text' });
     expect(screen.queryByText('Hi Dana')).toBeNull();
   });
 
@@ -221,15 +221,55 @@ describe('manage page', () => {
     ).toBeTruthy();
     expect(screen.getByText('10 Drop St, Batavia')).toBeTruthy();
     expect(screen.getByText('20 Pick Rd, Mt Orab')).toBeTruthy();
-    expect(screen.getByText('Deposit paid')).toBeTruthy();
-    expect(screen.getByText('$25')).toBeTruthy();
-    expect(screen.getByText('Balance after handoff')).toBeTruthy();
+    expect(screen.getByText('Paid')).toBeTruthy();
+    expect(screen.getByText('$25.00')).toBeTruthy();
+    expect(screen.getByText('Remaining')).toBeTruthy();
     expect(screen.getByText('$132.00')).toBeTruthy();
     const text = container.textContent ?? '';
     expect(text).not.toMatch(/@|\d{3}-\d{4}|lat|lng|39\.0/);
     // the footer carries Terms and Privacy
     expect(screen.getByRole('link', { name: 'Terms' })).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Privacy' })).toBeTruthy();
+  });
+
+  it('uses the server payment totals and offers the current booking calendar', async () => {
+    stub({
+      [`GET ${MANAGE}`]: json(
+        view({
+          reference: 'DW-1234567890',
+          totalCents: 16019,
+          paidCents: 2500,
+          remainingCents: 13519,
+          deliverySlot: {
+            start: '2026-12-12T13:00:00Z',
+            end: '2026-12-12T16:00:00Z',
+          },
+          collectionSlot: {
+            start: '2026-12-19T18:00:00Z',
+            end: '2026-12-19T21:00:00Z',
+          },
+        }),
+      ),
+    });
+    open();
+    const calendar = await screen.findByRole<HTMLAnchorElement>('link', {
+      name: 'Add to calendar',
+    });
+    expect(screen.getByText('DW-1234567890')).toBeTruthy();
+    expect(
+      screen
+        .getByText('Confirmed')
+        .closest('[data-status]')
+        ?.getAttribute('data-status'),
+    ).toBe('confirmed');
+    const payment = screen.getByRole('region', { name: 'Payment' });
+    expect(payment.textContent).toContain(
+      'Total$160.19Paid$25.00Remaining$135.19',
+    );
+    expect(calendar.download).toBe('DW-1234567890.ics');
+    expect(decodeURIComponent(calendar.href)).toContain(
+      'DTSTART:20261219T180000Z',
+    );
   });
 
   it('shows a paid balance without a pay button', async () => {
@@ -240,8 +280,8 @@ describe('manage page', () => {
     });
     open();
     await screen.findByText('Hi Dana');
-    expect(screen.getByText('Balance paid')).toBeTruthy();
-    expect(screen.queryByText('Balance after handoff')).toBeNull();
+    expect(screen.getByText('Paid in full.')).toBeTruthy();
+    expect(screen.getByText('$0.00')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Pay balance/ })).toBeNull();
   });
 
@@ -283,7 +323,7 @@ describe('manage page', () => {
     });
     expect(window.location.search).toBe('?balanceReturn=1');
     fireEvent.submit(pay.closest('form')!);
-    await screen.findByText('Balance paid');
+    await screen.findByText('Paid in full.');
     expect(confirmPayment).toHaveBeenCalledWith(
       expect.objectContaining({
         confirmParams: {
@@ -307,7 +347,7 @@ describe('manage page', () => {
       [`GET ${MANAGE}`]: json(view({ balanceStatus: 'paid' })),
     });
     render(<App />);
-    await screen.findByText('Balance paid');
+    await screen.findByText('Paid in full.');
     expect(window.location.search).toBe('?balanceReturn=1');
     expect(events).toEqual([]);
   });
@@ -419,7 +459,7 @@ describe('manage page', () => {
     click('Pay balance $132.00');
     const pay = await screen.findByRole('button', { name: 'Pay $132.00' });
     fireEvent.submit(pay.closest('form')!);
-    await screen.findByText('Balance paid');
+    await screen.findByText('Paid in full.');
     expect(stripe).not.toHaveBeenCalled();
   });
 
@@ -458,7 +498,7 @@ describe('manage page', () => {
     await screen.findByText('Hi Dana');
     expect(window.location.search).toBe(`?manage=${TOKEN}`);
     expect(
-      screen.getByRole('link', { name: 'Home' }).getAttribute('href'),
+      screen.getByRole('link', { name: 'Daywagon home' }).getAttribute('href'),
     ).toBe('/?home=1');
     expect(
       screen.queryByRole('navigation', { name: 'Page sections' }),
@@ -482,11 +522,28 @@ describe('manage page', () => {
     open();
     await screen.findByText('Hi Dana');
     expect(screen.getByText('Pick-up')).toBeTruthy();
-    expect(screen.getByText('Pick-up at')).toBeTruthy();
-    expect(screen.getAllByText('Amelia hub').length).toBeGreaterThan(0);
+    expect(screen.getByText('Amelia hub')).toBeTruthy();
+    expect(screen.getAllByText('Amelia hub')).toHaveLength(1);
     expect(screen.getByText('1 Hub Way, Amelia')).toBeTruthy();
     expect(screen.getByText('Ring the bell')).toBeTruthy();
-    expect(screen.getByText('Balance after handoff')).toBeTruthy();
+    expect(screen.getByText('Remaining')).toBeTruthy();
+  });
+
+  it('returns keyboard focus to the action after closing a booking change', async () => {
+    stub({ [`GET ${MANAGE}`]: json(view()) });
+    open();
+    const action = await screen.findByRole('button', {
+      name: 'Cancel booking',
+    });
+    fireEvent.click(action);
+    const heading = await screen.findByRole('heading', {
+      name: 'Cancel this booking?',
+    });
+    expect(document.activeElement).toBe(heading);
+    click('Keep my booking');
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Cancel booking' }),
+    );
   });
 
   it('says what the reschedule allowance is', async () => {
@@ -585,7 +642,7 @@ describe('money, refund and wording', () => {
     });
     open();
     expect(
-      await screen.findByText(/\$25 refunded to your original card/),
+      await screen.findByText(/\$25\.00 refunded to your original card/),
     ).toBeTruthy();
     expect(screen.queryByText(/is charged to your card/)).toBeNull();
   });
@@ -611,7 +668,7 @@ describe('money, refund and wording', () => {
     });
     open();
     expect(
-      await screen.findByText(/couldn't refund your \$25 automatically/),
+      await screen.findByText(/couldn't refund your \$25\.00 automatically/),
     ).toBeTruthy();
   });
 
@@ -924,23 +981,92 @@ describe('reschedule', () => {
     expect(screen.getByText(/You can change dates 1 more time,/)).toBeTruthy();
   });
 
-  it.each([
-    ['sold_out', 'Those dates just got taken. Pick others.'],
-    ['window_full', 'That time window just filled up. Pick another time.'],
-    ['date_blocked', "We're not available that day. Pick another."],
-  ])('shows %s and stays on the picker', async (code, msg) => {
-    const s = stub(routes(() => json({ error: code }, 409)));
+  it.each(['sold_out', 'window_full', 'date_blocked'])(
+    'refreshes after %s without discarding still-valid choices',
+    async (code) => {
+      const s = stub(routes(() => json({ error: code }, 409)));
+      open();
+      await screen.findByText('Hi Dana');
+      await pickNewDates();
+      click('Move my booking');
+      expect((await screen.findByRole('alert')).textContent).toContain(
+        'Availability changed.',
+      );
+      const preserved = await screen.findByRole('button', {
+        name: 'Collection Sat Dec 12, 1–4 PM',
+        pressed: true,
+      });
+      expect(preserved).toBeTruthy();
+      expect(
+        s.calls.filter((c) => c.url.startsWith(`${MANAGE}/availability`)),
+      ).toHaveLength(2);
+      expect(
+        (
+          screen.getByRole('button', {
+            name: 'Move my booking',
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false);
+    },
+  );
+
+  it('keeps the delivery and selected collection date if only the collection window fills', async () => {
+    let filled = false;
+    const s = stub({
+      ...routes(() => {
+        if (filled) return json(view());
+        filled = true;
+        return json({ error: 'window_full' }, 409);
+      }),
+      [`GET ${MANAGE}/availability`]: () =>
+        json({
+          days: days().map((d) =>
+            filled && d.date === '2026-12-12'
+              ? {
+                  ...d,
+                  windows: d.windows.map((w) =>
+                    w.id === 'sat-pm'
+                      ? { ...w, available: false, reason: 'full' }
+                      : w,
+                  ),
+                }
+              : d,
+          ),
+        }),
+    });
     open();
     await screen.findByText('Hi Dana');
     await pickNewDates();
-    fireEvent.click(screen.getByRole('button', { name: 'Move my booking' }));
-    expect((await screen.findByRole('alert')).textContent).toBe(msg);
-    await waitFor(() =>
-      expect(
-        s.calls.filter((c) => c.url.startsWith(`${MANAGE}/availability`)),
-      ).toHaveLength(2),
-    );
-    expect(screen.getByRole('heading', { name: 'Change dates' })).toBeTruthy();
+    click('Move my booking');
+    const full = await screen.findByRole('button', {
+      name: 'Collection Sat Dec 12, 1–4 PM — Full',
+    });
+    expect((full as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('Delivery Sat Dec 5 · 8–11 AM')).toBeTruthy();
+    expect(
+      screen.getByRole('button', {
+        name: /Saturday, December 12$/,
+        pressed: true,
+      }),
+    ).toBeTruthy();
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Move my booking',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    click('Collection Sat Dec 12, 8–11 AM');
+    click('Move my booking');
+    await screen.findByText('Done. Your booking has moved to the new dates.');
+    expect(
+      s.calls.filter((c) => c.method === 'POST').at(-1)?.body,
+    ).toMatchObject({
+      dropoffDate: '2026-12-05',
+      dropoffWindow: 'sat-am',
+      pickupDate: '2026-12-12',
+      pickupWindow: 'sat-am',
+    });
   });
 
   it.each([
@@ -1073,7 +1199,7 @@ describe('cancel', () => {
     click('Cancel booking');
     expect(
       await screen.findByText(
-        /Your \$25 deposit is refunded in full if you cancel now\. Refunds go back to your original card within 5–10 business days\./,
+        /Your \$25\.00 deposit is refunded in full if you cancel now\. Refunds go back to your original card within 5–10 business days\./,
       ),
     ).toBeTruthy();
     click('Yes, cancel my booking');
@@ -1097,7 +1223,7 @@ describe('cancel', () => {
     click('Cancel booking');
     await screen.findByText(/less than 72 hours away/);
     expect(
-      screen.getByText(/so the \$25 deposit is non-refundable/),
+      screen.getByText(/so the \$25\.00 deposit is non-refundable/),
     ).toBeTruthy();
     expect(
       screen.getByText(/Contact us if something unexpected has happened\./),
@@ -1304,7 +1430,9 @@ describe('party rentals', () => {
     stub({ [`GET ${MANAGE}`]: json(partyView()) });
     open();
     await screen.findByText('Your party rental');
-    expect(screen.getByText('24 chairs, 4 6 ft tables, 1 cooler')).toBeTruthy();
+    expect(
+      screen.getByText('24 chairs, 4 6-foot tables, 1 cooler'),
+    ).toBeTruthy();
     expect(screen.getByText('Party address')).toBeTruthy();
     expect(screen.getByText('125 Main St, Batavia, OH')).toBeTruthy();
     expect(screen.queryByText('Collection address')).toBeNull();
@@ -1326,6 +1454,11 @@ describe('party rentals', () => {
     open();
     await screen.findByText('Your party rental');
     click('Change dates');
+    expect(
+      await screen.findByText(
+        /Party rentals are for Friday, Saturday or Sunday/,
+      ),
+    ).toBeTruthy();
     fireEvent.click(
       await screen.findByRole('button', { name: /Saturday, December 19$/ }),
     );
@@ -1421,7 +1554,7 @@ describe('party rentals', () => {
     });
     open();
     await screen.findByText('Your party rental');
-    expect(screen.getByText('Nothing due')).toBeTruthy();
+    expect(screen.getByText('Nothing due.')).toBeTruthy();
     expect(screen.queryByText(/Balance after handoff/)).toBeNull();
   });
 });

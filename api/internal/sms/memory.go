@@ -131,6 +131,23 @@ func (m *Memory) ConsumeDirectory(_ context.Context, sessionHash string, now tim
 	return nil
 }
 
+// ExchangeCheckout atomically consumes a scoped checkout grant and issues one booking session.
+func (m *Memory) ExchangeCheckout(_ context.Context, grantHash string, scope Session, now time.Time, sessionHash string, session Session) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	grant, ok := m.sessions[grantHash]
+	if !ok || !grant.ExpiresAt.After(now) || grant.BookingID != "" ||
+		!equal(grant.TokenHash, scope.TokenHash) || !equal(grant.PhoneHash, scope.PhoneHash) || !equal(grant.BrowserHash, scope.BrowserHash) {
+		return ErrNotFound
+	}
+	if _, exists := m.sessions[sessionHash]; exists {
+		return ErrUnavailable
+	}
+	delete(m.sessions, grantHash)
+	m.sessions[sessionHash] = session
+	return nil
+}
+
 // CooldownUntil returns the active cooldown expiry for scope, or zero time when none is active.
 func (m *Memory) CooldownUntil(_ context.Context, scope string, now time.Time) (time.Time, error) {
 	m.mu.Lock()

@@ -1,3 +1,4 @@
+import { readyQuoteAction } from './test-quote-action';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   act,
@@ -109,6 +110,12 @@ function stub(
       );
     if (url.startsWith('/api/holds/'))
       return Promise.resolve(new Response(null, { status: 204 }));
+    if (url.startsWith('/api/bookings/holds/') && url.endsWith('/send-code'))
+      return Promise.resolve(
+        json({ challengeId: 'ch-1', expiresIn: 600, resendAfter: 30 }, 202),
+      );
+    if (url.startsWith('/api/bookings/holds/') && url.endsWith('/verify-code'))
+      return Promise.resolve(new Response(null, { status: 204 }));
     if (url === '/api/bookings')
       return later(
         gates.booking,
@@ -208,9 +215,7 @@ function nativeSteps() {
 async function toDates() {
   await pick(DROP, 'drop st');
   await pick(PICK, 'pick rd');
-  fireEvent.click(
-    await screen.findByRole('button', { name: 'Pick delivery dates' }),
-  );
+  fireEvent.click(await readyQuoteAction());
   await screen.findByRole('button', { name: /Saturday, December 5$/ });
 }
 
@@ -265,7 +270,7 @@ afterEach(async () => {
   window.history.replaceState(null, '', '/');
 });
 
-function fillContact() {
+async function fillContact() {
   const form = within(screen.getByRole('form', { name: 'Booking details' }));
   fireEvent.input(form.getByLabelText('Full name'), {
     target: { value: 'Pat Lee' },
@@ -277,6 +282,11 @@ function fillContact() {
     target: { value: 'pat@example.com' },
   });
   fireEvent.click(form.getByLabelText('I agree to the rental terms'));
+  fireEvent.click(form.getByRole('button', { name: 'Text me a code' }));
+  const code = await form.findByLabelText('One-time code');
+  fireEvent.input(code, { target: { value: '123456' } });
+  fireEvent.click(form.getByRole('button', { name: 'Verify code' }));
+  await form.findByText('Phone number verified for this hold.');
 }
 
 describe('step flow', () => {
@@ -286,9 +296,7 @@ describe('step flow', () => {
     render(<App />);
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
-    const cta = await screen.findByRole('button', {
-      name: 'Pick delivery dates',
-    });
+    const cta = await readyQuoteAction();
     fireEvent.click(cta);
     fireEvent.click(cta);
     expect(animation.start).toHaveBeenCalledTimes(1);
@@ -310,7 +318,9 @@ describe('step flow', () => {
     expect(document.documentElement.dataset.bookingDirection).toBe('back');
     act(() => {
       void animation.calls[1].update();
-      expect(document.activeElement).toBe(heading('Your price'));
+      expect(document.activeElement).toBe(
+        heading(/Rent for your move or party|Reusable moving tote rentals/),
+      );
       animation.calls[1].finish();
     });
     expect(step()).toBeNull();
@@ -322,9 +332,7 @@ describe('step flow', () => {
     render(<App />);
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Pick delivery dates' }),
-    );
+    fireEvent.click(await readyQuoteAction());
     expect(document.documentElement.dataset.bookingDirection).toBe('forward');
     act(() => {
       void animation.calls[0].update();
@@ -342,7 +350,9 @@ describe('step flow', () => {
       void animation.calls[1].update();
       animation.calls[1].finish();
     });
-    expect(heading('Your price')).toBeTruthy();
+    expect(
+      heading(/Rent for your move or party|Reusable moving tote rentals/),
+    ).toBeTruthy();
   });
 
   it('skips a pending snapshot and clears the direction when the page unmounts', async () => {
@@ -351,9 +361,7 @@ describe('step flow', () => {
     render(<App />);
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Pick delivery dates' }),
-    );
+    fireEvent.click(await readyQuoteAction());
     expect(animation.start).toHaveBeenCalledOnce();
     expect(document.documentElement.dataset.bookingDirection).toBe('forward');
     cleanup();
@@ -383,7 +391,7 @@ describe('step flow', () => {
     stub({ gates: { booking } });
     render(<App />);
     await toDetails();
-    fillContact();
+    await fillContact();
     fireEvent.click(screen.getByRole('button', { name: 'Pay $25 deposit' }));
     await screen.findByRole('button', { name: 'Starting checkout…' });
     const animation = nativeSteps();
@@ -437,7 +445,9 @@ describe('step flow', () => {
       animation.calls[0].finish();
     });
     expect(step()).toBeNull();
-    expect(heading('Your price')).toBeTruthy();
+    expect(
+      heading(/Rent for your move or party|Reusable moving tote rentals/),
+    ).toBeTruthy();
   });
 
   it('opens the dates immediately with reduced motion even when native transitions exist', async () => {
@@ -455,7 +465,7 @@ describe('step flow', () => {
     render(<App />);
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
-    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    await readyQuoteAction();
     expect(primary()).toHaveLength(1);
     // once a quote is showing, the header's Get a quote button is gone; the section links stay
     expect(document.querySelector('.site-header .nav-quote')).toBeNull();
@@ -489,10 +499,6 @@ describe('step flow', () => {
       name: 'Hold these dates',
     }) as HTMLButtonElement;
     expect(hold.disabled).toBe(true);
-    const help = document.getElementById(
-      hold.getAttribute('aria-describedby')!,
-    )!;
-    expect(help.textContent).toBe('Pick a delivery day to hold your dates.');
     fireEvent.click(
       screen.getByRole('button', { name: /Saturday, December 5$/ }),
     );
@@ -500,7 +506,9 @@ describe('step flow', () => {
       screen.getByRole('button', { name: 'Delivery Sat Dec 5, 8–11 AM' }),
     );
     expect(hold.disabled).toBe(true);
-    expect(help.textContent).toBe('Pick a collection day to hold your dates.');
+    expect(
+      screen.queryByText('Pick a delivery day to hold your dates.'),
+    ).toBeNull();
     fireEvent.click(
       screen.getByRole('button', { name: /Saturday, December 12$/ }),
     );
@@ -529,24 +537,16 @@ describe('step flow', () => {
     const form = screen.getByRole('form', { name: 'Booking details' });
     expect(form.contains(primary()[0])).toBe(false);
     expect(primary()[0].getAttribute('form')).toBe(form.id);
-    expect(screen.getByText(/Held until \d{1,2}:\d{2} [AP]M/)).toBeTruthy();
+    expect(
+      screen.getByText(/Dates held until \d{1,2}:\d{2} [AP]M/),
+    ).toBeTruthy();
   });
 
   it('submits the booking from the sticky bar', async () => {
     const { calls } = stub();
     render(<App />);
     await toDetails();
-    const form = within(screen.getByRole('form', { name: 'Booking details' }));
-    fireEvent.input(form.getByLabelText('Full name'), {
-      target: { value: 'Pat Lee' },
-    });
-    fireEvent.input(form.getByLabelText('Mobile phone'), {
-      target: { value: '(513) 555-0142' },
-    });
-    fireEvent.input(form.getByLabelText('Email'), {
-      target: { value: 'pat@example.com' },
-    });
-    fireEvent.click(form.getByLabelText('I agree to the rental terms'));
+    await fillContact();
     fireEvent.click(screen.getByRole('button', { name: 'Pay $25 deposit' }));
     await waitFor(() =>
       expect(assign).toHaveBeenCalledWith('https://pay.example/s'),
@@ -618,7 +618,7 @@ describe('step flow', () => {
     // abandoning the quote clears them
     await goBackInBrowser('dates');
     await goBackInBrowser(null);
-    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    await readyQuoteAction();
     window.history.forward();
     await screen.findByRole('button', { name: /Saturday, December 5$/ });
     // the list is refetched on re-entry, so retry until the fresh one is there
@@ -641,7 +641,7 @@ describe('step flow', () => {
     await toDetails();
     await goBackInBrowser('dates');
     await goBackInBrowser(null);
-    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    await readyQuoteAction();
     expect(document.getElementById('how-it-works')).toBeTruthy();
     // the addresses come back collapsed, as summary rows
     expect(
@@ -649,7 +649,9 @@ describe('step flow', () => {
     ).toEqual([PLACES.d1.label, PLACES.p1.label]);
     // the quote step's heading is now "Your price"
     await waitFor(() =>
-      expect(document.activeElement).toBe(heading('Your price')),
+      expect(document.activeElement).toBe(
+        heading(/Rent for your move or party|Reusable moving tote rentals/),
+      ),
     );
     await waitFor(() => expect(releases(calls)).toHaveLength(1));
     // forward to the dates shows a fresh selection, not the old hold
@@ -711,7 +713,7 @@ describe('step flow', () => {
     expect(second.calls.filter((c) => c.url === '/api/quote')).toHaveLength(0);
     // Back returns to step 1 with addresses intact.
     fireEvent.click(screen.getByRole('button', { name: /Back/ }));
-    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    await readyQuoteAction();
     expect(
       [...document.querySelectorAll('.addr-value')].map((e) => e.textContent),
     ).toEqual([PLACES.d1.label, PLACES.p1.label]);
@@ -723,7 +725,7 @@ describe('step flow', () => {
     await toDetails();
     expect(sessionStorage.getItem('rb.quote.v1')).toContain('Drop St');
     const home = screen
-      .getByRole('link', { name: 'Home' })
+      .getByRole('link', { name: 'Daywagon home' })
       .getAttribute('href');
     expect(home).toBe('/?home=1');
     view.unmount();
@@ -743,7 +745,7 @@ describe('step flow', () => {
     render(<App />);
     await toDetails();
     expect(sessionStorage.getItem('rb.quote.v1')).toContain('Drop St');
-    fillContact();
+    await fillContact();
     fireEvent.click(screen.getByRole('button', { name: 'Pay $25 deposit' }));
     await waitFor(() =>
       expect(assign).toHaveBeenCalledWith('https://pay.example/s'),
@@ -755,17 +757,7 @@ describe('step flow', () => {
     stub({ bookingError: 'hold_expired' });
     render(<App />);
     await toDetails();
-    const form = within(screen.getByRole('form', { name: 'Booking details' }));
-    fireEvent.input(form.getByLabelText('Full name'), {
-      target: { value: 'Pat Lee' },
-    });
-    fireEvent.input(form.getByLabelText('Mobile phone'), {
-      target: { value: '(513) 555-0142' },
-    });
-    fireEvent.input(form.getByLabelText('Email'), {
-      target: { value: 'pat@example.com' },
-    });
-    fireEvent.click(form.getByLabelText('I agree to the rental terms'));
+    await fillContact();
     fireEvent.click(screen.getByRole('button', { name: 'Pay $25 deposit' }));
     expect(
       (await screen.findAllByText('Your hold ran out. Pick your dates again.'))
@@ -783,7 +775,7 @@ describe('step flow', () => {
     // the details entry was stepped over, not duplicated: one Back reaches the quote
     fireEvent.click(screen.getByRole('button', { name: /Back/ }));
     await waitFor(() => expect(step()).toBeNull());
-    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    await readyQuoteAction();
   });
 
   it('releases a hold that lands after the customer went back to the quote', async () => {
@@ -796,7 +788,7 @@ describe('step flow', () => {
     await screen.findByRole('button', { name: 'Holding…' });
     fireEvent.click(screen.getByRole('button', { name: /Back/ }));
     await waitFor(() => expect(step()).toBeNull());
-    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    await readyQuoteAction();
     hold.open();
     await waitFor(() => expect(releases(calls)).toHaveLength(1));
     // not pulled forward to the details
@@ -809,7 +801,7 @@ describe('step flow', () => {
     stub({ bookingError: 'terms_changed', gates: { booking } });
     render(<App />);
     await toDetails();
-    fillContact();
+    await fillContact();
     fireEvent.click(screen.getByRole('button', { name: 'Pay $25 deposit' }));
     await screen.findByRole('button', { name: 'Starting checkout…' });
     fireEvent.input(screen.getByLabelText('Notes (optional)'), {
@@ -831,7 +823,7 @@ describe('step flow', () => {
     render(<App />);
     await toDates();
     fireEvent.click(screen.getByRole('button', { name: /Back/ }));
-    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    await readyQuoteAction();
     const avail = gate();
     gates.gates!.avail = avail;
     fireEvent.click(
@@ -850,7 +842,7 @@ describe('step flow', () => {
     render(<App />);
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
-    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    await readyQuoteAction();
     window.history.pushState(null, '', '/#faq');
     window.dispatchEvent(new PopStateEvent('popstate'));
     expect(document.querySelector('.addr-value')?.textContent).toBe(
@@ -868,7 +860,7 @@ describe('step flow, races and fallbacks', () => {
     const { calls } = stub({ gates: { booking } });
     render(<App />);
     await toDetails();
-    fillContact();
+    await fillContact();
     fireEvent.click(screen.getByRole('button', { name: 'Pay $25 deposit' }));
     await waitFor(() =>
       expect(calls.filter((c) => c.url === '/api/bookings')).toHaveLength(1),
@@ -894,9 +886,7 @@ describe('step flow, races and fallbacks', () => {
     await screen.findByRole('button', { name: 'Holding…' });
     fireEvent.click(screen.getByRole('button', { name: /Back/ }));
     await waitFor(() => expect(step()).toBeNull());
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Pick delivery dates' }),
-    );
+    fireEvent.click(await readyQuoteAction());
     await screen.findByRole('button', { name: /Saturday, December 5$/ });
     hold.open();
     await waitFor(() => expect(releases(calls)).toHaveLength(1));
@@ -927,7 +917,7 @@ describe('step flow, races and fallbacks', () => {
     window.history.replaceState(null, '', '/?step=dates');
     const back = vi.spyOn(window.history, 'back');
     fireEvent.click(screen.getByRole('button', { name: /Back/ }));
-    await screen.findByRole('button', { name: 'Pick delivery dates' });
+    await readyQuoteAction();
     expect(back).not.toHaveBeenCalled();
     expect(step()).toBeNull();
     back.mockRestore();
@@ -939,7 +929,7 @@ describe('step flow, races and fallbacks', () => {
     await toDetails();
     window.history.replaceState(null, '', '/?step=details');
     const back = vi.spyOn(window.history, 'back');
-    fillContact();
+    await fillContact();
     fireEvent.click(screen.getByRole('button', { name: /Pay \$25 deposit/ }));
     await screen.findByText('Your hold ran out. Pick your dates again.');
     await waitFor(() => expect(step()).toBe('dates'));

@@ -21,6 +21,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/geoplaces"
 	"github.com/aws/aws-sdk-go-v2/service/georoutes"
 	"github.com/aws/aws-sdk-go-v2/service/location"
+	"github.com/aws/aws-sdk-go-v2/service/sesv2"
 	"github.com/aws/aws-sdk-go-v2/service/sns"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	"github.com/aws/smithy-go"
@@ -57,10 +58,15 @@ func main() {
 	isLambda := os.Getenv("AWS_LAMBDA_RUNTIME_API") != ""
 	cfg.OriginVerifyParam = originParam(cfg, isLambda)
 	cfg = lambdaStage(cfg, isLambda)
-	handler, job := newAPI(cfg, !isLambda)
+	handler, job, confirmation := newAPI(cfg, !isLambda)
 	if isLambda {
-		lambda.Start(lambdaHandler(httpadapter.NewV2(handler).ProxyWithContext, job))
+		lambda.Start(lambdaHandler(httpadapter.NewV2(handler).ProxyWithContext, job, confirmation))
 		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if confirmation != nil {
+		go runLocalConfirmations(ctx, confirmation)
 	}
 	if err := serve(handler); err != nil {
 		slog.Error("server failed", "event", "startup.server_failed", "kind", errorKind(err))
@@ -68,9 +74,8 @@ func main() {
 	}
 }
 
-// newAPI builds the HTTP handler and the balance job that share its stores and payments. The job is nil when the AWS
-// configuration failed to load.
-func newAPI(cfg config.Config, standalone bool) (http.Handler, *balance.Job) {
+// newAPI builds the HTTP handler and scheduled jobs that share its stores. Jobs are nil when AWS configuration fails.
+func newAPI(cfg config.Config, standalone bool) (http.Handler, *balance.Job, *notify.ConfirmationJob) {
 	httpapi.WarnSelfPickupPlaceholders(cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -78,7 +83,7 @@ func newAPI(cfg config.Config, standalone bool) (http.Handler, *balance.Job) {
 	if err != nil {
 		slog.Error("aws config failed, places, routes, map, payments, funnel counts and waitlist disabled", "event", "startup.aws_config_failed", "kind", errorKind(err))
 		return httpapi.NewRouter(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
-			httpapi.WithOriginGuard(originGuard(ctx, cfg.OriginVerifyParam, nil))), nil
+			httpapi.WithOriginGuard(originGuard(ctx, cfg.OriginVerifyParam, nil))), nil, nil
 	}
 	var rec demand.Recorder
 	var holdStore stock.Store
@@ -138,8 +143,41 @@ func newAPI(cfg config.Config, standalone bool) (http.Handler, *balance.Job) {
 	if standalone {
 		opts = append(opts, httpapi.WithBalanceJob(job.Run))
 	}
-	return httpapi.NewRouter(cfg, provider, routeProvider, keys, rec, holdStore, pay, bookingStore, notify.Noop{}, counter, waitlistStore,
-		opts...), job
+	confirmationStore, _ := bookingStore.(bookings.ConfirmationStore)
+	confirmation := newConfirmationJob(cfg, confirmationStore, sesv2.NewFromConfig(awsCfg))
+	return httpapi.NewRouter(cfg, provider, routeProvider, keys, rec, holdStore, pay, bookingStore, notify.QueuedConfirmations{}, counter, waitlistStore,
+		opts...), job, confirmation
+}
+
+func newConfirmationJob(cfg config.Config, store bookings.ConfirmationStore, ses *sesv2.Client) *notify.ConfirmationJob {
+	if store == nil {
+		return nil
+	}
+	j := &notify.ConfirmationJob{
+		Store: store, SiteURL: cfg.PublicBaseURL, Capture: cfg.Stage == "dev" || cfg.Stage == "local",
+	}
+	if cfg.Stage == "prod" && cfg.ConfirmationEmailFrom != "" && ses != nil {
+		sender, err := notify.NewSESSender(ses, cfg.ConfirmationEmailFrom)
+		if err == nil {
+			j.Sender = sender
+		} else {
+			slog.Error("confirmation email sender is invalid", "event", "startup.confirmation_email_disabled")
+		}
+	}
+	return j
+}
+
+func runLocalConfirmations(ctx context.Context, job *notify.ConfirmationJob) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			_, _ = job.Run(ctx) // the job logs a redacted reason for each failure
+		}
+	}
 }
 
 // newAdmin builds the passkey admin service, or returns nil (every /api/admin route then answers 503) when
@@ -177,6 +215,7 @@ func lambdaStage(cfg config.Config, isLambda bool) config.Config {
 	cfg.FakeOTPEnabled = false
 	cfg.NotifyConfigurationARN = ""
 	cfg.NotifyCodePolicyARN = ""
+	cfg.ConfirmationEmailFrom = ""
 	return cfg
 }
 

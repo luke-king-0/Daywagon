@@ -44,6 +44,8 @@ type Config struct {
 	AdminOrigin string
 	// OwnerReminderTopicARN is the stage-specific SNS topic for the nightly owner digest. Empty disables email.
 	OwnerReminderTopicARN string
+	// ConfirmationEmailFrom is a verified production SES mailbox. Dev always records privately instead.
+	ConfirmationEmailFrom string
 	// SelfPickupEnabled turns on scheduled kit pickup at the handoff spot (SELF_PICKUP_ENABLED=true). Off by
 	// default, so holds and bookings with selfPickup answer 400 self_pickup_unavailable.
 	SelfPickupEnabled bool
@@ -95,6 +97,7 @@ func Load() Config {
 		OriginVerifyParam:      getenv("ORIGIN_VERIFY_PARAM", ""),
 		PublicBaseURL:          strings.TrimRight(getenv("PUBLIC_BASE_URL", ""), "/"),
 		OwnerReminderTopicARN:  getenv("OWNER_REMINDER_TOPIC_ARN", ""),
+		ConfirmationEmailFrom:  strings.TrimSpace(getenv("CONFIRMATION_EMAIL_FROM", "")),
 		AdminOrigin:            strings.TrimRight(getenv("ADMIN_ORIGIN", ""), "/"),
 		SelfPickupEnabled:      getenv("SELF_PICKUP_ENABLED", "") == "true",
 		FakePaymentsEnabled:    getenv("FAKE_PAYMENTS_ENABLED", "") == "true" && (d.Stage == "dev" || d.Stage == "local"),

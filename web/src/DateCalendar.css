@@ -1,0 +1,112 @@
+/* Customer month grid. Owner scheduling keeps its existing week view. */
+.dc {
+  display: grid;
+  gap: var(--space-8);
+  width: 100%;
+}
+
+.dc-nav {
+  display: grid;
+  grid-template-columns: 44px 1fr 44px;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.dc-month {
+  margin: 0;
+  font-weight: 700;
+  text-align: center;
+}
+
+.dc-nav button {
+  min-height: 44px;
+  padding: 0;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-10);
+  font-size: 1.5rem;
+}
+
+.dc-nav button[aria-disabled='true'] {
+  color: var(--muted);
+  background: var(--hairline);
+  cursor: default;
+}
+
+.dc-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.dc-weekday {
+  color: var(--muted);
+  font-size: var(--fs-13);
+  font-weight: 600;
+  text-align: center;
+}
+
+.dc-day {
+  display: grid;
+  min-height: 44px;
+  align-content: center;
+  justify-items: center;
+  padding: 0;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-10);
+  font: inherit;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.dc-day[aria-pressed='true'] {
+  color: var(--green);
+  background: var(--green-tint);
+  border-color: var(--green);
+  box-shadow: inset 0 0 0 2px var(--green);
+}
+
+.dc-day:disabled,
+.dc-off {
+  color: var(--muted);
+  background: var(--hairline);
+  cursor: default;
+}
+
+.dc-off {
+  border-color: transparent;
+}
+
+.dc-reason {
+  font-size: 0.625rem;
+  font-weight: 500;
+}
+
+.dc-shortcut {
+  justify-self: start;
+  color: var(--green);
+  background: var(--green-tint);
+  font: inherit;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-10);
+  padding: 0.65rem 0.8rem;
+}
+.dc-day[data-suggested] {
+  border-style: dashed;
+  border-color: var(--green);
+}
+.dc-day {
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 30rem) {
+  .dc-reason {
+    font-size: 0.6rem;
+  }
+}
+.dc-choices {
+  display: contents;
+}

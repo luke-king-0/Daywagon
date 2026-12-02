@@ -131,7 +131,7 @@ afterEach(() => {
 });
 
 describe('createMap', () => {
-  it('selects the dark quote map while preserving the key and the admin style', () => {
+  it('selects the light quote map while preserving the key and the admin style', () => {
     const baseStyle = 'https://maps.example.test/v2/styles/Standard/descriptor';
     const configured = `${baseStyle}?key=test%2Bkey&poi-density=Low`;
     createMap(document.createElement('div'), configured, HUB, vi.fn());
@@ -142,7 +142,7 @@ describe('createMap', () => {
     expect(Object.fromEntries(quoteStyle.searchParams)).toEqual({
       key: 'test+key',
       'poi-density': 'Low',
-      'color-scheme': 'Dark',
+      'color-scheme': 'Light',
     });
     expect(gl.state.styles[1]).toBe(configured);
   });
@@ -181,7 +181,7 @@ describe('createMap', () => {
     const split = gl.state.markers.find((m) =>
       m.element.classList.contains('map-split'),
     )!;
-    expect(split.element.textContent).toBe('15 mi free');
+    expect(split.element.textContent).toBe('15 mi included');
   });
 
   it('eases to the hub when there are no trips', () => {

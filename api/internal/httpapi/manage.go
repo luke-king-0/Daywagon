@@ -21,19 +21,14 @@ var manageNow = time.Now
 // carries no Origin header, so the site origin is often unknown here. The page prefixes its own origin.
 func managePath(token string) string { return "/?manage=" + token }
 
-// bookingManagePath reads the booking's raw token and returns its path, or "" when it has none (or the read failed:
-// the page still works without the link, so a failure is logged by kind only). With publicOnly it returns the path
-// only within ManagePublicWindow of the token's issue, so a booking id does not stay a manage credential.
-func bookingManagePath(ctx context.Context, store bookings.Store, id string, publicOnly bool) string {
-	token, issued, err := store.ManageToken(ctx, id)
+// bookingManagePath returns the link for the signed-in owner.
+func bookingManagePath(ctx context.Context, store bookings.Store, id string) string {
+	token, _, err := store.ManageToken(ctx, id)
 	if errors.Is(err, bookings.ErrNotFound) {
 		return ""
 	}
 	if err != nil {
 		logErrorKind(ctx, "manage token read failed", err)
-		return ""
-	}
-	if publicOnly && time.Since(issued) > bookings.ManagePublicWindow {
 		return ""
 	}
 	return managePath(token)
@@ -64,6 +59,12 @@ type manageViewJSON struct {
 	SelfPickup        bool         `json:"selfPickup"`
 	SelfReturn        bool         `json:"selfReturn"`
 	Handoff           *handoffJSON `json:"handoff,omitempty"`
+	Reference         string       `json:"reference,omitempty"`
+	DeliverySlot      *receiptStop `json:"deliverySlot,omitempty"`
+	CollectionSlot    *receiptStop `json:"collectionSlot,omitempty"`
+	TotalCents        int64        `json:"totalCents"`
+	PaidCents         int64        `json:"paidCents"`
+	RemainingCents    int64        `json:"remainingCents"`
 	DepositCents      int64        `json:"depositCents"`
 	DepositPayLink    string       `json:"depositPayLink,omitempty"`
 	DepositPaid       bool         `json:"depositPaid"`
@@ -191,6 +192,7 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 		PickupWindowLabel: windowLabel(cal.DropoffWindows(isParty(b) && b.SelfReturn), b.Trip.PickupWindow),
 		Packs:             packs, AddOns: itemCountsJSON{BigTotes: b.AddOns.BigTotePacks, SmallTotes: b.AddOns.SmallTotePacks, Dollies: b.AddOns.DollyPacks},
 		HeldDays: heldDayStrings(cal, b), SelfPickup: b.SelfPickup, SelfReturn: b.SelfReturn,
+		Reference: bookingReference(b.ID), TotalCents: b.Quote.TotalCents,
 		DepositCents: b.Quote.DepositCents, DepositPaid: b.DepositPaymentIntentID != "", DueLaterCents: b.Quote.DueLaterCents,
 		ReschedulesUsed: used, ReschedulesLeft: max(0, bookings.MaxReschedules-used),
 		CanCancel:        canCancelStatus(b.Status),
@@ -219,6 +221,22 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 		out.CanPayBalance = (cfg.StripePublishableKey != "" || cfg.FakePaymentsEnabled) &&
 			!b.BalanceBlocked() &&
 			b.BalancePaymentIntentID != "" && (out.BalanceStatus == bookings.BalanceFailed || out.BalanceStatus == bookings.BalanceActionRequired)
+	}
+	if out.DepositPaid {
+		out.PaidCents = out.DepositCents
+	}
+	if bookings.EffectiveBalanceStatus(b) == bookings.BalancePaid {
+		out.PaidCents += bookings.BalanceCents(b.Quote)
+	}
+	if b.Status != bookings.StatusCancelled && b.Status != bookings.StatusDeclined &&
+		out.BalanceStatus != bookings.BalanceNone && out.BalanceStatus != "held" {
+		out.RemainingCents = max(0, out.TotalCents-out.PaidCents)
+	}
+	if bookings.BalanceChargeable(b.Status) {
+		out.DeliverySlot = receiptWindow(cal, b.Trip.DropoffDate, b.Trip.DropoffWindow, b.SelfPickup)
+		if !b.SelfReturn || isParty(b) {
+			out.CollectionSlot = receiptWindow(cal, b.Trip.PickupDate, b.Trip.PickupWindow, b.SelfReturn)
+		}
 	}
 	out.CanReschedule = canRescheduleStatus(b.Status) && used < bookings.MaxReschedules &&
 		bookings.AtLeastHoursBefore(cal, b, now, policy.FullRefundHours)

@@ -1,10 +1,15 @@
 import type { ComponentChildren } from 'preact';
 import { TERMS_VERSION } from './pricing';
+import { SupportContact } from './SupportContact';
 
 const UPDATED = '2026-12-01';
 const TBC = '[FOUNDER TO CONFIRM]';
 
-function LegalPage(props: { title: string; children: ComponentChildren }) {
+function LegalPage(props: {
+  title: string;
+  children: ComponentChildren;
+  archived?: boolean;
+}) {
   return (
     <>
       <header class="site-header">
@@ -16,13 +21,15 @@ function LegalPage(props: { title: string; children: ComponentChildren }) {
       </header>
       <main class="page legal">
         <h1>
-          {props.title} <span class="badge">Draft</span>
+          {props.title} {props.archived && <span class="badge">Draft</span>}
         </h1>
         <p class="legal-updated">Last updated: {UPDATED}</p>
-        <p class="legal-note">
-          This is a draft and is not final. Items marked {TBC} are not decided
-          yet.
-        </p>
+        {props.archived && (
+          <p class="legal-note">
+            This is a draft and is not final. Items marked {TBC} are not decided
+            yet.
+          </p>
+        )}
         {props.children}
         <p>
           <a href="/">Back to Daywagon</a>
@@ -42,9 +49,69 @@ function Section(props: { title: string; children: ComponentChildren }) {
 }
 
 export function TermsPage({ version }: { version: string | null }) {
-  // The only change in draft.2 is the balance paragraph.
+  if (!version || version === TERMS_VERSION)
+    return (
+      <LegalPage title="Rental terms">
+        <p>
+          Daywagon Rentals · Based in Amelia and Batavia, serving the Cincinnati
+          area. These terms cover the reservation shown in your quote.
+        </p>
+        <Section title="Equipment and handoffs">
+          <p>
+            Your quote lists the items, handoff method, delivery fees and dates.
+            For moving rentals, keep totes and lids clean and dry, and stack
+            them for collection. For party rentals, tables and chairs arrive
+            stacked. Setup and takedown are not included. Wipe off food and fold
+            tables before return. Coolers are supplied empty.
+          </p>
+        </Section>
+        <Section title="Deposit and balance">
+          <p>
+            You verify your booking phone before checkout. Your quote shows the
+            total, deposit and remaining balance. For a booking that needs
+            approval, we save the card and wait for approval before charging the
+            deposit. We normally charge the remaining rental balance within one
+            business day after we drop off the equipment or you pick it up. A
+            late handoff record or a payment retry can delay the charge.
+          </p>
+        </Section>
+        <Section title="Cancellation">
+          <p>
+            For moving totes, cancel at least 72 hours before delivery or
+            pick-up for a full deposit refund. You can change dates up to twice
+            before that cutoff, subject to availability. For party rentals the
+            cutoff is 48 hours. Inside the applicable cutoff the deposit is
+            kept. If Daywagon cannot serve your booking, your full deposit is
+            refunded. Refunds go to the original card and may take 5–10 business
+            days.
+          </p>
+        </Section>
+        <Section title="Manage a reservation">
+          <p>
+            We email the booking details after confirmation. To change dates or
+            cancel, open <a href="/?page=reservation">Manage reservation</a> and
+            verify your booking phone.
+          </p>
+        </Section>
+        <Section title="Before public launch">
+          <p>
+            Operator details and policies for damage, late returns, missed
+            handoffs and liability are pending publication.
+          </p>
+        </Section>
+        <Section title="Contact">
+          <SupportContact />
+        </Section>
+      </LegalPage>
+    );
   const previous = version === '2026-12-01.draft';
-  if (version !== null && version !== TERMS_VERSION && !previous) {
+  const previousAccess = previous || version === '2026-12-01.draft.2';
+  if (
+    version !== null &&
+    version !== TERMS_VERSION &&
+    !previousAccess &&
+    version !== '2026-12-01.draft.3'
+  ) {
     return (
       <LegalPage title="Rental terms">
         <p role="alert">
@@ -55,7 +122,7 @@ export function TermsPage({ version }: { version: string | null }) {
     );
   }
   return (
-    <LegalPage title="Rental terms">
+    <LegalPage title="Rental terms" archived>
       <Section title="Business">
         <p>Business name and address: {TBC}</p>
       </Section>
@@ -80,6 +147,15 @@ export function TermsPage({ version }: { version: string | null }) {
           )}
         </p>
       </Section>
+      {!previousAccess && (
+        <Section title="Booking verification and confirmation">
+          <p>
+            Before submitting your booking, request a one-time text and enter
+            the code to verify your mobile number. We send your booking details
+            by email once your reservation is confirmed.
+          </p>
+        </Section>
+      )}
       <Section title="Delivery and collection windows">
         <p>
           You choose a delivery window and a collection window when you book. We
@@ -135,7 +211,18 @@ export function TermsPage({ version }: { version: string | null }) {
           </li>
         </ul>
         <p>
-          Use the private link from your confirmation to change dates or cancel.
+          {previousAccess ? (
+            <>
+              Use the private link from your confirmation to change dates or
+              cancel.
+            </>
+          ) : (
+            <>
+              To change dates or cancel, open{' '}
+              <a href="/?page=reservation">Manage my reservation</a> and verify
+              the phone number you booked with.
+            </>
+          )}
         </p>
       </Section>
       <Section title="Party rentals (tables, chairs and coolers)">
@@ -216,31 +303,27 @@ export function PrivacyPage() {
             Anonymous step counts, such as how many people reach the dates step.
             They are not linked to you.
           </li>
-          <li>
-            If you join the seating waitlist: your email and any event month,
-            guest count or notes you provide.
-          </li>
         </ul>
       </Section>
       <Section title="Why we collect it">
         <p>
-          To deliver and pick up your totes, contact you about your booking,
-          take your payment, plan our routes and prices, see how visitors find
-          us, and tell waitlist members when seating opens.
+          To deliver and collect rental equipment, contact you about your
+          booking, take your payment, plan our routes and prices, and see how
+          visitors find us.
         </p>
       </Section>
       <Section title="Reservation verification">
         <p>
-          If you ask for a sign-in code, we use the phone number on your booking
-          to send a one-time verification text. Message and data rates may
-          apply. We use AWS to deliver and validate the code. We do not use
-          these texts for booking updates or marketing.{' '}
+          When you request a code at checkout or to manage a reservation, we use
+          the mobile number you enter to send a one-time verification text.
+          Message and data rates may apply. We use AWS to deliver and validate
+          the code. We do not use these texts for booking updates or marketing.{' '}
           <a href="/?page=reservation-help">Contact Daywagon</a> if you need
           help.
         </p>
       </Section>
       <Section title="How long we keep it">
-        <p>{TBC}</p>
+        <p>Retention details will be published before launch.</p>
       </Section>
       <Section title="Cookies">
         <p>
@@ -250,7 +333,7 @@ export function PrivacyPage() {
         </p>
       </Section>
       <Section title="Asking us to delete your data">
-        <p>{TBC}</p>
+        <SupportContact />
       </Section>
     </LegalPage>
   );

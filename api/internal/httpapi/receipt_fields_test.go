@@ -1,0 +1,106 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/luke-king-0/Daywagon/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/config"
+	"github.com/luke-king-0/Daywagon/api/internal/pricing"
+	"github.com/luke-king-0/Daywagon/api/internal/sms"
+	"github.com/luke-king-0/Daywagon/api/internal/stock"
+)
+
+func checkoutReceipt(t *testing.T, b bookings.Booking) (*bookings.Memory, string, func() map[string]any) {
+	t.Helper()
+	store := bookings.NewMemory()
+	b.HoldID = strings.Repeat("a", 32)
+	b.Contact.Phone = "5135550100"
+	b.CheckoutReturnKey = strings.Repeat("e", 64)
+	b.CheckoutExpiresAt = time.Now().Add(time.Hour).Format(time.RFC3339)
+	b.Quote = pricing.Result{TotalCents: 9900, DepositCents: 2500}
+	b.Trip = stock.Trip{DropoffDate: "2026-12-05", DropoffWindow: "wke-0800", PickupDate: "2026-12-06", PickupWindow: "wke-1400"}
+	id, err := store.Create(context.Background(), b, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := sms.NewMemory()
+	now := time.Now()
+	grant, browser := strings.Repeat("g", 43), strings.Repeat("b", 43)
+	if err := state.PutSession(context.Background(), sms.Hash(grant), sms.Session{
+		TokenHash: sms.Hash("checkout-hold:" + b.HoldID), BrowserHash: sms.Hash("browser:" + browser),
+		PhoneHash: bookings.HashPhone(b.Contact.Phone), ExpiresAt: now.Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc := sms.NewService(state, store, sms.NewFake(), func() time.Time { return now })
+	h := NewRouter(config.Config{}, nil, nil, nil, nil, nil, nil, store, nil, nil, nil, WithReservationSMS(svc, false))
+	return store, id, func() map[string]any {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, "/api/bookings/"+id, nil)
+		r.Header.Set("Cookie", checkoutReturnCookie+"="+b.CheckoutReturnKey+"; "+checkoutGrantCookie+"="+grant+"; "+checkoutBrowserCookie+"="+browser)
+		h.ServeHTTP(w, r)
+		wantStatus(t, w, http.StatusOK, "")
+		return decode(t, w)
+	}
+}
+
+func TestReceiptReviewDetailsWaitForCardSaved(t *testing.T) {
+	store, id, read := checkoutReceipt(t, bookings.Booking{
+		Status: bookings.StatusPendingReview, Mode: bookings.ModeSetup, SelfPickup: true,
+		Dropoff: bookings.Address{Label: "Private dropoff"},
+		Pickup:  &bookings.Address{Label: "Private collection"},
+		Handoff: &bookings.Handoff{Label: "Pickup spot", Address: "Private address", Instructions: "Private instructions"},
+	})
+	if got := read(); got["status"] != bookings.StatusPendingReview {
+		t.Fatalf("status = %v", got)
+	} else {
+		for _, field := range []string{"cardSaved", "reference", "dropAddress", "collectionAddress", "deliverySlot", "collectionSlot", "handoffLabel", "handoffAddress", "handoffInstructions", "cancelDeadline"} {
+			if _, ok := got[field]; ok {
+				t.Errorf("unsaved checkout returned %s", field)
+			}
+		}
+	}
+	if err := store.MarkCardSaved(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); got["cardSaved"] != true || got["reference"] == nil || got["deliverySlot"] == nil ||
+		got["collectionSlot"] == nil || got["handoffInstructions"] != "Private instructions" ||
+		got["dropAddress"] != "Private address" || got["collectionAddress"] != "Private collection" {
+		t.Errorf("saved review receipt = %v", got)
+	}
+}
+
+func TestReceiptPaidAndRemainingAmounts(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		b          bookings.Booking
+		wantPaid   any
+		wantDue    float64
+		wantStatus any
+	}{
+		{"no deposit captured", bookings.Booking{Status: bookings.StatusConfirmed}, float64(0), 7400, "due"},
+		{"deposit captured", bookings.Booking{Status: bookings.StatusDelivered, DepositPaymentIntentID: "pi_deposit"}, float64(2500), 7400, "due"},
+		{"balance captured", bookings.Booking{Status: bookings.StatusCollected, DepositPaymentIntentID: "pi_deposit", BalanceStatus: bookings.BalancePaid}, float64(9900), 0, "paid"},
+		{"short delivery", bookings.Booking{Status: bookings.StatusDelivered, Product: pricing.Party, DepositPaymentIntentID: "pi_deposit", Items: bookings.Counts{"chairs": 12}, CountsOut: &bookings.Counts{"chairs": 9}}, float64(2500), 0, "held"},
+		{"balance waived", bookings.Booking{Status: bookings.StatusDelivered, DepositPaymentIntentID: "pi_deposit", BalanceStatus: bookings.BalanceNone}, float64(2500), 0, "none"},
+		{"cancelled failed balance", bookings.Booking{Status: bookings.StatusCancelled, DepositPaymentIntentID: "pi_deposit", BalancePaymentIntentID: "pi_balance", BalanceStatus: bookings.BalanceFailed}, float64(2500), 0, nil},
+		{"cancelled paid balance", bookings.Booking{Status: bookings.StatusCancelled, DepositPaymentIntentID: "pi_deposit", BalancePaymentIntentID: "pi_balance", BalanceStatus: bookings.BalancePaid}, float64(9900), 0, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, read := checkoutReceipt(t, tc.b)
+			got := read()
+			if got["paidCents"] != tc.wantPaid || got["balanceCents"] != tc.wantDue || got["balanceStatus"] != tc.wantStatus {
+				t.Errorf("receipt amounts = %v", got)
+			}
+			if tc.b.HandoffConfirmed() && got["cancelDeadline"] != nil {
+				t.Errorf("fulfilled receipt has cancellation deadline: %v", got)
+			}
+		})
+	}
+}

@@ -79,6 +79,39 @@ afterEach(() => {
 });
 
 describe('return page', () => {
+  it('shows a settled balance and downloads the booked handoffs', async () => {
+    visit('?booking=b1&status=success', [
+      () =>
+        json(
+          booking({
+            reference: 'DW-1234567890',
+            totalCents: 12500,
+            paidCents: 12500,
+            balanceCents: 0,
+            deliverySlot: {
+              start: '2026-12-05T13:00:00Z',
+              end: '2026-12-05T16:00:00Z',
+            },
+            selfReturn: true,
+            dropAddress: '1 Main St, Batavia',
+            collectionAddress: '2 Oak St; Gate B',
+          }),
+        ),
+    ]);
+    const link = await screen.findByRole<HTMLAnchorElement>('link', {
+      name: 'Add to calendar',
+    });
+    const ics = decodeURIComponent(link.href);
+    expect(link.download).toBe('DW-1234567890.ics');
+    expect(ics).toContain('DTSTART:20261205T130000Z');
+    expect(ics).toContain('DTSTART;VALUE=DATE:20261212');
+    expect(ics).toContain('DTEND;VALUE=DATE:20261213');
+    expect(ics).toContain('LOCATION:1 Main St\\, Batavia');
+    expect(ics).toContain('LOCATION:2 Oak St\\; Gate B');
+    expect(screen.getByText(/Downloads an .ics file/)).toBeTruthy();
+    expect(screen.getByText('Paid in full.')).toBeTruthy();
+  });
+
   it('does not reveal private details for a forwarded booking-id-only return', async () => {
     const fetch = visit('?booking=legacy&status=success', [
       () => json({ error: 'verification_required' }, 401),
@@ -131,16 +164,15 @@ describe('return page', () => {
     expect(screen.queryByText('Your deposit is being refunded.')).toBeNull();
   });
 
-  it('says payment is received while a pay-link booking awaits confirmation, then confirms', async () => {
+  it('does not claim payment receipt before the pay-link booking confirms', async () => {
     vi.useFakeTimers();
     visit('?booking=b1&status=success', [
       () => json(booking({ status: 'awaiting_payment' })),
       () => json(booking({ status: 'confirmed' })),
     ]);
     await flush();
-    expect(
-      screen.getByText(/Payment received\. We're still confirming/),
-    ).toBeTruthy();
+    expect(screen.getByText('Checking your payment…')).toBeTruthy();
+    expect(screen.queryByText(/Payment received/)).toBeNull();
     expect(screen.queryByText('Booking confirmed')).toBeNull();
     await advance(2000);
     expect(screen.getByText('Booking confirmed')).toBeTruthy();
@@ -157,6 +189,25 @@ describe('return page', () => {
     expect(screen.getByText(text)).toBeTruthy();
     expect(screen.queryByText('Payment received, confirming…')).toBeNull();
     expect(screen.queryByText(/Checking your payment/)).toBeNull();
+  });
+
+  it('shows a saved-card estimate without implying payment was taken', async () => {
+    visit('?booking=b1&status=success', [
+      () =>
+        json(
+          booking({
+            status: 'pending_review',
+            cardSaved: true,
+            totalCents: 15700,
+            balanceCents: 13200,
+          }),
+        ),
+    ]);
+    await screen.findByRole('heading', { name: 'Card saved' });
+    expect(
+      screen.getByRole('region', { name: 'Your payment' }).textContent,
+    ).toMatch(/Estimated total\$157\.00Paid\$0\.00Remaining balance\$157\.00/);
+    expect(screen.getByText(/No payment was taken/)).toBeTruthy();
   });
 
   it('names a party rental and cross-sells totes, without any tote wording about the order', async () => {
@@ -176,7 +227,9 @@ describe('return page', () => {
     expect(
       screen.getByRole('heading', { name: 'Your party rental' }),
     ).toBeTruthy();
-    expect(screen.getByText('24 chairs, 4 6 ft tables, 1 cooler')).toBeTruthy();
+    expect(
+      screen.getByText('24 chairs, 4 6-foot tables, 1 cooler'),
+    ).toBeTruthy();
     expect(screen.getByText(/stacked at a ground-level spot/)).toBeTruthy();
     expect(screen.getByText(/at least 48 hours before delivery/)).toBeTruthy();
     expect(
@@ -211,7 +264,7 @@ describe('return page', () => {
     const heading = screen.getByRole('heading', { name: 'Booking confirmed' });
     expect(document.activeElement).toBe(heading);
     expect(
-      screen.getByRole('link', { name: 'Home' }).getAttribute('href'),
+      screen.getByRole('link', { name: 'Daywagon home' }).getAttribute('href'),
     ).toBe('/?home=1');
     expect(
       document.querySelector('.rp-success')?.getAttribute('aria-hidden'),
@@ -240,8 +293,8 @@ describe('return page', () => {
     await flush();
     const text = document.body.textContent ?? '';
     expect(text).toMatch(/Total\$157\.00/);
-    expect(text).toMatch(/Deposit paid\$25\.00/);
-    expect(text).toMatch(/Balance\$132\.00/);
+    expect(text).toMatch(/Paid\$25\.00/);
+    expect(text).toMatch(/Remaining balance\$132\.00/);
     expect(text).toMatch(
       /normally charged to the card you paid with within one business day after we deliver/,
     );
@@ -278,7 +331,7 @@ describe('return page', () => {
     expect(screen.queryByText('Delivered')).toBeNull();
   });
 
-  it('shows the handoff spot, address and instructions for a self-pickup booking', async () => {
+  it('shows both the pickup hub and the doorstep collection address', async () => {
     vi.useFakeTimers();
     visit('?booking=b1&status=success', [
       () =>
@@ -287,6 +340,8 @@ describe('return page', () => {
             selfPickup: true,
             dropoffWindow: 'pickup-sat-am',
             dropoffWindowLabel: 'Sat 9–10 AM',
+            selfReturn: false,
+            collectionAddress: '42 Oak Lane',
             handoffLabel: 'Amelia Library lot',
             handoffAddress: '1 Main St, Amelia, OH',
             handoffInstructions: 'Park by the blue sign and text us.',
@@ -296,6 +351,9 @@ describe('return page', () => {
     await flush();
     expect(screen.getByText('Pick-up: Sat Dec 5, 9–10 AM')).toBeTruthy();
     expect(screen.getByText('Collection: Sat Dec 12, 1–4 PM')).toBeTruthy();
+    expect(
+      screen.getByText('42 Oak Lane').closest('li')?.textContent,
+    ).toContain('Collection: Sat Dec 12, 1–4 PM');
     expect(screen.getByText('Amelia Library lot')).toBeTruthy();
     expect(screen.getByText('1 Main St, Amelia, OH')).toBeTruthy();
     expect(screen.getByText('Park by the blue sign and text us.')).toBeTruthy();
@@ -316,7 +374,7 @@ describe('return page', () => {
   it('does not count a confirmed view for a booking in review', async () => {
     vi.useFakeTimers();
     visit('?booking=b1&status=success', [
-      () => json(booking({ status: 'pending_review' })),
+      () => json(booking({ status: 'pending_review', cardSaved: true })),
     ]);
     await flush();
     expect(events.mock.calls.map(([b]) => JSON.parse(b).name)).toEqual([
@@ -345,13 +403,33 @@ describe('return page', () => {
 
   it('says card saved for a booking in review', async () => {
     vi.useFakeTimers();
-    visit('?booking=b1&status=success', [
-      () => json(booking({ status: 'pending_review' })),
+    const pending = booking({
+      status: 'pending_review',
+      reference: 'DW-PRIVATE',
+      dropAddress: 'Private dropoff',
+      collectionAddress: 'Private collection',
+      selfPickup: true,
+      handoffInstructions: 'Private instructions',
+    });
+    const f = visit('?booking=b1&status=success', [
+      () => json(pending),
+      () => json({ ...pending, cardSaved: true }),
     ]);
     await flush();
+    expect(screen.getByText('Checking your payment…')).toBeTruthy();
     expect(
-      screen.getByText("Card saved. We'll confirm your trip within a day."),
+      screen.queryByText(
+        /Card saved|Booking confirmed|DW-PRIVATE|Private instructions/,
+      ),
+    ).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Add to calendar' })).toBeNull();
+    await advance(2000);
+    expect(
+      screen.getByText("Card saved. We'll review your request within a day."),
     ).toBeTruthy();
+    expect(screen.getByText('DW-PRIVATE')).toBeTruthy();
+    await advance(10_000);
+    expect(f).toHaveBeenCalledTimes(2);
   });
 
   it('stops polling after 30 seconds and tells the customer to check back', async () => {
@@ -363,9 +441,10 @@ describe('return page', () => {
     await advance(60_000);
     expect(f.mock.calls.length).toBeLessThanOrEqual(16);
     expect(
-      screen.getByText(/We're still confirming your booking/),
+      screen.getByText("We haven't been able to verify your checkout yet."),
     ).toBeTruthy();
-    expect(screen.getByText(/Don't pay a second time/)).toBeTruthy();
+    expect(screen.getByText(/To avoid paying twice/)).toBeTruthy();
+    expect(screen.queryByText(/Payment received/)).toBeNull();
     const n = f.mock.calls.length;
     await advance(10_000);
     expect(f).toHaveBeenCalledTimes(n);
@@ -402,7 +481,7 @@ describe('return page', () => {
   it('handles needs_attention', async () => {
     vi.useFakeTimers();
     visit('?booking=b1&status=success', [
-      () => json(booking({ status: 'needs_attention' })),
+      () => json(booking({ status: 'needs_attention', paidCents: 2500 })),
     ]);
     await flush();
     expect(
@@ -438,6 +517,56 @@ describe('return page', () => {
     ).toBe('/');
   });
 
+  it('does not call an unverified needs-attention checkout paid', async () => {
+    visit('?booking=b1&status=success', [
+      () => json(booking({ status: 'needs_attention' })),
+    ]);
+    await screen.findByRole('heading', { name: 'Booking needs review' });
+    expect(screen.queryByText(/Payment received/)).toBeNull();
+  });
+
+  it('treats a cancelled unsaved review checkout as a hold, but shows a saved review receipt', async () => {
+    const f = visit('?booking=b1&status=cancel', [
+      () =>
+        json(booking({ status: 'pending_review', reference: 'DW-PRIVATE' })),
+    ]);
+    await screen.findByRole('heading', { name: 'Checkout cancelled' });
+    expect(screen.queryByText(/Card saved|DW-PRIVATE/)).toBeNull();
+    expect(f).toHaveBeenCalledTimes(1);
+    cleanup();
+    visit('?booking=b1&status=cancel', [
+      () => json(booking({ status: 'pending_review', cardSaved: true })),
+    ]);
+    await screen.findByRole('heading', { name: 'Card saved' });
+    expect(screen.queryByText(/dates are held/)).toBeNull();
+  });
+
+  it.each(['delivered', 'collected'] as const)(
+    'describes a held short-delivery balance on a %s booking',
+    async (status) => {
+      visit('?booking=b1&status=success', [
+        () =>
+          json(
+            booking({
+              status,
+              totalCents: 9900,
+              paidCents: 2500,
+              balanceCents: 0,
+              balanceStatus: 'held',
+              cancelDeadline: '2026-12-02T09:00:00-05:00',
+            }),
+          ),
+      ]);
+      await screen.findByText(/Fewer items were delivered/);
+      expect(screen.getByText('On hold')).toBeTruthy();
+      expect(
+        screen.queryByText(
+          /Cancel or change your dates free|normally charged|Paid in full|No remaining rental balance/,
+        ),
+      ).toBeNull();
+    },
+  );
+
   it('shows the cancel message without polling', async () => {
     const f = visit('?booking=b1&status=cancel', [
       () => json(booking({ status: 'pending_payment' })),
@@ -472,15 +601,13 @@ describe('return page', () => {
     },
   );
 
-  it('after a cancelled pay link, offers the link while payment is awaited', async () => {
+  it('after a cancelled pay link, directs to shared lookup instead of exposing any private managePath', async () => {
     visit('?booking=b1&status=cancel', [
       () =>
-        json(
-          booking({
-            status: 'awaiting_payment',
-            managePath: '/?manage=sample',
-          }),
-        ),
+        json({
+          ...booking({ status: 'awaiting_payment' }),
+          managePath: '/?manage=sample',
+        }),
     ]);
     expect(
       await screen.findByText(
@@ -489,9 +616,11 @@ describe('return page', () => {
     ).toBeTruthy();
     expect(
       screen
-        .getByRole('link', { name: 'Back to your reservation' })
+        .getByRole('link', { name: 'Sign in to pay the deposit' })
         .getAttribute('href'),
-    ).toBe('/?manage=sample');
+    ).toBe('/?page=reservation');
+    expect(document.querySelector('a[href*="manage="]')).toBeNull();
+    expect(screen.queryByText(/manage=sample/)).toBeNull();
   });
 
   it('directs an unpaid customer without a manage link to lookup', async () => {
@@ -525,45 +654,118 @@ describe('return page', () => {
 describe('return page manage card', () => {
   const TOKEN = 'tok_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG';
 
-  it('shows the absolute link with Copy and Open', async () => {
-    const writeText = vi.fn(() => Promise.resolve());
-    Object.defineProperty(navigator, 'clipboard', {
-      value: { writeText },
-      configurable: true,
-    });
+  it('points confirmed receipts to shared /?page=reservation without private link, copy, or open controls', async () => {
     vi.useFakeTimers();
     visit('?booking=b1&status=success', [
-      () => json(booking({ managePath: `/?manage=${TOKEN}` })),
+      () => json({ ...booking(), managePath: `/?manage=${TOKEN}` }),
     ]);
     await flush();
     expect(
       screen.getByRole('heading', { name: 'Manage your booking' }),
     ).toBeTruthy();
-    const url = `${window.location.origin}/?manage=${TOKEN}`;
-    expect(screen.queryByText(url)).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Open reservation' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Copy link' })).toBeNull();
+    expect(document.querySelector('a[href*="manage="]')).toBeNull();
+    expect(document.body.textContent).not.toContain(TOKEN);
+    const manageSection = document.querySelector('.rp-manage')!;
+    const cta = manageSection.querySelector('a[href="/?page=reservation"]');
+    expect(cta?.textContent).toBe('Manage my reservation');
+    expect(manageSection.textContent).toMatch(/Your booking is confirmed/);
+    expect(manageSection.textContent).toMatch(
+      /enter the phone number on your booking/i,
+    );
+    expect(manageSection.textContent).toMatch(/Keep your sign-in code private/);
+    expect(
+      manageSection.querySelector('a[href="/?page=reservation-help"]'),
+    ).toBeTruthy();
     expect(
       screen.getByRole('banner').querySelector('a[href="/?page=reservation"]')
         ?.textContent,
-    ).toBe('Manage my reservation');
-    expect(
-      screen
-        .getByRole('link', { name: 'Open reservation' })
-        .getAttribute('href'),
-    ).toBe(`/?manage=${TOKEN}`);
-    expect(screen.getByText(/Keep your sign-in code private/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Copy link' }));
-    await flush();
-    expect(writeText).toHaveBeenCalledWith(url);
+    ).toBe('Manage reservation');
     // the card does not borrow the admin button styles
     expect(document.querySelector('.rp-manage .admin-btn')).toBeNull();
   });
 
-  it('shows no card without a managePath', async () => {
+  it('distinguishes pending review from confirmation and points to shared /?page=reservation without private links', async () => {
     vi.useFakeTimers();
-    visit('?booking=b1&status=success', [() => json(booking())]);
+    visit('?booking=b1&status=success', [
+      () =>
+        json({
+          ...booking({ status: 'pending_review', cardSaved: true }),
+          managePath: `/?manage=${TOKEN}`,
+        }),
+    ]);
     await flush();
-    expect(screen.getByText('Booking confirmed')).toBeTruthy();
-    expect(screen.queryByText('Manage your booking')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Card saved' })).toBeTruthy();
+    expect(screen.queryByText('Booking confirmed')).toBeNull();
+    expect(document.querySelector('.rp-success')).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Open reservation' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Copy link' })).toBeNull();
+    expect(document.querySelector('a[href*="manage="]')).toBeNull();
+    expect(document.body.textContent).not.toContain(TOKEN);
+    const manageSection = document.querySelector('.rp-manage')!;
+    expect(
+      manageSection.querySelector('a[href="/?page=reservation"]')?.textContent,
+    ).toBe('Manage my reservation');
+    expect(manageSection.textContent).toMatch(
+      /pending review and isn't confirmed yet/i,
+    );
+    expect(manageSection.textContent).toMatch(
+      /enter the phone number on your booking/i,
+    );
+  });
+
+  it.each([
+    [200, { token: 'private + token' }, '/?manage=private%20%2B%20token'],
+    [401, { error: 'verification_required' }, '/?page=reservation'],
+  ] as const)(
+    'opens with verified checkout authorization or falls back (%i)',
+    async (status, body, destination) => {
+      const f = visit('?booking=b1&status=success', [
+        () => json(booking()),
+        () => json(body, status),
+      ]);
+      const link = await screen.findByRole('link', {
+        name: 'Manage my reservation',
+      });
+      const assign = vi.fn();
+      vi.stubGlobal('location', { ...window.location, assign });
+      fireEvent.click(link);
+      await waitFor(() => expect(assign).toHaveBeenCalledWith(destination));
+      expect(f).toHaveBeenLastCalledWith(
+        '/api/bookings/b1/open',
+        expect.objectContaining({
+          method: 'POST',
+          credentials: 'same-origin',
+        }),
+      );
+    },
+  );
+
+  it('preserves native modified clicks without opening a private receipt', async () => {
+    const f = visit('?booking=b1&status=success', [() => json(booking())]);
+    const link = await screen.findByRole('link', {
+      name: 'Manage my reservation',
+    });
+    for (const modifier of ['metaKey', 'ctrlKey', 'shiftKey', 'altKey']) {
+      const event = new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        [modifier]: true,
+      });
+      let intercepted: boolean | undefined;
+      document.addEventListener(
+        'click',
+        (e) => {
+          intercepted = e.defaultPrevented;
+          e.preventDefault(); // Keep jsdom from following the real fallback URL.
+        },
+        { once: true },
+      );
+      fireEvent(link, event);
+      expect(intercepted).toBe(false);
+    }
+    expect(f).toHaveBeenCalledTimes(1);
   });
 
   it('shows will-call handoff wording and return window for a self-pickup party booking', async () => {

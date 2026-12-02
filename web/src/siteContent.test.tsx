@@ -52,6 +52,7 @@ const READY: Draft = {
     notes: '',
   },
   agreedVersion: TERMS_VERSION,
+  verifiedPhone: { holdId: 'h1', phone: '5135550142' },
 };
 
 function Form() {
@@ -99,7 +100,7 @@ afterEach(() => {
 describe('landing with published content', () => {
   it('shows the damage answer and the late-fee suffix', () => {
     render(<Landing pricing={FALLBACK_PRICING} />);
-    expect(document.querySelectorAll('.faq summary')).toHaveLength(6);
+    expect(document.querySelectorAll('.faq summary')).toHaveLength(5);
     expect(screen.getByText('What if a tote is damaged or lost?')).toBeTruthy();
     expect(screen.getByText('D')).toBeTruthy();
     expect(

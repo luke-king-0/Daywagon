@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/preact';
 import { App } from './App';
 import { resetTracking } from './api';
@@ -161,7 +162,10 @@ describe('party rentals', () => {
     window.history.replaceState(null, '', '/?rent=party');
     render(<App />);
     expect(
-      await screen.findByRole('heading', { level: 1, name: /Moving totes/ }),
+      await screen.findByRole('heading', {
+        level: 1,
+        name: /moving tote rentals/i,
+      }),
     ).toBeTruthy();
     expect(screen.queryByRole('radiogroup', { name: /renting/ })).toBeNull();
   });
@@ -171,15 +175,28 @@ describe('party rentals', () => {
     window.history.replaceState(null, '', '/?rent=party');
     render(<App />);
     expect(
-      await screen.findByRole('heading', { name: /Tables & chairs/ }),
+      await screen.findByRole('heading', { name: 'Choose your equipment' }),
     ).toBeTruthy();
-    expect(screen.getByLabelText('Party address')).toBeTruthy();
+    const partyAddress = screen.getByLabelText('Party address');
+    expect(partyAddress).toBeTruthy();
+    const partyEquipment = screen.getByRole('region', {
+      name: 'Choose your equipment',
+    });
+    expect(
+      partyEquipment.compareDocumentPosition(partyAddress) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.getByText('No chairs or tables selected.')).toBeTruthy();
+    expect(screen.queryByText('$40.00')).toBeNull();
+    expect(
+      screen.getByText(/Party dates run Friday through Sunday/),
+    ).toBeTruthy();
     expect(
       screen.getAllByLabelText(/Collection address/)[0].closest('.slot'),
     ).toHaveProperty('hidden', true);
     fireEvent.click(await screen.findByRole('radio', { name: /Moving totes/ }));
     expect(
-      await screen.findByRole('heading', { name: /Moving totes, delivered/ }),
+      await screen.findByRole('heading', { name: 'Build your moving kit' }),
     ).toBeTruthy();
     expect(window.location.search).toContain('rent=moving');
   });
@@ -188,7 +205,7 @@ describe('party rentals', () => {
     const { bodies, urls } = stub();
     window.history.replaceState(null, '', '/?rent=party');
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: '24' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^24 guests/ }));
     fireEvent.input(screen.getByLabelText('Party address'), {
       target: { value: '10 Drop' },
     });
@@ -210,13 +227,19 @@ describe('party rentals', () => {
       await screen.findByRole('button', { name: 'Pick your party date' }),
     );
     await screen.findByText('1. Party day');
+    const order = screen.getByRole('region', { name: 'Your rental' });
+    expect(within(order).getByText('24 chairs, 4 6-foot tables')).toBeTruthy();
+    expect(within(order).getByText('10 Drop St, Batavia')).toBeTruthy();
+    expect(within(order).getByText(/Fri–Sun party dates/)).toBeTruthy();
     const avail = urls.find((u) => u.startsWith('/api/availability'))!;
     expect(avail).toContain('product=party');
     expect(avail).toContain('chairs=24');
     expect(avail).toContain('tables6=4');
     expect(avail).not.toContain('bigTotes');
 
-    fireEvent.click(screen.getByRole('button', { name: /Sat.*12/ }));
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Saturday, December 12' }),
+    );
     fireEvent.click(
       await screen.findByRole('button', {
         name: 'Delivery Fri Dec 11, 5–8 PM',
@@ -247,6 +270,50 @@ describe('party rentals', () => {
     expect(screen.getByLabelText(/Party start time/)).toBeTruthy();
   });
 
+  it('shows unit prices, editable counts, subtotal and flat delivery before a route quote', async () => {
+    const { bodies } = stub({ ...PARTY_PRICING, selfPickupAvailable: true });
+    window.history.replaceState(null, '', '/?rent=party');
+    render(<App />);
+    expect(
+      await screen.findByRole('radio', {
+        name: /Moving totes.*\$139 \/ week/,
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('radio', {
+        name: /Party tables & chairs.*Chairs \$2\.50 each.*Tables \$12 each/,
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        '$40 flat for delivery and collection, plus $2 per road mile beyond 12 each way.',
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText('$50 equipment minimum for delivery.'),
+    ).toBeTruthy();
+    const equipment = screen.getByRole('region', {
+      name: 'Choose your equipment',
+    });
+    fireEvent.input(
+      within(equipment).getByRole('spinbutton', {
+        name: '6 ft folding table count',
+      }),
+      { target: { value: '2' } },
+    );
+    fireEvent.input(
+      within(equipment).getByRole('spinbutton', { name: 'Add a cooler count' }),
+      { target: { value: '1' } },
+    );
+    expect(within(equipment).getByText('$39')).toBeTruthy();
+    expect(screen.getByText('$79.00')).toBeTruthy();
+    expect(bodies['/api/quote']).toBeUndefined();
+    fireEvent.click(screen.getByRole('switch', { name: /pick up and return/ }));
+    expect(screen.getByText('No minimum for pick-up and return.')).toBeTruthy();
+    expect(screen.queryByText(/flat for delivery and collection/)).toBeNull();
+    expect(screen.queryByText('View route map')).toBeNull();
+  });
+
   it('asks for more items below the delivery minimum', async () => {
     stub();
     window.history.replaceState(null, '', '/?rent=party');
@@ -265,7 +332,7 @@ describe('party rentals', () => {
     )) as HTMLInputElement;
     fireEvent.input(moveDrop, { target: { value: '10 Drop' } });
     fireEvent.click(await screen.findByRole('option'));
-    expect(moveDrop.value).toContain('10 Drop St');
+    await screen.findByRole('button', { name: 'Edit delivery address' });
 
     // Switch to Party: party address is empty, not address A.
     fireEvent.click(
@@ -278,17 +345,14 @@ describe('party rentals', () => {
     // Pick address in Party mode.
     fireEvent.input(partyInput, { target: { value: '10 Drop' } });
     fireEvent.click(await screen.findByRole('option'));
-    expect(partyInput.value).toContain('10 Drop St');
+    await screen.findByRole('button', { name: 'Edit party address' });
 
     // Switch back to Moving: moving address is preserved, and party page_view was recorded.
     fireEvent.click(screen.getByRole('radio', { name: /Moving totes/i }));
-    expect(
-      (
-        screen.getByLabelText(
-          "Delivery address (where you're moving from)",
-        ) as HTMLInputElement
-      ).value,
-    ).toContain('10 Drop St');
+    const savedAddress = screen
+      .getByRole('button', { name: 'Edit delivery address' })
+      .closest('.addr-row');
+    expect(savedAddress?.textContent).toContain('10 Drop St');
     expect(urls.some((u) => u === '/api/events')).toBe(true);
   });
 
@@ -349,7 +413,7 @@ describe('party rentals', () => {
     );
     window.history.replaceState(null, '', '/?rent=party');
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: '24' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^24 guests/ }));
     fireEvent.click(
       await screen.findByRole('switch', { name: /I'll pick up and return/i }),
     );

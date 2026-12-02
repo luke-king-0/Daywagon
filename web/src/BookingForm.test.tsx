@@ -14,7 +14,9 @@ import {
   BookingSubmit,
   EMPTY_DRAFT,
   IDLE_SUBMIT,
+  normalizePhone,
   validate,
+  type Draft,
 } from './BookingForm';
 import { resetTracking, type Quote } from './api';
 import { TERMS_VERSION } from './pricing';
@@ -55,10 +57,23 @@ const DAYS = Array.from({ length: 25 }, (_, i) => {
   };
 });
 
+interface StubVerify {
+  sendCode?: (
+    url: string,
+    body: { phone: string },
+  ) => Response | Promise<Response>;
+  verifyCode?: (
+    url: string,
+    body: { phone: string; challengeId: string; code: string },
+  ) => Response | Promise<Response>;
+}
+
 function stub(
   booking: () => Response | Promise<Response> = () =>
     json({ bookingId: 'b1', checkoutUrl: 'https://pay.example/s' }, 201),
+  verify: StubVerify = {},
 ) {
+  let challengeN = 0;
   const f = vi.fn((url: string, init?: RequestInit) => {
     if (url.startsWith('/api/availability'))
       return Promise.resolve(json({ days: DAYS }));
@@ -68,6 +83,33 @@ function stub(
       return Promise.resolve(
         json({ holdId: 'h1', expiresAt: '2026-12-01T15:42:00Z' }, 201),
       );
+    if (url.startsWith('/api/bookings/holds/') && url.endsWith('/send-code')) {
+      const body = JSON.parse(String(init?.body)) as { phone: string };
+      if (verify.sendCode) return Promise.resolve(verify.sendCode(url, body));
+      return Promise.resolve(
+        json(
+          {
+            challengeId: `ch-${++challengeN}`,
+            expiresIn: 600,
+            resendAfter: 30,
+          },
+          202,
+        ),
+      );
+    }
+    if (
+      url.startsWith('/api/bookings/holds/') &&
+      url.endsWith('/verify-code')
+    ) {
+      const body = JSON.parse(String(init?.body)) as {
+        phone: string;
+        challengeId: string;
+        code: string;
+      };
+      if (verify.verifyCode)
+        return Promise.resolve(verify.verifyCode(url, body));
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }
     if (url === '/api/bookings') return Promise.resolve(booking());
     if (url === '/api/events')
       return Promise.resolve(new Response(null, { status: 204 }));
@@ -130,6 +172,13 @@ function Flow(props: {
               pickupWindow: p.windowId,
             }}
             summary={sel.summary}
+            holdExpiresAt={sel.hold.expiresAt}
+            handoffAddresses={[
+              { label: 'Delivery address', address: '1 Main St' },
+              ...(!props.selfReturn
+                ? [{ label: 'Collection address', address: '2 Elm St' }]
+                : []),
+            ]}
             quote={props.quote}
             depositCents={2500}
             termsVersion={props.termsVersion}
@@ -201,6 +250,17 @@ function fill() {
   type('Email', 'pat@example.com');
   agree();
 }
+async function verifyPhone(code = '123456') {
+  fireEvent.click(screen.getByRole('button', { name: 'Text me a code' }));
+  const input = await screen.findByLabelText('One-time code');
+  fireEvent.input(input, { target: { value: code } });
+  fireEvent.click(screen.getByRole('button', { name: 'Verify code' }));
+  await screen.findByText('Phone number verified for this hold.');
+}
+async function fillAndVerify(code = '123456') {
+  fill();
+  await verifyPhone(code);
+}
 const agree = () => fireEvent.click(screen.getByLabelText(AGREE));
 const AGREE = 'I agree to the rental terms';
 const payButton = () =>
@@ -250,6 +310,7 @@ describe('validate', () => {
 
 describe('booking form', () => {
   it('shows labelled fields, a summary and who handles checkout', async () => {
+    pinClock();
     stub();
     await openForm();
     expect(
@@ -263,13 +324,30 @@ describe('booking form', () => {
     );
     expect(screen.getByLabelText(/Notes/)).toBeTruthy();
     expect(
+      screen.getByLabelText(/Notes/).getAttribute('aria-describedby'),
+    ).toBe('bf-notes-help');
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Text me a code' })
+        .disabled,
+    ).toBe(true);
+    const order = screen.getByRole('region', { name: 'Order summary' });
+    expect(order.textContent).toContain('Delivery address1 Main St');
+    expect(order.textContent).toContain('Collection address2 Elm St');
+    expect(order.textContent).toContain('Dates held until');
+    expect(
+      screen
+        .getByRole('group', { name: 'Contact details' })
+        .contains(screen.getByLabelText('Email')),
+    ).toBe(true);
+
+    expect(
       screen.getAllByText(
         /Delivery Sat Dec 5, 8–11 AM · Collection Sat Dec 12, 1–4 PM/,
       ).length,
-    ).toBeGreaterThan(0);
+    ).toBe(1);
     expect(screen.getByText('$157.00')).toBeTruthy();
     expect(screen.getByText('$25.00')).toBeTruthy();
-    expect(screen.getByText('Stripe handles checkout.')).toBeTruthy();
+    expect(screen.getByText(/Stripe securely takes your deposit/)).toBeTruthy();
   });
 
   it('shows the balance and when it is charged on the pay step', async () => {
@@ -277,7 +355,7 @@ describe('booking form', () => {
     await openForm();
     expect(
       screen.getByText(
-        '$132.00, normally charged to this card within one business day after we deliver',
+        /authorize Daywagon to charge the remaining \$132\.00 to this card within one business day after we deliver/,
       ),
     ).toBeTruthy();
   });
@@ -299,7 +377,7 @@ describe('booking form', () => {
     });
     expect(
       screen.getByText(
-        '$132.00, normally charged to this card within one business day after you pick up your equipment',
+        /authorize Daywagon to charge the remaining \$132\.00 to this card within one business day after you pick up your equipment/,
       ),
     ).toBeTruthy();
     expect(screen.queryByText(/charged to this card on delivery/)).toBeNull();
@@ -327,12 +405,14 @@ describe('booking form', () => {
       target: { value: 'Ada Lovelace' },
     });
     pay();
+    expect(document.activeElement).toBe(screen.getByLabelText('Email'));
+    fireEvent.input(screen.getByLabelText('Email'), {
+      target: { value: 'ada@example.com' },
+    });
+    pay();
     expect(document.activeElement).toBe(screen.getByLabelText('Mobile phone'));
     fireEvent.input(screen.getByLabelText('Mobile phone'), {
       target: { value: '5135550100' },
-    });
-    fireEvent.input(screen.getByLabelText('Email'), {
-      target: { value: 'ada@example.com' },
     });
     pay();
     expect(document.activeElement).toBe(
@@ -353,7 +433,7 @@ describe('booking form', () => {
     type('Email', 'pat@example.com');
     pay();
     expect((await screen.findByRole('alert')).textContent).toBe(
-      'Tick the box to agree to the rental terms.',
+      'Check the box to agree to the rental terms.',
     );
     expect(screen.getByLabelText(AGREE).getAttribute('aria-invalid')).toBe(
       'true',
@@ -379,7 +459,7 @@ describe('booking form', () => {
     stubLocation();
     const f = stub(() => json({ error: 'terms_changed' }, 409));
     await openForm();
-    fill();
+    await fillAndVerify();
     pay();
     expect((await screen.findByRole('alert')).textContent).toBe(
       'Our rental terms have changed. Reload this page and review the current terms before booking.',
@@ -399,7 +479,7 @@ describe('booking form', () => {
     pinClock();
     const f = stub();
     const { unmount } = await openForm();
-    fill();
+    await fillAndVerify();
     type(/Notes/, 'Gate code 42');
     pay();
     await waitFor(() =>
@@ -449,7 +529,7 @@ describe('booking form', () => {
     pinClock();
     const f = stub();
     await openForm();
-    fill();
+    await fillAndVerify();
     type('Leave this empty', 'spam.example');
     pay();
     await waitFor(() => expect(bookingBodies(f)).toHaveLength(1));
@@ -460,7 +540,7 @@ describe('booking form', () => {
     stubLocation();
     const f = stub();
     await openForm({ selfReturn: true });
-    fill();
+    await fillAndVerify();
     pay();
     await waitFor(() => expect(assign).toHaveBeenCalled());
     const body = bookingBodies(f)[0];
@@ -476,6 +556,9 @@ describe('booking form', () => {
       screen.getByRole('button', { name: "Save card, we'll confirm" }),
     ).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Pay \$25/ })).toBeNull();
+    expect(
+      screen.getByRole('region', { name: 'Order summary' }).textContent,
+    ).toMatch(/Due today\$0\.00.*Deposit if approved\$25\.00/);
   });
 
   const failWith = (status: number, error: string) => () =>
@@ -494,7 +577,7 @@ describe('booking form', () => {
     async (status, code, text) => {
       const f = stub(failWith(status, code));
       await openForm();
-      fill();
+      await fillAndVerify();
       pay();
       expect((await screen.findAllByText(text)).length).toBeGreaterThan(0);
       expect(screen.queryByLabelText('Full name')).toBeNull();
@@ -535,7 +618,7 @@ describe('booking form', () => {
       stubLocation();
       stub(failWith(status, code));
       await openForm();
-      fill();
+      await fillAndVerify();
       pay();
       expect((await screen.findByRole('alert')).textContent).toBe(text);
       expect(assign).not.toHaveBeenCalled();
@@ -554,7 +637,7 @@ describe('booking form', () => {
     stubLocation();
     stub(() => Promise.reject(new TypeError('Failed to fetch')));
     await openForm();
-    fill();
+    await fillAndVerify();
     pay();
     expect((await screen.findByRole('alert')).textContent).toBe(
       "We couldn't start checkout. Try again in a moment.",
@@ -578,7 +661,7 @@ describe('booking form', () => {
         : json({ bookingId: 'b1', checkoutUrl: 'https://pay.example/s' }, 200),
     );
     await openForm();
-    fill();
+    await fillAndVerify();
     pay();
     await screen.findByRole('alert');
     // The same request again: the lost-answer retry keeps its id.
@@ -593,8 +676,9 @@ describe('booking form', () => {
     const [a, b] = bookingBodies(f);
     expect(a.submissionId).toMatch(UUID_V4);
     expect(b.submissionId).toBe(a.submissionId);
-    // A changed request is a new attempt.
+    // A changed phone requires verifying again, and then starts a new attempt.
     type(/Mobile phone/, '(513) 555-0199');
+    await verifyPhone('654321');
     fail = false;
     pay();
     await waitFor(() => expect(assign).toHaveBeenCalled());
@@ -608,7 +692,7 @@ describe('booking form', () => {
     stubLocation();
     stub(() => json({ error: 'payments_unavailable' }, 502));
     await openForm();
-    fill();
+    await fillAndVerify();
     type(/Notes/, 'Gate code 4417');
     pay();
     await screen.findByRole('alert');
@@ -630,7 +714,7 @@ describe('booking form', () => {
     stubLocation();
     const f = stub(() => json({ error: 'payments_unavailable' }, 502));
     await openForm();
-    fill();
+    await fillAndVerify();
     pay();
     await screen.findByRole('alert');
     await waitFor(() =>
@@ -656,7 +740,7 @@ describe('booking form', () => {
     });
     try {
       await openForm();
-      fill();
+      await fillAndVerify();
       pay();
       await screen.findByRole('alert');
       await waitFor(() =>
@@ -682,7 +766,7 @@ describe('booking form', () => {
     ];
     const f = stub(() => answers.shift()!());
     await openForm();
-    fill();
+    await fillAndVerify();
     pay();
     await screen.findByRole('alert');
     await waitFor(() =>
@@ -717,7 +801,7 @@ describe('booking form', () => {
         : json({ error: 'payments_unavailable' }, 502),
     );
     await openForm();
-    fill();
+    await fillAndVerify();
     pay();
     await screen.findByRole('alert');
     await waitFor(() =>
@@ -748,7 +832,7 @@ describe('booking form', () => {
     stubLocation();
     const f = stub(() => json({ error: 'hold_in_use' }, 409));
     await openForm();
-    fill();
+    await fillAndVerify();
     pay();
     await waitFor(() => expect(bookingBodies(f)).toHaveLength(1));
     await waitFor(() =>
@@ -760,7 +844,7 @@ describe('booking form', () => {
     stubLocation();
     stub();
     await openForm();
-    fill();
+    await fillAndVerify();
     pay();
     await waitFor(() => expect(assign).toHaveBeenCalled());
     expect(
@@ -792,7 +876,7 @@ describe('booking form', () => {
         }),
     );
     await openForm({ isCurrentStep: () => current });
-    fill();
+    await fillAndVerify();
     pay();
     await screen.findByRole('button', { name: 'Starting checkout…' });
     current = false;
@@ -815,7 +899,7 @@ describe('booking form', () => {
     stubLocation();
     const f = stub();
     const { unmount } = await openForm();
-    fill();
+    await fillAndVerify();
     pay();
     await waitFor(() => expect(assign).toHaveBeenCalled());
 
@@ -837,4 +921,348 @@ describe('booking form', () => {
     unmount();
     await waitFor(() => expect(releaseCalls(f)).toHaveLength(1));
   });
+});
+
+describe('booking phone verification', () => {
+  it('normalizes formatted US phone numbers', () => {
+    expect(normalizePhone('(513) 555-0142')).toBe('5135550142');
+    expect(normalizePhone('+1 513-555-0142')).toBe('5135550142');
+    expect(normalizePhone('555-0142')).toBeNull();
+    expect(normalizePhone('25135550142')).toBeNull();
+  });
+
+  it('shows SMS consent disclosure with Terms, Privacy and help links, and blocks payment or review until verified', async () => {
+    stubLocation();
+    for (const needsReview of [false, true]) {
+      const f = stub();
+      await openForm({ quote: { ...QUOTE, needsReview } });
+      fill();
+      expect(
+        screen.getByText(/consent to one automated verification text/),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole('link', { name: 'Terms' }).getAttribute('href'),
+      ).toBe('/?page=terms');
+      expect(
+        screen.getByRole('link', { name: 'Privacy' }).getAttribute('href'),
+      ).toBe('/?page=privacy');
+      expect(
+        screen.getByRole('link', { name: 'Need help?' }).getAttribute('href'),
+      ).toBe('/?page=reservation-help');
+
+      const submitBtn = screen.getByRole('button', {
+        name: needsReview ? "Save card, we'll confirm" : /Pay \$25 deposit/,
+      });
+      fireEvent.click(submitBtn);
+      expect((await screen.findByRole('alert')).textContent).toBe(
+        'Verify your mobile phone number before continuing.',
+      );
+      expect(document.activeElement).toBe(
+        screen.getByRole('button', { name: 'Text me a code' }),
+      );
+      expect(bookingBodies(f)).toHaveLength(0);
+      expect(assign).not.toHaveBeenCalled();
+
+      // Requesting a code without verifying still blocks submission and focuses the code input.
+      fireEvent.click(screen.getByRole('button', { name: 'Text me a code' }));
+      const codeInput = await screen.findByLabelText('One-time code');
+      expect(document.activeElement).toBe(codeInput);
+      fireEvent.click(submitBtn);
+      expect((await screen.findByRole('alert')).textContent).toBe(
+        'Enter and verify the one-time code we texted you before continuing.',
+      );
+      expect(document.activeElement).toBe(codeInput);
+      expect(bookingBodies(f)).toHaveLength(0);
+
+      // Verifying unlocks submission.
+      fireEvent.input(codeInput, { target: { value: '123456' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Verify code' }));
+      await screen.findByText('Phone number verified for this hold.');
+      fireEvent.click(submitBtn);
+      await waitFor(() => expect(bookingBodies(f)).toHaveLength(1));
+      cleanup();
+      assign.mockReset();
+      clearSubmission();
+    }
+  });
+
+  it('requires a valid phone before sending a code and focuses Mobile phone', async () => {
+    const f = stub();
+    await openForm();
+    type('Mobile phone', '555-0142');
+    fireEvent.click(screen.getByRole('button', { name: 'Text me a code' }));
+    expect(screen.getByText('Enter a 10-digit US phone number.')).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByLabelText('Mobile phone'));
+    expect(f.mock.calls.filter(([u]) => u.endsWith('/send-code'))).toHaveLength(
+      0,
+    );
+  });
+
+  it('sends normalized phone to hold endpoints, shows dev outbox instructions, handles wrong codes and resend', async () => {
+    stubLocation();
+    let sends = 0;
+    const f = stub(undefined, {
+      sendCode: (url, body) => {
+        sends++;
+        expect(url).toBe('/api/bookings/holds/h1/send-code');
+        expect(body).toEqual({ phone: '5135550142' });
+        return json(
+          {
+            challengeId: `c${sends}`,
+            expiresIn: 600,
+            resendAfter: 0,
+            simulated: true,
+          },
+          202,
+        );
+      },
+      verifyCode: (url, body) => {
+        expect(url).toBe('/api/bookings/holds/h1/verify-code');
+        if (body.code !== '123456') return json({ error: 'invalid_code' }, 401);
+        expect(body).toEqual({
+          phone: '5135550142',
+          challengeId: 'c2',
+          code: '123456',
+        });
+        return new Response(null, { status: 204 });
+      },
+    });
+    await openForm();
+    fill();
+    fireEvent.click(screen.getByRole('button', { name: 'Text me a code' }));
+    const codeInput = await screen.findByLabelText('One-time code');
+    expect(screen.getByText(/private admin SMS outbox/)).toBeTruthy();
+    expect(document.activeElement).toBe(codeInput);
+
+    // Wrong code keeps challenge open and shows error.
+    fireEvent.input(codeInput, { target: { value: '000000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify code' }));
+    expect((await screen.findByRole('alert')).textContent).toMatch(
+      /code didn’t work/,
+    );
+    expect(document.activeElement).toBe(codeInput);
+
+    // Resending gets a fresh challenge and clears the error.
+    fireEvent.click(screen.getByRole('button', { name: 'Send a new code' }));
+    await waitFor(() => expect(sends).toBe(2));
+    await waitFor(() => expect((codeInput as HTMLInputElement).value).toBe(''));
+
+    // Enter key submits code verification instead of the booking form.
+    fireEvent.input(codeInput, { target: { value: '123456' } });
+    fireEvent.keyDown(codeInput, { key: 'Enter' });
+    await screen.findByText('Phone number verified for this hold.');
+    expect(bookingBodies(f)).toHaveLength(0);
+
+    // Cookies use same-origin credentials on send-code, verify-code and booking create.
+    const verifyCall = f.mock.calls.find(([u]) => u.endsWith('/verify-code'))!;
+    expect(verifyCall[1]?.credentials).toBe('same-origin');
+
+    pay();
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    const createCall = f.mock.calls.find(([u]) => u === '/api/bookings')!;
+    expect(createCall[1]?.credentials).toBe('same-origin');
+  });
+
+  it('re-requires verification when the normalized phone or hold changes, but keeps it on phone formatting edits', async () => {
+    stubLocation();
+    const f = stub();
+    function Harness({ holdId }: { holdId: string }) {
+      const [state, setState] = useState(IDLE_SUBMIT);
+      const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
+      return (
+        <>
+          <BookingForm
+            formId="booking-form"
+            draft={draft}
+            onDraft={setDraft}
+            onSubmitState={setState}
+            request={{
+              holdId,
+              plan: '1w',
+              selfReturn: false,
+              addOns: ADD_ONS,
+              dropoff: { placeId: 'd1' },
+              pickup: { placeId: 'p1' },
+              dropoffDate: '2026-12-05',
+              dropoffWindow: 'sat-am',
+              pickupDate: '2026-12-12',
+              pickupWindow: 'sat-pm',
+            }}
+            summary="Delivery Sat Dec 5"
+            quote={QUOTE}
+            depositCents={2500}
+            termsVersion={TERMS_VERSION}
+            onRedirect={() => {}}
+            onHoldLost={() => {}}
+          />
+          <BookingSubmit formId="booking-form" quote={QUOTE} state={state} />
+        </>
+      );
+    }
+    const { rerender } = render(<Harness holdId="h1" />);
+    await fillAndVerify();
+
+    // Reformatting the same 10-digit phone keeps verification.
+    type('Mobile phone', '+1 513-555-0142');
+    expect(
+      screen.getByText('Phone number verified for this hold.'),
+    ).toBeTruthy();
+
+    // Changing to a different normalized phone invalidates verification.
+    type('Mobile phone', '(513) 555-0199');
+    expect(
+      screen.queryByText('Phone number verified for this hold.'),
+    ).toBeNull();
+    pay();
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Verify your mobile phone number before continuing.',
+    );
+    expect(bookingBodies(f)).toHaveLength(0);
+
+    // Re-verifying the new phone works, then changing holdId invalidates it again.
+    await verifyPhone('654321');
+    rerender(<Harness holdId="h2" />);
+    expect(
+      screen.queryByText('Phone number verified for this hold.'),
+    ).toBeNull();
+    pay();
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Verify your mobile phone number before continuing.',
+    );
+    expect(bookingBodies(f)).toHaveLength(0);
+
+    // Verifying for hold h2 calls h2's endpoints and allows submit.
+    await verifyPhone('999999');
+    expect(
+      f.mock.calls.some(([u]) => u === '/api/bookings/holds/h2/send-code'),
+    ).toBe(true);
+    expect(
+      f.mock.calls.some(([u]) => u === '/api/bookings/holds/h2/verify-code'),
+    ).toBe(true);
+    pay();
+    await waitFor(() => expect(bookingBodies(f)).toHaveLength(1));
+  });
+
+  it('resets the verification gate on 401 verification_required without losing typed updates, then allows retry after re-verifying', async () => {
+    stubLocation();
+    let rejectFirst = true;
+    let releaseFirst!: () => void;
+    const f = stub(() => {
+      if (rejectFirst) {
+        rejectFirst = false;
+        return new Promise<Response>((resolve) => {
+          releaseFirst = () =>
+            resolve(json({ error: 'verification_required' }, 401));
+        });
+      }
+      return json(
+        { bookingId: 'b1', checkoutUrl: 'https://pay.example/s' },
+        201,
+      );
+    });
+    await openForm();
+    await fillAndVerify();
+    pay();
+    await screen.findByRole('button', { name: 'Starting checkout…' });
+    // Concurrent edit while /api/bookings is in flight must survive the 401 reset.
+    type(/Notes/, 'Leave by side gate');
+    await act(async () => releaseFirst());
+
+    expect((await screen.findByRole('alert')).textContent).toMatch(
+      /verification expired/i,
+    );
+    expect(
+      screen.queryByText('Phone number verified for this hold.'),
+    ).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'Retry original checkout' }),
+    ).toBeNull();
+    expect((screen.getByLabelText(/Notes/) as HTMLTextAreaElement).value).toBe(
+      'Leave by side gate',
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole('button', { name: 'Text me a code' }),
+      ),
+    );
+    await waitFor(() =>
+      expect(payButton().hasAttribute('disabled')).toBe(false),
+    );
+
+    // Clicking Pay before re-verifying is blocked.
+    pay();
+    expect(bookingBodies(f)).toHaveLength(1);
+
+    // Re-verify and submit succeeds.
+    await verifyPhone('222222');
+    pay();
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith('https://pay.example/s'),
+    );
+    expect(bookingBodies(f)).toHaveLength(2);
+    expect(bookingBodies(f)[1].notes).toBe('Leave by side gate');
+  });
+
+  it('ignores a stale verify-code reply if the phone number changed while it was in flight', async () => {
+    let finishVerify!: () => void;
+    stub(undefined, {
+      verifyCode: () =>
+        new Promise<Response>((resolve) => {
+          finishVerify = () => resolve(new Response(null, { status: 204 }));
+        }),
+    });
+    await openForm();
+    fill();
+    fireEvent.click(screen.getByRole('button', { name: 'Text me a code' }));
+    const codeInput = await screen.findByLabelText('One-time code');
+    fireEvent.input(codeInput, { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify code' }));
+    await screen.findByRole('button', { name: 'Verifying…' });
+    // User edits phone to another number before the old verify finishes.
+    type('Mobile phone', '(513) 555-0199');
+    await act(async () => finishVerify());
+    expect(
+      screen.queryByText('Phone number verified for this hold.'),
+    ).toBeNull();
+    expect(screen.getByRole('button', { name: 'Text me a code' })).toBeTruthy();
+  });
+
+  it('sends the customer back to pick dates when hold verification returns 409 hold_expired', async () => {
+    stub(undefined, {
+      sendCode: () => json({ error: 'hold_expired' }, 409),
+    });
+    await openForm();
+    fill();
+    fireEvent.click(screen.getByRole('button', { name: 'Text me a code' }));
+    expect(
+      (await screen.findAllByText('Your hold ran out. Pick your dates again.'))
+        .length,
+    ).toBeGreaterThan(0);
+    expect(screen.queryByLabelText('Full name')).toBeNull();
+  });
+
+  it.each([
+    [429, 'resend_too_soon', 'Wait a moment before asking for another code.'],
+    [
+      429,
+      'too_many_attempts',
+      'Too many attempts. Wait a few minutes and try again.',
+    ],
+    [
+      503,
+      'sms_unavailable',
+      'Text messaging is unavailable right now. Try again later or contact us for help.',
+    ],
+  ])(
+    'shows SMS error message on %i %s during send-code',
+    async (status, code, expected) => {
+      stub(undefined, {
+        sendCode: () => json({ error: code }, status),
+      });
+      await openForm();
+      fill();
+      fireEvent.click(screen.getByRole('button', { name: 'Text me a code' }));
+      expect((await screen.findByRole('alert')).textContent).toBe(expected);
+    },
+  );
 });

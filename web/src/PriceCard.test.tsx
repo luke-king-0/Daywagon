@@ -75,6 +75,39 @@ describe('quote feedback', () => {
     );
   });
 
+  it('shows the party delivery fee once and combines additional mileage from both trips', () => {
+    const q: Quote = {
+      ...quote,
+      lines: [
+        {
+          code: 'party_delivery',
+          label: 'Delivery and collection',
+          amountCents: 4000,
+          why: '',
+        },
+        {
+          code: 'dropoff_distance',
+          label: 'Delivery distance',
+          amountCents: 1800,
+          why: '',
+        },
+        {
+          code: 'pickup_distance',
+          label: 'Collection distance',
+          amountCents: 1800,
+          why: '',
+        },
+      ],
+    };
+    render(<PriceLines quote={q} pricing={FALLBACK_PRICING} />);
+    expect(screen.getByText('Flat fee for both trips')).toBeTruthy();
+    expect(screen.getByText('$40.00')).toBeTruthy();
+    expect(screen.getByText('Distance fee')).toBeTruthy();
+    expect(screen.getByText('$36.00')).toBeTruthy();
+    expect(screen.queryByText('Delivery distance')).toBeNull();
+    expect(screen.queryByText('Collection distance')).toBeNull();
+  });
+
   it('highlights changed quote lines, including a second change on the same line', () => {
     const price = (value: Quote) => (
       <PriceLines quote={value} pricing={FALLBACK_PRICING} />

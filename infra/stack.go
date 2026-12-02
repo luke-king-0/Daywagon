@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/mail"
 	"strings"
 
 	"github.com/aws/aws-cdk-go/awscdk/v2"
@@ -55,6 +56,10 @@ type StackProps struct {
 	StripeEnabled bool
 	// OwnerReminderEmail enables the optional stage-specific owner-only digest subscription.
 	OwnerReminderEmail string
+	// ConfirmationEmailFrom is the exact production sender. ConfirmationIdentity may name its
+	// verified domain, otherwise the address itself must be a verified SES identity.
+	ConfirmationEmailFrom string
+	ConfirmationIdentity  string
 }
 
 // notFoundCodeHead and notFoundCodeTail wrap the security headers in the viewer-request function that answers an
@@ -93,9 +98,36 @@ func ValidateStage(stage string) error {
 	return nil
 }
 
+func confirmationSenderIdentity(p StackProps) (string, error) {
+	if p.ConfirmationEmailFrom == "" && p.ConfirmationIdentity == "" {
+		return "", nil
+	}
+	if p.Stage != "prod" || p.SiteOrigin == "" {
+		return "", fmt.Errorf("a live confirmation sender requires prod and siteOrigin")
+	}
+	from := p.ConfirmationEmailFrom
+	addr, err := mail.ParseAddress(from)
+	if err != nil || addr.Address != from || strings.ContainsAny(from, "*?${}") || strings.ContainsFunc(from, func(r rune) bool { return r <= ' ' || r >= 127 }) {
+		return "", fmt.Errorf("CONFIRMATION_EMAIL_FROM must be a single plain ASCII mailbox")
+	}
+	identity := p.ConfirmationIdentity
+	if identity == "" || identity == from {
+		return from, nil
+	}
+	domain := from[strings.LastIndexByte(from, '@')+1:]
+	if identity == strings.ToLower(domain) {
+		return identity, nil
+	}
+	return "", fmt.Errorf("CONFIRMATION_EMAIL_IDENTITY must match the sender or its lowercase domain")
+}
+
 // NewSiteStack builds the ReadyBorrow-<stage> stack. It panics on an invalid stage.
 func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	if err := ValidateStage(p.Stage); err != nil {
+		panic(err)
+	}
+	confirmationIdentity, err := confirmationSenderIdentity(p)
+	if err != nil {
 		panic(err)
 	}
 	version := p.Version
@@ -158,6 +190,17 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 	if p.SiteOrigin != "" {
 		fn.AddEnvironment(jsii.String("ADMIN_ORIGIN"), jsii.String(p.SiteOrigin), nil)
 		fn.AddEnvironment(jsii.String("PUBLIC_BASE_URL"), jsii.String(p.SiteOrigin), nil)
+	}
+	if confirmationIdentity != "" {
+		fn.AddEnvironment(jsii.String("CONFIRMATION_EMAIL_FROM"), jsii.String(p.ConfirmationEmailFrom), nil)
+		identityARN := "arn:" + *awscdk.Aws_PARTITION() + ":ses:" + *stack.Region() + ":" + *stack.Account() + ":identity/" + confirmationIdentity
+		fn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions:   jsii.Strings("ses:SendEmail"),
+			Resources: jsii.Strings(identityARN),
+			Conditions: &map[string]any{
+				"StringEquals": map[string]string{"ses:FromAddress": p.ConfirmationEmailFrom},
+			},
+		}))
 	}
 	if p.OwnerReminderEmail != "" {
 		topic := awssns.NewTopic(stack, jsii.String("OwnerReminderTopic"), &awssns.TopicProps{
@@ -446,6 +489,7 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 
 	addAlarms(stack, p.Stage, fn, api, logGroup)
 	addBalanceSchedule(stack, p.Stage, fn)
+	addJobSchedule(stack, p.Stage, fn, "ConfirmationEmail", "confirmation-email", "rate(1 minute)", "", `{"job":"confirmation-email"}`)
 
 	awscdk.NewCfnOutput(stack, jsii.String("SiteUrl"), &awscdk.CfnOutputProps{
 		Value: jsii.String("https://" + *dist.DistributionDomainName()),
@@ -458,10 +502,16 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 }
 
 func addBalanceSchedule(stack awscdk.Stack, stage string, fn awslambda.Function) {
-	group := awsscheduler.NewCfnScheduleGroup(stack, jsii.String("BalanceScheduleGroup"), &awsscheduler.CfnScheduleGroupProps{
-		Name: jsii.String("ReadyBorrow-" + stage + "-balance"),
+	addJobSchedule(stack, stage, fn, "Balance", "balance", "cron(0 21 * * ? *)", "America/New_York",
+		`{"job":"balance","scheduledTime":"<aws.scheduler.scheduled-time>"}`)
+}
+
+func addJobSchedule(stack awscdk.Stack, stage string, fn awslambda.Function, id, suffix, expression, timezone, input string) {
+	name := "ReadyBorrow-" + stage + "-" + suffix
+	group := awsscheduler.NewCfnScheduleGroup(stack, jsii.String(id+"ScheduleGroup"), &awsscheduler.CfnScheduleGroupProps{
+		Name: jsii.String(name),
 	})
-	role := awsiam.NewRole(stack, jsii.String("BalanceScheduleRole"), &awsiam.RoleProps{
+	role := awsiam.NewRole(stack, jsii.String(id+"ScheduleRole"), &awsiam.RoleProps{
 		AssumedBy: awsiam.NewServicePrincipal(jsii.String("scheduler.amazonaws.com"), &awsiam.ServicePrincipalOpts{
 			Conditions: &map[string]any{
 				"StringEquals": map[string]any{"aws:SourceAccount": stack.Account(), "aws:SourceArn": group.AttrArn()},
@@ -476,16 +526,16 @@ func addBalanceSchedule(stack awscdk.Stack, stage string, fn awslambda.Function)
 			}),
 		},
 	})
-	awsscheduler.NewCfnSchedule(stack, jsii.String("BalanceSchedule"), &awsscheduler.CfnScheduleProps{
-		Name:                       jsii.String("ReadyBorrow-" + stage + "-balance"),
+	awsscheduler.NewCfnSchedule(stack, jsii.String(id+"Schedule"), &awsscheduler.CfnScheduleProps{
+		Name:                       jsii.String(name),
 		GroupName:                  group.Ref(),
-		ScheduleExpression:         jsii.String("cron(0 21 * * ? *)"),
-		ScheduleExpressionTimezone: jsii.String("America/New_York"),
+		ScheduleExpression:         jsii.String(expression),
+		ScheduleExpressionTimezone: optionalString(timezone),
 		FlexibleTimeWindow:         &awsscheduler.CfnSchedule_FlexibleTimeWindowProperty{Mode: jsii.String("OFF")},
 		Target: &awsscheduler.CfnSchedule_TargetProperty{
 			Arn:         fn.FunctionArn(),
 			RoleArn:     role.RoleArn(),
-			Input:       jsii.String(`{"job":"balance","scheduledTime":"<aws.scheduler.scheduled-time>"}`),
+			Input:       jsii.String(input),
 			RetryPolicy: &awsscheduler.CfnSchedule_RetryPolicyProperty{MaximumRetryAttempts: jsii.Number(2)},
 		},
 	})
@@ -526,7 +576,7 @@ var tableSpecs = []tableSpec{
 		{name: "pending-money", pk: "moneyQueue", sk: "moneyCheckedAt"},
 		{name: "by-phone", pk: "phoneHash", sk: "createdAt", keysOnly: true},
 	}, actions: []string{"GetItem", "PutItem", "UpdateItem", "ConditionCheckItem", "Query"}},
-	// schedule: stop and handoff-reminder rows (transaction Put and Delete), availability counters (Get, transaction Update/ConditionCheck, Query), day/window blocks (Get, Update, Delete) and the month Query.
+	// schedule: stops, handoff reminders, availability counters, blocks and private confirmation outbox partitions.
 	{name: "schedule", pk: "serviceMonth", sk: "stopId", pitr: true, actions: []string{"GetItem", "PutItem", "UpdateItem", "DeleteItem", "ConditionCheckItem", "Query"}},
 	{name: "admin", pk: "kind", sk: "id", ttl: "deleteAfter", pitr: true, actions: []string{"GetItem", "PutItem", "UpdateItem", "DeleteItem", "Query"}},
 	// webhooks: event markers and the dev fake intents; rows expire by TTL.

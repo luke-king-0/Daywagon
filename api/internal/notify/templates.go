@@ -6,10 +6,10 @@ import (
 	"time"
 
 	"github.com/luke-king-0/Daywagon/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/calendar"
 )
 
-// Message is the subject and plain-text body of one email. Nothing sends it yet (see Noop): these are the words, so
-// the copy is reviewed and tested before an SES sender exists.
+// Message is the subject and plain-text body of one email.
 type Message struct {
 	Subject string
 	Body    string
@@ -66,50 +66,103 @@ func firstName(b bookings.Booking) string {
 	return name
 }
 
-func dayLine(d string, window string) string {
-	t, err := time.Parse("2006-01-02", d)
-	if err != nil {
-		return strings.TrimSpace(d + ", " + window)
+func dayLine(d calendar.Date, window string) string {
+	label := d.String()
+	if t, err := time.Parse("2006-01-02", label); err == nil {
+		label = t.Format("Mon, Jan 2")
 	}
-	return t.Format("Mon, Jan 2") + ", " + window
+	if window == "" {
+		return label
+	}
+	return label + ", " + window
 }
 
-// Confirmation is the booking-confirmed email. A party booking never mentions totes or kits.
+func dollars(cents int64) string {
+	return fmt.Sprintf("$%d.%02d", cents/100, cents%100)
+}
+
+func confirmationWindow(label, id string, handoff bool) string {
+	if label != "" {
+		return label
+	}
+	if w, ok := calendar.DefaultConfig().FindWindow(id, handoff); ok {
+		return w.Label
+	}
+	return id
+}
+
+// Confirmation uses the booked quote and a shared phone sign-in URL.
 func Confirmation(b bookings.Booking, d Details) Message {
 	var s strings.Builder
 	fmt.Fprintf(&s, "Hi %s,\n\n", firstName(b))
-	if isParty(b) {
-		fmt.Fprintf(&s, "Your party rental is confirmed: %s.\n\n", PartyItemsLine(b.Items))
-		if b.SelfPickup {
-			fmt.Fprintf(&s, "Pick-up: %s\n", dayLine(b.Trip.DropoffDate.String(), d.DropoffWindowLabel))
-			fmt.Fprintf(&s, "Return: %s\n\n", dayLine(b.Trip.PickupDate.String(), d.PickupWindowLabel))
-			s.WriteString("Pick up and return your items at our handoff spot during the windows you chose. " +
-				"Please wipe off food, stack the chairs and fold the tables before returning them.\n\n")
-			s.WriteString("Weather: cancel at least 48 hours before pick-up for a full deposit refund, or move to another date free, " +
-				"subject to availability.\n")
-		} else {
-			fmt.Fprintf(&s, "Delivery: %s\n", dayLine(b.Trip.DropoffDate.String(), d.DropoffWindowLabel))
-			fmt.Fprintf(&s, "Collection: %s\n\n", dayLine(b.Trip.PickupDate.String(), d.PickupWindowLabel))
-			s.WriteString("We leave everything stacked at a ground-level spot within about 50 feet of our vehicle. " +
-				"Please wipe off food, stack the chairs and fold the tables before we collect them. " +
-				"Setup and takedown are not included.\n\n")
-			s.WriteString("Weather: cancel at least 48 hours before delivery for a full deposit refund, or move to another date free, " +
-				"subject to availability.\n")
-		}
-	} else {
-		s.WriteString("Your tote rental is confirmed.\n\n")
-		fmt.Fprintf(&s, "Delivery: %s\n", dayLine(b.Trip.DropoffDate.String(), d.DropoffWindowLabel))
-		fmt.Fprintf(&s, "Collection: %s\n\n", dayLine(b.Trip.PickupDate.String(), d.PickupWindowLabel))
-		s.WriteString("Cancel at least 72 hours before delivery for a full deposit refund.\n")
-	}
-	if d.ManageURL != "" {
-		fmt.Fprintf(&s, "\nTo view or manage your reservation, open your sign-in link and verify the phone number on your booking: %s\n", d.ManageURL)
-	}
-	s.WriteString("\n" + CrossSell(b, d.SiteURL) + "\n\nThanks,\nDaywagon\n")
 	subject := "Your Daywagon booking is confirmed"
 	if isParty(b) {
 		subject = "Your Daywagon party rental is confirmed"
+		fmt.Fprintf(&s, "Your party rental is confirmed: %s.\n", PartyItemsLine(b.Items))
+	} else {
+		s.WriteString("Your tote rental is confirmed.\n")
+		for _, item := range b.Quote.Lines {
+			switch item.Code {
+			case "base", "big_totes", "small_totes", "dollies":
+				fmt.Fprintf(&s, "• %s\n", item.Label)
+			}
+		}
 	}
+	outbound, inbound := "Delivery", "Collection"
+	if b.SelfPickup {
+		outbound = "Pick-up"
+	}
+	if b.SelfReturn {
+		inbound = "Return by"
+	}
+	drop := confirmationWindow(d.DropoffWindowLabel, b.Trip.DropoffWindow, b.SelfPickup)
+	pick := confirmationWindow(d.PickupWindowLabel, b.Trip.PickupWindow, b.SelfReturn)
+	if b.SelfReturn {
+		if isParty(b) {
+			inbound = "Return"
+		} else {
+			pick = ""
+		}
+	}
+	fmt.Fprintf(&s, "\n%s: %s\n", outbound, dayLine(b.Trip.DropoffDate, drop))
+	if !b.SelfPickup && b.Dropoff.Label != "" {
+		fmt.Fprintln(&s, b.Dropoff.Label)
+	}
+	fmt.Fprintf(&s, "%s: %s\n", inbound, dayLine(b.Trip.PickupDate, pick))
+	if !b.SelfReturn && b.Pickup != nil && b.Pickup.Label != "" && b.Pickup.Label != b.Dropoff.Label {
+		fmt.Fprintln(&s, b.Pickup.Label)
+	}
+	if b.Handoff != nil && (b.SelfPickup || b.SelfReturn) {
+		fmt.Fprintf(&s, "Handoff spot: %s %s\n", b.Handoff.Label, b.Handoff.Address)
+		if b.Handoff.Instructions != "" {
+			fmt.Fprintln(&s, b.Handoff.Instructions)
+		}
+	}
+	if isParty(b) && b.SelfPickup {
+		s.WriteString("Pick up and return your items at our handoff spot during the windows you chose. Please wipe off food, stack the chairs and fold the tables before returning them.\n")
+	} else if isParty(b) {
+		s.WriteString("We leave everything stacked at a ground-level spot within about 50 feet of our vehicle. Setup and takedown are not included.\n")
+	}
+
+	deposit := int64(0)
+	if b.DepositPaidAt != "" || b.DepositPaymentIntentID != "" {
+		deposit = b.Quote.DepositCents
+	}
+	fmt.Fprintf(&s, "\nRental total: %s\nDeposit paid: %s\nRemaining rental balance: %s\n",
+		dollars(b.Quote.TotalCents), dollars(deposit), dollars(max(0, b.Quote.TotalCents-deposit)))
+	if d.SiteURL != "" {
+		fmt.Fprintf(&s, "\nManage your reservation: %s/?page=reservation\nEnter the phone number on your booking and verify the code we text you.\n", strings.TrimRight(d.SiteURL, "/"))
+	}
+	hours := 72
+	if isParty(b) {
+		hours = 48
+	}
+	fmt.Fprintf(&s, "\nCancel at least %d hours before %s for a full deposit refund.", hours, strings.ToLower(outbound))
+	if isParty(b) {
+		s.WriteString(" You can also move to another date free before then, subject to availability.")
+	}
+	s.WriteString("\n")
+	s.WriteString("\n" + CrossSell(b, d.SiteURL) + "\n\nThanks,\nDaywagon\n")
 	return Message{Subject: subject, Body: s.String()}
 }
 

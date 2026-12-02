@@ -11,11 +11,13 @@ import {
 import { App } from './App';
 import {
   DatePicker,
+  DayCalendar,
   pickupOptions,
   unavailableText,
   useDateSelection,
 } from './DatePicker';
 import type { AvailabilityDay, QuoteRequest } from './api';
+import { addDays } from './dates';
 
 vi.mock('./map', () => ({
   createMap: () => ({ setTrips() {}, fitToContent() {}, destroy() {} }),
@@ -136,7 +138,7 @@ const pickDropSat5 = async () => {
   fireEvent.click(await btn(/Saturday, December 5$/));
   click('Delivery Sat Dec 5, 8–11 AM');
 };
-// The pickup strip is up once a drop-off is chosen.
+// The collection calendar is open once a delivery time is chosen.
 const pickSat12 = () => {
   click(/Saturday, December 12$/);
   click('Collection Sat Dec 12, 1–4 PM');
@@ -151,7 +153,7 @@ afterEach(() => {
 });
 
 describe('date picker', () => {
-  it('asks for availability from today for the current packs and lists weekend days by week', async () => {
+  it('asks for availability from today for the current packs and shows a month with labeled weekdays', async () => {
     const f = stub({});
     picker();
     await btn(/Saturday, December 5$/);
@@ -163,23 +165,19 @@ describe('date picker', () => {
         Date.parse(url.searchParams.get('from')!)) /
       86_400_000;
     expect(span).toBe(61);
-    // chips by weekend, with weekday, day and month; weekdays without windows are not offered
-    const strip = screen.getByRole('group', { name: 'Delivery day' });
-    expect(within(strip).getByText('Weekend of Dec 5')).toBeTruthy();
-    expect(within(strip).getByText('Weekend of Dec 12')).toBeTruthy();
-    const sat5 = within(strip).getByRole('button', {
+    const grid = screen.getByRole('group', { name: 'Delivery day' });
+    expect(screen.getByText('December 2026')).toBeTruthy();
+    expect(within(grid).getByText('Monday')).toBeTruthy();
+    expect(within(grid).getByText('Sunday')).toBeTruthy();
+    const sat5 = within(grid).getByRole('button', {
       name: /Saturday, December 5$/,
     });
-    expect(sat5.textContent).toMatch(/^Sat5Dec/);
-    // Label in Name (WCAG 2.5.3): the name contains the visible chip text, so "click Sat 5 Dec" works by voice.
-    expect(sat5.getAttribute('aria-label')).toBeNull();
-    expect((sat5.textContent ?? '').replace(/, .*$/, '')).toBe('Sat5Dec');
     expect(sat5.getAttribute('aria-pressed')).toBe('false');
     expect(
-      within(strip).getByRole('button', { name: /Sunday, December 6$/ }),
+      within(grid).getByRole('button', { name: /Sunday, December 6$/ }),
     ).toBeTruthy();
     expect(
-      within(strip).queryByRole('button', { name: /Monday, December 7$/ }),
+      within(grid).queryByRole('button', { name: /Monday, December 7$/ }),
     ).toBeNull();
     // windows only show for the selected day
     expect(screen.queryByRole('button', { name: /^Delivery Sat/ })).toBeNull();
@@ -248,27 +246,13 @@ describe('date picker', () => {
     expect(screen.getByRole('status').className).toBe('sr-only');
   });
 
-  it('scrolls the pickup strip into view, smoothly unless the user prefers reduced motion', async () => {
+  it('moves focus to collection without scrolling away the page header', async () => {
     stub({});
-    const scroll = vi.fn();
-    Element.prototype.scrollIntoView = scroll;
-    const mm = (reduce: boolean) =>
-      vi.stubGlobal('matchMedia', () => ({ matches: reduce }));
-    try {
-      mm(false);
-      const first = picker();
-      await pickDropSat5();
-      expect(scroll).toHaveBeenCalledTimes(1);
-      expect(scroll.mock.calls[0][0]).toMatchObject({ behavior: 'smooth' });
-      first.unmount();
-      mm(true);
-      picker();
-      await pickDropSat5();
-      expect(scroll.mock.calls[1][0]).toMatchObject({ behavior: 'auto' });
-    } finally {
-      // @ts-expect-error restore jsdom's lack of scrollIntoView
-      delete Element.prototype.scrollIntoView;
-    }
+    picker();
+    await pickDropSat5();
+    expect(document.activeElement).toBe(
+      screen.getByRole('heading', { name: '2. Collection day' }),
+    );
   });
 
   it('disables sold-out delivery days and labels them', async () => {
@@ -281,7 +265,7 @@ describe('date picker', () => {
     expect(booked.textContent).toContain('Sold out');
     // Dec 12 has no kits; Sun Dec 27 has kits but no later day in the data to be collected on
     expect(screen.getAllByText('Sold out')).toHaveLength(1);
-    expect(screen.getAllByText('Unavailable')).toHaveLength(1);
+    expect(screen.getAllByText('Closed')).toHaveLength(1);
     expect(
       screen
         .getByRole('button', { name: /Saturday, December 5$/ })
@@ -328,28 +312,31 @@ describe('date picker', () => {
     ).toBe(false);
   });
 
-  it('limits pickup days to the plan length', async () => {
+  it('limits pickup days to the plan length and suggests the longest available stay', async () => {
     stub({});
     const { unmount } = picker();
     await pickDropSat5();
     // 1 week: Sun Dec 6 and Sat Dec 12 are in range, Sun Dec 13 is day 8
-    const strip = () => screen.getByRole('group', { name: 'Collection day' });
+    const grid = () => screen.getByRole('group', { name: 'Collection day' });
     const names = () =>
-      within(strip())
+      within(grid())
         .getAllByRole('button')
         .map((b) => b.querySelector('.sr-only')?.textContent);
-    expect(names()).toEqual([
-      ', Sunday, December 6',
-      ', Saturday, December 12',
-    ]);
+    expect(names()).toEqual(['Sunday, December 6', 'Saturday, December 12']);
+    expect(screen.getByText(/Suggested collection: Sat Dec 12/)).toBeTruthy();
+    expect(
+      screen
+        .getByRole('button', { name: /Saturday, December 12$/ })
+        .getAttribute('aria-pressed'),
+    ).toBe('false');
     unmount();
     picker({ planDays: 14 });
     await pickDropSat5();
     expect(names()).toEqual([
-      ', Sunday, December 6',
-      ', Saturday, December 12',
-      ', Sunday, December 13',
-      ', Saturday, December 19',
+      'Sunday, December 6',
+      'Saturday, December 12',
+      'Sunday, December 13',
+      'Saturday, December 19',
     ]);
   });
 
@@ -380,7 +367,7 @@ describe('date picker', () => {
         within(pickups).getByRole('button', { name }).hasAttribute('disabled'),
       ).toBe(true);
     }
-    expect(within(pickups).getAllByText('Unavailable')).toHaveLength(3);
+    expect(within(pickups).getAllByText('Closed')).toHaveLength(3);
   });
 
   it('does not offer a drop-off day that has no feasible pickup', async () => {
@@ -455,6 +442,30 @@ describe('date picker', () => {
     await waitFor(() => expect(releaseCalls(f)).toHaveLength(2));
   });
 
+  it('waits for the old hold to release before fetching open dates after Change dates', async () => {
+    let finishRelease!: (result: Response) => void;
+    const release = new Promise<Response>((resolve) => {
+      finishRelease = resolve;
+    });
+    const f = stub({});
+    const handler = f.getMockImplementation()!;
+    f.mockImplementation((url, init) =>
+      init?.method === 'DELETE' ? release : handler(url, init),
+    );
+    picker();
+    await pickDropSat5();
+    pickSat12();
+    click('Hold these dates');
+    await screen.findByText(/^Held until /);
+    click('Change dates');
+    await waitFor(() => expect(releaseCalls(f)).toHaveLength(1));
+    expect(availCalls(f)).toHaveLength(1);
+    expect(screen.getByText('Loading dates…')).toBeTruthy();
+    finishRelease(new Response(null, { status: 204 }));
+    await btn(/Saturday, December 5$/);
+    expect(availCalls(f)).toHaveLength(2);
+  });
+
   it('releases the hold when the plan changes, and ignores a failed release', async () => {
     const f = stub({});
     f.mockImplementation((url: string, init?: RequestInit) => {
@@ -480,7 +491,8 @@ describe('date picker', () => {
     await screen.findByText(/^Held until /);
     rerender(<Harness plan="2w" planDays={14} selfReturn={false} />);
     await waitFor(() => expect(releaseCalls(f)).toHaveLength(1));
-    expect(screen.getByText(/^Held until /)).toBeTruthy();
+    await btn(/Saturday, December 5$/);
+    expect(screen.queryByText(/^Held until /)).toBeNull();
   });
 
   it('tells the customer when the hold expires and refetches', async () => {
@@ -505,26 +517,118 @@ describe('date picker', () => {
     await waitFor(() => expect(availCalls(f)).toHaveLength(2));
   });
 
-  it.each([
-    ['sold_out', 'Those dates just got taken. Pick another day.'],
-    ['window_full', 'That time window just filled up. Pick another time.'],
-  ])('clears and refetches after %s', async (code, message) => {
-    const f = stub({ hold: () => json({ error: code }, 409) });
+  it('refreshes a sold-out day and clears only infeasible choices', async () => {
+    let lost = false;
+    const f = stub({
+      days: () =>
+        makeDays(
+          lost ? { '2026-12-05': { available: false, fits: false } } : {},
+        ),
+      hold: () => {
+        lost = true;
+        return json({ error: 'sold_out' }, 409);
+      },
+    });
     picker();
     await pickDropSat5();
     pickSat12();
-    fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
-    await waitFor(() =>
-      expect(screen.getByRole('status').textContent).toBe(message),
+    click('Hold these dates');
+    await btn(/Saturday, December 5 Sold out/i);
+    expect(screen.getByRole('status').textContent).toContain(
+      'Availability changed.',
     );
-    await waitFor(() => expect(availCalls(f)).toHaveLength(2));
+    expect(availCalls(f)).toHaveLength(2);
     expect(
       screen.queryByRole('heading', { name: '2. Collection day' }),
     ).toBeNull();
     expect(
-      (await btn(/Saturday, December 5$/)).getAttribute('aria-pressed'),
-    ).toBe('false');
+      (
+        screen.getByRole('button', {
+          name: 'Hold these dates',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    expect(releaseCalls(f)).toHaveLength(0);
   });
+
+  it.each([
+    [
+      'Delivery Sat Dec 5, 8–11 AM',
+      'Delivery Sat Dec 5, 1–4 PM',
+      '2026-12-05',
+      'sat-am',
+    ],
+    [
+      'Collection Sat Dec 12, 1–4 PM',
+      'Collection Sat Dec 12, 8–11 AM',
+      '2026-12-12',
+      'sat-pm',
+    ],
+  ])(
+    'keeps the other window and selected calendar day when %s fills',
+    async (full, replacement, date, id) => {
+      let filled = false;
+      const f = stub({
+        days: () =>
+          makeDays().map((day) =>
+            filled && day.date === date
+              ? {
+                  ...day,
+                  windows: day.windows.map((w) =>
+                    w.id === id
+                      ? { ...w, available: false, reason: 'full' }
+                      : w,
+                  ),
+                }
+              : day,
+          ),
+        hold: () => {
+          if (filled)
+            return json(
+              {
+                holdId: 'fresh',
+                expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+              },
+              201,
+            );
+          filled = true;
+          return json({ error: 'window_full' }, 409);
+        },
+      });
+      picker();
+      await pickDropSat5();
+      pickSat12();
+      click('Hold these dates');
+      expect(
+        ((await btn(full + ' — Full')) as HTMLButtonElement).disabled,
+      ).toBe(true);
+      expect(
+        (
+          screen.getByRole('button', {
+            name: 'Hold these dates',
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(true);
+      const selectedDay = screen.getByRole('button', {
+        name:
+          date === '2026-12-05'
+            ? /Saturday, December 5$/
+            : /Saturday, December 12$/,
+      });
+      expect(selectedDay.getAttribute('aria-pressed')).toBe('true');
+      click(replacement);
+      click('Hold these dates');
+      await screen.findByText(/^Held until /);
+      expect(holdBodies(f)).toHaveLength(2);
+      expect(holdBodies(f)[1]).toMatchObject({
+        dropoffDate: '2026-12-05',
+        dropoffWindow: id === 'sat-am' ? 'sat-pm' : 'sat-am',
+        pickupDate: '2026-12-12',
+        pickupWindow: id === 'sat-pm' ? 'sat-am' : 'sat-pm',
+      });
+      expect(releaseCalls(f)).toHaveLength(0);
+    },
+  );
 
   it('labels unavailable staffed windows and allows a self-return on a day with no crew slot', async () => {
     const windows = [
@@ -636,45 +740,55 @@ describe('date picker', () => {
     await btn(/Saturday, December 5$/);
   });
 
-  it('shows a scroll hint and auto-scrolls to the first open weekend when early weekends are sold out', async () => {
-    stub({
-      days: () =>
-        makeDays({
-          '2026-12-05': { available: false, fits: false },
-          '2026-12-06': { available: false, fits: false },
-        }),
-    });
-    const origOffsetLeft = Object.getOwnPropertyDescriptor(
-      HTMLElement.prototype,
-      'offsetLeft',
-    );
-    Object.defineProperty(HTMLElement.prototype, 'offsetLeft', {
-      configurable: true,
-      get() {
-        return this.getAttribute?.('data-has-open') === 'true' ? 320 : 0;
+  it('navigates and moves keyboard focus across a December to January rollover', () => {
+    const select = vi.fn();
+    const options = Array.from({ length: 7 }, (_, i) => ({
+      enabled: i !== 2,
+      day: {
+        date: addDays('2026-12-29', i),
+        windows: [],
+        available: true,
+        fits: true,
+        pickupFits: true,
       },
+    }));
+    render(
+      <DayCalendar
+        label="Delivery day"
+        options={options}
+        selected={null}
+        onSelect={select}
+      />,
+    );
+    expect(screen.getByText('December 2026')).toBeTruthy();
+    const previous = screen.getByRole('button', {
+      name: 'Previous month for delivery day',
     });
-    try {
-      picker();
-      await btn(/Saturday, December 12$/);
-      expect(screen.getByText('Choose a weekend')).toBeTruthy();
-      expect(
-        screen.getByRole('button', { name: 'More delivery days' }),
-      ).toBeTruthy();
-      const strip = screen.getByRole('group', { name: 'Delivery day' });
-      await waitFor(() => expect(strip.scrollLeft).toBe(320));
-    } finally {
-      if (origOffsetLeft) {
-        Object.defineProperty(
-          HTMLElement.prototype,
-          'offsetLeft',
-          origOffsetLeft,
-        );
-      } else {
-        // @ts-expect-error restore jsdom default
-        delete HTMLElement.prototype.offsetLeft;
-      }
-    }
+    expect(previous.getAttribute('aria-disabled')).toBe('true');
+    expect(
+      (
+        screen.getByRole('button', {
+          name: /Thursday, December 31 Unavailable/,
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    const dec = screen.getByRole('button', { name: /Wednesday, December 30$/ });
+    dec.focus();
+    fireEvent.keyDown(dec, { key: 'ArrowRight' });
+    expect(screen.getByText('January 2027')).toBeTruthy();
+    const jan = screen.getByRole('button', { name: /Friday, January 1$/ });
+    expect(document.activeElement).toBe(jan);
+    fireEvent.click(jan);
+    expect(select).toHaveBeenCalledWith('2027-01-01');
+    fireEvent.click(previous);
+    expect(screen.getByText('December 2026')).toBeTruthy();
+    click('Next month for delivery day');
+    expect(screen.getByText('January 2027')).toBeTruthy();
+    expect(
+      screen
+        .getByRole('button', { name: 'Next month for delivery day' })
+        .getAttribute('aria-disabled'),
+    ).toBe('true');
   });
 });
 
@@ -811,6 +925,13 @@ describe('quote page dates', () => {
       screen.getByRole('switch', { name: /I'll return it myself/ }),
     );
     await screen.findAllByText('$148.73');
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole('button', { name: /Pick (delivery )?dates/ })
+          .hasAttribute('disabled'),
+      ).toBe(false),
+    );
   }
 
   const card = () => screen.getByRole('region', { name: 'Your price' });
@@ -819,18 +940,21 @@ describe('quote page dates', () => {
     const f = stubPage();
     render(<App />);
     expect(
-      screen.queryByRole('button', { name: 'Pick delivery dates' }),
-    ).toBeNull();
+      screen
+        .getByRole('button', { name: 'Pick delivery dates' })
+        .hasAttribute('disabled'),
+    ).toBe(true);
     await quoted();
     expect(card().textContent).not.toContain('Booking opens soon');
-    expect(
-      within(card()).queryByRole('button', { name: 'Pick delivery dates' }),
-    ).toBeNull();
-    const cta = screen.getByRole('button', { name: 'Pick delivery dates' });
+    const cta = within(card()).getByRole('button', {
+      name: 'Pick delivery dates',
+    });
     expect(cta.hasAttribute('disabled')).toBe(false);
     expect(screen.queryByRole('region', { name: 'Delivery dates' })).toBeNull();
     fireEvent.click(cta);
-    expect(screen.getByRole('region', { name: 'Delivery dates' })).toBeTruthy();
+    expect(
+      await screen.findByRole('region', { name: 'Delivery dates' }),
+    ).toBeTruthy();
     await btn(/Saturday, December 5$/);
     expect(availCalls(f as never)).toHaveLength(1);
   });

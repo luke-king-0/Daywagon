@@ -6,6 +6,7 @@ import (
 
 	"github.com/luke-king-0/Daywagon/api/internal/bookings"
 	"github.com/luke-king-0/Daywagon/api/internal/calendar"
+	"github.com/luke-king-0/Daywagon/api/internal/pricing"
 	"github.com/luke-king-0/Daywagon/api/internal/stock"
 )
 
@@ -30,7 +31,7 @@ func TestPartyConfirmationNeverSaysTotes(t *testing.T) {
 			t.Errorf("party confirmation mentions %q:\n%s", bad, m.Body)
 		}
 	}
-	for _, want := range []string{"Hi Pat,", "24 chairs, 4 6 ft tables and 1 cooler", "Fri, May 14, Fri 5–8 PM", "Mon, May 17, Mon 5–8 PM", "stacked", "48 hours", "?manage=link"} {
+	for _, want := range []string{"Hi Pat,", "24 chairs, 4 6 ft tables and 1 cooler", "Fri, May 14, Fri 5–8 PM", "Mon, May 17, Mon 5–8 PM", "stacked", "48 hours", "/?page=reservation"} {
 		if !strings.Contains(m.Body, want) {
 			t.Errorf("party confirmation missing %q:\n%s", want, m.Body)
 		}
@@ -100,5 +101,26 @@ func TestPartySelfPickupConfirmationUsesWillCallCopy(t *testing.T) {
 		if strings.Contains(m.Body, bad) {
 			t.Errorf("will-call confirmation still says %q:\n%s", bad, m.Body)
 		}
+	}
+}
+
+func TestConfirmationShowsBookedAmountsAndSharedLookup(t *testing.T) {
+	b := party()
+	b.Quote = pricing.Result{TotalCents: 17827, DepositCents: 2500}
+	b.DepositPaymentIntentID = "pi_test"
+	b.Trip.DropoffWindow = "wkd-1700"
+	d := Details{SiteURL: "https://daywagon.example/", ManageURL: "private-url"}
+	m := Confirmation(b, d)
+	for _, want := range []string{"Rental total: $178.27", "Deposit paid: $25.00", "Remaining rental balance: $153.27", "https://daywagon.example/?page=reservation", "5–7 pm"} {
+		if !strings.Contains(m.Body, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	if strings.Contains(m.Body, d.ManageURL) {
+		t.Fatal("confirmation contains a private URL")
+	}
+	b.Quote.TotalCents = 2500
+	if !strings.Contains(Confirmation(b, d).Body, "Remaining rental balance: $0.00") {
+		t.Fatal("full payment missing")
 	}
 }
