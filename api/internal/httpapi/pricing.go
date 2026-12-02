@@ -101,7 +101,7 @@ func pricingConfig(cfg config.Config, store stock.Store) http.HandlerFunc {
 			SelfPickupDiscountCents: c.SelfPickupDiscountCents,
 			DepositCents:            c.DepositCents,
 			Plans:                   plans,
-			AddOns:                  []addOnJSON{pack("bigTotes", c.BigTotes), pack("smallTotes", c.SmallTotes), pack("dollies", c.Dollies)},
+			AddOns:                  []addOnJSON{pack("bigTotes", c.BigTotes), pack("dollies", c.Dollies)},
 			Version:                 c.Version,
 			TermsVersion:            c.TermsVersion,
 			SelfPickupAvailable:     cal.Handoff.Enabled,

@@ -212,7 +212,6 @@ describe('confirmed and delivered actions', () => {
     click('More big totes back');
     expect(screen.queryByText('Something is short')).toBeNull();
     click('Fewer dollies back');
-    click('Fewer small totes back');
     expect(screen.getByText('Dollies: 0 back of 1, 1 short')).toBeTruthy();
     click(screen.getByRole('button', { name: 'Yes, mark collected' }));
     expect(
@@ -222,7 +221,6 @@ describe('confirmed and delivered actions', () => {
     ).toBeTruthy();
     expect(post(calls, 'collected')?.body).toEqual({
       bigTotes: 2,
-      smallTotes: 0,
       dollies: 0,
     });
   });
@@ -1143,7 +1141,6 @@ describe('day view quick actions', () => {
     expect(await screen.findByText('Ann Lee: Marked collected.')).toBeTruthy();
     expect(post(calls, 'collected')?.body).toEqual({
       bigTotes: 1,
-      smallTotes: 1,
       dollies: 0,
     });
   });

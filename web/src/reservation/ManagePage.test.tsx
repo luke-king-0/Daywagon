@@ -216,9 +216,7 @@ describe('manage page', () => {
     expect(screen.getByText('Confirmed')).toBeTruthy();
     expect(screen.getByText('Sat Dec 12, 8–11 AM')).toBeTruthy();
     expect(screen.getByText('Sat Dec 19, 1–4 PM')).toBeTruthy();
-    expect(
-      screen.getByText('25 big totes, 5 small totes, 1 dolly'),
-    ).toBeTruthy();
+    expect(screen.getByText('25 big totes, 1 dolly')).toBeTruthy();
     expect(screen.getByText('10 Drop St, Batavia')).toBeTruthy();
     expect(screen.getByText('20 Pick Rd, Mt Orab')).toBeTruthy();
     expect(screen.getByText('Paid')).toBeTruthy();

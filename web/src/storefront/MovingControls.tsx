@@ -27,12 +27,6 @@ const ADD_ONS: {
     noun: (q) => `${q} big totes`,
   },
   {
-    key: 'smallTotes',
-    label: 'small totes',
-    extra: 'Small tote packs',
-    noun: (q) => `${q} small totes`,
-  },
-  {
     key: 'dollies',
     label: 'dollies',
     extra: 'Extra dollies',
@@ -64,7 +58,7 @@ export function MovingControls({
     >
       <h2 id="moving-options-title">Build your moving kit</h2>
       <p class="storefront-hint">
-        Every kit includes 20 big totes, 5 small totes and a dolly.
+        Every kit includes 25 large 27-gallon totes and a dolly.
       </p>
       <div class="group">
         <span class="group-label" id="plan-label">

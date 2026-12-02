@@ -594,7 +594,7 @@ describe('day view', () => {
       am.getByRole('link', { name: 'Directions' }).getAttribute('href'),
     ).toBe('https://maps.apple.com/?daddr=39.07,-84.17');
     expect(am.getByText('10 Drop St, Batavia', { exact: false })).toBeTruthy();
-    expect(am.getByText('2 big totes, 1 small tote, 1 dolly')).toBeTruthy();
+    expect(am.getByText('2 big totes, 1 dolly')).toBeTruthy();
     expect(am.getByText('Confirmed')).toBeTruthy();
     expect(am.getByText('Pending review')).toBeTruthy();
     expect(pm.getByText('Needs attention')).toBeTruthy();

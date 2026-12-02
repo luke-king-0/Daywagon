@@ -256,19 +256,19 @@ describe('quote screen, pricing and revealed', () => {
     render(<App />);
     await screen.findByText('First 15 road miles each way are free');
     const preset = screen.getByRole('button', {
-      name: /3 bedrooms.*30 big totes.*\+\$40/,
+      name: /3 bedrooms.*35 large totes.*\+\$40/,
     });
     fireEvent.click(preset);
     const count = screen.getByRole('spinbutton', {
       name: 'Big tote packs count',
     }) as HTMLInputElement;
     expect(count.value).toBe('2');
-    expect(count.closest('.addon')?.textContent).toContain('30 big totes');
+    expect(count.closest('.addon')?.textContent).toContain('35 big totes');
     expect(preset.getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByText('$169.00')).toBeTruthy();
     fireEvent.input(count, { target: { value: '3' } });
     expect(preset.getAttribute('aria-pressed')).toBe('false');
-    expect(count.closest('.addon')?.textContent).toContain('35 big totes');
+    expect(count.closest('.addon')?.textContent).toContain('40 big totes');
     expect(screen.getByText('$189.00')).toBeTruthy();
   });
 

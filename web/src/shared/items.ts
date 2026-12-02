@@ -20,13 +20,6 @@ export const TOTE_ROWS: CountRow[] = [
     many: 'big totes',
   },
   {
-    key: 'smallTotes',
-    label: 'Small totes',
-    noun: 'small totes',
-    one: 'small tote',
-    many: 'small totes',
-  },
-  {
     key: 'dollies',
     label: 'Dollies',
     noun: 'dollies',

@@ -24,7 +24,7 @@ const (
 )
 
 // Types lists every stock type in a fixed order.
-var Types = append([]string{BigTotes, SmallTotes, Dollies}, pricing.PartySKUs()...)
+var Types = append([]string{BigTotes, Dollies}, pricing.PartySKUs()...)
 
 // Errors; callers map them to API error codes.
 var (
@@ -60,24 +60,24 @@ type Config struct {
 }
 
 // DefaultConfig returns the launch stock. PROPOSED, not founder-confirmed (roadmap D7 and D16): the stock counts
-// and the kit contents (20 big + 5 small totes + 1 dolly).
+// and the kit contents (25 large totes + 1 dolly).
 func DefaultConfig() Config {
-	limits := map[string]int{BigTotes: 30, SmallTotes: 10, Dollies: 2}
+	limits := map[string]int{BigTotes: 30, Dollies: 2}
 	for sku, item := range pricing.DefaultConfig().Party.Items {
 		limits[sku] = item.Max
 	}
 	return Config{
 		Limits: limits,
-		Kit:    Need{BigTotes: 20, SmallTotes: 5, Dollies: 1},
+		Kit:    Need{BigTotes: 25, Dollies: 1},
 	}
 }
 
 // NeedFor is the kit plus each add-on pack count times the pack quantity.
 func NeedFor(cfg Config, pc pricing.Config, a pricing.AddOns) Need {
 	return Need{
-		BigTotes:   cfg.Kit[BigTotes] + a.BigTotePacks*pc.BigTotes.Qty,
-		SmallTotes: cfg.Kit[SmallTotes] + a.SmallTotePacks*pc.SmallTotes.Qty,
-		Dollies:    cfg.Kit[Dollies] + a.DollyPacks*pc.Dollies.Qty,
+		BigTotes: cfg.Kit[BigTotes] + a.BigTotePacks*pc.BigTotes.Qty,
+
+		Dollies: cfg.Kit[Dollies] + a.DollyPacks*pc.Dollies.Qty,
 	}
 }
 

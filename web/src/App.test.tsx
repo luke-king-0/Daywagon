@@ -336,18 +336,18 @@ describe('quote page', () => {
     fireEvent.click(screen.getByRole('radio', { name: '2 weeks $179' }));
     await waitFor(() => expect(quoteBodies(f)).toHaveLength(2));
     expect(quoteBodies(f)[1].plan).toBe('2w');
-    fireEvent.click(screen.getByRole('button', { name: 'Add 5 small totes' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add 5 big totes' }));
     await waitFor(() => expect(quoteBodies(f)).toHaveLength(3));
     expect(quoteBodies(f)[2].addOns).toEqual({
-      bigTotes: 0,
-      smallTotes: 1,
+      bigTotes: 1,
+      smallTotes: 0,
       dollies: 0,
     });
     fireEvent.click(screen.getByRole('button', { name: 'Add a dolly' }));
     await waitFor(() => expect(quoteBodies(f)).toHaveLength(4));
     expect(quoteBodies(f)[3].addOns).toEqual({
-      bigTotes: 0,
-      smallTotes: 1,
+      bigTotes: 1,
+      smallTotes: 0,
       dollies: 1,
     });
   });
@@ -647,12 +647,10 @@ describe('landing and home-size helper', () => {
     await waitFor(() => expect(quoteBodies(f)).toHaveLength(2));
     expect(quoteBodies(f)[1].addOns).toEqual({
       bigTotes: 2,
-      smallTotes: 1,
+      smallTotes: 0,
       dollies: 0,
     });
-    expect(
-      screen.getByText('30 big totes, 10 small totes, 1 dolly'),
-    ).toBeTruthy();
+    expect(screen.getByText('35 large totes, 1 dolly')).toBeTruthy();
   });
 });
 
@@ -739,12 +737,10 @@ describe('home-size presets', () => {
     fireEvent.click(
       within(sizes).getByRole('button', { name: /^4\+ bedrooms/ }),
     );
-    expect(counts()).toEqual(['4', '2', '1']);
-    expect(
-      within(sizes).getByText('40 big totes, 15 small totes, 2 dollies'),
-    ).toBeTruthy();
+    expect(counts()).toEqual(['4', '1']);
+    expect(within(sizes).getByText('45 large totes, 2 dollies')).toBeTruthy();
     fireEvent.click(within(sizes).getByRole('button', { name: /^Studio/ }));
-    expect(counts()).toEqual(['0', '0', '0']);
+    expect(counts()).toEqual(['0', '0']);
   });
 });
 
@@ -765,7 +761,7 @@ describe('pricing from the API', () => {
       await screen.findByRole('radio', { name: '2 weeks $179' }),
     ).toBeTruthy();
     expect(screen.getByText('10 per pack · $30 per pack')).toBeTruthy();
-    expect(screen.getByText('5 per pack · $12.50 per pack')).toBeTruthy();
+    expect(screen.queryByText('Small tote packs')).toBeNull();
     expect(
       screen.getByRole('button', { name: 'Add 10 big totes' }),
     ).toBeTruthy();

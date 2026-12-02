@@ -22,7 +22,6 @@ export const FALLBACK_PRICING: Pricing = {
   ],
   addOns: [
     { key: 'bigTotes', qty: 5, priceCents: 2000, max: 10 },
-    { key: 'smallTotes', qty: 5, priceCents: 1500, max: 10 },
     { key: 'dollies', qty: 1, priceCents: 1000, max: 10 },
   ],
   version: '',

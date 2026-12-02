@@ -966,7 +966,7 @@ func TestAWSNativeMapsAndNoLegacyKeys(t *testing.T) {
 	if err := a.SetStatus(ctx, id, StatusPendingPayment, StatusConfirmed); err != nil {
 		t.Fatal(err)
 	}
-	out, back := ToteCounts(20, 5, 1), ToteCounts(19, 5, 1)
+	out, back := ToteCounts(20, 1), ToteCounts(19, 1)
 	if err := a.Apply(ctx, id, Transition{
 		From: StatusConfirmed, To: StatusDelivered,
 		Entry: HistoryEntry{Action: "delivered", At: "2026-12-05T10:00:00Z", Details: HistoryDetails{Counts: &out}},
@@ -1672,7 +1672,7 @@ func TestApplyBothStores(t *testing.T) {
 			if got := scheduleOf(t, s); len(got) != 2 || got[0].Status != StatusDelivered || got[1].Status != StatusDelivered {
 				t.Fatalf("schedule after delivered = %+v", got)
 			}
-			out, back := ToteCounts(21, 5, 1), ToteCounts(20, 5, 1)
+			out, back := ToteCounts(21, 1), ToteCounts(20, 1)
 			e2 := HistoryEntry{Action: "collected", At: "2026-12-12T10:00:00Z", Details: HistoryDetails{Counts: &back}}
 			if err := s.Apply(ctx, id, Transition{From: StatusDelivered, To: StatusCollected, Entry: e2, CountsOut: &out, CountsReturned: &back, MissingItems: true}); err != nil {
 				t.Fatal(err)
@@ -1965,16 +1965,15 @@ func TestAWSApplyOnlyIfNoRefundRaceCondition(t *testing.T) {
 }
 
 func TestCountsShort(t *testing.T) {
-	out := ToteCounts(20, 5, 1)
+	out := ToteCounts(20, 1)
 	for _, tc := range []struct {
 		back Counts
 		want bool
 	}{
-		{ToteCounts(19, 5, 1), true},
-		{ToteCounts(20, 4, 1), true},
-		{ToteCounts(20, 5, 0), true},
-		{ToteCounts(20, 5, 1), false},
-		{ToteCounts(21, 6, 2), false},
+		{ToteCounts(19, 1), true},
+		{ToteCounts(20, 0), true},
+		{ToteCounts(20, 1), false},
+		{ToteCounts(21, 2), false},
 	} {
 		if got := tc.back.Short(out); got != tc.want {
 			t.Errorf("(%+v).Short(%+v) = %v, want %v", tc.back, out, got, tc.want)

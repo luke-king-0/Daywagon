@@ -188,8 +188,7 @@ condition. Use the corresponding `readyborrow-prod-*` tables in the Prod account
 
 Reservation times use local America/New_York time. `endsAt` is exclusive and includes the turnaround buffer.
 Filter on `endsAt` as well if a reservation's key shares the window start. The inventory map drives live capacity,
-and reservation rows provide history. Large totes, small totes, and dollies use `bigTotes`, `smallTotes`, and
-`dollies` as their item IDs.
+and reservation rows provide history. Each moving kit reserves 25 large 27-gallon totes and one dolly, using the inventory keys `bigTotes` and `dollies`.
 
 `deleteAfter` is DynamoDB's asynchronous cleanup time in epoch seconds. Released holds and webhook markers
 expire after 30 days, and demand rows after 400 days. Admin enrolment, session, ceremony and login-attempt

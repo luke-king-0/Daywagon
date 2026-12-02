@@ -14,7 +14,7 @@ const productParty = pricing.Party
 // partyItemKeys and toteItemKeys are the counts an admin must give for each kind of booking, in display order.
 var (
 	partyItemKeys = pricing.PartySKUs()
-	toteItemKeys  = []string{"bigTotes", "smallTotes", "dollies"}
+	toteItemKeys  = []string{"bigTotes", "dollies"}
 )
 
 func isParty(b bookings.Booking) bool { return b.Product == productParty }
@@ -45,7 +45,7 @@ func orderedCounts(b bookings.Booking) bookings.Counts {
 		return bookings.Counts(partyItemsOf(b))
 	}
 	p := packsOf(b)
-	return bookings.ToteCounts(p.BigTotes, p.SmallTotes, p.Dollies)
+	return bookings.ToteCounts(p.BigTotes, p.Dollies)
 }
 
 // packsView is the tote counts a stop or detail shows. A party booking has none: its items are shown separately,

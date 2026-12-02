@@ -103,7 +103,7 @@ func TestQuoteSelfReturn(t *testing.T) {
 
 func TestQuoteWithPickup(t *testing.T) {
 	rec := &fakeRecorder{}
-	w := postQuote(rec, `{"dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":39.077,"lng":-84.177},"plan":"2w","addOns":{"bigTotes":1,"smallTotes":3,"dollies":2}}`)
+	w := postQuote(rec, `{"dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":39.077,"lng":-84.177},"plan":"2w","addOns":{"bigTotes":1,"smallTotes":0,"dollies":2}}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", w.Code, w.Body)
 	}
@@ -122,7 +122,7 @@ func TestQuoteWithPickup(t *testing.T) {
 	if math.Abs(e.TripMiles-(res.Trips[0].RoadMiles+res.Trips[1].RoadMiles)) > 0.01 {
 		t.Fatalf("TripMiles = %v", e.TripMiles)
 	}
-	if e.BigTotePacks != 1 || e.SmallTotePacks != 3 || e.DollyPacks != 2 || e.Plan != "2w" || e.SelfReturn {
+	if e.BigTotePacks != 1 || e.SmallTotePacks != 0 || e.DollyPacks != 2 || e.Plan != "2w" || e.SelfReturn {
 		t.Fatalf("entry = %+v", e)
 	}
 }

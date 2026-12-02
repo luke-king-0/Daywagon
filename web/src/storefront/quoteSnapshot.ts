@@ -69,7 +69,7 @@ export function readSavedQuote(): SavedQuote | null {
           : undefined,
       addOns: {
         bigTotes: Number(parsed.addOns.bigTotes) || 0,
-        smallTotes: Number(parsed.addOns.smallTotes) || 0,
+        smallTotes: 0,
         dollies: Number(parsed.addOns.dollies) || 0,
       },
       result: parsed.result,
