@@ -434,3 +434,38 @@ func TestConfirmedPartyPickupReplaysBelowNewMinimum(t *testing.T) {
 		t.Fatalf("replay = %d %s", w.Code, w.Body)
 	}
 }
+
+func TestPartyAvailabilityKeepsBookedPickupBelowMinimum(t *testing.T) {
+	ctx := context.Background()
+	d := nextSaturday(10)
+	items := map[string]int{pricing.Chairs: 4}
+	st := stock.NewMemory(stock.DefaultConfig().Limits)
+	hold, err := st.Hold(ctx, stock.HoldReq{Days: []calendar.Date{d}, Need: items, ExpiresAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := bookings.Booking{ID: "pickup-booking", HoldID: hold, Product: pricing.Party, Items: items, SelfPickup: true, SelfReturn: true}
+	if err := st.ClaimForBooking(ctx, hold, "", b.ID, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ConfirmForBooking(ctx, hold, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, chairs string
+		booking      *bookings.Booking
+		status       int
+		code         string
+	}{
+		{"booked items", "4", &b, http.StatusOK, ""},
+		{"different items", "5", &b, http.StatusBadRequest, "party_pickup_minimum"},
+		{"new order", "4", nil, http.StatusBadRequest, "party_pickup_minimum"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/?product=party&selfPickup=true&chairs="+tc.chairs+"&from="+d.String()+"&to="+d.String(), nil)
+			w := httptest.NewRecorder()
+			serveAvailability(w, req, config.Config{Stage: "dev", SelfPickupEnabled: true}, st, nil, tc.booking)
+			wantStatus(t, w, tc.status, tc.code)
+		})
+	}
+}

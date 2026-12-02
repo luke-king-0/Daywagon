@@ -51,7 +51,7 @@ func TestPartyCrossSellOffersTotes(t *testing.T) {
 func TestToteConfirmationCrossSellsParty(t *testing.T) {
 	b := bookings.Booking{Contact: bookings.Contact{Name: "Sam"}, Trip: stock.Trip{DropoffDate: calendar.Date("2027-05-14"), PickupDate: calendar.Date("2027-05-21")}}
 	m := Confirmation(b, details)
-	for _, want := range []string{"Hi Sam,", "tote rental", "72 hours", "Tables and chairs from $2.50", "/?rent=party"} {
+	for _, want := range []string{"Hi Sam,", "tote rental", "72 hours", "Rent tables and chairs", "/?rent=party"} {
 		if !strings.Contains(m.Body, want) {
 			t.Errorf("tote confirmation missing %q:\n%s", want, m.Body)
 		}
