@@ -1041,7 +1041,7 @@ func TestAlarms(t *testing.T) {
 
 func TestReservationNotifyDeployModes(t *testing.T) {
 	const site = "https://rent.example.test"
-	const sender = "arn:aws:sms-voice:us-east-2:111122223333:notify-configuration/nc-fixture"
+	const sender = "arn:aws:sms-voice:us-east-2:111122223333:notify-configuration/notify-0123456789abcdef0123456789abcdef"
 	const policy = "arn:aws:end-user-messaging:us-east-2:111122223333:notify-code-configuration/cc-fixture"
 	envVars := func(t *testing.T, p StackProps) map[string]any {
 		t.Helper()
