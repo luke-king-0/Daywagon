@@ -337,8 +337,9 @@ function CancelForm(props: {
         <strong>Cancel this booking?</strong>
       </p>
       <p class="due">
-        Our terms: full deposit back if cancelled 72+ hours before{' '}
-        {stopName(props.b.selfPickup)}, or if we can't serve the booking.
+        {props.b.cancelFreeHours
+          ? `Our terms: full deposit back if cancelled ${props.b.cancelFreeHours}+ hours before ${stopName(props.b.selfPickup)}, or if we can't serve the booking.`
+          : "Check the booking's cancellation terms before deciding whether to refund the deposit."}
       </p>
       {paid ? (
         <fieldset class="admin-choice">

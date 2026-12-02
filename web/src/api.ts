@@ -105,6 +105,7 @@ export interface PricingAddOn {
 
 // The price list the API quotes from, so the page never restates the numbers.
 export interface Pricing {
+  cancelFreeHours?: { moving: number; party: number };
   freeRoadMiles: number;
   perMileCents: number;
   reviewRoadMiles: number;

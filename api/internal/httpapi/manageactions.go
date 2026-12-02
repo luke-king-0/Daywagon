@@ -16,17 +16,9 @@ import (
 	"github.com/luke-king-0/Daywagon/api/internal/stock"
 )
 
-// cancelPolicy is the customer cancel and reschedule rule the handlers use. Tests replace it to try other numbers.
-var cancelPolicy = bookings.DefaultCancelPolicy
-
-// cancelPolicyFor returns the active cancel/reschedule policy for b: party rentals use the looser 48-hour weather
-// window unless a test overrode cancelPolicy.
-func cancelPolicyFor(b bookings.Booking) bookings.CancelPolicy {
-	p := cancelPolicy()
-	if b.Product == pricing.Party && p == bookings.DefaultCancelPolicy() {
-		return bookings.PartyCancelPolicy()
-	}
-	return p
+// Tests can vary the policy without changing stored booking or refund data.
+var cancelPolicyFor = func(b bookings.Booking) bookings.CancelPolicy {
+	return bookings.CancelPolicyFor(b.Product)
 }
 
 // History actions the customer's own changes record: a reschedule (with the old and new dates) and a cancel (with the

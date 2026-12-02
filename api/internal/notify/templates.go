@@ -153,10 +153,7 @@ func Confirmation(b bookings.Booking, d Details) Message {
 	if d.SiteURL != "" {
 		fmt.Fprintf(&s, "\nManage your reservation: %s/?page=reservation\nEnter the phone number on your booking and verify the code we text you.\n", strings.TrimRight(d.SiteURL, "/"))
 	}
-	hours := 72
-	if isParty(b) {
-		hours = 48
-	}
+	hours := bookings.CancelPolicyFor(b.Product).FullRefundHours
 	fmt.Fprintf(&s, "\nCancel at least %d hours before %s for a full deposit refund.", hours, strings.ToLower(outbound))
 	if isParty(b) {
 		s.WriteString(" You can also move to another date free before then, subject to availability.")

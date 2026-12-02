@@ -49,6 +49,7 @@ const QUOTE = {
 };
 
 const PRICING = {
+  cancelFreeHours: { moving: 72, party: 48 },
   freeRoadMiles: 15,
   perMileCents: 300,
   reviewRoadMiles: 40,

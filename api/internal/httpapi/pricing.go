@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/luke-king-0/Daywagon/api/internal/bookings"
 	"github.com/luke-king-0/Daywagon/api/internal/config"
 	"github.com/luke-king-0/Daywagon/api/internal/pricing"
 )
@@ -26,6 +27,7 @@ type addOnJSON struct {
 }
 
 type pricingResponse struct {
+	CancelFreeHours         map[string]int      `json:"cancelFreeHours"`
 	Party                   pricing.PartyConfig `json:"party"`
 	FreeRoadMiles           int                 `json:"freeRoadMiles"`
 	PerMileCents            int64               `json:"perMileCents"`
@@ -69,6 +71,7 @@ func pricingConfig(cfg config.Config) http.HandlerFunc {
 			label = cal.Handoff.Label
 		}
 		writeJSON(w, http.StatusOK, pricingResponse{
+			CancelFreeHours:         map[string]int{"moving": bookings.CancelPolicyFor("").FullRefundHours, pricing.Party: bookings.CancelPolicyFor(pricing.Party).FullRefundHours},
 			Party:                   c.Party,
 			FreeRoadMiles:           c.FreeRoadMilesPerTrip,
 			PerMileCents:            c.PerMileCents,

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/luke-king-0/Daywagon/api/internal/calendar"
+	"github.com/luke-king-0/Daywagon/api/internal/pricing"
 )
 
 // Refund reasons returned by RefundFor.
@@ -35,6 +36,14 @@ func DefaultCancelPolicy() CancelPolicy { return CancelPolicy{FullRefundHours: 7
 
 // PartyCancelPolicy is the looser 48-hour weather/cancel/reschedule window for party rentals.
 func PartyCancelPolicy() CancelPolicy { return CancelPolicy{FullRefundHours: 48, LateRefundCents: 0} }
+
+// CancelPolicyFor returns the active cancellation rule for the booked product.
+func CancelPolicyFor(product string) CancelPolicy {
+	if product == pricing.Party {
+		return PartyCancelPolicy()
+	}
+	return DefaultCancelPolicy()
+}
 
 // DropoffStart is when the booking's drop-off (or self-pickup appointment) window starts, in New York time. ok is
 // false when the date or window is unknown.

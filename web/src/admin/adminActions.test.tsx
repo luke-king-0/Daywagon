@@ -76,6 +76,7 @@ const base = (extra: Record<string, Handler> = {}) => ({
 });
 
 const BOOKING = {
+  cancelFreeHours: 72,
   id: 'abc',
   revision: 12,
   status: 'confirmed',
@@ -365,6 +366,14 @@ describe('cancel', () => {
       screen.getByText(
         "Our terms: full deposit back if cancelled 72+ hours before pick-up, or if we can't serve the booking.",
       ),
+    ).toBeTruthy();
+  });
+
+  it('shows the party cutoff supplied with the booking', async () => {
+    openBooking({ ...BOOKING, product: 'party', cancelFreeHours: 48 });
+    click(await find('Cancel booking'));
+    expect(
+      screen.getByText(/cancelled 48\+ hours before delivery/),
     ).toBeTruthy();
   });
 
@@ -1759,9 +1768,9 @@ describe('customer manage link', () => {
       ],
     });
     expect(
-      await screen.findByText('Full refund (72+ hours before delivery)'),
+      await screen.findByText('Full refund under cancellation policy'),
     ).toBeTruthy();
-    expect(screen.getByText('Inside 72-hour cutoff')).toBeTruthy();
+    expect(screen.getByText('Inside cancellation cutoff')).toBeTruthy();
     expect(screen.queryByText(/full_refund|late_cancel/)).toBeNull();
     expect(
       screen.getByText(/can no longer be changed or cancelled/),

@@ -133,3 +133,27 @@ func TestCancelPolicyText(t *testing.T) {
 		t.Errorf("text = %q", got)
 	}
 }
+
+func TestProductRefundSixtyHoursBeforeDropoff(t *testing.T) {
+	b := paidBooking()
+	cal := calendar.DefaultConfig()
+	start, ok := DropoffStart(cal, b)
+	if !ok {
+		t.Fatal("expected scheduled dropoff")
+	}
+	now := start.Add(-60 * time.Hour)
+	for _, tc := range []struct {
+		product string
+		want    int64
+		reason  string
+	}{
+		{"moving-kit", 0, RefundLate},
+		{"party", b.Quote.DepositCents, RefundFull},
+	} {
+		b.Product = tc.product
+		amount, reason := CancelPolicyFor(b.Product).RefundFor(cal, b, now)
+		if amount != tc.want || reason != tc.reason {
+			t.Errorf("%s at 60 hours: got %d (%s), want %d (%s)", tc.product, amount, reason, tc.want, tc.reason)
+		}
+	}
+}
