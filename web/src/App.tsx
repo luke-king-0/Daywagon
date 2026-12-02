@@ -1,3 +1,4 @@
+import { ReservationHelp, ReservationLookup } from './ReservationAccess';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { track } from './api';
@@ -54,15 +55,15 @@ function View({ manage }: { manage: string | null }) {
   const page = params.get('page');
   if (page === 'terms') return <TermsPage version={params.get('version')} />;
   if (page === 'privacy') return <PrivacyPage />;
+  if (page === 'reservation') return <ReservationLookup />;
+  if (page === 'reservation-help') return <ReservationHelp />;
   if (manage) {
     return (
       <Lazy load={loadManage}>{(m) => <m.ManagePage token={manage} />}</Lazy>
     );
   }
   if (params.has('balanceReturn')) {
-    return (
-      <p role="alert">Open your original manage link to check your payment.</p>
-    );
+    return <ReservationLookup oldCheckout />;
   }
   const booking = params.get('booking');
   const status = params.get('status');
@@ -95,7 +96,10 @@ export function App() {
   );
   const isManage =
     !!manage ||
-    new URLSearchParams(window.location.search).has('balanceReturn');
+    new URLSearchParams(window.location.search).has('balanceReturn') ||
+    new URLSearchParams(window.location.search)
+      .get('page')
+      ?.startsWith('reservation');
   useEffect(() => {
     if (admin || isManage) return;
     captureSource();

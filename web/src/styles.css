@@ -283,6 +283,11 @@ html {
   gap: var(--space-8);
 }
 
+.site-header a.brand {
+  color: var(--fg);
+  text-decoration: none;
+}
+
 .logo {
   width: 28px;
   height: 28px;
@@ -2616,6 +2621,23 @@ label,
 }
 
 /* Manage booking page */
+
+.reservation-access input[type='tel'],
+.reservation-access input[type='text'] {
+  width: 100%;
+  min-height: 44px;
+  padding: var(--space-8) var(--space-12);
+  border: 1px solid var(--gray-500);
+  border-radius: var(--radius-7);
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+}
+
+.reservation-access a {
+  color: var(--green);
+}
+
 .mp {
   display: flex;
   flex-direction: column;

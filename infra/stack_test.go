@@ -111,12 +111,11 @@ func TestTableIndexes(t *testing.T) {
 		t.Errorf("holds GSIs = %v", holds["GlobalSecondaryIndexes"])
 	}
 	bookings := tableByName(t, tpl, "readyborrow-dev-bookings")
-	wantMoney := []any{map[string]any{
-		"IndexName": "pending-money", "KeySchema": keySchema("moneyQueue", "moneyCheckedAt"),
-		"Projection": map[string]any{"ProjectionType": "ALL"},
-	}}
-
-	if !reflect.DeepEqual(bookings["GlobalSecondaryIndexes"], wantMoney) {
+	wantBookings := []any{
+		map[string]any{"IndexName": "pending-money", "KeySchema": keySchema("moneyQueue", "moneyCheckedAt"), "Projection": map[string]any{"ProjectionType": "ALL"}},
+		map[string]any{"IndexName": "by-phone", "KeySchema": keySchema("phoneHash", "createdAt"), "Projection": map[string]any{"ProjectionType": "KEYS_ONLY"}},
+	}
+	if !reflect.DeepEqual(bookings["GlobalSecondaryIndexes"], wantBookings) {
 		t.Errorf("bookings GSIs = %v", bookings["GlobalSecondaryIndexes"])
 	}
 	for _, name := range []string{"inventory", "reservations", "schedule", "admin", "webhooks", "analytics"} {
@@ -1036,6 +1035,53 @@ func TestAlarms(t *testing.T) {
 		"Period":           300,
 		"Threshold":        1,
 	}))
+}
+
+func TestReservationNotifyDeployModes(t *testing.T) {
+	const site = "https://rent.example.test"
+	const sender = "arn:aws:sms-voice:us-east-2:111122223333:notify-configuration/nc-fixture"
+	const policy = "arn:aws:end-user-messaging:us-east-2:111122223333:notify-code-configuration/cc-fixture"
+	envVars := func(t *testing.T, p StackProps) map[string]any {
+		t.Helper()
+		tpl := synthProps(t, p)
+		for _, resource := range *tpl.FindResources(jsii.String("AWS::Lambda::Function"), nil) {
+			props := (*resource)["Properties"].(map[string]any)
+			if props["Handler"] == "bootstrap" {
+				return props["Environment"].(map[string]any)["Variables"].(map[string]any)
+			}
+		}
+		t.Fatal("no API lambda")
+		return nil
+	}
+	dev := envVars(t, StackProps{Stage: "dev", SiteOrigin: site})
+	if dev["FAKE_OTP_ENABLED"] != "true" || dev["PUBLIC_BASE_URL"] != site || dev["NOTIFY_CONFIGURATION_ARN"] != nil {
+		t.Fatalf("default dev OTP config = %v", dev)
+	}
+	prod := envVars(t, StackProps{Stage: "prod", SiteOrigin: site})
+	if prod["FAKE_OTP_ENABLED"] != nil || prod["NOTIFY_CONFIGURATION_ARN"] != nil || prod["NOTIFY_CODE_POLICY_ARN"] != nil {
+		t.Fatalf("default prod OTP config = %v", prod)
+	}
+	partial := envVars(t, StackProps{Stage: "dev", SiteOrigin: site, NotifyConfigurationARN: sender})
+	if partial["NOTIFY_CONFIGURATION_ARN"] != nil || partial["FAKE_OTP_ENABLED"] != nil {
+		t.Fatalf("partial Notify fell back to fake: %v", partial)
+	}
+	p := StackProps{Stage: "prod", SiteOrigin: site, NotifyConfigurationARN: sender, NotifyCodePolicyARN: policy}
+	live := envVars(t, p)
+	if live["NOTIFY_CONFIGURATION_ARN"] != sender || live["NOTIFY_CODE_POLICY_ARN"] != policy || live["FAKE_OTP_ENABLED"] != nil {
+		t.Fatalf("live OTP config = %v", live)
+	}
+	tpl := synthProps(t, p)
+	tpl.HasResourceProperties(jsii.String("AWS::IAM::Policy"), m(map[string]any{
+		"PolicyDocument": map[string]any{
+			"Statement": assertions.Match_ArrayWith(&[]any{
+				map[string]any{"Action": "end-user-messaging:SendNotifyCodeVerification", "Effect": "Allow", "Resource": policy},
+				map[string]any{"Action": "sms-voice:SendNotifyTextMessage", "Effect": "Allow", "Resource": sender},
+				map[string]any{"Action": "end-user-messaging:ValidateNotifyCodeVerification", "Effect": "Allow", "Resource": "*",
+					"Condition": map[string]any{"StringEquals": map[string]any{"aws:RequestedRegion": "us-east-2"}}},
+			}),
+		},
+	}))
+	tpl.ResourceCountIs(jsii.String("AWS::Scheduler::Schedule"), jsii.Number(1))
 }
 
 func TestOwnerReminderEmailIsOptionalAndPublishIsScoped(t *testing.T) {

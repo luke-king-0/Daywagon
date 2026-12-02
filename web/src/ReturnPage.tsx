@@ -27,7 +27,8 @@ type View =
   | { kind: 'waiting' }
   | { kind: 'booking'; booking: Booking }
   | { kind: 'slow' }
-  | { kind: 'missing' };
+  | { kind: 'missing' }
+  | { kind: 'verification' };
 
 const SETTLED = [
   'confirmed',
@@ -128,7 +129,7 @@ function MoneyCard({ b }: { b: Booking }) {
   );
 }
 
-// The private link back to this booking, shown while the server still hands it out on the booking id.
+// The sign-in link shown for a short window after authenticated Checkout.
 function ManageCard({ path }: { path: string }) {
   const url = absoluteManageUrl(path);
   return (
@@ -148,8 +149,10 @@ function ManageCard({ path }: { path: string }) {
         </a>
       </div>
       <p class="rp-manage-hint">
-        Bookmark it or text it to yourself. Anyone with this link can manage
-        your booking, so keep it private.
+        To view or manage your reservation, open your link and verify the phone
+        number on your booking. Keep your sign-in code private.{' '}
+        <a href="/?page=reservation-help">Contact us</a> if you no longer have
+        that number.
       </p>
     </section>
   );
@@ -262,8 +265,11 @@ export function ReturnPage(props: {
       (b) => {
         if (!ctrl.signal.aborted) setSeen(b);
       },
-      () => {
-        if (!ctrl.signal.aborted) setUnread(true); // the booking can't be read: fall back to the timer text
+      (err) => {
+        if (ctrl.signal.aborted) return;
+        if (err instanceof ApiError && err.status === 401)
+          setView({ kind: 'verification' });
+        else setUnread(true);
       },
     );
     return () => ctrl.abort();
@@ -298,6 +304,10 @@ export function ReturnPage(props: {
         },
         (err) => {
           if (ctrl.signal.aborted) return;
+          if (err instanceof ApiError && err.status === 401) {
+            setView({ kind: 'verification' });
+            return;
+          }
           if (
             err instanceof ApiError &&
             err.status >= 400 &&
@@ -326,6 +336,18 @@ export function ReturnPage(props: {
     };
   }, [bookingId, outcome, attempt]);
 
+  if (view.kind === 'verification') {
+    return (
+      <Shell title="Verify to view your reservation">
+        <p>This checkout receipt is no longer available here.</p>
+        <p>
+          <a href="/?page=reservation">Find my reservation</a>
+        </p>
+        <Home />
+      </Shell>
+    );
+  }
+
   // Checkout was cancelled, but the booking may already be confirmed, cancelled or finished (a second tab, an old
   // link): then it is shown as it is, never as a hold.
   if (outcome === 'cancel' && seen && !HELD.includes(seen.status))
@@ -333,19 +355,16 @@ export function ReturnPage(props: {
   const unpaid =
     outcome === 'cancel' && seen?.status === 'awaiting_payment' ? seen : null;
   if (unpaid) {
-    const link = unpaid.payLink?.startsWith('https://') ? unpaid.payLink : '';
     return (
       <Shell title="Payment not completed">
         <p>Payment wasn't completed. Your dates are held for now.</p>
-        {link ? (
-          <p>
-            <a class="rp-link" href={link}>
-              Pay the deposit
-            </a>
-          </p>
-        ) : (
-          <p>We'll send you a new payment link.</p>
-        )}
+        <p>
+          <a class="rp-link" href={unpaid.managePath ?? '/?page=reservation'}>
+            {unpaid.managePath
+              ? 'Back to your reservation'
+              : 'Sign in to pay the deposit'}
+          </a>
+        </p>
         <Home />
       </Shell>
     );

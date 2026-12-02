@@ -717,6 +717,26 @@ describe('step flow', () => {
     ).toEqual([PLACES.d1.label, PLACES.p1.label]);
   });
 
+  it('starts a fresh quote from the booking header without reusing saved addresses', async () => {
+    stub();
+    const view = render(<App />);
+    await toDetails();
+    expect(sessionStorage.getItem('rb.quote.v1')).toContain('Drop St');
+    const home = screen
+      .getByRole('link', { name: 'Home' })
+      .getAttribute('href');
+    expect(home).toBe('/?home=1');
+    view.unmount();
+    window.history.replaceState(null, '', home!);
+    const next = stub();
+    render(<App />);
+    await waitFor(() => expect(window.location.search).toBe(''));
+    expect(sessionStorage.getItem('rb.quote.v1')).toBeNull();
+    expect(screen.queryByText(PLACES.d1.label)).toBeNull();
+    expect(screen.queryByRole('form', { name: 'Booking details' })).toBeNull();
+    expect(next.calls.filter((c) => c.url === '/api/quote')).toHaveLength(0);
+  });
+
   it('forgets the saved quote and its street addresses once the page leaves for checkout', async () => {
     vi.stubGlobal('location', { ...window.location, assign });
     stub();

@@ -11,9 +11,9 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
 )
 
-func managePayBalance(cfg config.Config, store bookings.Store, pay payments.Checkout, limiter AttemptLimiter) http.HandlerFunc {
+func managePayBalance(cfg config.Config, store bookings.Store, pay payments.Checkout) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		b, ok := manageBooking(w, r, store, limiter, manageNow())
+		b, ok := manageBooking(w, r)
 		if !ok {
 			return
 		}
@@ -43,9 +43,9 @@ func managePayBalance(cfg config.Config, store bookings.Store, pay payments.Chec
 	}
 }
 
-func manageFakePayBalance(store bookings.Store, pay *payments.DevFake, limiter AttemptLimiter) http.HandlerFunc {
+func manageFakePayBalance(store bookings.Store, pay *payments.DevFake) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		b, ok := manageBooking(w, r, store, limiter, manageNow())
+		b, ok := manageBooking(w, r)
 		if !ok || !decodeOptionalJSON(w, r, &struct{}{}) {
 			return
 		}

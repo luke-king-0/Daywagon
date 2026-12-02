@@ -411,8 +411,6 @@ export interface Booking {
   handoffLabel?: string;
   handoffAddress?: string;
   handoffInstructions?: string;
-  // Awaiting payment only: the Checkout page for the deposit.
-  payLink?: string;
   // Cancelled only: the deposit was refunded or is being refunded.
   refunded?: boolean;
   // The customer's manage link (/?manage=<token>), sent only for a short while after the booking is confirmed.
@@ -423,8 +421,16 @@ export interface Booking {
   partyDate?: string;
 }
 
-export function getBooking(id: string, signal?: AbortSignal): Promise<Booking> {
-  return getJSON<Booking>(`/api/bookings/${encodeURIComponent(id)}`, signal);
+export async function getBooking(
+  id: string,
+  signal?: AbortSignal,
+): Promise<Booking> {
+  const res = await fetch(`/api/bookings/${encodeURIComponent(id)}`, {
+    credentials: 'same-origin',
+    signal: withTimeout(signal),
+  });
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as Booking;
 }
 
 // What the customer's manage link shows. The server sends no email, phone, coordinates or Stripe ids.
@@ -454,6 +460,7 @@ export interface ManageBooking {
   handoff?: { label: string; address: string; instructions: string };
   depositCents: number;
   depositPaid: boolean;
+  depositPayLink?: string;
   dueLaterCents: number;
   reschedulesUsed: number;
   reschedulesLeft: number;
@@ -498,8 +505,74 @@ export const absoluteManageUrl = (path: string) =>
 
 const manageUrl = (token: string) => `/api/manage/${encodeURIComponent(token)}`;
 
-// The manage link's token is a credential: it goes only to /api/manage, never to events. A failure rejects with a
-// RequestError: 404 not_found (unknown or expired), 429 too_many_attempts, 503 booking_unavailable.
+export interface ReservationChallenge {
+  challengeId: string;
+  expiresIn: number;
+  resendAfter: number;
+}
+
+export interface ReservationDirectoryEntry {
+  date: string;
+  product: string;
+  token: string;
+}
+
+export async function getReservationDirectory(
+  signal?: AbortSignal,
+): Promise<ReservationDirectoryEntry[]> {
+  const res = await fetch('/api/reservations/results', {
+    signal: withTimeout(signal),
+  });
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as ReservationDirectoryEntry[];
+}
+
+const verificationURL = (token?: string) =>
+  token ? manageUrl(token) : '/api/reservations';
+
+export function sendReservationCode(
+  token: string | undefined,
+  phone: string,
+): Promise<ReservationChallenge> {
+  return postJSON(`${verificationURL(token)}/send-code`, { phone });
+}
+
+async function reservationPost(url: string, body: unknown): Promise<void> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: withTimeout(),
+  });
+  if (!res.ok) throw await failure(res);
+}
+
+export function verifyReservationCode(
+  token: string | undefined,
+  phone: string,
+  challengeId: string,
+  code: string,
+): Promise<void> {
+  return reservationPost(`${verificationURL(token)}/verify-code`, {
+    phone,
+    challengeId,
+    code,
+  });
+}
+
+export function openDirectoryReservation(token: string): Promise<void> {
+  return reservationPost('/api/reservations/open', { token });
+}
+
+export function signOutDirectory(): Promise<void> {
+  return reservationPost('/api/reservations/logout', {});
+}
+
+export function signOutReservation(token: string): Promise<void> {
+  return reservationPost(`${manageUrl(token)}/logout`, {});
+}
+
+// The link only names the reservation. The server checks the same-origin session cookie for all manage calls.
 export async function getManage(
   token: string,
   signal?: AbortSignal,

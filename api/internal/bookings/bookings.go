@@ -129,6 +129,7 @@ type Booking struct {
 	Fingerprint       string
 	CheckoutExpiresAt string
 	CheckoutBase      string
+	CheckoutReturnKey string // Separate secret for the post-Checkout receipt; never part of a manage link.
 	// CheckoutKeysBurned counts the idempotency keys Stripe answered 5xx under. The next session key is
 	// "checkout-<id>" plus a suffix of burned keys + sessions found + 1 (no suffix for 1).
 	CheckoutKeysBurned int
@@ -370,6 +371,8 @@ type Store interface {
 	// has none or it expired. It exists only so the public booking status (within ManagePublicWindow of issue) and the
 	// admin booking detail can show the link.
 	ManageToken(ctx context.Context, id string) (string, time.Time, error)
+	// ListByPhone returns recent bookings whose contact phone matches phoneHash (from HashPhone), newest first.
+	ListByPhone(ctx context.Context, phoneHash string) ([]Booking, error)
 	// Schedule lists the schedule items whose date is from..to inclusive, in any order.
 	Schedule(ctx context.Context, from, to calendar.Date) ([]ScheduleItem, error)
 	// FlagHandoffReminder opens an owner task if the outbound stop still matches before and has no reminder.

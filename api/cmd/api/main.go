@@ -41,6 +41,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/places"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/routes"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/secrets"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/sms"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/waitlist"
 )
@@ -86,7 +87,7 @@ func newAPI(cfg config.Config, standalone bool) (http.Handler, *balance.Job) {
 	var waitlistStore waitlist.Store
 	var adminSvc *admin.Service
 	var blockStore blocks.Store
-	var manageLimiter httpapi.AttemptLimiter
+	var smsStore sms.Store
 	if cfg.TablePrefix != "" {
 		ddb := dynamodb.NewFromConfig(awsCfg)
 		rec = demand.NewAWS(ddb, cfg.Table("analytics"))
@@ -97,7 +98,7 @@ func newAPI(cfg config.Config, standalone bool) (http.Handler, *balance.Job) {
 		blockStore = blocks.NewAWS(ddb, cfg.Table("schedule"))
 		adminStore := admin.NewAWS(ddb, cfg.Table("admin"))
 		adminSvc = newAdmin(cfg, adminStore)
-		manageLimiter = adminStore
+		smsStore = sms.NewAWS(ddb, cfg.Table("admin"))
 	} else if cfg.Stage != "local" {
 		slog.Warn("TABLE_PREFIX unset, demand logging, holds, bookings, funnel counts, waitlist, blocks and admin disabled", "event", "startup.table_unset")
 	}
@@ -114,6 +115,15 @@ func newAPI(cfg config.Config, standalone bool) (http.Handler, *balance.Job) {
 		}
 	}
 	cfg.StripePublishableKey = stripePublishableKey(ctx, cfg, pay, loader)
+	if standalone && cfg.Stage == "local" && cfg.PublicBaseURL == "" {
+		cfg.PublicBaseURL = "http://localhost:5173"
+	}
+	var reservationSMS *sms.Service
+	otp, fakeSMS := newOTPProvider(cfg, awsCfg, smsStore)
+	if otp != nil && smsStore != nil && bookingStore != nil && cfg.PublicBaseURL != "" {
+		reservationSMS = sms.NewService(smsStore, bookingStore, otp, nil)
+	}
+
 	job := &balance.Job{Store: bookingStore, Pay: pay, StripeConfigured: cfg.StripeConfigured(),
 		Notifier: notify.Noop{}, Cal: calendar.DefaultConfig(), Now: time.Now}
 	if bookingStore != nil && cfg.OwnerReminderTopicARN != "" {
@@ -123,12 +133,11 @@ func newAPI(cfg config.Config, standalone bool) (http.Handler, *balance.Job) {
 			slog.Warn("owner reminder has no valid admin origin", "event", "startup.owner_reminder_disabled")
 		}
 	}
-	var local []httpapi.RouterOption
+	opts := []httpapi.RouterOption{httpapi.WithAdmin(adminSvc), httpapi.WithBlocks(blockStore),
+		httpapi.WithReservationSMS(reservationSMS, fakeSMS), httpapi.WithOriginGuard(verifyOrigin)}
 	if standalone {
-		local = append(local, httpapi.WithBalanceJob(job.Run))
+		opts = append(opts, httpapi.WithBalanceJob(job.Run))
 	}
-	opts := append([]httpapi.RouterOption{httpapi.WithAdmin(adminSvc), httpapi.WithBlocks(blockStore),
-		httpapi.WithManageLimiter(manageLimiter), httpapi.WithOriginGuard(verifyOrigin)}, local...)
 	return httpapi.NewRouter(cfg, provider, routeProvider, keys, rec, holdStore, pay, bookingStore, notify.Noop{}, counter, waitlistStore,
 		opts...), job
 }
@@ -165,6 +174,9 @@ func lambdaStage(cfg config.Config, isLambda bool) config.Config {
 	}
 	slog.Error("STAGE is not dev or prod, fake payments forced off", "event", "startup.invalid_stage", "stage", cfg.Stage)
 	cfg.FakePaymentsEnabled = false
+	cfg.FakeOTPEnabled = false
+	cfg.NotifyConfigurationARN = ""
+	cfg.NotifyCodePolicyARN = ""
 	return cfg
 }
 

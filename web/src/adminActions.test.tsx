@@ -312,23 +312,24 @@ describe('awaiting payment', () => {
     status: 'awaiting_payment',
     depositPaid: false,
     payLink: 'https://pay.example/abc',
+    managePath: '/?manage=sample',
   };
 
-  it('shows the pay link with Copy and a text link', async () => {
+  it('shares the verified manage sign-in instead of the raw Stripe URL', async () => {
+    const link = window.location.origin + waiting.managePath;
     openBooking(waiting);
-    expect(await screen.findByText('https://pay.example/abc')).toBeTruthy();
+    expect(await screen.findAllByText(link)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Copy pay link' }));
     await waitFor(() =>
-      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
-        'https://pay.example/abc',
-      ),
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(link),
     );
     const sms = screen
       .getByRole('link', { name: 'Text the pay link' })
       .getAttribute('href') as string;
     expect(sms.startsWith('sms:5135550101?&body=')).toBe(true);
     const text = decodeURIComponent(sms.split('body=')[1]);
-    expect(text).toContain('https://pay.example/abc');
+    expect(text).toContain(link);
+    expect(text).not.toContain(waiting.payLink);
     expect(text).toContain('$25');
     expect(text).toContain('Ann');
   });

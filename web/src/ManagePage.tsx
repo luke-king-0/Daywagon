@@ -9,6 +9,7 @@ import {
   payBalanceManage,
   RequestError,
   rescheduleManage,
+  signOutReservation,
   type AvailabilityDay,
   type ManageBooking,
 } from './api';
@@ -33,6 +34,7 @@ import {
 } from './dates';
 import { formatMoney } from './money';
 import { dollars, planDays as rentalDays } from './pricing';
+import { ReservationSignIn } from './ReservationAccess';
 import { SiteHeader } from './SiteHeader';
 import {
   balanceChargeText,
@@ -874,11 +876,14 @@ function Cancel(props: {
 type Load =
   | { kind: 'loading' }
   | { kind: 'ok'; b: ManageBooking }
+  | { kind: 'unverified' }
   | { kind: 'notfound' }
   | { kind: 'limited' }
   | { kind: 'failed' };
 
 function loadFailure(err: unknown): Load {
+  if (err instanceof RequestError && err.status === 401)
+    return { kind: 'unverified' };
   if (err instanceof RequestError && err.status === 404)
     return { kind: 'notfound' };
   if (err instanceof RequestError && err.status === 429)
@@ -896,6 +901,7 @@ export function ManagePage({ token }: { token: string }) {
   const [mode, setMode] = useState<'view' | 'change' | 'cancel'>('view');
   // What the last action told the customer. It stays above the trip until the next action.
   const [done, setDone] = useState('');
+  const [signingOut, setSigningOut] = useState(false);
   const [problem, setProblem] = useState('');
   const alive = useRef(true);
   useEffect(
@@ -974,7 +980,7 @@ export function ManagePage({ token }: { token: string }) {
     setMode('view');
     if (
       err instanceof RequestError &&
-      (err.status === 404 || err.status === 429)
+      (err.status === 401 || err.status === 404 || err.status === 429)
     )
       return setLoad(loadFailure(err));
     setDone('');
@@ -990,6 +996,21 @@ export function ManagePage({ token }: { token: string }) {
     void refresh();
   };
 
+  if (load.kind === 'unverified')
+    return (
+      <Shell>
+        <ReservationSignIn
+          token={token}
+          onVerified={() => {
+            setMode('view');
+            setDone('');
+            setProblem('');
+            setLoad({ kind: 'loading' });
+            void refresh();
+          }}
+        />
+      </Shell>
+    );
   if (load.kind === 'loading')
     return (
       <Shell>
@@ -1042,6 +1063,18 @@ export function ManagePage({ token }: { token: string }) {
       {problem && (
         <p class="error-box" role="alert">
           {problem}
+        </p>
+      )}
+      {b.depositPayLink?.startsWith('https://') && (
+        <p>
+          <a
+            class="mp-btn"
+            href={b.depositPayLink}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Pay the deposit
+          </a>
         </p>
       )}
       <Trip b={b} />
@@ -1132,6 +1165,26 @@ export function ManagePage({ token }: { token: string }) {
           )}
         </section>
       )}
+      <button
+        type="button"
+        class="mp-btn"
+        disabled={signingOut}
+        onClick={async () => {
+          setSigningOut(true);
+          try {
+            await signOutReservation(token);
+            latest.current++;
+            clearBalanceManage();
+            setLoad({ kind: 'unverified' });
+          } catch {
+            setProblem('Could not sign out. Try again.');
+          } finally {
+            setSigningOut(false);
+          }
+        }}
+      >
+        Sign out
+      </button>
     </Shell>
   );
 }

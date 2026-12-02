@@ -158,6 +158,56 @@ async function pickNewDates() {
 }
 
 describe('manage page', () => {
+  it('does not text on open and only reveals a booking after explicit verification', async () => {
+    let verified = false;
+    const { calls } = stub({
+      [`GET ${MANAGE}`]: () =>
+        verified ? json(view()) : json({ error: 'verification_required' }, 401),
+      [`POST ${MANAGE}/send-code`]: json(
+        { challengeId: 'fixture', expiresIn: 600, resendAfter: 30 },
+        202,
+      ),
+      [`POST ${MANAGE}/verify-code`]: ({ body }) => {
+        if (body?.code !== '654321')
+          return json({ error: 'invalid_code' }, 401);
+        verified = true;
+        return new Response(null, { status: 204 });
+      },
+      [`POST ${MANAGE}/logout`]: () => {
+        verified = false;
+        return new Response(null, { status: 204 });
+      },
+    });
+    open();
+    await screen.findByRole('heading', { name: 'Verify your phone number' });
+    expect(calls.map(({ method, url }) => [method, url])).toEqual([
+      ['GET', MANAGE],
+    ]);
+    expect(screen.queryByText('Hi Dana')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cancel booking' })).toBeNull();
+    fireEvent.input(screen.getByLabelText('Phone number on your booking'), {
+      target: { value: '5135550100' },
+    });
+    click('Text me a code');
+    const code = await screen.findByLabelText('One-time code');
+    fireEvent.input(code, { target: { value: '123456' } });
+    click('Verify code');
+    await screen.findByText(/code didn’t work/);
+    expect(screen.queryByText('Hi Dana')).toBeNull();
+    fireEvent.input(code, { target: { value: '654321' } });
+    click('Verify code');
+    await screen.findByText('Hi Dana');
+    expect(calls.find(({ url }) => url.endsWith('/send-code'))?.body).toEqual({
+      phone: '5135550100',
+    });
+    expect(
+      calls.filter(({ url }) => url.endsWith('/verify-code')).at(-1)?.body,
+    ).toEqual({ phone: '5135550100', challengeId: 'fixture', code: '654321' });
+    click('Sign out');
+    await screen.findByRole('heading', { name: 'Verify your phone number' });
+    expect(screen.queryByText('Hi Dana')).toBeNull();
+  });
+
   it('shows the trip, money and status, and nothing private', async () => {
     stub({ [`GET ${MANAGE}`]: json(view()) });
     const { container } = open();
@@ -407,7 +457,9 @@ describe('manage page', () => {
     open();
     await screen.findByText('Hi Dana');
     expect(window.location.search).toBe(`?manage=${TOKEN}`);
-    expect(screen.getByRole('banner').textContent).toBe('ReadyBorrow');
+    expect(
+      screen.getByRole('link', { name: 'Home' }).getAttribute('href'),
+    ).toBe('/?home=1');
     expect(
       screen.queryByRole('navigation', { name: 'Page sections' }),
     ).toBeNull();

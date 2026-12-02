@@ -204,7 +204,7 @@ func TestRequestLogCarriesErrorCodeAndBookingID(t *testing.T) {
 	if lines[0]["status"] != float64(400) || lines[0]["error_code"] != "invalid_booking" || lines[0]["booking_id"] != nil {
 		t.Errorf("invalid id line = %v", lines[0])
 	}
-	if lines[1]["status"] != float64(404) || lines[1]["error_code"] != "not_found" || lines[1]["booking_id"] != id {
+	if lines[1]["status"] != float64(401) || lines[1]["error_code"] != "verification_required" || lines[1]["booking_id"] != nil {
 		t.Errorf("unknown booking line = %v", lines[1])
 	}
 	if lines[2]["status"] != float64(200) || lines[2]["error_code"] != nil || lines[2]["booking_id"] != nil {

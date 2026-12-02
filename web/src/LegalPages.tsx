@@ -229,11 +229,25 @@ export function PrivacyPage() {
           us, and tell waitlist members when seating opens.
         </p>
       </Section>
+      <Section title="Reservation verification">
+        <p>
+          If you ask for a sign-in code, we use the phone number on your booking
+          to send a one-time verification text. Message and data rates may
+          apply. We use AWS to deliver and validate the code. We do not use
+          these texts for booking updates or marketing.{' '}
+          <a href="/?page=reservation-help">Contact ReadyBorrow</a> if you need
+          help.
+        </p>
+      </Section>
       <Section title="How long we keep it">
         <p>{TBC}</p>
       </Section>
       <Section title="Cookies">
-        <p>We don&apos;t use cookies or third-party trackers.</p>
+        <p>
+          We use essential cookies to verify the phone number on your
+          reservation and keep you signed in. We don&apos;t use third-party
+          trackers.
+        </p>
       </Section>
       <Section title="Asking us to delete your data">
         <p>{TBC}</p>

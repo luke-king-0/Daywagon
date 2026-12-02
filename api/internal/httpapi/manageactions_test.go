@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/blocks"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/calendar"
@@ -43,8 +42,8 @@ func newActEnv(t *testing.T, withPay bool) *actEnv {
 	if withPay {
 		pay = e.pay
 	}
-	e.h = NewRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil, e.flaky, pay, store, nil, nil, nil,
-		WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
+	e.h = fixtureRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil, e.flaky, pay, store, nil, nil, nil,
+		WithBlocks(e.blocks))
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(e.log, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(old) })
@@ -210,7 +209,7 @@ func TestRescheduleMovesTheStock(t *testing.T) {
 			manageNow = func() time.Time { return pickT.AddDate(0, 0, 30).Add(23*time.Hour + 59*time.Minute) }
 			wantStatus(t, e.get(tok), http.StatusOK, "")
 			manageNow = func() time.Time { return pickT.AddDate(0, 0, 31) }
-			wantStatus(t, e.get(tok), http.StatusNotFound, "not_found")
+			wantStatus(t, e.get(tok), http.StatusUnauthorized, "verification_required")
 		})
 	}
 }
@@ -421,8 +420,8 @@ func TestRescheduleBlockedSoldOutAndInvalidTrips(t *testing.T) {
 	unchanged(t)
 
 	// Unknown tokens look like the view's 404.
-	wantStatus(t, e.post(strings.Repeat("A", 43), "reschedule", map[string]string{}), http.StatusNotFound, "not_found")
-	wantStatus(t, e.post(strings.Repeat("A", 43), "cancel", map[string]bool{"confirm": true}), http.StatusNotFound, "not_found")
+	wantStatus(t, e.post(strings.Repeat("A", 43), "reschedule", map[string]string{}), http.StatusUnauthorized, "verification_required")
+	wantStatus(t, e.post(strings.Repeat("A", 43), "cancel", map[string]bool{"confirm": true}), http.StatusUnauthorized, "verification_required")
 }
 
 func TestRescheduleLeadTime(t *testing.T) {
@@ -444,8 +443,8 @@ func TestRescheduleSelfPickupUsesHandoffWindows(t *testing.T) {
 	s := nextSaturday(10)
 	e := newActEnv(t, true)
 	router := func(enabled bool) http.Handler {
-		return NewRouter(config.Config{SelfPickupEnabled: enabled}, nil, nil, nil, nil, e.flaky, e.pay, e.store, nil, nil, nil,
-			WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
+		return fixtureRouter(config.Config{SelfPickupEnabled: enabled}, nil, nil, nil, nil, e.flaky, e.pay, e.store, nil, nil, nil,
+			WithBlocks(e.blocks))
 	}
 	e.h = router(true)
 	// The hold stores the trip the reschedule is conditioned on.
@@ -515,7 +514,7 @@ func TestRescheduleStockOutageChangesNothing(t *testing.T) {
 	e := newActEnv(t, true)
 	s := nextSaturday(10)
 	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "wke-0800", true)
-	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, nil, e.pay, e.store, nil, nil, nil, WithManageLimiter(admin.NewMemory()))
+	e.h = fixtureRouter(config.Config{}, nil, nil, nil, nil, nil, e.pay, e.store, nil, nil, nil)
 	wantStatus(t, e.reschedule(id, s.AddDays(14), "wke-0800", s.AddDays(21), "wke-1400"), http.StatusServiceUnavailable, "hold_unavailable")
 	if len(e.actionsOf(id)) != 0 {
 		t.Error("history changed")
@@ -631,8 +630,8 @@ func TestCancelLosingARaceStillSucceeds(t *testing.T) {
 	if winner["status"] != "cancelled" {
 		t.Fatalf("winner = %v", winner)
 	}
-	e.h = NewRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil, e.flaky, e.pay,
-		&staleFirstGet{Store: e.store, snap: &before}, nil, nil, nil, WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
+	e.h = fixtureRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil, e.flaky, e.pay,
+		&staleFirstGet{Store: e.store, snap: &before}, nil, nil, nil, WithBlocks(e.blocks))
 	w := e.post(tok, "cancel", map[string]bool{"confirm": true})
 	wantStatus(t, w, http.StatusOK, "")
 	loser := decode(t, w)
@@ -741,7 +740,7 @@ func TestCancelNeedsPaymentsWhenARefundIsDue(t *testing.T) {
 
 func TestCancelWorksWithDevFakePayments(t *testing.T) {
 	e := newActEnv(t, true)
-	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, e.flaky, &payments.DevFake{}, e.store, nil, nil, nil, WithManageLimiter(admin.NewMemory()))
+	e.h = fixtureRouter(config.Config{}, nil, nil, nil, nil, e.flaky, &payments.DevFake{}, e.store, nil, nil, nil)
 	s := nextSaturday(10)
 	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "wke-0800", true)
 	w := e.post(e.token(id), "cancel", map[string]bool{"confirm": true})
@@ -820,25 +819,6 @@ func TestCancelOfAnAdminCancelledBookingRepeatsItsOutcome(t *testing.T) {
 	}
 }
 
-func TestManageActionsShareTheViewRateLimit(t *testing.T) {
-	e := newActEnv(t, true)
-	ip := []string{viewerIPHeader, "203.0.113.9"}
-	for range manageMissLimit {
-		r := httptest.NewRequest(http.MethodPost, "/api/manage/"+strings.Repeat("B", 43)+"/cancel", strings.NewReader(`{"confirm":true}`))
-		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set(ip[0], ip[1])
-		w := httptest.NewRecorder()
-		e.h.ServeHTTP(w, r)
-		wantStatus(t, w, http.StatusNotFound, "not_found")
-	}
-	r := httptest.NewRequest(http.MethodPost, "/api/manage/"+strings.Repeat("B", 43)+"/reschedule", strings.NewReader(`{}`))
-	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set(ip[0], ip[1])
-	w := httptest.NewRecorder()
-	e.h.ServeHTTP(w, r)
-	wantStatus(t, w, http.StatusTooManyRequests, "too_many_attempts")
-}
-
 // raceStore lets another reschedule (the winner) commit, stock and booking both, just before the loser's booking write.
 type raceStore struct {
 	bookings.Store
@@ -881,7 +861,7 @@ func TestRescheduleLosingTheBookingRaceLeavesTheStockExact(t *testing.T) {
 					t.Error(err)
 				}
 			}
-			e.h = NewRouter(config.Config{}, nil, nil, nil, nil, e.flaky, e.pay, rs, nil, nil, nil, WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
+			e.h = fixtureRouter(config.Config{}, nil, nil, nil, nil, e.flaky, e.pay, rs, nil, nil, nil, WithBlocks(e.blocks))
 			w := e.reschedule(id, loseDrop, "wke-0800", losePick, "wke-1400")
 			if status == "cancelled" {
 				wantStatus(t, w, http.StatusConflict, "wrong_status")
@@ -911,9 +891,9 @@ func TestRescheduleWithAMissingOrUnconfirmedHold(t *testing.T) {
 	e := newActEnv(t, true)
 	// The reschedule store returns ErrNotFound to simulate a hold disappearing after booking creation.
 	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "wke-0800", true)
-	eMissing := NewRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil, e.flaky, e.pay,
+	eMissing := fixtureRouter(config.Config{PublicBaseURL: "https://rent.example.test"}, nil, nil, nil, nil, e.flaky, e.pay,
 		&rescheduleBookingErr{Store: e.store, err: stock.ErrNotFound}, nil, nil, nil,
-		WithManageLimiter(admin.NewMemory()), WithBlocks(e.blocks))
+		WithBlocks(e.blocks))
 	raw, _ := json.Marshal(map[string]string{
 		"dropoffDate": s.AddDays(14).String(), "dropoffWindow": "wke-0800", "pickupDate": s.AddDays(21).String(), "pickupWindow": "wke-1400",
 	})

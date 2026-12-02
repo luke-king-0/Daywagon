@@ -107,11 +107,15 @@ func bookingItem(id string, b Booking, now time.Time) (map[string]types.Attribut
 		"history":      &types.AttributeValueMemberL{Value: []types.AttributeValue{}},
 	}
 	for k, v := range map[string]string{"submissionId": b.SubmissionID, "fingerprint": b.Fingerprint,
-		"checkoutExpiresAt": b.CheckoutExpiresAt, "checkoutBase": b.CheckoutBase} {
+		"checkoutExpiresAt": b.CheckoutExpiresAt, "checkoutBase": b.CheckoutBase, "checkoutReturnKey": b.CheckoutReturnKey} {
 		if v != "" {
 			item[k] = str(v)
 		}
 	}
+	if ph := HashPhone(b.Contact.Phone); ph != "" {
+		item["phoneHash"] = str(ph)
+	}
+
 	nested := map[string]any{"addOns": b.AddOns, "contact": b.Contact, "quote": b.Quote}
 	if b.Product != "" {
 		item["product"] = str(b.Product)
@@ -444,6 +448,11 @@ func (a *AWS) tokenWrites(b Booking, u *types.Update) error {
 		return err
 	}
 	addTokenToUpdate(u, token, hash, a.now(), ManageExpiry(b, a.now()))
+	if ph := HashPhone(b.Contact.Phone); ph != "" {
+		expr := *u.UpdateExpression + ", phoneHash = if_not_exists(phoneHash, :ph)"
+		u.UpdateExpression = &expr
+		u.ExpressionAttributeValues[":ph"] = str(ph)
+	}
 	return nil
 }
 
@@ -828,7 +837,7 @@ func decode(it map[string]types.AttributeValue) (Booking, error) {
 	b.SessionID, b.CheckoutURL, b.CreatedAt = s("sessionId"), s("checkoutUrl"), s("createdAt")
 	b.TermsVersion, b.AgreedAt = s("termsVersion"), s("agreedAt")
 	b.SubmissionID, b.Fingerprint = s("submissionId"), s("fingerprint")
-	b.CheckoutExpiresAt, b.CheckoutBase = s("checkoutExpiresAt"), s("checkoutBase")
+	b.CheckoutExpiresAt, b.CheckoutBase, b.CheckoutReturnKey = s("checkoutExpiresAt"), s("checkoutBase"), s("checkoutReturnKey")
 	b.CheckoutKeysBurned = int(n("checkoutKeysBurned"))
 	b.CardSaved, b.MissingItems, b.SelfReturn, b.DepositRefundFailed = flag("cardSaved"), flag("missingItems"), flag("selfReturn"), flag("refundFailed")
 	b.SelfPickup = flag("selfPickup")

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/luke-king-0/ReadyBorrow/api/internal/admin"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/balance"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/bookings"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
@@ -23,8 +22,7 @@ func newBalanceManageEnv(t *testing.T) *balanceManageEnv {
 	t.Helper()
 	e := newManageEnv(t)
 	pay := &payments.Fake{}
-	e.h = NewRouter(config.Config{StripePublishableKey: "pk_test_example"}, nil, nil, nil, nil, newMem(), pay, e.store, nil, nil, nil,
-		WithManageLimiter(admin.NewMemory()))
+	e.h = fixtureRouter(config.Config{StripePublishableKey: "pk_test_example"}, nil, nil, nil, nil, newMem(), pay, e.store, nil, nil, nil)
 	return &balanceManageEnv{manageEnv: e, pay: pay}
 }
 
@@ -82,14 +80,14 @@ func TestManagePayBalanceReturnsOnlyThePinnedIntent(t *testing.T) {
 			t.Fatalf("pay balance: %v", out)
 		}
 	}
-	wantStatus(t, e.post("invalid-token", "pay-balance", "{}"), http.StatusNotFound, "")
+	wantStatus(t, e.post("invalid-token", "pay-balance", "{}"), http.StatusUnauthorized, "verification_required")
 }
 
 func TestManageHidesTheFormWithoutAPublishableKey(t *testing.T) {
 	e := newBalanceManageEnv(t)
 	id := e.seed(bookings.StatusConfirmed, 0, nil)
 	e.charge(id, payments.FakeAuthenticate)
-	e.h = NewRouter(config.Config{}, nil, nil, nil, nil, newMem(), e.pay, e.store, nil, nil, nil)
+	e.h = fixtureRouter(config.Config{}, nil, nil, nil, nil, newMem(), e.pay, e.store, nil, nil, nil)
 	token := e.token(id)
 	if out := decode(t, e.get(token)); out["canPayBalance"] != false {
 		t.Fatalf("balance: %v", out)
@@ -106,7 +104,7 @@ func TestManageFakeBalanceFormConfirmsAndSettlesTheSameIntent(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := payments.NewDevFake()
-	e.h = NewRouter(config.Config{Stage: "local"}, nil, nil, nil, nil, newMem(), fake, e.store, nil, nil, nil)
+	e.h = fixtureRouter(config.Config{Stage: "local"}, nil, nil, nil, nil, newMem(), fake, e.store, nil, nil, nil)
 	ctx := context.Background()
 	if res, err := balance.Charge(ctx, e.store, fake, nil, bookings.Booking{ID: id}, 0); res != balance.ResultActionRequired || err != nil {
 		t.Fatalf("charge = %s, %v", res, err)

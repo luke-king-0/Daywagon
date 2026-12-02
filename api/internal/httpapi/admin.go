@@ -18,6 +18,7 @@ import (
 	"github.com/luke-king-0/ReadyBorrow/api/internal/config"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/notify"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/payments"
+	"github.com/luke-king-0/ReadyBorrow/api/internal/sms"
 	"github.com/luke-king-0/ReadyBorrow/api/internal/stock"
 )
 
@@ -56,7 +57,7 @@ type recoveryRequest struct {
 
 // adminRoutes mounts the admin API. With no service every route answers 503 admin_unavailable. Nothing here logs
 // a token, code, credential id, session id or key: failures log their kind only.
-func adminRoutes(svc *admin.Service, cfg config.Config, store bookings.Store, holdStore stock.Store, blk blocks.Store, pay payments.Checkout, notifier notify.Notifier) func(chi.Router) {
+func adminRoutes(svc *admin.Service, cfg config.Config, store bookings.Store, holdStore stock.Store, blk blocks.Store, pay payments.Checkout, notifier notify.Notifier, devSMS *sms.Service) func(chi.Router) {
 	return func(r chi.Router) {
 		r.Use(adminCommon(svc))
 		r.Post("/enrol/begin", enrolBegin(svc))
@@ -67,6 +68,9 @@ func adminRoutes(svc *admin.Service, cfg config.Config, store bookings.Store, ho
 		r.Post("/logout", logout(svc))
 		r.Group(func(r chi.Router) {
 			r.Use(requireSession(svc))
+			if devSMS != nil && (cfg.Stage == "local" || cfg.Stage == "dev") {
+				r.Get("/dev/sms-outbox", adminSMSOutbox(devSMS))
+			}
 			r.Get("/me", me(svc))
 			r.Post("/devices/invite", invite(svc))
 			r.Post("/recovery-codes/regenerate", regenerateCodes(svc))
