@@ -302,6 +302,11 @@ export const adminApi = {
       `/upcoming?${q.toString()}`,
     );
   },
+  week: (from: string) =>
+    call<{ date: string; stops: Stop[] }[]>(
+      'GET',
+      `/week?from=${encodeURIComponent(from)}`,
+    ),
   day: (date: string) =>
     call<{
       date: string;

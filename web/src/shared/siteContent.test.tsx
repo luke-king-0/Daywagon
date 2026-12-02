@@ -102,6 +102,17 @@ afterEach(() => {
 });
 
 describe('landing with published content', () => {
+  it('shows the signup only when the storefront confirms party rentals are unavailable', () => {
+    const view = render(<Landing pricing={FALLBACK_PRICING} />);
+    expect(
+      screen.queryByRole('button', { name: 'Join the waitlist' }),
+    ).toBeNull();
+    view.rerender(<Landing pricing={FALLBACK_PRICING} showWaitlist />);
+    expect(
+      screen.getByRole('button', { name: 'Join the waitlist' }),
+    ).toBeTruthy();
+  });
+
   it('shows the damage answer and the late-fee suffix', () => {
     render(<Landing pricing={FALLBACK_PRICING} />);
     expect(document.querySelectorAll('.faq summary')).toHaveLength(5);

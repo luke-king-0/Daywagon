@@ -8,6 +8,16 @@ import (
 // Party is the product code for party rentals (tables, chairs, coolers).
 const Party = "party"
 
+// Stable SKU keys are persisted in bookings and inventory.
+const (
+	Chairs  = "chairs"
+	Tables6 = "tables6"
+	Coolers = "coolers"
+)
+
+// PartySKUs returns the catalogue order used by quotes and saved request fingerprints.
+func PartySKUs() []string { return []string{Chairs, Tables6, Coolers} }
+
 // PartyPlan is the single weekend/overnight rental plan code for party rentals.
 const PartyPlan = "party-weekend"
 
@@ -33,9 +43,9 @@ type PartyConfig struct {
 
 func defaultParty() PartyConfig {
 	return PartyConfig{Items: map[string]PartyItem{
-		"chairs":  {"White folding chair", 250, 48},
-		"tables6": {"6 ft folding table", 1200, 8},
-		"coolers": {"Large cooler", 1500, 4},
+		Chairs:  {"White folding chair", 250, 48},
+		Tables6: {"6 ft folding table", 1200, 8},
+		Coolers: {"Large cooler", 1500, 4},
 	}, DeliveryCents: 4000, MinOrderCents: 5000}
 }
 
@@ -50,7 +60,7 @@ func ValidateSelection(cfg Config, in Input) error {
 	if in.Plan != PartyPlan {
 		return ErrInvalidPlan
 	}
-	if in.AddOns != (AddOns{}) || (in.Items["chairs"] == 0 && in.Items["tables6"] == 0) || in.SelfPickup != in.SelfReturn {
+	if in.AddOns != (AddOns{}) || (in.Items[Chairs] == 0 && in.Items[Tables6] == 0) || in.SelfPickup != in.SelfReturn {
 		return ErrPartyItems
 	}
 	var amount int64
@@ -69,7 +79,7 @@ func ValidateSelection(cfg Config, in Input) error {
 
 func partyLines(cfg PartyConfig, in Input) []Line {
 	var lines []Line
-	for _, sku := range []string{"chairs", "tables6", "coolers"} {
+	for _, sku := range PartySKUs() {
 		n := in.Items[sku]
 		if n == 0 {
 			continue

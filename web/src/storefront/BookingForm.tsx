@@ -15,7 +15,7 @@ import { Honeypot } from '../shared/Honeypot';
 import { formatMoney } from '../shared/money';
 import { dollars, TERMS_VERSION } from './pricing';
 import { SITE_CONTENT } from '../shared/siteContent';
-import { SMSPolicyLinks } from '../shared/SMSPolicyLinks';
+import { SMSConsent, smsError } from '../shared/SMSConsent';
 import { clearSubmission, submissionIdFor } from './submission';
 import { balanceTiming, quoteIsSelfPickup } from '../shared/wording';
 
@@ -72,22 +72,6 @@ const VERIFY_EXPIRED =
 const VERIFY_ORIGINAL_PHONE =
   'Verify the mobile phone number from your original attempt to retry it.';
 const CODE_EMPTY = 'Enter the one-time code we texted you.';
-
-function bookingSmsError(err: unknown): string {
-  if (err instanceof RequestError) {
-    switch (err.code) {
-      case 'invalid_phone':
-        return 'Enter a 10-digit US phone number.';
-      case 'invalid_code':
-        return 'That code didn’t work or has expired. Check it or request a new code.';
-      case 'resend_too_soon':
-        return 'Wait a moment before asking for another code.';
-      case 'too_many_attempts':
-        return 'Too many attempts. Wait a few minutes and try again.';
-    }
-  }
-  return 'Text messaging is unavailable right now. Try again later or contact us for help.';
-}
 
 export interface Contact {
   name: string;
@@ -473,7 +457,7 @@ export function BookingForm(props: Props) {
       setVerifyAction('idle');
       const errCode = err instanceof RequestError ? err.code : '';
       if (handleHoldLost(errCode)) return;
-      setVerifyError(bookingSmsError(err));
+      setVerifyError(smsError(err, 'Enter a 10-digit US phone number.'));
     }
   };
 
@@ -519,7 +503,7 @@ export function BookingForm(props: Props) {
       setVerifyAction('idle');
       const errCode = err instanceof RequestError ? err.code : '';
       if (handleHoldLost(errCode)) return;
-      setVerifyError(bookingSmsError(err));
+      setVerifyError(smsError(err, 'Enter a 10-digit US phone number.'));
       codeInput.current?.focus();
     }
   };
@@ -744,11 +728,7 @@ export function BookingForm(props: Props) {
                 </button>
               </div>
               <p class="bf-verify-consent">
-                When you request a code, you consent to one automated
-                verification text from Daywagon at this number. Message and data
-                rates may apply. Message frequency varies with your requests.
-                Reply HELP for help or STOP to cancel. <SMSPolicyLinks />{' '}
-                <a href="/?page=reservation-help">Need help?</a>
+                <SMSConsent /> <a href="/?page=reservation-help">Need help?</a>
               </p>
             </>
           ) : (
@@ -781,11 +761,7 @@ export function BookingForm(props: Props) {
                 </button>
               </div>
               <p class="bf-verify-consent">
-                When you request a code, you consent to one automated
-                verification text from Daywagon at this number. Message and data
-                rates may apply. Message frequency varies with your requests.
-                Reply HELP for help or STOP to cancel. <SMSPolicyLinks />{' '}
-                <a href="/?page=reservation-help">Need help?</a>
+                <SMSConsent /> <a href="/?page=reservation-help">Need help?</a>
               </p>
             </>
           )}

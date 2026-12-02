@@ -5,19 +5,20 @@ import (
 	"slices"
 
 	"github.com/luke-king-0/Daywagon/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/pricing"
 )
 
 // Party rentals are counted per item at delivery and again at collection. The item keys are the stock SKUs.
 const (
-	productParty = "party"
-	itemChairs   = "chairs"
-	itemTables6  = "tables6"
-	itemCoolers  = "coolers"
+	productParty = pricing.Party
+	itemChairs   = pricing.Chairs
+	itemTables6  = pricing.Tables6
+	itemCoolers  = pricing.Coolers
 )
 
 // partyItemKeys and toteItemKeys are the counts an admin must give for each kind of booking, in display order.
 var (
-	partyItemKeys = []string{itemChairs, itemTables6, itemCoolers}
+	partyItemKeys = pricing.PartySKUs()
 	toteItemKeys  = []string{"bigTotes", "smallTotes", "dollies"}
 )
 

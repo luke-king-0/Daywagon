@@ -171,23 +171,27 @@ func TestPartyAvailabilityHoldBookingAndManageFlow(t *testing.T) {
 
 	// 3. Create party booking (one dropoff address, copied to pickup, single place lookup).
 	bw := httptest.NewRecorder()
-	r.ServeHTTP(bw, postBooking(`{
+	partyBody := `{
 		"product":"party",
 		"items":{"chairs":24,"tables6":4,"coolers":0},
 		"submissionId":"11111111-1111-4111-8111-111111111111",
-		"holdId":"`+holdResp.HoldID+`",
+		"holdId":"` + holdResp.HoldID + `",
 		"plan":"party-weekend",
-		"partyDate":"`+sat1.String()+`",
-		"dropoffDate":"`+fri1.String()+`",
+		"partyDate":"` + sat1.String() + `",
+		"dropoffDate":"` + fri1.String() + `",
 		"dropoffWindow":"wkd-1700",
-		"pickupDate":"`+sun1.String()+`",
+		"pickupDate":"` + sun1.String() + `",
 		"pickupWindow":"wke-1400",
 		"dropoff":{"placeId":"near"},
 		"contact":{"name":"Pat Party","phone":"5135550199","email":"pat@example.com"},
 		"notes":"Leave at: Driveway. Stairs: no.",
 		"agreedTerms":true,
-		"termsVersion":"`+pricing.DefaultConfig().TermsVersion+`"
-	}`))
+		"termsVersion":"` + pricing.DefaultConfig().TermsVersion + `"
+	}`
+	changed := httptest.NewRecorder()
+	r.ServeHTTP(changed, postBooking(strings.Replace(partyBody, `"chairs":24`, `"chairs":25`, 1)))
+	wantStatus(t, changed, http.StatusConflict, "hold_mismatch")
+	r.ServeHTTP(bw, postBooking(partyBody))
 	if bw.Code != http.StatusCreated {
 		t.Fatalf("create party booking: %d %s", bw.Code, bw.Body)
 	}
