@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -207,11 +206,6 @@ func serveAvailability(w http.ResponseWriter, r *http.Request, cfg config.Config
 			Plan:       pricing.PartyPlan,
 			SelfPickup: true,
 			SelfReturn: true,
-		}
-		// Moving the dates of a booked pickup preserves its original equipment minimum.
-		if booking != nil && booking.Product == pricing.Party && booking.SelfPickup &&
-			maps.Equal(compactNeed(items), compactNeed(booking.Items)) {
-			pcfg.Party.PickupMinimumCents = 0
 		}
 		if err := pricing.ValidateSelection(pcfg, selection); err != nil {
 			writeQuoteError(r.Context(), w, err)
