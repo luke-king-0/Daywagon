@@ -2,13 +2,16 @@ package httpapi
 
 import (
 	"cmp"
+	"context"
 	"maps"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/luke-king-0/Daywagon/api/internal/bookings"
 	"github.com/luke-king-0/Daywagon/api/internal/config"
 	"github.com/luke-king-0/Daywagon/api/internal/pricing"
+	"github.com/luke-king-0/Daywagon/api/internal/stock"
 )
 
 type planJSON struct {
@@ -27,6 +30,7 @@ type addOnJSON struct {
 }
 
 type pricingResponse struct {
+	Owned                   stock.Need          `json:"owned,omitempty"`
 	CancelFreeHours         map[string]int      `json:"cancelFreeHours"`
 	Party                   pricing.PartyConfig `json:"party"`
 	FreeRoadMiles           int                 `json:"freeRoadMiles"`
@@ -47,8 +51,8 @@ type pricingResponse struct {
 }
 
 // pricingConfig publishes the price list so the site never hard-codes numbers.
-func pricingConfig(cfg config.Config) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
+func pricingConfig(cfg config.Config, store stock.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		c := pricing.DefaultConfig()
 		planDays := calendarFor(cfg).PlanMaxDays
 		pack := func(key string, p pricing.AddOnPack) addOnJSON {
@@ -70,7 +74,23 @@ func pricingConfig(cfg config.Config) http.HandlerFunc {
 		if cal.Handoff.Enabled {
 			label = cal.Handoff.Label
 		}
-		writeJSON(w, http.StatusOK, pricingResponse{
+		var owned stock.Need
+		if store != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
+			defer cancel()
+			today := cal.Today(time.Now())
+			keys := stock.DefaultConfig().Limits
+			_, counts, err := store.Capacity(ctx, keys, today, today)
+			if err == nil {
+				owned = stock.Need{}
+				for sku := range keys {
+					owned[sku] = counts[sku]
+				}
+			} else {
+				logWarnKind(ctx, "catalog inventory unavailable", err)
+			}
+		}
+		writeJSON(w, http.StatusOK, pricingResponse{Owned: owned,
 			CancelFreeHours:         map[string]int{"moving": bookings.CancelPolicyFor("").FullRefundHours, pricing.Party: bookings.CancelPolicyFor(pricing.Party).FullRefundHours},
 			Party:                   c.Party,
 			FreeRoadMiles:           c.FreeRoadMilesPerTrip,

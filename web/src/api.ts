@@ -106,6 +106,7 @@ export interface PricingAddOn {
 
 // The price list the API quotes from, so the page never restates the numbers.
 export interface Pricing {
+  owned?: Record<string, number>;
   cancelFreeHours?: { moving: number; party: number };
   freeRoadMiles: number;
   perMileCents: number;
@@ -252,6 +253,8 @@ export interface AvailabilityWindow {
 // One calendar day. date is a plain YYYY-MM-DD. A booking D to P is feasible when fits holds on D..P-1 and
 // pickupFits holds on P and staffed stops have an open window. Self-return needs no crew window.
 export interface AvailabilityDay {
+  pickupShortages?: Record<string, number>;
+  shortages?: Record<string, number>;
   date: string;
   windows: AvailabilityWindow[];
   // Only with selfPickup: the normal delivery windows, used for the collection day, while windows are then the

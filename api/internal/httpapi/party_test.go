@@ -399,3 +399,36 @@ func TestPartyWebhookConfirmAndExpire(t *testing.T) {
 		t.Errorf("released hold status = %q", st)
 	}
 }
+
+func TestPartyStockLimitAndDatedShortage(t *testing.T) {
+	limits := stock.DefaultConfig().Limits
+	limits[pricing.Tables6] = 5
+	st := stock.NewMemory(limits)
+	d := nextSaturday(10)
+	_, err := st.Hold(context.Background(), stock.HoldReq{Days: []calendar.Date{d}, Need: stock.Need{pricing.Tables6: 2}, ExpiresAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := fixtureRouter(RouterDeps{Stock: st})
+	get := func(path string, out any) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status %d", w.Code)
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var catalogue pricingResponse
+	get("/api/pricing", &catalogue)
+	if catalogue.Owned[pricing.Tables6] != 5 {
+		t.Fatalf("owned = %v", catalogue.Owned)
+	}
+	var result struct{ Days []availabilityDay }
+	get("/api/availability?product=party&tables6=4&from="+d.String()+"&to="+d.String(), &result)
+	if len(result.Days) != 1 || result.Days[0].Shortages[pricing.Tables6] != 3 || result.Days[0].Fits {
+		t.Fatalf("days = %+v", result.Days)
+	}
+}

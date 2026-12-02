@@ -52,6 +52,7 @@ export function isRetryableQuoteError(code: string | null): boolean {
 
 // The quote-stage action. It is enabled only for a settled price for the current inputs.
 export function Cta(props: {
+  equipment?: string;
   needsReview: boolean;
   // Both stops are self-service, so nothing is delivered.
   bothSelf?: boolean;
@@ -73,7 +74,9 @@ export function Cta(props: {
       {props.needsReview
         ? "Pick dates (we'll confirm)"
         : props.party
-          ? 'Pick your party date'
+          ? props.equipment
+            ? 'Check dates for ' + props.equipment
+            : 'Pick your party date'
           : props.bothSelf
             ? 'Pick your dates'
             : 'Pick delivery dates'}

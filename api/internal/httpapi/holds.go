@@ -94,8 +94,10 @@ type windowJSON struct {
 //   - Blocked: true when the whole day is blocked (or every window on the day is blocked).
 //   - Full: true when the day is not blocked and kits fit, or windows exist, but every window on the day is full.
 type availabilityDay struct {
-	Date    string       `json:"date"`
-	Windows []windowJSON `json:"windows"`
+	PickupShortages stock.Need   `json:"pickupShortages,omitempty"`
+	Shortages       stock.Need   `json:"shortages,omitempty"`
+	Date            string       `json:"date"`
+	Windows         []windowJSON `json:"windows"`
 	// DeliveryWindows is only set with selfPickup=true (and only when the day has some): the normal delivery
 	// schedule, which the collection day uses, while Windows then holds the handoff appointment windows. Fits and
 	// PickupFits are the same either way, so with this one response the client needs no second plain call.
@@ -366,7 +368,22 @@ func serveAvailability(w http.ResponseWriter, r *http.Request, cfg config.Config
 		dayBlocked := blocked.DayBlocked(d) || allBlocked(ws)
 		open := hasOpen(ws)
 		dayFull := !dayBlocked && len(ws) > 0 && !open
+		shortages := stock.Need{}
+		pickupShortages := stock.Need{}
+		for sku, quantity := range need {
+			left := max(0, owned[sku]-used[d][sku])
+			if left < quantity {
+				shortages[sku] = left
+			}
+			for i := 1; i <= cal.BufferDays; i++ {
+				left = min(left, max(0, owned[sku]-used[d.AddDays(i)][sku]))
+			}
+			if left < quantity {
+				pickupShortages[sku] = left
+			}
+		}
 		days = append(days, availabilityDay{
+			Shortages: shortages, PickupShortages: pickupShortages,
 			Date:            d.String(),
 			Windows:         ws,
 			DeliveryWindows: dws,

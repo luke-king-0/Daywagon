@@ -65,7 +65,7 @@ func NewRouter(d RouterDeps) http.Handler {
 		r.Get("/map-config", mapConfig(d.Config, d.MapKeys))
 		r.Get("/places/suggest", suggest(d.Places))
 		r.Get("/places/{placeId}", resolve(d.Places))
-		r.Get("/pricing", pricingConfig(d.Config))
+		r.Get("/pricing", pricingConfig(d.Config, d.Stock))
 		r.Post("/quote", quote(d.Config, d.Routes, d.Demand))
 		r.Get("/availability", availability(d.Config, d.Stock, d.Blocks))
 		r.Post("/holds", holds(d.Config, d.Stock, d.Blocks))

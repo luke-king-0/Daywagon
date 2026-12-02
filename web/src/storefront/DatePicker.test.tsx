@@ -1021,3 +1021,33 @@ describe('unavailableText', () => {
     expect(unavailableText(day({ fits: true }))).toBe('Unavailable');
   });
 });
+
+it('lets a customer inspect a shortage without selecting the date', () => {
+  const select = vi.fn();
+  const adjust = vi.fn();
+  render(
+    <DayCalendar
+      label="Party day"
+      selected={null}
+      options={[
+        {
+          enabled: false,
+          day: {
+            date: '2026-12-12',
+            windows: [],
+            fits: false,
+            available: false,
+            pickupFits: false,
+            shortages: { tables6: 3 },
+          },
+        },
+      ]}
+      onSelect={select}
+      adjustParty={adjust}
+    />,
+  );
+  fireEvent.click(screen.getByText('Low stock'));
+  fireEvent.click(screen.getByRole('button', { name: 'Use 3 6 ft tables' }));
+  expect(adjust).toHaveBeenCalledWith({ tables6: 3 });
+  expect(select).not.toHaveBeenCalled();
+});
