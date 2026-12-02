@@ -15,7 +15,7 @@ Baseline `983d5bc`. S1–S6 refer to Sol’s numbered findings. N1–N12 refer t
 ## Remaining findings
 
 - [x] S1/N6 — Share product cancellation policy with email and admin. Verify 48/72-hour wording, history and the refund boundary.
-- [ ] S2/N1 — Remove obsolete confirmation callbacks and evaluate the unused balance-failure template separately. Preserve failure diagnostics and verify exactly-once queue insertion on replay.
+- [x] S2/N1 — Remove obsolete confirmation callbacks and evaluate the unused balance-failure template separately. Preserve failure diagnostics and verify exactly-once queue insertion on replay.
 - [ ] S3 — Share return-window classification across HTTP and stock while preserving transaction conditions. Test hybrid trips, self-return and blocked windows.
 - [x] S4/N2 — Use named router dependencies. Verify middleware order, missing providers and configured routes.
 - [ ] N5 — Derive noon eligibility from actual window end times. Verify boundary and label independence.
@@ -60,6 +60,8 @@ Each entry records the individual checklist item, test result, deployed revision
 - N8b · Reviewed on `7ac96bc`. Keep the two error classifiers separate. Startup reports AWS service codes; balance processing distinguishes Stripe, timeout, cancellation and ambiguous SNS delivery. A shared implementation would couple different diagnostic contracts. No code change or deploy needed for this finding.
 
 - S4/N2 · PR #50, code `c9e959a`, deployed main `3e4a691`. Tests, lint, build and CI passed. Dev served the expected revision and assets. A real quote restored and expired as expected. Reservation results, the owner day and the private SMS outbox returned 401 without credentials.
+
+- S2/N1 · PR #51, code `46dc5ca`, deployed main `287427f`. Replay and balance diagnostic tests, lint, build and CI passed. Dev health/assets matched. Verified fake checkout, private confirmation email capture, reservation lookup and cancellation.
 
 ## Before and after scorecard
 
