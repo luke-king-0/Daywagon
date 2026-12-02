@@ -26,7 +26,6 @@ type countNotifier struct {
 	failed int
 }
 
-func (c *countNotifier) BookingConfirmed(context.Context, bookings.Booking) {}
 func (c *countNotifier) BalanceFailed(context.Context, bookings.Booking) {
 	c.mu.Lock()
 	c.failed++

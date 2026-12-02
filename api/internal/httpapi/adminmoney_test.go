@@ -876,20 +876,10 @@ func (f *failApplyConfirmOther) Apply(ctx context.Context, id string, t bookings
 
 func TestApproveNotifiesLikeTheWebhook(t *testing.T) {
 	e := newMoneyEnv(t, true)
-	n := &recordingNotifier{}
-	e.h = fixtureRouter(RouterDeps{
-		Config:   config.Config{PublicBaseURL: "https://rb.test"},
-		Stock:    e.flaky,
-		Payments: e.pay,
-		Bookings: e.store,
-		Notifier: n,
-		Admin:    e.svc,
-		Blocks:   e.blocks,
-	})
 	id, _ := e.seedReview(t, true)
 	wantStatus(t, e.act(id, "approve", nil), http.StatusOK, "")
-	if n.n != 1 {
-		t.Errorf("notifications = %d", n.n)
+	if pendingConfirmations(t, e.store) != 1 {
+		t.Errorf("notifications = %d", pendingConfirmations(t, e.store))
 	}
 }
 

@@ -20,7 +20,7 @@ func TestNoopLogsKindOnly(t *testing.T) {
 
 	b := bookings.Booking{ID: "abc", HoldID: "hold1", Contact: bookings.Contact{Name: "Pat Doe", Email: "pat@example.com", Phone: "5135550100"}}
 	ctx := reqlog.WithLogger(context.Background(), slog.Default().With("request_id", "req-notify-1"))
-	Noop{}.BookingConfirmed(ctx, b)
+	Noop{}.BalanceFailed(ctx, b)
 	log := buf.String()
 	for _, s := range []string{"Pat Doe", "pat@example.com", "5135550100", "abc", "hold1"} {
 		if strings.Contains(log, s) {
@@ -32,7 +32,7 @@ func TestNoopLogsKindOnly(t *testing.T) {
 		t.Fatalf("decode log: %v", err)
 	}
 	for field, want := range map[string]string{
-		"msg": "notification skipped", "event": "notification.skipped", "kind": "booking_confirmed", "request_id": "req-notify-1",
+		"msg": "notification skipped", "event": "notification.skipped", "kind": "balance_failed", "request_id": "req-notify-1",
 	} {
 		if record[field] != want {
 			t.Errorf("%s = %v, want %q", field, record[field], want)

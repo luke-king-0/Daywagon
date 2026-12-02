@@ -183,7 +183,7 @@ func TestCheckoutTwoCompletionsRaceOneDepositOneRefund(t *testing.T) {
 			return
 		}
 		raced = true
-		if err := processEvent(context.Background(), evB, e.pay, store, e.stock, e.notify); err != nil {
+		if err := processEvent(context.Background(), evB, e.pay, store, e.stock, nil); err != nil {
 			t.Error(err)
 		}
 	}}
@@ -197,8 +197,8 @@ func TestCheckoutTwoCompletionsRaceOneDepositOneRefund(t *testing.T) {
 	if r := e.pay.RefundedIntents(); len(r) != 1 || !r["pi_cs_A"] {
 		t.Errorf("refunded = %v, want only pi_cs_A", r)
 	}
-	if e.notify.n != 1 {
-		t.Errorf("notifications = %d", e.notify.n)
+	if pendingConfirmations(t, e.queue) != 1 {
+		t.Errorf("notifications = %d", pendingConfirmations(t, e.queue))
 	}
 }
 

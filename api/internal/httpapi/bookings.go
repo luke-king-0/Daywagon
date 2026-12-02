@@ -26,7 +26,6 @@ import (
 	"github.com/luke-king-0/Daywagon/api/internal/bookings"
 	"github.com/luke-king-0/Daywagon/api/internal/calendar"
 	"github.com/luke-king-0/Daywagon/api/internal/config"
-	"github.com/luke-king-0/Daywagon/api/internal/notify"
 	"github.com/luke-king-0/Daywagon/api/internal/payments"
 	"github.com/luke-king-0/Daywagon/api/internal/places"
 	"github.com/luke-king-0/Daywagon/api/internal/pricing"
@@ -232,7 +231,7 @@ func compactNeed(n stock.Need) stock.Need {
 // createBooking re-prices a held trip on the server, saves the booking, extends the hold past the Checkout
 // session and returns the Checkout URL. It never trusts a client total, and never logs contact details,
 // addresses, ids or coordinates.
-func createBooking(cfg config.Config, provider places.Provider, rp routes.Provider, holdStore stock.Store, pay payments.Checkout, store bookings.Store, blk blocks.Store, notifier notify.Notifier, phoneVerification *sms.Service) http.HandlerFunc {
+func createBooking(cfg config.Config, provider places.Provider, rp routes.Provider, holdStore stock.Store, pay payments.Checkout, store bookings.Store, blk blocks.Store, phoneVerification *sms.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req bookingRequest
 		if !decodeJSON(w, r, maxBody, &req) {
@@ -378,7 +377,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		if owned != nil {
 			// The same attempt again, whose Stripe session was never saved: send the same Checkout inputs under the
 			// same idempotency key, so Stripe returns the session it already made or makes the only one.
-			startCheckout(r.Context(), w, cfg, pay, store, holdStore, notifier, *owned, true)
+			startCheckout(r.Context(), w, cfg, pay, store, holdStore, *owned, true)
 			return
 		}
 
@@ -512,7 +511,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		}
 		logOperation(r.Context(), "booking.transition", "create", "created")
 		b.ID = id
-		startCheckout(r.Context(), w, cfg, pay, store, holdStore, notifier, b, false)
+		startCheckout(r.Context(), w, cfg, pay, store, holdStore, b, false)
 	}
 }
 
@@ -527,7 +526,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 // Stripe sessions the booking made (reconcileCheckout) and adopts a complete one, returns the one open one (expiring
 // any extra), and only when every session found is expired, or none exists and the list itself succeeded, creates with
 // the next key. A 5xx burns its key (CheckoutKeysBurned), so that next key is not the one that answered 5xx.
-func startCheckout(ctx context.Context, w http.ResponseWriter, cfg config.Config, pay payments.Checkout, store bookings.Store, holdStore stock.Store, notifier notify.Notifier, b bookings.Booking, replay bool) {
+func startCheckout(ctx context.Context, w http.ResponseWriter, cfg config.Config, pay payments.Checkout, store bookings.Store, holdStore stock.Store, b bookings.Booking, replay bool) {
 	id := b.ID
 	// failed marks the booking dead when a later step fails. The hold is left to expire.
 	failed := func() {
@@ -608,7 +607,7 @@ func startCheckout(ctx context.Context, w http.ResponseWriter, cfg config.Config
 		return
 	}
 	if isDevFake(cfg, pay) {
-		if !confirmDevFake(ctx, w, pay, store, holdStore, notifier, id, sess.ID, b.HoldID, mode, failed) {
+		if !confirmDevFake(ctx, w, pay, store, holdStore, id, sess.ID, b.HoldID, mode, failed) {
 			return
 		}
 	}
@@ -774,7 +773,7 @@ func isDevFake(cfg config.Config, pay payments.Checkout) bool {
 
 // confirmDevFake runs the completion flow inline when dev-only fake payments are active, before SetSession
 // stores CheckoutURL so a failed confirmation never leaves an unconfirmed booking retryable to 200.
-func confirmDevFake(ctx context.Context, w http.ResponseWriter, pay payments.Checkout, store bookings.Store, holdStore stock.Store, notifier notify.Notifier, id, sessionID, holdID string, mode payments.Mode, failed func()) bool {
+func confirmDevFake(ctx context.Context, w http.ResponseWriter, pay payments.Checkout, store bookings.Store, holdStore stock.Store, id, sessionID, holdID string, mode payments.Mode, failed func()) bool {
 	ev := payments.Event{
 		ID:         "evt_dev_" + id,
 		Type:       payments.EventCompleted,
@@ -791,7 +790,7 @@ func confirmDevFake(ctx context.Context, w http.ResponseWriter, pay payments.Che
 	}
 	wctx, wcancel := context.WithTimeout(context.WithoutCancel(ctx), webhookTimeout)
 	defer wcancel()
-	if err := processEvent(wctx, ev, pay, store, holdStore, notifier); err != nil {
+	if err := processEvent(wctx, ev, pay, store, holdStore, nil); err != nil {
 		logErrorKind(wctx, "dev fake booking confirm failed", err)
 		failed()
 		if rerr := holdStore.ReleaseConfirmedForBooking(wctx, holdID, id); errors.Is(rerr, stock.ErrNotConfirmed) {

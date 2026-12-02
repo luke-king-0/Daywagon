@@ -11,7 +11,6 @@ import (
 	"github.com/luke-king-0/Daywagon/api/internal/balance"
 	"github.com/luke-king-0/Daywagon/api/internal/bookings"
 	"github.com/luke-king-0/Daywagon/api/internal/config"
-	"github.com/luke-king-0/Daywagon/api/internal/notify"
 	"github.com/luke-king-0/Daywagon/api/internal/payments"
 	"github.com/luke-king-0/Daywagon/api/internal/stock"
 )
@@ -44,7 +43,7 @@ func countActions(b bookings.Booking, action string) int {
 // and never takes a second one. The pay link's key is "pay-<id>-<n>", n the count of earlier links, and its expiry is
 // written to the booking before the Stripe call, so a retry sends identical parameters under the same key. Other
 // Stripe failures change nothing (502).
-func adminApprove(cfg config.Config, store bookings.Store, pay payments.Checkout, notifier notify.Notifier) http.HandlerFunc {
+func adminApprove(cfg config.Config, store bookings.Store, pay payments.Checkout) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), moneyTimeout)
 		defer cancel()
@@ -85,8 +84,6 @@ func adminApprove(cfg config.Config, store bookings.Store, pay payments.Checkout
 					return
 				}
 				logTransition(ctx, "approved")
-				b.Status = bookings.StatusConfirmed
-				notifier.BookingConfirmed(ctx, b)
 				writeJSON(w, http.StatusOK, map[string]any{"id": b.ID, "status": bookings.StatusConfirmed, "charged": deposit})
 				return
 			case errors.Is(err, payments.ErrAuthenticationRequired), errors.Is(err, payments.ErrCardDeclined):

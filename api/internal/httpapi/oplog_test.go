@@ -30,7 +30,7 @@ func hasOpLogMsg(records []map[string]any, reqID, event, operation, outcome, lev
 }
 
 func TestAdminApproveOffSessionLogsBookingTransition(t *testing.T) {
-	t.Run("stored and notifies", func(t *testing.T) {
+	t.Run("approved and stored", func(t *testing.T) {
 		e := newMoneyEnv(t, true)
 		buf := requestLogBuffer(t)
 		id, _ := e.seedReview(t, true)
@@ -42,16 +42,7 @@ func TestAdminApproveOffSessionLogsBookingTransition(t *testing.T) {
 		if !hasOpLog(records, reqID, "booking.transition", "approve", "approved", "INFO") {
 			t.Fatalf("missing booking.transition approved/stored in %v", records)
 		}
-		foundNotify := false
-		for _, r := range records {
-			if r["request_id"] == reqID && r["event"] == "notification.skipped" && r["kind"] == "booking_confirmed" {
-				foundNotify = true
-				break
-			}
-		}
-		if !foundNotify {
-			t.Fatalf("missing notification.skipped in %v", records)
-		}
+
 	})
 
 	t.Run("apply failure", func(t *testing.T) {

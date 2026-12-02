@@ -332,7 +332,6 @@ func TestPartyWebhookConfirmAndExpire(t *testing.T) {
 		Stock:    e.stock,
 		Payments: e.pay,
 		Bookings: e.bookings,
-		Notifier: e.notify,
 	})
 
 	mkParty := func(subID, dropWin, pickWin string) (string, string) {
@@ -379,8 +378,8 @@ func TestPartyWebhookConfirmAndExpire(t *testing.T) {
 	if st := e.holdStatus(t, hold1); st != stock.StatusConfirmed {
 		t.Errorf("hold status = %q, want confirmed", st)
 	}
-	if e.notify.n != 1 {
-		t.Errorf("notify count = %d, want 1", e.notify.n)
+	if pendingConfirmations(t, e.queue) != 1 {
+		t.Errorf("notify count = %d, want 1", pendingConfirmations(t, e.queue))
 	}
 
 	// Expired session releases party hold and expires booking.

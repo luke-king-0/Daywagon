@@ -17,7 +17,7 @@ Baseline `983d5bc`. S1–S6 refer to Sol’s numbered findings. N1–N12 refer t
 - [x] S1/N6 — Share product cancellation policy with email and admin. Verify 48/72-hour wording, history and the refund boundary.
 - [ ] S2/N1 — Remove obsolete confirmation callbacks and evaluate the unused balance-failure template separately. Preserve failure diagnostics and verify exactly-once queue insertion on replay.
 - [ ] S3 — Share return-window classification across HTTP and stock while preserving transaction conditions. Test hybrid trips, self-return and blocked windows.
-- [ ] S4/N2 — Use named router dependencies. Verify middleware order, missing providers and configured routes.
+- [x] S4/N2 — Use named router dependencies. Verify middleware order, missing providers and configured routes.
 - [ ] N5 — Derive noon eligibility from actual window end times. Verify boundary and label independence.
 - [ ] N3 — Resolve the pricing fallback waitlist flash. Check endpoint consumers before retiring signup and preserve existing leads.
 - [ ] N7 — Share SMS error presentation and consent wording where semantics match. Verify both checkout and lookup flows.
@@ -59,6 +59,8 @@ Each entry records the individual checklist item, test result, deployed revision
 - S1/N6 · PR #49, code `07875db`, deployed main `7ac96bc`. Dev pricing and both live storefronts returned/displayed 72 hours for moving and 48 for party. Local tests covered the owner prompt, historical descriptions, confirmation email and both 60-hour refund decisions. No real refunds or email sent.
 - N8b · Reviewed on `7ac96bc`. Keep the two error classifiers separate. Startup reports AWS service codes; balance processing distinguishes Stripe, timeout, cancellation and ambiguous SNS delivery. A shared implementation would couple different diagnostic contracts. No code change or deploy needed for this finding.
 
+- S4/N2 · PR #50, code `c9e959a`, deployed main `3e4a691`. Tests, lint, build and CI passed. Dev served the expected revision and assets. A real quote restored and expired as expected. Reservation results, the owner day and the private SMS outbox returned 401 without credentials.
+
 ## Before and after scorecard
 
 Baseline is the reviewed main revision `983d5bc`, before the first extraction. This is the lead's evidence-based assessment drawing on two independent reviews. Neither reviewer supplied a numerical grade.
@@ -75,3 +77,5 @@ Baseline is the reviewed main revision `983d5bc`, before the first extraction. T
 For both scores, use the same weights. Full credit requires demonstrated behavior and an obvious path for a representative change. Deduct for concrete defects, missing regression protection, or unnecessary work in that dimension. Open hypotheses warrant investigation and do not count as confirmed defects. At closeout, score the final deployed revision before comparing with baseline. Repeat the cancellation, checkout retry and SKU-extension walkthroughs; cite tests, dev checks and outstanding issues for each revised grade. Completed checklist rows alone earn no points.
 
 **Final score:** pending completion and dev verification.
+
+At closeout, run fresh independent Sol and Neon passes on the same verified revision using the original simplicity prompt. Withhold the previous reports and score from the briefs. Apply the original rubric before comparing the two revisions.

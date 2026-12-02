@@ -77,7 +77,7 @@ func NewRouter(d RouterDeps) http.Handler {
 		r.Delete("/holds/{id}", releaseHold(d.Stock))
 		checkoutPhone := reservationAPI{cfg: d.Config, sms: d.SMS, holds: d.Stock, simulated: devSMS != nil}
 		checkoutPhoneRoutes(r, checkoutPhone)
-		r.With(checkoutPhone.noStore).Post("/bookings", createBooking(d.Config, d.Places, d.Routes, d.Stock, d.Payments, d.Bookings, d.Blocks, d.Notifier, d.SMS))
+		r.With(checkoutPhone.noStore).Post("/bookings", createBooking(d.Config, d.Places, d.Routes, d.Stock, d.Payments, d.Bookings, d.Blocks, d.SMS))
 		r.Get("/bookings/{id}", getBooking(d.Config, d.Bookings, d.SMS))
 		manageCfg := d.Config
 		fake, fakeActive := d.Payments.(*payments.DevFake)
