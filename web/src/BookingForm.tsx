@@ -9,6 +9,8 @@ import {
   type BookingRequest,
   type Quote,
 } from './api';
+import { formatClock } from './dates';
+import './checkoutReceipt.css';
 import { Honeypot } from './Honeypot';
 import { formatMoney } from './money';
 import { dollars, TERMS_VERSION } from './pricing';
@@ -168,7 +170,7 @@ export function validate(c: Contact, maxNotes = MAX_NOTES): Errors {
   return errors;
 }
 
-const FIELD_ORDER: (keyof Contact)[] = ['name', 'phone', 'email', 'notes'];
+const FIELD_ORDER: (keyof Contact)[] = ['name', 'email', 'phone', 'notes'];
 
 // Room kept in the 500-character notes for the party details.
 const PARTY_NOTES_ROOM = 80;
@@ -188,7 +190,8 @@ interface Props {
   >;
   summary: string;
   equipment?: string;
-  handoffAddresses?: string[];
+  handoffAddresses?: { label: string; address: string }[];
+  holdExpiresAt?: number;
   quote: Quote;
   // The deposit shown on the button, from the price list.
   depositCents: number;
@@ -280,6 +283,13 @@ export function BookingForm(props: Props) {
     props.onDraft((d) => ({ ...d, agreedVersion: v }));
   const setVerifiedPhone = (v: VerifiedPhone | null) =>
     props.onDraft((d) => ({ ...d, verifiedPhone: v }));
+  const invalidField = useRef<string | null>(null);
+  const [validationAttempt, setValidationAttempt] = useState(0);
+  useLayoutEffect(() => {
+    if (invalidField.current)
+      document.getElementById(invalidField.current)?.focus();
+    invalidField.current = null;
+  }, [validationAttempt]);
   const [shown, setShown] = useState(false);
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState('');
@@ -523,7 +533,8 @@ export function BookingForm(props: Props) {
     if (Object.keys(errors).length > 0 || !agreed) {
       // The submit button sits in the sticky bar, so a screen-reader user needs focus moved to the problem.
       const first = FIELD_ORDER.find((k) => errors[k]);
-      document.getElementById(first ? `bf-${first}` : 'bf-terms')?.focus();
+      invalidField.current = first ? `bf-${first}` : 'bf-terms';
+      setValidationAttempt((n) => n + 1);
       return;
     }
     if (!phoneVerified) {
@@ -640,142 +651,151 @@ export function BookingForm(props: Props) {
       noValidate
       aria-label="Booking details"
     >
-      <Field id="bf-name" label="Full name" error={visible.name}>
-        <input
-          id="bf-name"
-          type="text"
-          autocomplete="name"
-          value={c.name}
-          onInput={set('name')}
-          {...aria('name')}
-        />
-      </Field>
-      <Field id="bf-phone" label="Mobile phone" error={visible.phone}>
-        <input
-          id="bf-phone"
-          type="tel"
-          inputMode="tel"
-          autocomplete="tel"
-          value={c.phone}
-          onInput={set('phone')}
-          {...aria('phone')}
-        />
-      </Field>
-      <div class="bf-verify" aria-label="Phone verification">
-        {phoneVerified ? (
-          <p class="bf-verify-done" role="status">
-            Phone number verified for this hold.
-          </p>
-        ) : activeChallenge ? (
-          <>
-            <p class="bf-verify-status" role="status">
-              {activeChallenge.simulated
-                ? 'Dev test: check the private admin SMS outbox for the code. No text is sent to your phone.'
-                : 'We texted a one-time code to this number. Keep your code private.'}
+      <CheckoutSummary {...props} />
+      <div class="bf-contact" role="group" aria-labelledby="bf-contact-label">
+        <h2 id="bf-contact-label">Contact details</h2>
+        <Field id="bf-name" label="Full name" error={visible.name}>
+          <input
+            id="bf-name"
+            type="text"
+            autocomplete="name"
+            value={c.name}
+            onInput={set('name')}
+            {...aria('name')}
+          />
+        </Field>
+        <Field id="bf-email" label="Email" error={visible.email}>
+          <input
+            id="bf-email"
+            type="email"
+            autocomplete="email"
+            value={c.email}
+            onInput={set('email')}
+            {...aria('email')}
+          />
+        </Field>
+        <Field id="bf-phone" label="Mobile phone" error={visible.phone}>
+          <input
+            id="bf-phone"
+            type="tel"
+            inputMode="tel"
+            autocomplete="tel"
+            value={c.phone}
+            onInput={set('phone')}
+            {...aria('phone')}
+          />
+        </Field>
+        <div class="bf-verify" aria-label="Phone verification">
+          {phoneVerified ? (
+            <p class="bf-verify-done" role="status">
+              Phone number verified for this hold.
             </p>
-            <div class="bf-field">
-              <label for="bf-verify-code">One-time code</label>
-              <input
-                ref={codeInput}
-                id="bf-verify-code"
-                type="text"
-                autoComplete="one-time-code"
-                inputMode="numeric"
-                maxLength={12}
-                value={code}
-                aria-invalid={verifyError ? true : undefined}
-                aria-describedby={verifyError ? 'bf-verify-err' : undefined}
-                onInput={(e) => {
-                  setCode(e.currentTarget.value);
-                  setVerifyError('');
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    void verifyCode();
+          ) : activeChallenge ? (
+            <>
+              <p class="bf-verify-status" role="status">
+                {activeChallenge.simulated
+                  ? 'Dev test: check the private admin SMS outbox for the code. No text is sent to your phone.'
+                  : 'We texted a one-time code to this number. Keep your code private.'}
+              </p>
+              <div class="bf-field">
+                <label for="bf-verify-code">One-time code</label>
+                <input
+                  ref={codeInput}
+                  id="bf-verify-code"
+                  type="text"
+                  autoComplete="one-time-code"
+                  inputMode="numeric"
+                  maxLength={12}
+                  value={code}
+                  aria-invalid={verifyError ? true : undefined}
+                  aria-describedby={verifyError ? 'bf-verify-err' : undefined}
+                  onInput={(e) => {
+                    setCode(e.currentTarget.value);
+                    setVerifyError('');
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void verifyCode();
+                    }
+                  }}
+                />
+              </div>
+              <div class="verify-actions">
+                <button
+                  type="button"
+                  class="mp-btn bf-secondary"
+                  disabled={verifyBusy || sending || termsUnavailable}
+                  onClick={() => void verifyCode()}
+                >
+                  {verifyAction === 'verifying' ? 'Verifying…' : 'Verify code'}
+                </button>
+                <button
+                  type="button"
+                  class="mp-btn bf-secondary"
+                  disabled={
+                    verifyBusy || sending || termsUnavailable || resendAt !== 0
                   }
-                }}
-              />
-            </div>
-            <div class="verify-actions">
-              <button
-                type="button"
-                class="mp-btn"
-                disabled={verifyBusy || sending || termsUnavailable}
-                onClick={() => void verifyCode()}
-              >
-                {verifyAction === 'verifying' ? 'Verifying…' : 'Verify code'}
-              </button>
-              <button
-                type="button"
-                class="mp-btn"
-                disabled={
-                  verifyBusy || sending || termsUnavailable || resendAt !== 0
-                }
-                onClick={() => void sendCode()}
-              >
-                {verifyAction === 'sending'
-                  ? 'Sending code…'
-                  : 'Send a new code'}
-              </button>
-            </div>
-            <p class="bf-verify-consent">
-              When you request a code, you consent to one automated verification
-              text from Daywagon at this number. Message and data rates may
-              apply. Message frequency varies with your requests. Reply HELP for
-              help or STOP to cancel. <SMSPolicyLinks />{' '}
-              <a href="/?page=reservation-help">Need help?</a>
+                  onClick={() => void sendCode()}
+                >
+                  {verifyAction === 'sending'
+                    ? 'Sending code…'
+                    : 'Send a new code'}
+                </button>
+              </div>
+              <p class="bf-verify-consent">
+                When you request a code, you consent to one automated
+                verification text from Daywagon at this number. Message and data
+                rates may apply. Message frequency varies with your requests.
+                Reply HELP for help or STOP to cancel. <SMSPolicyLinks />{' '}
+                <a href="/?page=reservation-help">Need help?</a>
+              </p>
+            </>
+          ) : (
+            <>
+              <p class="bf-verify-note">
+                Verify your mobile number before{' '}
+                {quote.needsReview ? 'saving your card' : 'paying your deposit'}
+                . Enter a 10-digit US mobile number to get a one-time code by
+                text.
+              </p>
+              <div class="verify-actions">
+                <button
+                  ref={sendCodeBtn}
+                  id="bf-send-code"
+                  type="button"
+                  class="mp-btn bf-secondary"
+                  disabled={
+                    verifyBusy ||
+                    sending ||
+                    termsUnavailable ||
+                    resendAt !== 0 ||
+                    !normalizedPhone
+                  }
+                  aria-describedby={verifyError ? 'bf-verify-err' : undefined}
+                  onClick={() => void sendCode()}
+                >
+                  {verifyAction === 'sending'
+                    ? 'Sending code…'
+                    : 'Text me a code'}
+                </button>
+              </div>
+              <p class="bf-verify-consent">
+                When you request a code, you consent to one automated
+                verification text from Daywagon at this number. Message and data
+                rates may apply. Message frequency varies with your requests.
+                Reply HELP for help or STOP to cancel. <SMSPolicyLinks />{' '}
+                <a href="/?page=reservation-help">Need help?</a>
+              </p>
+            </>
+          )}
+          {verifyError && (
+            <p class="bf-error" id="bf-verify-err" role="alert">
+              {verifyError}
             </p>
-          </>
-        ) : (
-          <>
-            <p class="bf-verify-note">
-              Verify your mobile number before{' '}
-              {quote.needsReview ? 'saving your card' : 'paying your deposit'}.
-              We’ll text you a one-time code.
-            </p>
-            <div class="verify-actions">
-              <button
-                ref={sendCodeBtn}
-                id="bf-send-code"
-                type="button"
-                class="mp-btn"
-                disabled={
-                  verifyBusy || sending || termsUnavailable || resendAt !== 0
-                }
-                aria-describedby={verifyError ? 'bf-verify-err' : undefined}
-                onClick={() => void sendCode()}
-              >
-                {verifyAction === 'sending'
-                  ? 'Sending code…'
-                  : 'Text me a code'}
-              </button>
-            </div>
-            <p class="bf-verify-consent">
-              When you request a code, you consent to one automated verification
-              text from Daywagon at this number. Message and data rates may
-              apply. Message frequency varies with your requests. Reply HELP for
-              help or STOP to cancel. <SMSPolicyLinks />{' '}
-              <a href="/?page=reservation-help">Need help?</a>
-            </p>
-          </>
-        )}
-        {verifyError && (
-          <p class="bf-error" id="bf-verify-err" role="alert">
-            {verifyError}
-          </p>
-        )}
+          )}
+        </div>
       </div>
-      <Field id="bf-email" label="Email" error={visible.email}>
-        <input
-          id="bf-email"
-          type="email"
-          autocomplete="email"
-          value={c.email}
-          onInput={set('email')}
-          {...aria('email')}
-        />
-      </Field>
       {partyDelivery && (
         <>
           <Field id="bf-spot" label="Where should we leave it?">
@@ -835,44 +855,17 @@ export function BookingForm(props: Props) {
           value={c.notes}
           onInput={set('notes')}
           {...aria('notes')}
+          aria-describedby={
+            visible.notes ? 'bf-notes-help bf-notes-err' : 'bf-notes-help'
+          }
         />
+        <p class="bf-notes-help" id="bf-notes-help">
+          {props.request.selfPickup
+            ? 'Tell us anything that would help us prepare your order.'
+            : 'Share parking tips, gate instructions, or anything that will help us find the right spot.'}
+        </p>
       </Field>
       <Honeypot id="bf-website" value={website} onInput={setWebsite} />
-      <dl class="bf-summary">
-        {props.equipment && (
-          <div>
-            <dt>Equipment</dt>
-            <dd>{props.equipment}</dd>
-          </div>
-        )}
-        {props.handoffAddresses?.map((address) => (
-          <div key={address}>
-            <dt>Handoff location</dt>
-            <dd>{address}</dd>
-          </div>
-        ))}
-        <div>
-          <dt>Trip</dt>
-          <dd>{props.summary}</dd>
-        </div>
-        <div>
-          <dt>Total</dt>
-          <dd>{formatMoney(quote.totalCents)}</dd>
-        </div>
-        <div>
-          <dt>Deposit due today</dt>
-          <dd>{formatMoney(quote.depositCents)}</dd>
-        </div>
-        {quote.dueLaterCents > 0 && (
-          <div>
-            <dt>Remaining after deposit</dt>
-            <dd>
-              {formatMoney(quote.dueLaterCents)}, normally charged to this card{' '}
-              {balanceTiming(quoteIsSelfPickup(quote.lines))}
-            </dd>
-          </div>
-        )}
-      </dl>
       <div class="bf-field">
         <label class="bf-agree" for="bf-terms">
           <input
@@ -904,7 +897,13 @@ export function BookingForm(props: Props) {
           </p>
         )}
       </div>
-      <p class="bf-checkout-note">Stripe handles checkout.</p>
+      <p class="bf-checkout-note">
+        {quote.needsReview
+          ? `Stripe securely saves your card. You won’t be charged today. By continuing, you authorize Daywagon to charge the deposit if we approve your trip${quote.dueLaterCents > 0 ? `, and the remaining balance ${balanceTiming(quoteIsSelfPickup(quote.lines))}` : ''}.`
+          : quote.dueLaterCents > 0
+            ? `Stripe securely takes your deposit. By continuing, you authorize Daywagon to charge the remaining ${formatMoney(quote.dueLaterCents)} to this card ${balanceTiming(quoteIsSelfPickup(quote.lines))}.`
+            : 'Stripe securely takes your deposit.'}
+      </p>
       {message && (
         <p class="error-box" role="alert">
           {message}
@@ -921,5 +920,80 @@ export function BookingForm(props: Props) {
         </button>
       )}
     </form>
+  );
+}
+
+function CheckoutSummary({
+  quote,
+  equipment,
+  handoffAddresses,
+  summary,
+  holdExpiresAt,
+}: Props) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!holdExpiresAt) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [holdExpiresAt]);
+  const seconds = Math.max(0, Math.ceil(((holdExpiresAt ?? 0) - now) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return (
+    <section class="bf-order" aria-labelledby="bf-order-label">
+      <div class="bf-order-head">
+        <h2 id="bf-order-label">Order summary</h2>
+        {holdExpiresAt &&
+          (seconds <= 300 ? (
+            <p class="bf-hold bf-hold--urgent" role="timer">
+              {minutes}:{String(seconds % 60).padStart(2, '0')} left to book
+            </p>
+          ) : (
+            <p class="bf-hold">
+              Dates held until {formatClock(holdExpiresAt)} ·{' '}
+              {Math.ceil(seconds / 60)} min left
+            </p>
+          ))}
+      </div>
+      <dl class="bf-order-list">
+        {equipment && (
+          <div>
+            <dt>Equipment</dt>
+            <dd>{equipment}</dd>
+          </div>
+        )}
+        <div>
+          <dt>Schedule</dt>
+          <dd>{summary}</dd>
+        </div>
+        {handoffAddresses?.map(({ label, address }) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{address}</dd>
+          </div>
+        ))}
+      </dl>
+      <dl class="bf-order-list bf-order-money">
+        <div>
+          <dt>{quote.needsReview ? 'Estimated total' : 'Total'}</dt>
+          <dd>{formatMoney(quote.totalCents)}</dd>
+        </div>
+        <div>
+          <dt>Due today</dt>
+          <dd>{formatMoney(quote.needsReview ? 0 : quote.depositCents)}</dd>
+        </div>
+        {quote.needsReview && (
+          <div>
+            <dt>Deposit if approved</dt>
+            <dd>{formatMoney(quote.depositCents)}</dd>
+          </div>
+        )}
+        {quote.dueLaterCents > 0 && (
+          <div>
+            <dt>Remaining after deposit</dt>
+            <dd>{formatMoney(quote.dueLaterCents)}</dd>
+          </div>
+        )}
+      </dl>
+    </section>
   );
 }

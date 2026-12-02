@@ -17,7 +17,7 @@ import {
   EMPTY_DRAFT,
   IDLE_SUBMIT,
 } from './BookingForm';
-import { DatePicker, HeldSummary, useDateSelection } from './DatePicker';
+import { DatePicker, useDateSelection } from './DatePicker';
 import {
   Cta,
   PriceError,
@@ -27,20 +27,20 @@ import {
 } from './PriceCard';
 import { formatMoney } from './money';
 import { prefersReducedMotion } from './motion';
-import { dollars, FALLBACK_PRICING, planLabel } from './pricing';
+import { dollars, FALLBACK_PRICING, planDurationText } from './pricing';
 import {
   HomeSizeHelper,
   movingEquipment,
+  movingEquipmentCount,
   movingExtrasCents,
 } from './HomeSizeHelper';
 import {
   EMPTY_PARTY,
   hasPartyBasics,
   itemsCents,
+  partyEquipment,
   PartyPicker,
-  PARTY_SKUS,
 } from './PartyPicker';
-import { EquipmentPhoto } from './EquipmentPhoto';
 import { RentSwitch, type Rent } from './RentSwitch';
 import { Stepper } from './Stepper';
 import { Landing } from './Landing';
@@ -122,17 +122,25 @@ type AddOnKey = keyof QuoteRequest['addOns'];
 const ADD_ONS: {
   key: AddOnKey;
   label: string;
+  extra: string;
   noun: (qty: number) => string;
 }[] = [
-  { key: 'bigTotes', label: 'Big totes', noun: (q) => `${q} big totes` },
+  {
+    key: 'bigTotes',
+    label: 'big totes',
+    extra: 'Big tote packs',
+    noun: (q) => `${q} big totes`,
+  },
   {
     key: 'smallTotes',
-    label: 'Small totes (books)',
+    label: 'small totes',
+    extra: 'Small tote packs',
     noun: (q) => `${q} small totes`,
   },
   {
     key: 'dollies',
-    label: 'Dolly',
+    label: 'dollies',
+    extra: 'Extra dollies',
     noun: (q) => (q === 1 ? 'a dolly' : `${q} dollies`),
   },
 ];
@@ -882,7 +890,9 @@ export function QuotePage() {
       : editing !== null
         ? 'Choose or cancel the address change to continue.'
         : !partyOk
-          ? 'Select an eligible equipment order to see your total.'
+          ? !hasPartyBasics(partyItems)
+            ? 'Add chairs or tables to get started.'
+            : 'Meet the equipment minimum to book delivery.'
           : !ready
             ? `Add ${missingAddress} to see your total.`
             : status === 'error'
@@ -978,28 +988,39 @@ export function QuotePage() {
       movingExtrasCents(addOns, pricing) -
       (selfPickup ? pricing.selfPickupDiscountCents : 0) -
       (selfReturn ? pricing.selfReturnDiscountCents : 0);
-  const equipment =
-    party && partyCfg
-      ? PARTY_SKUS.filter((sku) => (partyItems[sku] ?? 0) > 0)
-          .map(
-            (sku) =>
-              `${partyItems[sku]} × ${partyCfg.items[sku]?.label ?? sku}`,
-          )
-          .join(', ')
-      : movingEquipment(addOns, pricing);
+  const equipment = party
+    ? partyEquipment(partyItems)
+    : movingEquipment(addOns, pricing);
   const handoff = pricing.handoffLabel;
-  const handoffAddresses = [
-    ...new Set(
-      [
-        selfPickup ? handoff : dropoff?.label,
-        selfReturn ? handoff : party ? dropoff?.label : pickup?.label,
-      ].filter((label): label is string => Boolean(label)),
-    ),
-  ];
+  const handoffAddresses: { label: string; address: string }[] = [];
+  const addHandoff = (label: string, address: string | undefined) => {
+    if (address) handoffAddresses.push({ label, address });
+  };
+  if (selfPickup && selfReturn) {
+    addHandoff('Pick-up & return location', handoff);
+  } else if (party) {
+    addHandoff('Party delivery & collection address', dropoff?.label);
+  } else {
+    addHandoff(
+      selfPickup ? 'Pick-up location' : 'Delivery address',
+      selfPickup ? handoff : dropoff?.label,
+    );
+    addHandoff(
+      selfReturn ? 'Return location' : 'Collection address',
+      selfReturn ? handoff : pickup?.label,
+    );
+  }
   const partyDelivery = party && !!partyCfg && !selfPickup;
+  const showEstimate = !party || (partyCfg && hasPartyBasics(partyItems));
   const displayResult =
     result && (canPickDates || editing !== null || requoting) ? result : null;
-  const cheapestPlan = Math.min(0, ...pricing.plans.map((p) => p.extraCents));
+  const movingCategoryPrice = pricing.plans
+    .filter((p) => p.code === '4d' || p.code === '1w')
+    .map(
+      (p) =>
+        `${dollars(pricing.baseCents + p.extraCents)} / ${p.code === '4d' ? '4 days' : 'week'}`,
+    )
+    .join(' · ');
 
   return (
     <>
@@ -1009,7 +1030,9 @@ export function QuotePage() {
           <main class="page quote-step" id="quote">
             <div class="storefront">
               <header class="storefront-intro">
-                <p class="storefront-kicker">Amelia &amp; Batavia, Ohio</p>
+                <p class="storefront-kicker">
+                  Eastside Cincinnati · Based in Amelia &amp; Batavia
+                </p>
                 <h1 tabIndex={-1} ref={headingRef}>
                   {partyOffered || !pricingSettled
                     ? 'Rent for your move or party'
@@ -1022,7 +1045,7 @@ export function QuotePage() {
                   value={party ? 'party' : 'moving'}
                   onChange={changeRent}
                   prices={{
-                    moving: `Kit from ${dollars(pricing.baseCents + cheapestPlan)}`,
+                    moving: movingCategoryPrice,
                     party: `Chairs ${dollars(partyCfg.items.chairs?.priceCents ?? 0)} each · Tables ${dollars(partyCfg.items.tables6?.priceCents ?? 0)} each`,
                   }}
                 />
@@ -1033,18 +1056,150 @@ export function QuotePage() {
                     <p>{restartNotice}</p>
                   </div>
                 )}
+                {party && partyCfg ? (
+                  <PartyPicker
+                    cfg={partyCfg}
+                    items={partyItems}
+                    selfService={selfPickup}
+                    selfServiceAvailable={pickupAvailable}
+                    onChange={setPartyItems}
+                  />
+                ) : !party ? (
+                  <section
+                    class="options storefront-panel"
+                    aria-labelledby="moving-options-title"
+                  >
+                    <h2 id="moving-options-title">Build your moving kit</h2>
+                    <p class="storefront-hint">
+                      Every kit includes 20 big totes, 5 small totes and a
+                      dolly.
+                    </p>
+                    <div class="group">
+                      <span class="group-label" id="plan-label">
+                        Rental length
+                      </span>
+                      <div
+                        class="segmented segmented--plans"
+                        role="radiogroup"
+                        aria-labelledby="plan-label"
+                        onKeyDown={(e) => {
+                          const codes = pricing.plans.map((p) => p.code);
+                          const step = ARROW_STEP[e.key];
+                          if (!step) return;
+                          e.preventDefault();
+                          const next =
+                            codes[
+                              (codes.indexOf(plan) + step + codes.length) %
+                                codes.length
+                            ];
+                          setPlan(next as Plan);
+                          // Selection follows focus in a radio group.
+                          const radios =
+                            e.currentTarget.querySelectorAll('button');
+                          radios[codes.indexOf(next)]?.focus();
+                        }}
+                      >
+                        {pricing.plans.map((p) => (
+                          <button
+                            key={p.code}
+                            type="button"
+                            role="radio"
+                            aria-label={`${planDurationText(p.code)} ${dollars(pricing.baseCents + p.extraCents)}`}
+                            aria-checked={plan === p.code}
+                            tabIndex={plan === p.code ? 0 : -1}
+                            class={plan === p.code ? 'on' : ''}
+                            onClick={() => setPlan(p.code as Plan)}
+                          >
+                            <span>{planDurationText(p.code)}</span>
+                            <strong>
+                              {dollars(pricing.baseCents + p.extraCents)}
+                            </strong>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <HomeSizeHelper
+                      pricing={pricing}
+                      selected={homePreset}
+                      onChoose={(next, label) => {
+                        setHomePreset(label);
+                        setAddOns(next);
+                      }}
+                    />
+                    <div class="group">
+                      <h3 class="group-label">Adjust your kit</h3>
+                      <p class="storefront-hint">
+                        Totals include the basic kit. Add totes in packs or add
+                        an extra dolly.
+                      </p>
+                      <div class="addons">
+                        {ADD_ONS.map((a) => {
+                          const pack = pricing.addOns.find(
+                            (o) => o.key === a.key,
+                          );
+                          if (!pack) return null;
+                          return (
+                            <Stepper
+                              key={a.key}
+                              label={`${movingEquipmentCount(a.key, addOns, pricing)} ${a.key === 'dollies' && movingEquipmentCount(a.key, addOns, pricing) === 1 ? 'dolly' : a.label}`}
+                              countLabel={`${a.extra} count`}
+                              price={
+                                a.key === 'dollies'
+                                  ? `${dollars(pack.priceCents)} per extra dolly`
+                                  : `${pack.qty} per pack · ${dollars(pack.priceCents)} per pack`
+                              }
+                              noun={a.noun(pack.qty)}
+                              max={pack.max}
+                              count={addOns[a.key]}
+                              editable
+                              onChange={(n) => {
+                                setHomePreset(null);
+                                setAddOns((cur) => ({
+                                  ...cur,
+                                  [a.key]: Math.max(0, Math.min(pack.max, n)),
+                                }));
+                              }}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </section>
+                ) : null}
                 <section
                   class="addresses storefront-panel"
                   aria-labelledby="addresses-title"
                 >
                   <h2 id="addresses-title">
-                    {party ? 'Delivery or pick-up' : 'Delivery & collection'}
+                    {pickupAvailable
+                      ? 'Delivery or pick-up'
+                      : 'Delivery & collection'}
                   </h2>
                   {party && partyCfg && !selfPickup && (
                     <p class="storefront-hint">
                       {dollars(partyCfg.deliveryCents)} flat for delivery and
                       collection, plus {dollars(pricing.perMileCents)} per road
                       mile beyond {pricing.freeRoadMiles} each way.
+                    </p>
+                  )}
+                  {party ? (
+                    partySelfSwitch
+                  ) : (
+                    <>
+                      {selfPickupSwitch}
+                      {selfReturnSwitch}
+                    </>
+                  )}
+                  {!party && (
+                    <p class="storefront-hint">
+                      {selfPickup && selfReturn
+                        ? 'Pick up and return at our location.'
+                        : selfPickup
+                          ? 'Pick up the kit yourself. We collect it from your new address.'
+                          : selfReturn
+                            ? 'We deliver to your starting address. You return the kit.'
+                            : 'We deliver to your starting address and collect from your new address.'}
                     </p>
                   )}
                   {/* Separate hidden slots keep moving and party addresses (and typed drafts) independent across mode switches. */}
@@ -1150,113 +1305,7 @@ export function QuotePage() {
                       />
                     )}
                   </div>
-                  {party ? (
-                    partySelfSwitch
-                  ) : (
-                    <>
-                      {selfPickupSwitch}
-                      {selfReturnSwitch}
-                    </>
-                  )}
                 </section>
-                {party && partyCfg ? (
-                  <PartyPicker
-                    cfg={partyCfg}
-                    items={partyItems}
-                    selfService={selfPickup}
-                    selfServiceAvailable={pickupAvailable}
-                    onChange={setPartyItems}
-                  />
-                ) : !party ? (
-                  <section
-                    class="options storefront-panel"
-                    aria-labelledby="moving-options-title"
-                  >
-                    <h2 id="moving-options-title">Build your moving kit</h2>
-                    <p class="storefront-hint">
-                      Every kit includes 20 big totes, 5 small totes and a
-                      dolly.
-                    </p>
-                    <div class="group">
-                      <span class="group-label" id="plan-label">
-                        Rental length
-                      </span>
-                      <div
-                        class="segmented segmented--plans"
-                        role="radiogroup"
-                        aria-labelledby="plan-label"
-                        onKeyDown={(e) => {
-                          const codes = pricing.plans.map((p) => p.code);
-                          const step = ARROW_STEP[e.key];
-                          if (!step) return;
-                          e.preventDefault();
-                          const next =
-                            codes[
-                              (codes.indexOf(plan) + step + codes.length) %
-                                codes.length
-                            ];
-                          setPlan(next as Plan);
-                          // Selection follows focus in a radio group.
-                          const radios =
-                            e.currentTarget.querySelectorAll('button');
-                          radios[codes.indexOf(next)]?.focus();
-                        }}
-                      >
-                        {pricing.plans.map((p) => (
-                          <button
-                            key={p.code}
-                            type="button"
-                            role="radio"
-                            aria-checked={plan === p.code}
-                            tabIndex={plan === p.code ? 0 : -1}
-                            class={plan === p.code ? 'on' : ''}
-                            onClick={() => setPlan(p.code as Plan)}
-                          >
-                            {planLabel(p)}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <HomeSizeHelper
-                      pricing={pricing}
-                      selected={homePreset}
-                      onChoose={(next, label) => {
-                        setHomePreset(label);
-                        setAddOns(next);
-                      }}
-                    />
-                    <div class="group">
-                      <h3 class="group-label">Adjust extras</h3>
-                      <div class="addons">
-                        {ADD_ONS.map((a) => {
-                          const pack = pricing.addOns.find(
-                            (o) => o.key === a.key,
-                          );
-                          if (!pack) return null;
-                          return (
-                            <Stepper
-                              key={a.key}
-                              label={a.label}
-                              price={`+${pack.qty} for ${dollars(pack.priceCents)}`}
-                              noun={a.noun(pack.qty)}
-                              max={pack.max}
-                              count={addOns[a.key]}
-                              editable
-                              onChange={(n) => {
-                                setHomePreset(null);
-                                setAddOns((cur) => ({
-                                  ...cur,
-                                  [a.key]: Math.max(0, Math.min(pack.max, n)),
-                                }));
-                              }}
-                            />
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </section>
-                ) : null}
                 {pricingFailed && (
                   <div class="pricing-error" role="alert">
                     <p>
@@ -1309,24 +1358,47 @@ export function QuotePage() {
                       reviewMiles={pricing.reviewRoadMiles}
                       lastPrice={!canPickDates}
                     />
-                  ) : (
+                  ) : showEstimate ? (
                     <div class="storefront-estimate" aria-live="polite">
                       <span>
                         {partyDelivery
                           ? 'Equipment + flat delivery'
                           : 'Rental estimate'}
                       </span>
-                      <strong>
-                        {party && !partyCfg ? '—' : formatMoney(rentalEstimate)}
-                      </strong>
+                      <strong>{formatMoney(rentalEstimate)}</strong>
                       <span>
                         {selfPickup && selfReturn
                           ? 'Before tax'
                           : 'Before any distance fees and tax'}
                       </span>
                     </div>
+                  ) : (
+                    <p class="storefront-hint">No chairs or tables selected.</p>
                   )}
                   <div class="storefront-action">
+                    <div
+                      class="bar-total storefront-mobile-total"
+                      aria-hidden="true"
+                    >
+                      <span>
+                        {displayResult
+                          ? canPickDates
+                            ? 'Total'
+                            : 'Last total'
+                          : showEstimate
+                            ? 'Estimate'
+                            : 'Your quote'}
+                      </span>
+                      <strong
+                        data-price={
+                          displayResult
+                            ? formatMoney(displayResult.totalCents)
+                            : showEstimate
+                              ? formatMoney(rentalEstimate)
+                              : '—'
+                        }
+                      />
+                    </div>
                     <Cta
                       needsReview={Boolean(displayResult?.needsReview)}
                       bothSelf={selfPickup && selfReturn}
@@ -1355,7 +1427,6 @@ export function QuotePage() {
                     </details>
                   )}
                 </section>
-                <EquipmentPhoto rent={party ? 'party' : 'moving'} />
               </aside>
               {displayResult && spots && !(selfPickup && selfReturn) && (
                 <RouteMap
@@ -1380,7 +1451,6 @@ export function QuotePage() {
               />
               {detailsStep ? (
                 <section class="dates" aria-label="Your details">
-                  <HeldSummary sel={selection} />
                   <BookingForm
                     formId={BOOKING_FORM_ID}
                     draft={draft}
@@ -1413,6 +1483,7 @@ export function QuotePage() {
                       pickupWindow: selection.pick?.windowId ?? '',
                     }}
                     summary={selection.summary}
+                    holdExpiresAt={selection.hold?.expiresAt}
                     handoffAddresses={handoffAddresses}
                     equipment={equipment}
                     quote={result}
@@ -1429,17 +1500,50 @@ export function QuotePage() {
                   />
                 </section>
               ) : (
-                <DatePicker sel={selection} />
+                <>
+                  <section
+                    class="dates-order-summary"
+                    aria-labelledby="dates-order-heading"
+                  >
+                    <h2 id="dates-order-heading">Your rental</h2>
+                    <dl>
+                      <div>
+                        <dt>
+                          {party
+                            ? 'Party weekend · Fri–Sun party dates'
+                            : `Moving kit · ${planDurationText(plan)}`}
+                        </dt>
+                        <dd>{equipment}</dd>
+                      </div>
+                      {handoffAddresses.map(({ label, address }) => (
+                        <div key={label}>
+                          <dt>{label}</dt>
+                          <dd>{address}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </section>
+                  <DatePicker sel={selection} />
+                </>
               )}
             </div>
           </main>
         )}
         {!onQuoteStep && result && (
-          <aside class="sticky-bar checkout-bar" aria-label="Booking summary">
-            <div class="bar-total">
-              <span>Total</span>
-              <strong>{formatMoney(result.totalCents)}</strong>
-            </div>
+          <aside
+            class={
+              detailsStep
+                ? 'sticky-bar checkout-bar'
+                : 'sticky-bar checkout-bar checkout-bar--dates'
+            }
+            aria-label="Booking summary"
+          >
+            {!detailsStep && (
+              <div class="bar-total">
+                <span>Total</span>
+                <strong>{formatMoney(result.totalCents)}</strong>
+              </div>
+            )}
             {detailsStep ? (
               <BookingSubmit
                 formId={BOOKING_FORM_ID}

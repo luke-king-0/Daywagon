@@ -222,6 +222,8 @@ async function mock(route) {
       return route.fulfill({ json: drop });
     case '/api/places/pick':
       return route.fulfill({ json: pick });
+    case '/api/availability':
+      return route.fulfill({ json: { days: [] } });
     case '/api/map-config':
       return route.fulfill({
         json: { stage: 'local', hub, styleUrl: origin + '/mock-map.json' },
@@ -282,6 +284,39 @@ async function assertRouteLabelsFit(map, bounds, mode) {
   }
 }
 
+async function assertDocked(action, description) {
+  const geometry = await action.evaluate((el) => {
+    const bar = el.closest('.storefront-action, .checkout-bar');
+    const bounds = el.getBoundingClientRect();
+    return {
+      position: getComputedStyle(bar).position,
+      top: bounds.top,
+      bottom: bounds.bottom,
+      unobscured: el.contains(
+        document.elementFromPoint(
+          (bounds.left + bounds.right) / 2,
+          (bounds.top + bounds.bottom) / 2,
+        ),
+      ),
+      clearance: innerHeight - bounds.bottom,
+      scrollPadding: Number.parseFloat(
+        getComputedStyle(document.documentElement).scrollPaddingBottom,
+      ),
+      barHeight: bar.getBoundingClientRect().height,
+    };
+  });
+  assert.equal(geometry.position, 'fixed', description);
+  assert.ok(
+    geometry.top >= 0 && geometry.clearance >= 8,
+    `${description} is inside the viewport with bottom padding`,
+  );
+  assert.ok(geometry.unobscured, `${description} is not overlapped`);
+  assert.ok(
+    geometry.scrollPadding >= geometry.barHeight,
+    `${description} leaves enough room for scrolled and focused content`,
+  );
+}
+
 async function inspect(browser, width) {
   const height = 844;
   const context = await browser.newContext({
@@ -318,6 +353,22 @@ async function inspect(browser, width) {
         'address input should prevent iOS zoom',
       );
     }
+    assert.ok(
+      await page.getByRole('radio', { name: '4 days $109' }).isVisible(),
+    );
+    assert.ok(
+      await page.getByRole('radio', { name: '1 week $139' }).isVisible(),
+    );
+    assert.equal(
+      await entry.evaluate((el) =>
+        Boolean(
+          document.querySelector('.options').compareDocumentPosition(el) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+        ),
+      ),
+      true,
+      'equipment precedes the address fields',
+    );
     await entry.fill('dropoff test');
     await page.getByRole('option', { name: drop.label }).click();
     await pickup.fill('pickup test');
@@ -325,8 +376,10 @@ async function inspect(browser, width) {
     await page.getByText('Your total, all in').waitFor();
     const action = page.getByRole('button', { name: 'Pick delivery dates' });
     assert.ok(await action.isEnabled());
-    const photo = page.getByText('Equipment photo coming soon');
-    const controls = page.locator('.storefront-controls');
+    assert.equal(
+      await page.getByText('Equipment photo coming soon').count(),
+      0,
+    );
     const sidebar = page.getByRole('complementary', {
       name: 'Booking summary',
     });
@@ -335,19 +388,8 @@ async function inspect(browser, width) {
       width >= 850 ? 'sticky' : 'static',
     );
     if (width < 850) {
-      const [controlsBounds, actionBounds, photoBounds] = await Promise.all([
-        controls.boundingBox(),
-        action.boundingBox(),
-        photo.boundingBox(),
-      ]);
-      assert.ok(
-        actionBounds.y >= controlsBounds.y + controlsBounds.height,
-        'action is below controls without covering them',
-      );
-      assert.ok(
-        photoBounds.y >= actionBounds.y + actionBounds.height,
-        'input and action precede equipment photo on mobile',
-      );
+      await page.evaluate(() => scrollTo(0, 0));
+      await assertDocked(action, 'quote CTA');
     }
     const map = page.locator('.map-box');
     assert.equal(
@@ -386,7 +428,7 @@ async function inspect(browser, width) {
     await savings.click();
     await page.getByText('$127.03', { exact: true }).first().waitFor();
     assert.match(await savings.innerText(), /Save \$48 before tax/);
-    await page.getByRole('radio', { name: '2 weeks (+$40)' }).click();
+    await page.getByRole('radio', { name: '2 weeks $179' }).click();
     await page.getByText('$169.73', { exact: true }).first().waitFor();
     assert.match(await savings.innerText(), /Save \$48 before tax/);
     await page.screenshot({
@@ -397,6 +439,11 @@ async function inspect(browser, width) {
       name: /party tables & chairs.*chairs \$2\.50/i,
     });
     await party.click();
+    await page.getByText('No chairs or tables selected.').waitFor();
+    assert.equal(await page.getByText('$40.00', { exact: true }).count(), 0);
+    assert.ok(
+      await page.getByText(/Party dates run Friday through Sunday/).isVisible(),
+    );
     await page
       .getByText(
         '$40 flat for delivery and collection, plus $2 per road mile beyond 12 each way.',
@@ -409,7 +456,7 @@ async function inspect(browser, width) {
     await page
       .getByRole('button', { name: 'Edit party address', exact: true })
       .waitFor();
-    await page.getByText('$217.77', { exact: true }).waitFor();
+    await page.getByText('$217.77', { exact: true }).first().waitFor();
     await page.getByText('Price breakdown').click();
     await page.getByText('$40.00', { exact: true }).waitFor();
     await page.getByText('$56.00', { exact: true }).waitFor();
@@ -424,6 +471,13 @@ async function inspect(browser, width) {
       path: join(output, width + '-party.png'),
       fullPage: true,
     });
+    await page.getByRole('button', { name: 'Pick your party date' }).click();
+    const order = page.getByRole('region', { name: 'Your rental' });
+    await order.getByText('24 chairs, 4 6-foot tables').waitFor();
+    await order.getByText(pick.label).waitFor();
+    const hold = page.getByRole('button', { name: 'Hold these dates' });
+    assert.ok(await hold.isDisabled());
+    if (width < 850) await assertDocked(hold, 'hold dates CTA');
     assert.deepEqual(errors, []);
     console.log(
       `${width}px OK (${Math.round(expanded.height)}px optional map)`,

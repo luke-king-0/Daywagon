@@ -93,6 +93,8 @@ describe('return page', () => {
               end: '2026-12-05T16:00:00Z',
             },
             selfReturn: true,
+            dropAddress: '1 Main St, Batavia',
+            collectionAddress: '2 Oak St; Gate B',
           }),
         ),
     ]);
@@ -104,6 +106,9 @@ describe('return page', () => {
     expect(ics).toContain('DTSTART:20261205T130000Z');
     expect(ics).toContain('DTSTART;VALUE=DATE:20261212');
     expect(ics).toContain('DTEND;VALUE=DATE:20261213');
+    expect(ics).toContain('LOCATION:1 Main St\\, Batavia');
+    expect(ics).toContain('LOCATION:2 Oak St\\; Gate B');
+    expect(screen.getByText(/Downloads an .ics file/)).toBeTruthy();
     expect(screen.getByText('Paid in full.')).toBeTruthy();
   });
 
@@ -186,6 +191,25 @@ describe('return page', () => {
     expect(screen.queryByText(/Checking your payment/)).toBeNull();
   });
 
+  it('shows a saved-card estimate without implying payment was taken', async () => {
+    visit('?booking=b1&status=success', [
+      () =>
+        json(
+          booking({
+            status: 'pending_review',
+            cardSaved: true,
+            totalCents: 15700,
+            balanceCents: 13200,
+          }),
+        ),
+    ]);
+    await screen.findByRole('heading', { name: 'Card saved' });
+    expect(
+      screen.getByRole('region', { name: 'Your payment' }).textContent,
+    ).toMatch(/Estimated total\$157\.00Paid\$0\.00Remaining balance\$157\.00/);
+    expect(screen.getByText(/No payment was taken/)).toBeTruthy();
+  });
+
   it('names a party rental and cross-sells totes, without any tote wording about the order', async () => {
     vi.useFakeTimers();
     visit('?booking=b1&status=success', [
@@ -203,7 +227,9 @@ describe('return page', () => {
     expect(
       screen.getByRole('heading', { name: 'Your party rental' }),
     ).toBeTruthy();
-    expect(screen.getByText('24 chairs, 4 6 ft tables, 1 cooler')).toBeTruthy();
+    expect(
+      screen.getByText('24 chairs, 4 6-foot tables, 1 cooler'),
+    ).toBeTruthy();
     expect(screen.getByText(/stacked at a ground-level spot/)).toBeTruthy();
     expect(screen.getByText(/at least 48 hours before delivery/)).toBeTruthy();
     expect(

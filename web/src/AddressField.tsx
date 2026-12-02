@@ -212,64 +212,66 @@ export function AddressField({
   return (
     <div class="address" ref={editor}>
       <label for={id}>{label}</label>
-      <div class="field">
-        <input
-          ref={input}
-          id={id}
-          type="text"
-          role="combobox"
-          autocomplete="street-address"
-          aria-autocomplete="list"
-          aria-expanded={listShown}
-          aria-controls={listId}
-          aria-activedescendant={
-            listShown && active >= 0 ? `${id}-opt-${active}` : undefined
-          }
-          aria-describedby={status ? hintId : undefined}
-          aria-invalid={isError || undefined}
-          placeholder={placeholder}
-          maxLength={MAX_CHARS}
-          value={text}
-          onInput={(e) => applyText(e.currentTarget.value)}
-          onFocus={() => {
-            setOpen(true);
-            setBlurred(false);
-          }}
-          onBlurCapture={() => {
-            setOpen(false);
-            setBlurred(true);
-          }}
-          onKeyDown={onKeyDown}
-        />
-        {onCancel && (
-          <button type="button" class="addr-cancel" onClick={onCancel}>
-            Cancel
-          </button>
-        )}
+      <div class="address-popover">
+        <div class="field">
+          <input
+            ref={input}
+            id={id}
+            type="text"
+            role="combobox"
+            autocomplete="street-address"
+            aria-autocomplete="list"
+            aria-expanded={listShown}
+            aria-controls={listId}
+            aria-activedescendant={
+              listShown && active >= 0 ? `${id}-opt-${active}` : undefined
+            }
+            aria-describedby={status ? hintId : undefined}
+            aria-invalid={isError || undefined}
+            placeholder={placeholder}
+            maxLength={MAX_CHARS}
+            value={text}
+            onInput={(e) => applyText(e.currentTarget.value)}
+            onFocus={() => {
+              setOpen(true);
+              setBlurred(false);
+            }}
+            onBlurCapture={() => {
+              setOpen(false);
+              setBlurred(true);
+            }}
+            onKeyDown={onKeyDown}
+          />
+          {onCancel && (
+            <button type="button" class="addr-cancel" onClick={onCancel}>
+              Cancel
+            </button>
+          )}
+        </div>
+        <ul
+          id={listId}
+          role="listbox"
+          aria-label={`${label} suggestions`}
+          class="suggestions"
+          hidden={!listShown}
+        >
+          {listShown &&
+            suggestions.map((s, i) => (
+              <li
+                key={s.placeId}
+                id={`${id}-opt-${i}`}
+                role="option"
+                aria-selected={i === active}
+                class={i === active ? 'active' : ''}
+                // keep focus in the input so blur doesn't close the list before the click lands
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => choose(s)}
+              >
+                {s.label}
+              </li>
+            ))}
+        </ul>
       </div>
-      <ul
-        id={listId}
-        role="listbox"
-        aria-label={`${label} suggestions`}
-        class="suggestions"
-        hidden={!listShown}
-      >
-        {listShown &&
-          suggestions.map((s, i) => (
-            <li
-              key={s.placeId}
-              id={`${id}-opt-${i}`}
-              role="option"
-              aria-selected={i === active}
-              class={i === active ? 'active' : ''}
-              // keep focus in the input so blur doesn't close the list before the click lands
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => choose(s)}
-            >
-              {s.label}
-            </li>
-          ))}
-      </ul>
       <div class="hint-row">
         <p
           id={hintId}

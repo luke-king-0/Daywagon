@@ -172,6 +172,13 @@ function Flow(props: {
               pickupWindow: p.windowId,
             }}
             summary={sel.summary}
+            holdExpiresAt={sel.hold.expiresAt}
+            handoffAddresses={[
+              { label: 'Delivery address', address: '1 Main St' },
+              ...(!props.selfReturn
+                ? [{ label: 'Collection address', address: '2 Elm St' }]
+                : []),
+            ]}
             quote={props.quote}
             depositCents={2500}
             termsVersion={props.termsVersion}
@@ -303,6 +310,7 @@ describe('validate', () => {
 
 describe('booking form', () => {
   it('shows labelled fields, a summary and who handles checkout', async () => {
+    pinClock();
     stub();
     await openForm();
     expect(
@@ -316,13 +324,30 @@ describe('booking form', () => {
     );
     expect(screen.getByLabelText(/Notes/)).toBeTruthy();
     expect(
+      screen.getByLabelText(/Notes/).getAttribute('aria-describedby'),
+    ).toBe('bf-notes-help');
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Text me a code' })
+        .disabled,
+    ).toBe(true);
+    const order = screen.getByRole('region', { name: 'Order summary' });
+    expect(order.textContent).toContain('Delivery address1 Main St');
+    expect(order.textContent).toContain('Collection address2 Elm St');
+    expect(order.textContent).toContain('Dates held until');
+    expect(
+      screen
+        .getByRole('group', { name: 'Contact details' })
+        .contains(screen.getByLabelText('Email')),
+    ).toBe(true);
+
+    expect(
       screen.getAllByText(
         /Delivery Sat Dec 5, 8–11 AM · Collection Sat Dec 12, 1–4 PM/,
       ).length,
-    ).toBeGreaterThan(0);
+    ).toBe(1);
     expect(screen.getByText('$157.00')).toBeTruthy();
     expect(screen.getByText('$25.00')).toBeTruthy();
-    expect(screen.getByText('Stripe handles checkout.')).toBeTruthy();
+    expect(screen.getByText(/Stripe securely takes your deposit/)).toBeTruthy();
   });
 
   it('shows the balance and when it is charged on the pay step', async () => {
@@ -330,7 +355,7 @@ describe('booking form', () => {
     await openForm();
     expect(
       screen.getByText(
-        '$132.00, normally charged to this card within one business day after we deliver',
+        /authorize Daywagon to charge the remaining \$132\.00 to this card within one business day after we deliver/,
       ),
     ).toBeTruthy();
   });
@@ -352,7 +377,7 @@ describe('booking form', () => {
     });
     expect(
       screen.getByText(
-        '$132.00, normally charged to this card within one business day after you pick up your equipment',
+        /authorize Daywagon to charge the remaining \$132\.00 to this card within one business day after you pick up your equipment/,
       ),
     ).toBeTruthy();
     expect(screen.queryByText(/charged to this card on delivery/)).toBeNull();
@@ -380,12 +405,14 @@ describe('booking form', () => {
       target: { value: 'Ada Lovelace' },
     });
     pay();
+    expect(document.activeElement).toBe(screen.getByLabelText('Email'));
+    fireEvent.input(screen.getByLabelText('Email'), {
+      target: { value: 'ada@example.com' },
+    });
+    pay();
     expect(document.activeElement).toBe(screen.getByLabelText('Mobile phone'));
     fireEvent.input(screen.getByLabelText('Mobile phone'), {
       target: { value: '5135550100' },
-    });
-    fireEvent.input(screen.getByLabelText('Email'), {
-      target: { value: 'ada@example.com' },
     });
     pay();
     expect(document.activeElement).toBe(
@@ -529,6 +556,9 @@ describe('booking form', () => {
       screen.getByRole('button', { name: "Save card, we'll confirm" }),
     ).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Pay \$25/ })).toBeNull();
+    expect(
+      screen.getByRole('region', { name: 'Order summary' }).textContent,
+    ).toMatch(/Due today\$0\.00.*Deposit if approved\$25\.00/);
   });
 
   const failWith = (status: number, error: string) => () =>

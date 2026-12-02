@@ -447,6 +447,12 @@ export async function getBooking(
 
 // What the customer's manage link shows. The server sends no email, phone, coordinates or Stripe ids.
 export interface ManageBooking {
+  reference?: string;
+  deliverySlot?: Booking['deliverySlot'];
+  collectionSlot?: Booking['collectionSlot'];
+  totalCents?: number;
+  paidCents?: number;
+  remainingCents?: number;
   product?: 'party';
   items?: PartyItems;
   partyDate?: string;

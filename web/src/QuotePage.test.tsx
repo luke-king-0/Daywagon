@@ -156,7 +156,7 @@ describe('quote screen, empty state', () => {
     ).toBeTruthy();
     expect(screen.getAllByRole('radio')).toHaveLength(3);
     expect(
-      screen.getByRole('spinbutton', { name: 'Big totes count' }),
+      screen.getByRole('spinbutton', { name: 'Big tote packs count' }),
     ).toBeTruthy();
     expect(screen.getByRole('button', { name: /3 bedrooms/ })).toBeTruthy();
     expect(screen.getByText('Rental estimate')).toBeTruthy();
@@ -164,8 +164,16 @@ describe('quote screen, empty state', () => {
       screen.getByRole('button', { name: 'Pick delivery dates' }),
     ).toHaveProperty('disabled', true);
     expect(document.querySelector('.map-box')).toBeNull();
-    const photo = screen.getByText('Equipment photo coming soon');
-    expect(follows(screen.getByLabelText(DROP), photo)).toBe(true);
+    expect(screen.queryByText('Equipment photo coming soon')).toBeNull();
+    expect(
+      follows(
+        screen.getByRole('region', { name: 'Build your moving kit' }),
+        screen.getByLabelText(DROP),
+      ),
+    ).toBe(true);
+    expect(screen.getByRole('radio', { name: '4 days $99' })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: '1 week $129' })).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /bedrooms/ })).toHaveLength(3);
 
     // the landing sections and the header links are there
     expect(document.getElementById('how-it-works')).toBeTruthy();
@@ -251,13 +259,15 @@ describe('quote screen, pricing and revealed', () => {
     });
     fireEvent.click(preset);
     const count = screen.getByRole('spinbutton', {
-      name: 'Big totes count',
+      name: 'Big tote packs count',
     }) as HTMLInputElement;
     expect(count.value).toBe('2');
+    expect(count.closest('.addon')?.textContent).toContain('30 big totes');
     expect(preset.getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByText('$169.00')).toBeTruthy();
     fireEvent.input(count, { target: { value: '3' } });
     expect(preset.getAttribute('aria-pressed')).toBe('false');
+    expect(count.closest('.addon')?.textContent).toContain('35 big totes');
     expect(screen.getByText('$189.00')).toBeTruthy();
   });
 
@@ -383,7 +393,7 @@ describe('quote screen, re-pricing', () => {
     await priceHeading();
     const map = screen.getByText('View route map');
     const total = within(region()).getByText('$115.00');
-    fireEvent.click(screen.getByRole('radio', { name: '2 weeks (+$50)' }));
+    fireEvent.click(screen.getByRole('radio', { name: '2 weeks $179' }));
     await waitFor(() => expect(hold).toBeDefined());
     // still there, same nodes and marked busy, with a note
     expect(screen.getByText('View route map')).toBe(map);
@@ -427,7 +437,7 @@ describe('quote screen, re-pricing', () => {
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
     await priceHeading();
-    fireEvent.click(screen.getByRole('radio', { name: '2 weeks (+$50)' }));
+    fireEvent.click(screen.getByRole('radio', { name: '2 weeks $179' }));
     expect(
       await screen.findByText('That address is outside our delivery area.'),
     ).toBeTruthy();
@@ -438,7 +448,7 @@ describe('quote screen, re-pricing', () => {
       screen.getByRole('button', { name: 'Pick delivery dates' }),
     ).toHaveProperty('disabled', true);
     // the options stay, so the plan can be changed back and priced again
-    fireEvent.click(screen.getByRole('radio', { name: '1 week (included)' }));
+    fireEvent.click(screen.getByRole('radio', { name: '1 week $129' }));
     await within(region()).findByText('$115.00');
     expect(bodies).toHaveLength(3);
     expect(
@@ -465,7 +475,7 @@ describe('quote screen, step action and edit focus', () => {
     await waitFor(() => expect(dates().hasAttribute('disabled')).toBe(false));
 
     // re-pricing
-    fireEvent.click(screen.getByRole('radio', { name: '2 weeks (+$50)' }));
+    fireEvent.click(screen.getByRole('radio', { name: '2 weeks $179' }));
     await waitFor(() => expect(hold).toBeDefined());
     expect(dates().hasAttribute('disabled')).toBe(true);
     const help = document.getElementById(
@@ -681,7 +691,7 @@ describe('quote screen, saved snapshot', () => {
     await priceHeading();
     await waitFor(() => expect(saved()?.plan).toBe('1w'));
     // The plan is switched and its price is in flight: the old plan's snapshot must not be restorable.
-    fireEvent.click(screen.getByRole('radio', { name: '2 weeks (+$50)' }));
+    fireEvent.click(screen.getByRole('radio', { name: '2 weeks $179' }));
     await waitFor(() => expect(hold).toBeDefined());
     await waitFor(() => expect(saved()).toBeNull());
     hold!(json({ ...QUOTE, totalCents: 15000 }));
@@ -699,7 +709,7 @@ describe('quote screen, saved snapshot', () => {
       await priceHeading();
       await waitFor(() => expect(saved()).not.toBeNull());
       if (plan === '4d') {
-        fireEvent.click(screen.getByRole('radio', { name: '4 days (−$30)' }));
+        fireEvent.click(screen.getByRole('radio', { name: '4 days $99' }));
         await waitFor(() => expect(saved()?.plan).toBe('4d'));
       }
       const old = { ...saved(), savedAt: Date.now() - 31 * 60 * 1000 };

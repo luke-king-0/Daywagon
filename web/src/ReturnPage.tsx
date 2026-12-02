@@ -2,6 +2,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { ApiError, getBooking, openReceipt, track, type Booking } from './api';
 import { countsText } from './adminItems';
+import { partyEquipment } from './PartyPicker';
 import { formatDay, formatDeadline, shortLabel } from './dates';
 import { formatMoney } from './money';
 import { SiteHeader } from './SiteHeader';
@@ -44,7 +45,7 @@ function LastStop({ b }: { b: Booking }) {
       return (
         <li class="route-stop">
           Return: {formatDay(b.pickupDate)}, {shortLabel(b.pickupWindowLabel)}
-          {b.collectionAddress && (
+          {b.collectionAddress && !(b.selfPickup && b.handoffAddress) && (
             <span class="receipt-address">{b.collectionAddress}</span>
           )}
         </li>
@@ -53,7 +54,7 @@ function LastStop({ b }: { b: Booking }) {
     return (
       <li class="route-stop">
         Return by: {formatDay(b.pickupDate)}
-        {b.collectionAddress && (
+        {b.collectionAddress && !(b.selfPickup && b.handoffAddress) && (
           <span class="receipt-address">{b.collectionAddress}</span>
         )}
       </li>
@@ -62,9 +63,11 @@ function LastStop({ b }: { b: Booking }) {
   return (
     <li class="route-stop" data-route-tone="pickup">
       Collection: {formatDay(b.pickupDate)}, {shortLabel(b.pickupWindowLabel)}
-      {b.collectionAddress && (
-        <span class="receipt-address">{b.collectionAddress}</span>
-      )}
+      {b.collectionAddress &&
+        !(b.selfPickup && b.handoffAddress) &&
+        !(b.product === 'party' && b.collectionAddress === b.dropAddress) && (
+          <span class="receipt-address">{b.collectionAddress}</span>
+        )}
     </li>
   );
 }
@@ -77,9 +80,14 @@ function Trip({ b }: { b: Booking }) {
           Booking reference <strong>{b.reference}</strong>
         </p>
       )}
-      {b.packs && (
+      {(b.packs || b.items) && (
         <p>
-          <strong>Equipment</strong> · {countsText(b.packs)}
+          <strong>Equipment</strong> ·{' '}
+          <span>
+            {b.product === 'party'
+              ? partyEquipment(b.items ?? {})
+              : countsText(b.packs ?? {})}
+          </span>
         </p>
       )}
       <ul class="rp-trip route-rail" aria-label="Booking stops">
@@ -89,7 +97,7 @@ function Trip({ b }: { b: Booking }) {
         >
           {firstStopLabel(b.selfPickup)}: {formatDay(b.dropoffDate)},{' '}
           {shortLabel(b.dropoffWindowLabel)}
-          {b.dropAddress && (
+          {b.dropAddress && !(b.selfPickup && b.handoffAddress) && (
             <span class="receipt-address">{b.dropAddress}</span>
           )}
         </li>
@@ -111,16 +119,17 @@ function Trip({ b }: { b: Booking }) {
 // Payment details for confirmed and fulfilled bookings.
 function MoneyCard({ b }: { b: Booking }) {
   if (b.totalCents === undefined || b.balanceCents === undefined) return null;
+  const pendingReview = b.status === 'pending_review';
   const deadline =
     b.status === 'confirmed' ? formatDeadline(b.cancelDeadline) : '';
   const held = b.balanceStatus === 'held';
-  const paid = b.paidCents ?? b.depositCents;
+  const paid = b.paidCents ?? (pendingReview ? 0 : b.depositCents);
   return (
     <section class="rp-money" aria-labelledby="rp-money-h">
       <h2 id="rp-money-h">Your payment</h2>
       <dl class="rp-money-list">
         <div>
-          <dt>Total</dt>
+          <dt>{pendingReview ? 'Estimated total' : 'Total'}</dt>
           <dd>{formatMoney(b.totalCents)}</dd>
         </div>
         <div>
@@ -129,10 +138,19 @@ function MoneyCard({ b }: { b: Booking }) {
         </div>
         <div>
           <dt>Remaining balance</dt>
-          <dd>{held ? 'On hold' : formatMoney(b.balanceCents)}</dd>
+          <dd>
+            {held
+              ? 'On hold'
+              : formatMoney(pendingReview ? b.totalCents : b.balanceCents)}
+          </dd>
         </div>
       </dl>
-      {held ? (
+      {pendingReview ? (
+        <p>
+          No payment was taken. If approved, we’ll charge the deposit to your
+          saved card.
+        </p>
+      ) : held ? (
         <p>
           Fewer items were delivered than ordered, so your remaining balance is
           on hold while we adjust it. You don't need to pay anything right now.
@@ -219,9 +237,6 @@ function PartyCard({ b }: { b: Booking }) {
   return (
     <section class="rp-money" aria-labelledby="rp-party-h">
       <h2 id="rp-party-h">Your party rental</h2>
-      <p>
-        <strong>{countsText(b.items ?? {}, 'party')}</strong>
-      </p>
       {b.selfPickup ? (
         <p>
           One price covers the weekend. Pick up and return your items at our
@@ -538,6 +553,7 @@ function BookingView({ b, bookingId }: { b: Booking; bookingId: string }) {
           <p>Card saved. We'll review your request within a day.</p>
           <Trip b={b} />
           <PartyCard b={b} />
+          <MoneyCard b={b} />
           <ManageCard pendingReview bookingId={bookingId} />
           <Home />
         </Shell>

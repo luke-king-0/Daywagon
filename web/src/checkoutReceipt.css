@@ -1,0 +1,132 @@
+.bf-order {
+  display: grid;
+  gap: var(--space-10);
+  padding: var(--space-16);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-16);
+}
+
+.bf-order-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-6) var(--space-12);
+}
+
+.bf-order h2,
+.bf-contact h2 {
+  margin: 0;
+  color: var(--fg);
+  font-size: var(--fs-16);
+}
+
+.bf-hold,
+.bf-notes-help {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-13);
+}
+
+.bf-hold--urgent {
+  color: var(--orange-text);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.bf-order-list {
+  display: grid;
+  gap: var(--space-6);
+  margin: 0;
+  font-size: var(--fs-15);
+}
+
+.bf-order-list > div {
+  display: grid;
+  grid-template-columns: minmax(7rem, 38%) minmax(0, 1fr);
+  gap: var(--space-10);
+}
+
+.bf-order-list dt {
+  color: var(--muted);
+}
+
+.bf-order-list dd {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.bf-order-money {
+  padding-top: var(--space-10);
+  border-top: 1px solid var(--border);
+}
+
+.bf-order-money > div {
+  grid-template-columns: 1fr auto;
+}
+
+.bf-contact {
+  display: grid;
+  gap: var(--space-12);
+}
+
+.bf-contact .bf-verify {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.bf-verify .bf-secondary {
+  background: var(--surface);
+  color: var(--fg);
+  border-color: var(--field-border);
+}
+
+.bf-verify .bf-secondary:disabled {
+  opacity: 0.6;
+}
+
+.bf :is(input, select, textarea) {
+  scroll-margin-block: 6rem;
+}
+
+.mp-status {
+  width: fit-content;
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  background: var(--surface);
+  padding: var(--space-6) var(--space-12);
+  font-size: var(--fs-15);
+}
+
+.mp-status[data-status='confirmed'],
+.mp-status[data-status='delivered'],
+.mp-status[data-status='collected'] {
+  border-color: var(--green);
+  background: var(--green-tint);
+}
+
+.mp-reference,
+.mp-status-detail {
+  margin: 0;
+  font-size: var(--fs-15);
+}
+
+.booking-calendar {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-6);
+}
+
+.booking-calendar p {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-13);
+}
+
+:is(.bf, .mp, .rp) :is(a, button, input, textarea, select):focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 3px;
+}

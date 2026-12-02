@@ -4,6 +4,7 @@ import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 // A labelled − count + control, shared by the tote add-ons and the party items.
 export function Stepper(props: {
   label: string;
+  countLabel?: string;
   price: string;
   noun: string;
   max: number;
@@ -42,7 +43,7 @@ export function Stepper(props: {
             min={0}
             max={max}
             class="count count-input"
-            aria-label={`${props.label} count`}
+            aria-label={props.countLabel ?? `${props.label} count`}
             value={count}
             onInput={(e) => {
               const raw = e.currentTarget.value.trim();

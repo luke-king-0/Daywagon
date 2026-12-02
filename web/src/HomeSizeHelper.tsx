@@ -6,17 +6,27 @@ type HomeSize = { label: string } & Preset;
 
 // Presets fill the add-on pack counts, not an alternate kit or an extra fee.
 export const HOME_SIZE_PRESETS: HomeSize[] = [
-  { label: 'Studio', bigTotes: 0, smallTotes: 0, dollies: 0 },
-  { label: '1–2 bedrooms', bigTotes: 0, smallTotes: 0, dollies: 0 },
+  { label: 'Studio–2 bedrooms', bigTotes: 0, smallTotes: 0, dollies: 0 },
   { label: '3 bedrooms', bigTotes: 2, smallTotes: 1, dollies: 0 },
   { label: '4+ bedrooms', bigTotes: 4, smallTotes: 2, dollies: 1 },
 ];
 
+const BASE_COUNTS: Preset = { bigTotes: 20, smallTotes: 5, dollies: 1 };
+
+export function movingEquipmentCount(
+  key: keyof Preset,
+  addOns: Preset,
+  pricing: Pricing,
+): number {
+  const packSize = pricing.addOns.find((item) => item.key === key)?.qty ?? 0;
+  return BASE_COUNTS[key] + packSize * addOns[key];
+}
+
 export function movingEquipment(addOns: Preset, pricing: Pricing): string {
-  const units = (key: keyof Preset) =>
-    (pricing.addOns.find((a) => a.key === key)?.qty ?? 0) * addOns[key];
-  const dollies = 1 + units('dollies');
-  return `${20 + units('bigTotes')} big totes, ${5 + units('smallTotes')} small totes, ${dollies} ${dollies === 1 ? 'dolly' : 'dollies'}`;
+  const count = (key: keyof Preset) =>
+    movingEquipmentCount(key, addOns, pricing);
+  const dollies = count('dollies');
+  return `${count('bigTotes')} big totes, ${count('smallTotes')} small totes, ${dollies} ${dollies === 1 ? 'dolly' : 'dollies'}`;
 }
 
 export function movingExtrasCents(addOns: Preset, pricing: Pricing): number {
@@ -37,10 +47,19 @@ export function HomeSizeHelper(props: {
         Pick a home size
       </h3>
       <p class="storefront-hint">
-        Start with a suggested kit. You can adjust the extras below.
+        Start with a suggested kit. The counts below include everything in your
+        rental.
       </p>
       <div class="home-picks" role="group" aria-labelledby="home-size-label">
-        {HOME_SIZE_PRESETS.map(({ label, ...suggested }) => {
+        {HOME_SIZE_PRESETS.filter(
+          (preset, index) =>
+            index === 0 ||
+            props.pricing.addOns.some(
+              (item) =>
+                Math.min(item.max, preset[item.key]) >
+                Math.min(item.max, HOME_SIZE_PRESETS[index - 1][item.key]),
+            ),
+        ).map(({ label, ...suggested }) => {
           const preset: Preset = { bigTotes: 0, smallTotes: 0, dollies: 0 };
           for (const item of props.pricing.addOns)
             preset[item.key] = Math.min(suggested[item.key], item.max);

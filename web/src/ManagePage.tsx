@@ -1,5 +1,5 @@
 import type { ComponentChildren } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import {
   cancelManage,
   confirmFakeBalance,
@@ -19,7 +19,10 @@ import {
   useTripChoices,
   type Choice,
 } from './DatePicker';
+import { CalendarDownload } from './CalendarDownload';
+import './checkoutReceipt.css';
 import { countsText } from './adminItems';
+import { partyEquipment } from './PartyPicker';
 import {
   addDays,
   formatDay,
@@ -28,7 +31,7 @@ import {
   todayInNewYork,
 } from './dates';
 import { formatMoney } from './money';
-import { dollars, planDays as rentalDays } from './pricing';
+import { planDays as rentalDays } from './pricing';
 import { ReservationSignIn } from './ReservationAccess';
 import { SiteHeader } from './SiteHeader';
 import {
@@ -56,6 +59,14 @@ export const NOT_VALID =
 export const TOO_MANY = 'Too many tries. Wait a few minutes.';
 const LOAD_FAILED = "We couldn't load your booking. Try again in a moment.";
 const TEXT_US = 'Text us and we will help.';
+
+const STATUS_LABELS: Record<string, string> = {
+  awaiting_payment: 'Deposit due',
+  pending_review: 'Pending review',
+  needs_attention: 'Needs review',
+  collected: 'Completed',
+  declined: 'Declined',
+};
 
 const STATUS_TEXT: Record<string, string> = {
   confirmed: 'Confirmed',
@@ -119,16 +130,6 @@ export function cancelMessage(err: unknown): string {
   return "We couldn't cancel right now. Try again in a moment, or text us.";
 }
 
-function packsText(p: ManageBooking['packs']): string {
-  const plural = (n: number, one: string, many = `${one}s`) =>
-    `${n} ${n === 1 ? one : many}`;
-  const parts: string[] = [];
-  if (p.bigTotes) parts.push(plural(p.bigTotes, 'big tote'));
-  if (p.smallTotes) parts.push(plural(p.smallTotes, 'small tote'));
-  if (p.dollies) parts.push(plural(p.dollies, 'dolly', 'dollies'));
-  return parts.join(', ');
-}
-
 function Row(props: { label: string; children: ComponentChildren }) {
   return (
     <div class="mp-kv">
@@ -161,14 +162,11 @@ function Trip({ b }: { b: ManageBooking }) {
         <Row label={firstStopLabel(b.selfPickup)}>
           {formatDay(b.dropoffDate)}, {shortLabel(b.dropoffWindowLabel)}
         </Row>
-        {b.selfPickup && b.handoff && (
-          <Row label="Pick-up at">{b.handoff.label}</Row>
-        )}
         <Row label={last[0]}>{last[1]}</Row>
         {isParty ? (
-          <Row label="Items">{countsText(b.items ?? {}, 'party')}</Row>
+          <Row label="Items">{partyEquipment(b.items ?? {})}</Row>
         ) : (
-          <Row label="Kit">{packsText(b.packs)}</Row>
+          <Row label="Kit">{countsText({ ...b.packs })}</Row>
         )}
         {isParty ? (
           b.dropoffLabel && <Row label="Party address">{b.dropoffLabel}</Row>
@@ -327,20 +325,21 @@ export function RefundLine(props: {
   if (refund.kept)
     return (
       <p class="mp-refund">
-        Your {dollars(props.deposit)} deposit was kept, because the booking was
-        cancelled inside the free-cancellation window.
+        Your {formatMoney(props.deposit)} deposit was kept, because the booking
+        was cancelled inside the free-cancellation window.
       </p>
     );
   if (refund.failed)
     return (
       <p class="error-box" role="alert">
-        We couldn't refund your {dollars(refund.cents)} automatically. {TEXT_US}
+        We couldn't refund your {formatMoney(refund.cents)} automatically.{' '}
+        {TEXT_US}
       </p>
     );
   return (
     <p class="mp-refund">
-      {dollars(refund.cents)} refunded to your original card. It can take 5–10
-      business days to show up.
+      {formatMoney(refund.cents)} refunded to your original card. It can take
+      5–10 business days to show up.
     </p>
   );
 }
@@ -393,32 +392,36 @@ function Money({
     b.balanceStatus !== 'held' &&
     !needsYou &&
     !b.canPayBalance;
+  const total = b.totalCents ?? b.depositCents + b.dueLaterCents;
+  const paid =
+    b.paidCents ??
+    (b.depositPaid ? b.depositCents : 0) +
+      (b.balanceStatus === 'paid' ? b.balanceCents : 0);
+  const remaining =
+    b.remainingCents ??
+    (b.status === 'cancelled' ||
+    b.balanceStatus === 'none' ||
+    b.balanceStatus === 'paid'
+      ? 0
+      : Math.max(0, total - paid));
   return (
     <section class="mp-card" aria-labelledby="mp-pay">
       <h2 id="mp-pay">Payment</h2>
       <dl>
-        <Row label={b.depositPaid ? 'Deposit paid' : 'Deposit'}>
-          {dollars(b.depositCents)}
+        <Row
+          label={b.status === 'pending_review' ? 'Estimated total' : 'Total'}
+        >
+          {formatMoney(total)}
         </Row>
-        {b.status !== 'cancelled' &&
-          (b.balanceStatus === 'paid' ? (
-            <Row label="Balance paid">{formatMoney(b.balanceCents)}</Row>
-          ) : b.balanceStatus === 'none' ? (
-            <Row label="Balance">Nothing due</Row>
-          ) : b.balanceStatus === 'held' ? (
-            <Row label="Balance">On hold pending review</Row>
-          ) : (
-            <Row
-              label={
-                b.status === 'confirmed' && !needsYou
-                  ? 'Balance after handoff'
-                  : 'Balance'
-              }
-            >
-              {formatMoney(b.dueLaterCents)}
-            </Row>
-          ))}
+        <Row label="Paid">{formatMoney(paid)}</Row>
+        <Row label="Remaining">
+          {b.balanceStatus === 'held'
+            ? 'On hold pending review'
+            : formatMoney(remaining)}
+        </Row>
       </dl>
+      {b.balanceStatus === 'paid' && <p>Paid in full.</p>}
+      {b.balanceStatus === 'none' && <p>Nothing due.</p>}
       {b.refund && <RefundLine refund={b.refund} deposit={b.depositCents} />}
       {b.balanceStatus === 'held' && (
         <p>
@@ -599,7 +602,7 @@ function Reschedule(props: {
   const [moving, setMoving] = useState(false);
   const [error, setError] = useState('');
   const headRef = useRef<HTMLHeadingElement>(null);
-  useEffect(() => headRef.current?.focus(), []);
+  useLayoutEffect(() => headRef.current?.focus(), []);
 
   const move = async () => {
     if (!days || !sel.drop || !sel.pick || moving) return;
@@ -702,7 +705,7 @@ function Reschedule(props: {
 
 // The exact outcome of cancelling now, from the server's refund figure.
 export function CancelOutcome({ b }: { b: ManageBooking }) {
-  const deposit = dollars(b.depositCents);
+  const deposit = formatMoney(b.depositCents);
   if (b.status === 'pending_review' || !b.depositPaid)
     return <p>Nothing has been charged.</p>;
   if (b.cancelRefundCents > 0) {
@@ -711,7 +714,7 @@ export function CancelOutcome({ b }: { b: ManageBooking }) {
       <p>
         {full
           ? `Your ${deposit} deposit is refunded in full if you cancel now.`
-          : `${dollars(b.cancelRefundCents)} of your ${deposit} deposit is refunded if you cancel now.`}{' '}
+          : `${formatMoney(b.cancelRefundCents)} of your ${deposit} deposit is refunded if you cancel now.`}{' '}
         Refunds go back to your original card within 5–10 business days.
       </p>
     );
@@ -746,7 +749,7 @@ function Cancel(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const headRef = useRef<HTMLHeadingElement>(null);
-  useEffect(() => headRef.current?.focus(), []);
+  useLayoutEffect(() => headRef.current?.focus(), []);
 
   const confirm = async () => {
     if (busy) return;
@@ -837,6 +840,21 @@ const changedMessage = (b: ManageBooking) =>
 export function ManagePage({ token }: { token: string }) {
   const [load, setLoad] = useState<Load>({ kind: 'loading' });
   const [mode, setMode] = useState<'view' | 'change' | 'cancel'>('view');
+  const changeAction = useRef<HTMLButtonElement>(null);
+  const cancelAction = useRef<HTMLButtonElement>(null);
+  const restoreAction = useRef<'change' | 'cancel' | null>(null);
+  const closeAction = (which: 'change' | 'cancel') => {
+    restoreAction.current = which;
+    setMode('view');
+  };
+  useLayoutEffect(() => {
+    if (mode !== 'view' || !restoreAction.current) return;
+    const action =
+      restoreAction.current === 'change' ? changeAction : cancelAction;
+    restoreAction.current = null;
+    action.current?.focus();
+  }, [mode]);
+
   // What the last action told the customer. It stays above the trip until the next action.
   const [done, setDone] = useState('');
   const [signingOut, setSigningOut] = useState(false);
@@ -988,13 +1006,24 @@ export function ManagePage({ token }: { token: string }) {
   const b = load.b;
   const gone = b.status === 'cancelled';
   const deadline = formatDeadline(b.cancelDeadline);
+  const statusDetail = STATUS_LABELS[b.status]
+    ? statusWords(b.status, b.selfPickup)
+    : '';
   return (
     <Shell>
       <p class="mp-hi">Hi {b.firstName}</p>
-      <p class="mp-status">
+      <p class="mp-status" data-status={b.status}>
         <span class="sr-only">Status: </span>
-        <strong>{statusWords(b.status, b.selfPickup)}</strong>
+        <strong>
+          {STATUS_LABELS[b.status] ?? statusWords(b.status, b.selfPickup)}
+        </strong>
       </p>
+      {statusDetail && <p class="mp-status-detail">{statusDetail}</p>}
+      {b.reference && (
+        <p class="mp-reference">
+          Booking reference <strong>{b.reference}</strong>
+        </p>
+      )}
       <div role="status" aria-live="polite">
         {done && <p class="mp-done">{done}</p>}
       </div>
@@ -1016,6 +1045,18 @@ export function ManagePage({ token }: { token: string }) {
         </p>
       )}
       <Trip b={b} />
+      {b.status === 'confirmed' && (
+        <CalendarDownload
+          booking={{
+            ...b,
+            dropAddress: b.selfPickup ? b.handoff?.address : b.dropoffLabel,
+            collectionAddress: b.selfReturn
+              ? b.handoff?.address
+              : (b.pickupLabel ??
+                (b.product === 'party' ? b.dropoffLabel : undefined)),
+          }}
+        />
+      )}
       <Money
         b={b}
         token={token}
@@ -1027,7 +1068,7 @@ export function ManagePage({ token }: { token: string }) {
         <Reschedule
           token={token}
           b={b}
-          onBack={() => setMode('view')}
+          onBack={() => closeAction('change')}
           onMoved={(next) => {
             setMode('view');
             setProblem('');
@@ -1042,7 +1083,7 @@ export function ManagePage({ token }: { token: string }) {
         <Cancel
           token={token}
           b={b}
-          onBack={() => setMode('view')}
+          onBack={() => closeAction('cancel')}
           onChangeDates={() => setMode('change')}
           onCancelled={(message) => {
             setMode('view');
@@ -1073,6 +1114,7 @@ export function ManagePage({ token }: { token: string }) {
               <button
                 type="button"
                 class="mp-btn"
+                ref={changeAction}
                 onClick={() => void openAction('change')}
               >
                 Change dates
@@ -1095,6 +1137,7 @@ export function ManagePage({ token }: { token: string }) {
               <button
                 type="button"
                 class="mp-btn mp-btn--danger"
+                ref={cancelAction}
                 onClick={() => void openAction('cancel')}
               >
                 Cancel booking

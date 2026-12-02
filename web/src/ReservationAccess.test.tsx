@@ -68,8 +68,12 @@ it('texts only an explicitly requested code, then lists and opens a verified res
   render(<ReservationLookup />);
   const phone = await screen.findByLabelText('Phone number on your booking');
   expect(fetch.mock.calls.map(([url]) => url)).toEqual([resultURL]);
-  expect(screen.queryByText(/Party rental/)).toBeNull();
+  expect(screen.queryByText(/Party equipment rental/)).toBeNull();
   expect(screen.queryByText(/Text me my reservation link/)).toBeNull();
+  expect(
+    screen.getByRole<HTMLButtonElement>('button', { name: 'Text me a code' })
+      .disabled,
+  ).toBe(true);
   fireEvent.input(phone, { target: { value: '5135550100' } });
   press('Text me a code');
   const code = await screen.findByLabelText('One-time code');
@@ -77,11 +81,13 @@ it('texts only an explicitly requested code, then lists and opens a verified res
   fireEvent.input(code, { target: { value: '654320' } });
   press('Verify code');
   await screen.findByText(/code didn’t work/);
-  expect(screen.queryByText(/Party rental/)).toBeNull();
+  expect(screen.queryByText(/Party equipment rental/)).toBeNull();
   fireEvent.input(code, { target: { value: '123456' } });
   press('Verify code');
   fireEvent.click(
-    await screen.findByRole('button', { name: /Party rental · Sat Dec 5/ }),
+    await screen.findByRole('button', {
+      name: /Party equipment rental · Sat Dec 5/,
+    }),
   );
   await waitFor(() =>
     expect(navigate).toHaveBeenCalledWith(`/?manage=${token}`),

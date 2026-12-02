@@ -1,3 +1,5 @@
+import './checkoutReceipt.css';
+import { normalizePhone } from './BookingForm';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   getReservationDirectory,
@@ -12,6 +14,7 @@ import { SiteHeader } from './SiteHeader';
 import { formatDay } from './dates';
 import { SMSPolicyLinks } from './SMSPolicyLinks';
 import { SupportContact } from './SupportContact';
+import { SITE_CONTENT } from './siteContent';
 
 export function ReservationHelp() {
   return (
@@ -20,11 +23,13 @@ export function ReservationHelp() {
       <main class="page mp">
         <h1>Reservation help</h1>
         <p>
-          If you can no longer use the phone number on your booking, contact
-          Daywagon for help. Don’t share any sign-in code or card details.
+          {SITE_CONTENT.supportEmail || SITE_CONTENT.bookingPhone
+            ? 'If you have lost access to your booking phone, contact Daywagon with your booking reference.'
+            : 'If you still have your booking confirmation open on the device you used to book, try Manage my reservation there. Otherwise, phone recovery needs assistance from Daywagon.'}{' '}
+          Don’t share any sign-in code or card details.
         </p>
         <SupportContact />
-        <p>Have your booking reference ready if you need help.</p>
+
         <p>
           <a href="/?page=reservation">Find my reservation</a>
         </p>
@@ -121,10 +126,13 @@ export function ReservationLookup(props: { oldCheckout?: boolean }) {
       <main class="page mp">
         <h1>Find your reservation</h1>
         {props.oldCheckout && (
-          <p>Use the phone number on your booking to check its status.</p>
+          <p>
+            Your checkout receipt is no longer available here. Sign in below to
+            see your booking and payment status.
+          </p>
         )}
         {results === undefined ? (
-          <p role="status">Checking verification…</p>
+          <p role="status">Looking for your reservations…</p>
         ) : results === null ? (
           <ReservationSignIn
             onVerified={() => {
@@ -137,9 +145,12 @@ export function ReservationLookup(props: { oldCheckout?: boolean }) {
             class="mp-card reservation-access"
             aria-label="Verified reservations"
           >
-            <h2>Reservations on this number</h2>
+            <h2>Your reservations</h2>
             {results.length === 0 && (
-              <p>No available reservations on this number.</p>
+              <p>
+                No reservations found for this number. If you used a different
+                number to book, sign out and try that number.
+              </p>
             )}
             {results.length > 0 && (
               <ul>
@@ -150,8 +161,10 @@ export function ReservationLookup(props: { oldCheckout?: boolean }) {
                       disabled={working}
                       onClick={() => void open(b.token)}
                     >
-                      {b.product === 'party' ? 'Party rental' : 'Tote rental'} ·{' '}
-                      {formatDay(b.date)}
+                      {b.product === 'party'
+                        ? 'Party equipment rental'
+                        : 'Moving tote rental'}{' '}
+                      · {formatDay(b.date)}
                     </button>
                   </li>
                 ))}
@@ -167,7 +180,7 @@ export function ReservationLookup(props: { oldCheckout?: boolean }) {
             </button>
             <p>
               <a href="/?page=reservation-help">
-                Need help with your reservation?
+                Get help finding a reservation
               </a>
             </p>
           </section>
@@ -193,10 +206,15 @@ export function ReservationSignIn(props: {
   const [busy, setBusy] = useState(false);
   const [resendAt, setResendAt] = useState(0);
   const [error, setError] = useState('');
+  const phoneInput = useRef<HTMLInputElement>(null);
+  const refocusPhone = useRef(false);
   const codeInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    if (!challenge) return;
-    codeInput.current?.focus();
+    if (challenge) codeInput.current?.focus();
+    else if (refocusPhone.current) {
+      refocusPhone.current = false;
+      phoneInput.current?.focus();
+    }
   }, [challenge]);
   useEffect(() => {
     if (resendAt === 0) return;
@@ -207,7 +225,7 @@ export function ReservationSignIn(props: {
     return () => clearTimeout(timer);
   }, [resendAt]);
   const send = async () => {
-    if (busy || resendAt > Date.now()) return;
+    if (busy || resendAt > Date.now() || !normalizePhone(phone)) return;
     setBusy(true);
     setError('');
     try {
@@ -224,10 +242,10 @@ export function ReservationSignIn(props: {
   };
   return (
     <section class="mp-card reservation-access">
-      <h2>Verify your phone number</h2>
+      <h2>Sign in by text</h2>
       <p>
-        Use the phone number on your booking. We’ll text you a separate one-time
-        code. Keep your sign-in code private.
+        Enter the mobile number you used to book. We’ll text you a one-time code
+        to open your reservation. Keep the code private.
       </p>
       <form
         onSubmit={async (e) => {
@@ -252,6 +270,7 @@ export function ReservationSignIn(props: {
         <div class="bf-field">
           <label for="verify-phone">Phone number on your booking</label>
           <input
+            ref={phoneInput}
             id="verify-phone"
             type="tel"
             autoComplete="tel"
@@ -306,6 +325,7 @@ export function ReservationSignIn(props: {
                 type="button"
                 disabled={busy}
                 onClick={() => {
+                  refocusPhone.current = true;
                   setChallenge('');
                   setError('');
                   setCode('');
@@ -320,7 +340,7 @@ export function ReservationSignIn(props: {
             <button
               class="mp-btn"
               type="submit"
-              disabled={busy || resendAt !== 0}
+              disabled={busy || resendAt !== 0 || !normalizePhone(phone)}
             >
               Text me a code
             </button>

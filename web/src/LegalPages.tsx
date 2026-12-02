@@ -53,8 +53,8 @@ export function TermsPage({ version }: { version: string | null }) {
     return (
       <LegalPage title="Rental terms">
         <p>
-          Daywagon Rentals · Amelia and Batavia, Ohio. These terms cover the
-          reservation shown in your quote.
+          Daywagon Rentals · Based in Amelia and Batavia, serving the Cincinnati
+          area. These terms cover the reservation shown in your quote.
         </p>
         <Section title="Equipment and handoffs">
           <p>

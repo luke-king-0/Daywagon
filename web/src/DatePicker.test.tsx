@@ -246,27 +246,13 @@ describe('date picker', () => {
     expect(screen.getByRole('status').className).toBe('sr-only');
   });
 
-  it('scrolls the pickup strip into view, smoothly unless the user prefers reduced motion', async () => {
+  it('moves focus to collection without scrolling away the page header', async () => {
     stub({});
-    const scroll = vi.fn();
-    Element.prototype.scrollIntoView = scroll;
-    const mm = (reduce: boolean) =>
-      vi.stubGlobal('matchMedia', () => ({ matches: reduce }));
-    try {
-      mm(false);
-      const first = picker();
-      await pickDropSat5();
-      expect(scroll).toHaveBeenCalledTimes(1);
-      expect(scroll.mock.calls[0][0]).toMatchObject({ behavior: 'smooth' });
-      first.unmount();
-      mm(true);
-      picker();
-      await pickDropSat5();
-      expect(scroll.mock.calls[1][0]).toMatchObject({ behavior: 'auto' });
-    } finally {
-      // @ts-expect-error restore jsdom's lack of scrollIntoView
-      delete Element.prototype.scrollIntoView;
-    }
+    picker();
+    await pickDropSat5();
+    expect(document.activeElement).toBe(
+      screen.getByRole('heading', { name: '2. Collection day' }),
+    );
   });
 
   it('disables sold-out delivery days and labels them', async () => {
@@ -279,7 +265,7 @@ describe('date picker', () => {
     expect(booked.textContent).toContain('Sold out');
     // Dec 12 has no kits; Sun Dec 27 has kits but no later day in the data to be collected on
     expect(screen.getAllByText('Sold out')).toHaveLength(1);
-    expect(screen.getAllByText('Unavailable')).toHaveLength(1);
+    expect(screen.getAllByText('Closed')).toHaveLength(1);
     expect(
       screen
         .getByRole('button', { name: /Saturday, December 5$/ })
@@ -381,7 +367,7 @@ describe('date picker', () => {
         within(pickups).getByRole('button', { name }).hasAttribute('disabled'),
       ).toBe(true);
     }
-    expect(within(pickups).getAllByText('Unavailable')).toHaveLength(3);
+    expect(within(pickups).getAllByText('Closed')).toHaveLength(3);
   });
 
   it('does not offer a drop-off day that has no feasible pickup', async () => {

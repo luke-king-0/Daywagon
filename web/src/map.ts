@@ -137,6 +137,35 @@ function lineFeature(
   };
 }
 
+// AWS basemap tiles omit optional numeric properties such as population and z_level.
+// Exclude features missing those values before MapLibre evaluates a numeric comparison.
+function guardNumericFilter(expression: unknown): unknown {
+  if (!Array.isArray(expression) || expression[0] === 'literal')
+    return expression;
+  const [op, field, threshold] = expression;
+  if (
+    ['>', '>=', '<', '<='].includes(op) &&
+    Array.isArray(field) &&
+    field[0] === 'get' &&
+    typeof threshold === 'number'
+  ) {
+    return ['case', ['==', ['typeof', field], 'number'], expression, false];
+  }
+  return expression.map(guardNumericFilter);
+}
+
+const prepareBasemap: maplibregl.TransformStyleFunction = (_old, style) => ({
+  ...style,
+  layers: style.layers.map((layer) =>
+    'filter' in layer && layer.filter
+      ? {
+          ...layer,
+          filter: guardNumericFilter(layer.filter) as typeof layer.filter,
+        }
+      : layer,
+  ),
+});
+
 export function createMap(
   container: HTMLElement,
   styleUrl: string,
@@ -148,6 +177,7 @@ export function createMap(
   const map = new maplibregl.Map({
     container,
     style: style.href,
+    transformStyle: prepareBasemap,
     center: [hub.lng, hub.lat],
     zoom: HUB_ZOOM,
     // Two-finger / ctrl+scroll, so the map never hijacks page scroll.

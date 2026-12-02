@@ -124,6 +124,8 @@ func TestManageViewFieldsAndNoPII(t *testing.T) {
 	b, _ := e.store.Get(context.Background(), id)
 	want := map[string]any{ //nolint:gosec // response fields, not credentials
 		"firstName": "Pat", "status": "confirmed", "plan": "1w",
+		"reference": "DW-" + strings.ToUpper(id[:10]), "totalCents": float64(9900), "paidCents": float64(2500), "remainingCents": float64(7400),
+		"deliverySlot": nil, "collectionSlot": nil, // checked below
 		"dropoffDate": b.Trip.DropoffDate.String(), "dropoffWindow": "sat-am", "dropoffWindowLabel": "Sat 8–11 AM",
 		"pickupDate": b.Trip.PickupDate.String(), "pickupWindow": "sat-pm", "pickupWindowLabel": "Sat 1–4 PM",
 		"packs":        map[string]any{"bigTotes": float64(10), "smallTotes": float64(0), "dollies": float64(1)},
@@ -136,7 +138,7 @@ func TestManageViewFieldsAndNoPII(t *testing.T) {
 		"cancelPolicyText": "Cancel 72+ hours before delivery for a full $25 refund. Inside 72 hours the deposit is kept.",
 	}
 	for k, v := range want {
-		if k == "packs" || k == "addOns" || k == "heldDays" || k == "cancelDeadline" {
+		if k == "packs" || k == "addOns" || k == "heldDays" || k == "cancelDeadline" || k == "deliverySlot" || k == "collectionSlot" {
 			continue // the unit counts depend on pack sizing; checked below for presence
 		}
 		if got[k] != v {
@@ -158,6 +160,14 @@ func TestManageViewFieldsAndNoPII(t *testing.T) {
 	for i, d := range wantHeld {
 		if held[i] != d.String() {
 			t.Errorf("heldDays[%d] = %v, want %s", i, held[i], d)
+		}
+	}
+	for _, name := range []string{"deliverySlot", "collectionSlot"} {
+		slot, _ := got[name].(map[string]any)
+		start, _ := time.Parse(time.RFC3339, fmt.Sprint(slot["start"]))
+		end, _ := time.Parse(time.RFC3339, fmt.Sprint(slot["end"]))
+		if start.IsZero() || !end.After(start) {
+			t.Errorf("%s = %v, want an event window", name, slot)
 		}
 	}
 	if len(got) != len(want) {

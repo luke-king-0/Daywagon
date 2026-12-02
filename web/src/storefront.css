@@ -159,6 +159,11 @@
   line-height: 1.15;
 }
 
+.storefront .guest-pick {
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-8);
+}
+
 .storefront .guest-pick.on span {
   color: inherit;
 }
@@ -239,35 +244,74 @@
   background: var(--green-tint);
 }
 
-.equipment-photo {
-  display: grid;
-  place-items: center;
-  align-content: center;
-  gap: var(--space-8);
-  min-height: 9rem;
-  margin: 0;
-  padding: var(--space-16);
-  border: 1px dashed var(--field-border);
-  border-radius: var(--radius-16);
-  background: var(--green-tint);
-  color: var(--green);
-  text-align: center;
+/* Narrow quote actions share the same CTA as the desktop rail. */
+.storefront-mobile-total {
+  display: none;
 }
 
-.equipment-photo svg {
-  stroke: currentColor;
-  stroke-width: 1.4px;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+/* The prominent price above remains the single live, spoken amount. */
+.storefront-mobile-total strong::before {
+  content: attr(data-price);
 }
 
-.equipment-photo figcaption {
+.storefront .segmented--plans button {
   display: grid;
   gap: var(--space-4);
+  min-height: 48px;
+  min-width: 0;
+  line-height: 1.2;
 }
 
-.equipment-photo span {
+.storefront .guest-picks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.storefront .home-pick {
+  min-height: 64px;
+}
+
+.storefront .home-picks {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+}
+
+.dates-order-summary {
+  padding: var(--space-12) var(--space-16);
+  background: var(--green-tint);
+  border-radius: var(--radius-12);
+}
+
+.dates-order-summary h2 {
+  font-size: var(--fs-15);
+  margin: 0 0 var(--space-6);
+}
+
+.dates-order-summary dl,
+.dates-order-summary dd {
+  margin: 0;
+}
+
+.dates-order-summary dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8) var(--space-16);
+  font-size: var(--fs-13);
+}
+
+.dates-order-summary dt {
+  font-weight: 700;
+}
+
+.dates-order-summary dd {
   color: var(--muted);
+}
+
+.storefront-breakdown .line {
+  gap: var(--space-8);
+  padding-block: var(--space-6);
+}
+
+.storefront-breakdown .line-why {
   font-size: var(--fs-13);
 }
 
@@ -302,7 +346,7 @@
   }
 }
 
-/* Checkout controls stay in document flow, including with the keyboard open. */
+/* Desktop checkout and the details form keep their actions in document flow. */
 .step-band > .checkout-bar {
   position: static;
   width: min(42rem, calc(100% - 2rem));
@@ -314,4 +358,61 @@
 
 .customer-shell:has(.checkout-bar) .site-footer {
   padding-bottom: var(--space-24);
+}
+
+@media (max-width: 849px) and (min-height: 501px) {
+  html:has(.storefront-action, .checkout-bar--dates) {
+    scroll-padding-bottom: calc(120px + env(safe-area-inset-bottom));
+  }
+
+  .quote-step:has(.storefront-action),
+  .checkout-step:has(+ .checkout-bar--dates),
+  .customer-shell:has(.storefront-action, .checkout-bar--dates) .site-footer {
+    padding-bottom: calc(120px + env(safe-area-inset-bottom));
+  }
+
+  .storefront-action,
+  .step-band > .checkout-bar--dates {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 10;
+    width: auto;
+    margin: 0;
+    padding: var(--space-8) calc(var(--space-16) + env(safe-area-inset-right))
+      calc(var(--space-8) + env(safe-area-inset-bottom))
+      calc(var(--space-16) + env(safe-area-inset-left));
+    border: 0;
+    border-top: 1px solid var(--border);
+    border-radius: 0;
+    background: var(--surface);
+    box-shadow: var(--shadow-bar);
+  }
+
+  .storefront-action {
+    grid-template-columns: minmax(5.25rem, auto) minmax(0, 1fr);
+    gap: var(--space-4) var(--space-12);
+    align-items: center;
+  }
+
+  .storefront-mobile-total {
+    display: flex;
+  }
+
+  .storefront-action .storefront-hint {
+    grid-column: 1 / -1;
+    line-height: 1.25;
+  }
+
+  /* Return the CTA to the page while an input owns the mobile keyboard. */
+  .quote-step:has(input:focus) .storefront-action {
+    position: static;
+    grid-template-columns: 1fr;
+    padding: 0;
+    border: 0;
+    box-shadow: none;
+  }
+
+  .quote-step:has(input:focus) .storefront-mobile-total {
+    display: none;
+  }
 }

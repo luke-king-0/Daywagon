@@ -279,8 +279,8 @@ describe('quote page', () => {
         screen.getByRole('complementary', { name: 'Booking summary' }),
       ).getByText('$167.60'),
     ).toBeTruthy();
-    const one = screen.getByRole('radio', { name: '1 week (included)' });
-    const two = screen.getByRole('radio', { name: '2 weeks (+$40)' });
+    const one = screen.getByRole('radio', { name: '1 week $139' });
+    const two = screen.getByRole('radio', { name: '2 weeks $179' });
     expect([one.tabIndex, two.tabIndex]).toEqual([0, -1]);
     one.focus();
     fireEvent.keyDown(one, { key: 'ArrowRight' });
@@ -333,7 +333,7 @@ describe('quote page', () => {
     render(<App />);
     await fillBoth();
     await waitFor(() => expect(quoteBodies(f)).toHaveLength(1));
-    fireEvent.click(screen.getByRole('radio', { name: '2 weeks (+$40)' }));
+    fireEvent.click(screen.getByRole('radio', { name: '2 weeks $179' }));
     await waitFor(() => expect(quoteBodies(f)).toHaveLength(2));
     expect(quoteBodies(f)[1].plan).toBe('2w');
     fireEvent.click(screen.getByRole('button', { name: 'Add 5 small totes' }));
@@ -360,7 +360,7 @@ describe('quote page', () => {
     for (let i = 0; i < 12; i++) fireEvent.click(add);
     await waitFor(() => expect(add.hasAttribute('disabled')).toBe(true));
     expect(
-      screen.getByRole('spinbutton', { name: 'Big totes count' }),
+      screen.getByRole('spinbutton', { name: 'Big tote packs count' }),
     ).toHaveProperty('value', '10');
   });
 
@@ -390,10 +390,10 @@ describe('quote page', () => {
     // the options appear with the first quote
     resolvers[0](json(makeQuote({ totalCents: 11111 })));
     await within(await findCard()).findByText('$111.11');
-    fireEvent.click(screen.getByRole('radio', { name: '2 weeks (+$40)' }));
+    fireEvent.click(screen.getByRole('radio', { name: '2 weeks $179' }));
     await waitFor(() => expect(resolvers).toHaveLength(2));
     // a third request: the newest answers first and the older one lands late
-    fireEvent.click(screen.getByRole('radio', { name: '1 week (included)' }));
+    fireEvent.click(screen.getByRole('radio', { name: '1 week $139' }));
     await waitFor(() => expect(resolvers).toHaveLength(3));
     expect(quoteBodies(f)).toHaveLength(3);
     resolvers[2](json(makeQuote({ totalCents: 20000 })));
@@ -434,7 +434,7 @@ describe('quote page', () => {
     await fillBoth();
     expect(await screen.findByText(/Over 30 road miles/)).toBeTruthy();
     expect(
-      screen.getByText('Nothing is charged until we confirm.'),
+      screen.getByText(/Nothing is charged until we confirm\./),
     ).toBeTruthy();
   });
 });
@@ -506,7 +506,7 @@ describe('self-return savings', () => {
     await within(await findCard()).findByText('$127.03');
     expect(switchBtn().textContent).toMatch(/Save \$48\b/);
     expect(quoteBodies(f)).toHaveLength(2);
-    fireEvent.click(screen.getByRole('radio', { name: '2 weeks (+$40)' }));
+    fireEvent.click(screen.getByRole('radio', { name: '2 weeks $179' }));
     await within(await findCard()).findByText('$169.73');
     expect(switchBtn().textContent).toMatch(/Save \$48\b/);
     expect(quoteBodies(f)).toHaveLength(3);
@@ -605,13 +605,13 @@ describe('landing and home-size helper', () => {
   it('renders the landing sections and published content without placeholders', () => {
     stubFetch();
     render(<App />);
-    for (const name of ['How it works', "What's included", 'FAQ']) {
+    for (const name of ['How it works', 'FAQ']) {
       expect(screen.getByRole('heading', { name })).toBeTruthy();
     }
     expect(
       document.querySelectorAll('.faq summary').length,
     ).toBeGreaterThanOrEqual(4);
-    expect(screen.getByText('Equipment photo coming soon')).toBeTruthy();
+    expect(screen.queryByText('Equipment photo coming soon')).toBeNull();
     expect(
       screen.queryByText(/\[FOUNDER TO CONFIRM|\[Owner name\]/),
     ).toBeNull();
@@ -704,14 +704,14 @@ describe('quote errors', () => {
     render(<App />);
     await fillBoth();
     await within(await findCard()).findByText('$167.60');
-    fireEvent.click(screen.getByRole('radio', { name: '2 weeks (+$40)' }));
+    fireEvent.click(screen.getByRole('radio', { name: '2 weeks $179' }));
     expect(await screen.findByText(ROUTE)).toBeTruthy();
     expect(screen.queryByText('$167.60')).toBeNull();
     // the price area holds the error instead of the old total, and the options stay to retry
     expect(within(card()).getByRole('alert').textContent).toContain(
       "couldn't price that route",
     );
-    expect(screen.getByRole('radio', { name: '2 weeks (+$40)' })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: '2 weeks $179' })).toBeTruthy();
   });
 
   it('words the due line as deposit today and the rest on delivery day', async () => {
@@ -762,10 +762,10 @@ describe('pricing from the API', () => {
     ).toBeTruthy();
     await fillBoth();
     expect(
-      await screen.findByRole('radio', { name: '2 weeks (+$50)' }),
+      await screen.findByRole('radio', { name: '2 weeks $179' }),
     ).toBeTruthy();
-    expect(screen.getByText('+10 for $30')).toBeTruthy();
-    expect(screen.getByText('+5 for $12.50')).toBeTruthy();
+    expect(screen.getByText('10 per pack · $30 per pack')).toBeTruthy();
+    expect(screen.getByText('5 per pack · $12.50 per pack')).toBeTruthy();
     expect(
       screen.getByRole('button', { name: 'Add 10 big totes' }),
     ).toBeTruthy();
@@ -778,14 +778,8 @@ describe('pricing from the API', () => {
     expect(
       screen.getByText(/save \$15 and skip any collection mileage fees/),
     ).toBeTruthy();
-    expect(
-      screen.getByText(
-        'Delivery and collection (first 15 road miles each way free)',
-      ),
-    ).toBeTruthy();
-    expect(
-      screen.getByText('1 week rental (4 days −$30, 2 weeks +$50)'),
-    ).toBeTruthy();
+    expect(screen.getByRole('radio', { name: '4 days $99' })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: '1 week $129' })).toBeTruthy();
     expect(
       screen.getByText("What if I'm more than 40 road miles away?"),
     ).toBeTruthy();
@@ -806,7 +800,7 @@ describe('pricing from the API', () => {
       await screen.findByText('First 12 road miles each way are free'),
     ).toBeTruthy();
     await fillAndReveal();
-    expect(screen.getByRole('radio', { name: '2 weeks (+$40)' })).toBeTruthy();
-    expect(screen.getByText('+5 for $20')).toBeTruthy();
+    expect(screen.getByRole('radio', { name: '2 weeks $179' })).toBeTruthy();
+    expect(screen.getByText('5 per pack · $20 per pack')).toBeTruthy();
   });
 });

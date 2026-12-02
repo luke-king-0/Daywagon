@@ -177,7 +177,20 @@ describe('party rentals', () => {
     expect(
       await screen.findByRole('heading', { name: 'Choose your equipment' }),
     ).toBeTruthy();
-    expect(screen.getByLabelText('Party address')).toBeTruthy();
+    const partyAddress = screen.getByLabelText('Party address');
+    expect(partyAddress).toBeTruthy();
+    const partyEquipment = screen.getByRole('region', {
+      name: 'Choose your equipment',
+    });
+    expect(
+      partyEquipment.compareDocumentPosition(partyAddress) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.getByText('No chairs or tables selected.')).toBeTruthy();
+    expect(screen.queryByText('$40.00')).toBeNull();
+    expect(
+      screen.getByText(/Party dates run Friday through Sunday/),
+    ).toBeTruthy();
     expect(
       screen.getAllByLabelText(/Collection address/)[0].closest('.slot'),
     ).toHaveProperty('hidden', true);
@@ -214,13 +227,19 @@ describe('party rentals', () => {
       await screen.findByRole('button', { name: 'Pick your party date' }),
     );
     await screen.findByText('1. Party day');
+    const order = screen.getByRole('region', { name: 'Your rental' });
+    expect(within(order).getByText('24 chairs, 4 6-foot tables')).toBeTruthy();
+    expect(within(order).getByText('10 Drop St, Batavia')).toBeTruthy();
+    expect(within(order).getByText(/Fri–Sun party dates/)).toBeTruthy();
     const avail = urls.find((u) => u.startsWith('/api/availability'))!;
     expect(avail).toContain('product=party');
     expect(avail).toContain('chairs=24');
     expect(avail).toContain('tables6=4');
     expect(avail).not.toContain('bigTotes');
 
-    fireEvent.click(screen.getByRole('button', { name: /Sat.*12/ }));
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Saturday, December 12' }),
+    );
     fireEvent.click(
       await screen.findByRole('button', {
         name: 'Delivery Fri Dec 11, 5–8 PM',
@@ -257,7 +276,7 @@ describe('party rentals', () => {
     render(<App />);
     expect(
       await screen.findByRole('radio', {
-        name: /Moving totes.*Kit from \$139/,
+        name: /Moving totes.*\$139 \/ week/,
       }),
     ).toBeTruthy();
     expect(

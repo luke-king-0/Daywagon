@@ -537,7 +537,9 @@ describe('step flow', () => {
     const form = screen.getByRole('form', { name: 'Booking details' });
     expect(form.contains(primary()[0])).toBe(false);
     expect(primary()[0].getAttribute('form')).toBe(form.id);
-    expect(screen.getByText(/Held until \d{1,2}:\d{2} [AP]M/)).toBeTruthy();
+    expect(
+      screen.getByText(/Dates held until \d{1,2}:\d{2} [AP]M/),
+    ).toBeTruthy();
   });
 
   it('submits the booking from the sticky bar', async () => {

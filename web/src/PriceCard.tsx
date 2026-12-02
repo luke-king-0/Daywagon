@@ -129,13 +129,10 @@ export function PriceHeadline({
         </p>
       </div>
       {quote.needsReview ? (
-        <>
-          <p class="review">
-            Over {reviewMiles} road miles: we&apos;ll confirm within a day. Your
-            card is saved, not charged, until we do.
-          </p>
-          <p class="due">Nothing is charged until we confirm.</p>
-        </>
+        <p class="review">
+          Over {reviewMiles} road miles. We&apos;ll confirm within a day.
+          Nothing is charged until we confirm.
+        </p>
       ) : (
         <div class="price-payment">
           <p class="price-deposit due">

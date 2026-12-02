@@ -3,7 +3,6 @@
   display: grid;
   gap: var(--space-8);
   width: 100%;
-  max-width: 36rem;
 }
 
 .dc-nav {
@@ -86,14 +85,28 @@
   font-weight: 500;
 }
 
+.dc-shortcut {
+  justify-self: start;
+  color: var(--green);
+  background: var(--green-tint);
+  font: inherit;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-10);
+  padding: 0.65rem 0.8rem;
+}
+.dc-day[data-suggested] {
+  border-style: dashed;
+  border-color: var(--green);
+}
+.dc-day {
+  font-variant-numeric: tabular-nums;
+}
 @media (max-width: 30rem) {
-  /* A long status can exceed a cell on small phones. The date stays visually
-     disabled and its full status remains in its accessible name. */
   .dc-reason {
-    display: none;
+    font-size: 0.6rem;
   }
 }
-
 .dc-choices {
   display: contents;
 }

@@ -216,7 +216,11 @@ function SignIn(props: { onSignedIn: (recovered: boolean) => void }) {
   }
 
   return (
-    <div class="step-panel">
+    <div class="step-panel owner-signin">
+      <a href="/" class="brand">
+        <img src="/favicon.svg" width="22" height="22" alt="" /> Daywagon
+        storefront
+      </a>
       <Title>Admin sign-in</Title>
       <button type="button" class="cta" disabled={busy} onClick={passkey}>
         Sign in with passkey

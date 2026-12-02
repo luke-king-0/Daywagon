@@ -995,6 +995,13 @@ func resolveForStorage(parent context.Context, w http.ResponseWriter, p places.P
 	return got, true
 }
 
+func bookingReference(id string) string {
+	if id == "" {
+		return ""
+	}
+	return "DW-" + strings.ToUpper(id[:min(10, len(id))])
+}
+
 type receiptStop struct {
 	Start time.Time `json:"start"`
 	End   time.Time `json:"end"`
@@ -1135,7 +1142,7 @@ func getBooking(cfg config.Config, store bookings.Store, sessions *sms.Service) 
 		unsavedReview := b.Status == bookings.StatusPendingReview && !out.CardSaved
 		receiptReady := bookings.BalanceChargeable(b.Status) || out.CardSaved
 		if receiptReady {
-			out.Reference = "DW-" + strings.ToUpper(id[:10])
+			out.Reference = bookingReference(id)
 			if verified || sessions != nil && sessions.AuthorizeCheckout(ctx, reservationCookie(r, checkoutGrantCookie), reservationCookie(r, checkoutBrowserCookie), b.HoldID, b.Contact.Phone) == nil {
 				out.DropAddress = b.Dropoff.Label
 				if b.Pickup != nil {

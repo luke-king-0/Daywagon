@@ -5,7 +5,6 @@ import {
   useRef,
   useState,
 } from 'preact/hooks';
-import { prefersReducedMotion } from './motion';
 import './DateCalendar.css';
 import { firstStopLabel, stopName } from './wording';
 import {
@@ -27,7 +26,6 @@ import {
   formatLongDay,
   shortLabel,
   todayInNewYork,
-  weekStart,
 } from './dates';
 
 // The span of days to ask availability for, from today. It is the widest the API accepts (its range limit is 62 days
@@ -232,13 +230,13 @@ export function partyOptions(days: AvailabilityDay[]): DayOption[] {
 }
 
 const WEEKDAYS = [
+  ['Sun', 'Sunday'],
   ['Mon', 'Monday'],
   ['Tue', 'Tuesday'],
   ['Wed', 'Wednesday'],
   ['Thu', 'Thursday'],
   ['Fri', 'Friday'],
   ['Sat', 'Saturday'],
-  ['Sun', 'Sunday'],
 ];
 const CALENDAR_STEP: Record<string, number> = {
   ArrowLeft: -1,
@@ -261,6 +259,7 @@ export function DayCalendar(props: {
   options: DayOption[];
   selected: string | null;
   suggested?: string;
+  previousHandoff?: { date: string; label: string };
   onSelect: (date: string) => void;
 }) {
   const { options, selected, suggested } = props;
@@ -285,13 +284,14 @@ export function DayCalendar(props: {
   );
   const dates: string[] = [];
   for (
-    let date = weekStart(month);
+    let date = addDays(month, -weekdayOf(month));
     date < end || dates.length % 7 !== 0;
     date = addDays(date, 1)
   ) {
     dates.push(date);
   }
 
+  const shortcut = suggested ?? options.find((o) => o.enabled)?.day.date;
   const daysRef = useRef<HTMLDivElement>(null);
   const focusDay = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -328,6 +328,19 @@ export function DayCalendar(props: {
 
   return (
     <div class="dc">
+      {shortcut && (
+        <button
+          type="button"
+          class="dc-shortcut"
+          onClick={() => {
+            setView(monthStart(shortcut));
+            props.onSelect(shortcut);
+          }}
+        >
+          {suggested ? 'Use suggested date' : 'First available'} ·{' '}
+          {formatDay(shortcut)}
+        </button>
+      )}
       <div class="dc-nav">
         <button
           type="button"
@@ -369,6 +382,9 @@ export function DayCalendar(props: {
             return (
               <span key={date} class="dc-day dc-off">
                 <span aria-hidden="true">{number}</span>
+                {props.previousHandoff?.date === date && (
+                  <small class="dc-reason">{props.previousHandoff.label}</small>
+                )}
                 <span class="sr-only">{formatLongDay(date)}, not offered</span>
               </span>
             );
@@ -379,6 +395,7 @@ export function DayCalendar(props: {
               type="button"
               key={date}
               data-date={date}
+              data-suggested={suggested === date || undefined}
               class="dc-day"
               disabled={!option.enabled}
               aria-pressed={on}
@@ -394,7 +411,7 @@ export function DayCalendar(props: {
               </span>
               {reason && (
                 <span class="dc-reason" aria-hidden="true">
-                  {reason}
+                  {reason === 'Unavailable' ? 'Closed' : reason}
                 </span>
               )}
             </button>
@@ -413,9 +430,16 @@ function Windows(props: {
   onChoose: (c: Choice) => void;
 }) {
   const { day } = props;
+  const heading = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    heading.current?.focus({ preventScroll: true });
+    const bounds = heading.current?.getBoundingClientRect();
+    if (bounds && bounds.top > window.innerHeight - 110)
+      heading.current?.scrollIntoView?.({ block: 'center' });
+  }, [day.date]);
   return (
     <div class="dp-windows" role="group" aria-label={formatLongDay(day.date)}>
-      <p class="dp-time-heading" aria-live="polite">
+      <p ref={heading} tabIndex={-1} class="dp-time-heading" aria-live="polite">
         {props.verb} times · {formatLongDay(day.date)}
       </p>
       {day.windows.map((w) => {
@@ -963,21 +987,15 @@ export type DayChoicesSel = Pick<
 
 export function DayChoices({ sel }: { sel: DayChoicesSel }) {
   const { drop, dropDay, pick, pickDay, selfReturn, selfPickup } = sel;
-  const pickRef = useRef<HTMLDivElement>(null);
   const pickHeadRef = useRef<HTMLHeadingElement>(null);
   const dropHeadRef = useRef<HTMLHeadingElement>(null);
   const prevDrop = useRef(drop?.date);
 
-  // The collection calendar sits right below the collapsed delivery, so bring it into view when it appears.
+  // Preserve scroll position when the delivery control collapses.
   const dropDate = drop?.date;
   useEffect(() => {
     if (dropDate === undefined || prevDrop.current !== undefined) return;
-    pickRef.current?.scrollIntoView?.({
-      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-      block: 'start',
-    });
-    // The control that was clicked is gone, so focus moves on with the flow.
-    pickHeadRef.current?.focus();
+    pickHeadRef.current?.focus({ preventScroll: true });
   }, [dropDate]);
 
   useEffect(() => {
@@ -1040,7 +1058,7 @@ export function DayChoices({ sel }: { sel: DayChoicesSel }) {
         </>
       )}
       {drop && (
-        <div ref={pickRef} class="dp-next">
+        <div class="dp-next">
           <h2 class="dp-step" tabIndex={-1} ref={pickHeadRef}>
             2. {selfReturn ? 'Return by' : 'Collection day'}
           </h2>
@@ -1058,6 +1076,10 @@ export function DayChoices({ sel }: { sel: DayChoicesSel }) {
                 options={sel.pickOptions}
                 selected={pickDay}
                 suggested={suggested}
+                previousHandoff={{
+                  date: drop.date,
+                  label: selfPickup ? 'Pickup' : 'Delivery',
+                }}
                 onSelect={(date) => {
                   const opt = sel.pickOptions.find((o) => o.day.date === date);
                   if (!opt) return;
