@@ -31,6 +31,13 @@ func TestLambdaHandlerRoutesSchedulerAndHTTP(t *testing.T) {
 		t.Fatalf("scheduler event: out = %#v, proxied = %v", out, proxied)
 	}
 
+	if _, err := h(context.Background(), json.RawMessage(`{"job":"balance","scheduledTime":"2026-12-08T02:00:00Z"}`)); err != nil {
+		t.Fatalf("dated scheduler payload failed: %v", err)
+	}
+	if _, err := h(context.Background(), json.RawMessage(`{"job":"balance","scheduledTime":"invalid"}`)); err == nil {
+		t.Fatal("invalid scheduler time was accepted")
+	}
+
 	out, err = h(context.Background(), json.RawMessage(`{"version":"2.0","rawPath":"/api/health","requestContext":{"http":{"method":"GET","path":"/api/health"}}}`))
 	if err != nil {
 		t.Fatal(err)

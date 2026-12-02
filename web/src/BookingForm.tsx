@@ -12,7 +12,7 @@ import { formatMoney } from './money';
 import { dollars, TERMS_VERSION } from './pricing';
 import { SITE_CONTENT } from './siteContent';
 import { clearSubmission, submissionIdFor } from './submission';
-import { balanceDay, quoteIsSelfPickup } from './wording';
+import { balanceTiming, quoteIsSelfPickup } from './wording';
 
 // The body of one booking attempt: the request without its submission id and honeypot.
 type AttemptBody = Omit<BookingRequest, 'submissionId' | 'website'>;
@@ -504,8 +504,8 @@ export function BookingForm(props: Props) {
           <div>
             <dt>Balance</dt>
             <dd>
-              {formatMoney(quote.dueLaterCents)}, charged to this card on{' '}
-              {balanceDay(quoteIsSelfPickup(quote.lines))}
+              {formatMoney(quote.dueLaterCents)}, normally charged to this card{' '}
+              {balanceTiming(quoteIsSelfPickup(quote.lines))}
             </dd>
           </div>
         )}

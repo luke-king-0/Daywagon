@@ -282,6 +282,15 @@ export const adminApi = {
   devices: () => call<{ devices: Device[] }>('GET', '/devices'),
   removeDevice: (id: string) =>
     call<{ status: string }>('DELETE', `/devices/${encodeURIComponent(id)}`),
+  handoffReminders: () =>
+    call<{
+      reminders: {
+        bookingId: string;
+        date: string;
+        customerName: string;
+        selfPickup: boolean;
+      }[];
+    }>('GET', '/handoff-reminders'),
   upcoming: (days = 14, from?: string) => {
     const q = new URLSearchParams({ days: String(days) });
     if (from) q.set('from', from);

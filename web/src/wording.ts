@@ -10,9 +10,11 @@ export const stopName = (selfPickup?: boolean) =>
 export const firstStopLabel = (selfPickup?: boolean) =>
   selfPickup ? 'Pick-up' : 'Delivery';
 
-// "delivery day" or "pick-up day": when the balance is charged.
-export const balanceDay = (selfPickup?: boolean) =>
-  `${stopName(selfPickup)} day`;
+// Balance timing runs from the actual handoff, not the reserved date.
+export const balanceTiming = (selfPickup?: boolean) =>
+  selfPickup
+    ? 'within one business day after you pick up your equipment'
+    : 'within one business day after we deliver';
 
 const PARTY_LINE_CODES = new Set(['chairs', 'tables6', 'coolers']);
 
@@ -27,6 +29,5 @@ export const quoteIsSelfPickup = (lines: QuoteLine[]) =>
 export const handedOverWord = (selfPickup?: boolean) =>
   selfPickup ? 'Picked up' : 'Delivered';
 
-// The line that says how the balance is collected, with the amount: "$91.36 is charged to your card on pick-up day".
 export const balanceChargeText = (cents: number, selfPickup?: boolean) =>
-  `${formatMoney(cents)} is charged to your card on ${balanceDay(selfPickup)}`;
+  `We normally charge ${formatMoney(cents)} ${balanceTiming(selfPickup)}`;

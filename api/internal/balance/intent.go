@@ -87,7 +87,7 @@ func (e Engine) retrieve(ctx context.Context, b bookings.Booking, t target, id s
 
 func (e Engine) attach(ctx context.Context, b bookings.Booking, t target) error {
 	_, amount, i := t.locate(b)
-	if amount <= 0 || b.StripeCustomerID == "" || !bookings.BalanceChargeable(b.Status) || (t.extraID == "" && b.BalanceBlocked()) {
+	if amount <= 0 || b.StripeCustomerID == "" || !b.HandoffConfirmed() || (t.extraID == "" && b.BalanceBlocked()) {
 		return bookings.ErrBalanceNotDue
 	}
 	if (t.extraID == "" && b.BalanceAttempts > 0 && b.BalanceIntentGeneration == 0) || (t.extraID != "" && !bookings.ValidSubmissionID(t.extraID)) {
@@ -249,7 +249,7 @@ func (e Engine) saveObservation(ctx context.Context, b bookings.Booking, t targe
 	}
 	if res == ResultDeclined || res == ResultActionRequired {
 		reqlog.Logger(ctx).ErrorContext(ctx, "saved card payment needs attention", "event", t.event(), "outcome", status, "kind", kind)
-		if i < 0 && e.Notifier != nil {
+		if i < 0 && b.HandoffConfirmed() && e.Notifier != nil {
 			e.Notifier.BalanceFailed(ctx, b)
 		}
 	}
@@ -257,12 +257,12 @@ func (e Engine) saveObservation(ctx context.Context, b bookings.Booking, t targe
 }
 
 type work struct {
-	confirm   bool
-	limit     int
-	reconcile bool
-	eligible  func(bookings.Booking) bool
-	eventPI   string
-	autoDate  calendar.Date
+	confirm        bool
+	limit          int
+	reconcile      bool
+	revokeUnhanded bool
+	eventPI        string
+	autoDate       calendar.Date
 }
 
 func (e Engine) run(ctx context.Context, id string, t target, w work) (Result, payments.Intent, error) {
@@ -275,7 +275,7 @@ func (e Engine) run(ctx context.Context, id string, t target, w work) (Result, p
 			return "", payments.Intent{}, err
 		}
 		pin, amount, i := t.locate(b)
-		eligible := bookings.BalanceChargeable(b.Status) && (t.extraID != "" || !b.BalanceBlocked()) && (w.eligible == nil || w.eligible(b))
+		eligible := b.HandoffConfirmed() && (t.extraID != "" || !b.BalanceBlocked())
 		if amount <= 0 || (w.eventPI != "" && w.eventPI != pin) {
 			return ResultSkipped, payments.Intent{}, nil
 		}
@@ -327,6 +327,17 @@ func (e Engine) run(ctx context.Context, id string, t target, w work) (Result, p
 					continue
 				}
 				return ResultSkipped, payments.Intent{}, err
+			}
+		}
+		// Retire pre-gate client secrets during the sweep. In-flight or
+		// completed payments are still observed normally.
+		if w.revokeUnhanded && i < 0 && b.Status == bookings.StatusConfirmed {
+			switch pi.Status {
+			case payments.IntentNeedsMethod, payments.IntentNeedsConfirm, payments.IntentNeedsAction:
+				pi, err = e.stopIntent(ctx, b, t, pin)
+				if err != nil {
+					return ResultAmbiguous, payments.Intent{}, err
+				}
 			}
 		}
 		if i < 0 && pi.Status == payments.IntentCanceled && bookings.BalanceChargeable(b.Status) {
@@ -465,7 +476,7 @@ func (e Engine) AddExtra(ctx context.Context, id string, extra bookings.ExtraCha
 				return row, nil
 			}
 		} else {
-			if !bookings.BalanceChargeable(b.Status) {
+			if !b.HandoffConfirmed() {
 				return extra, bookings.ErrWrongStatus
 			}
 			if extra.Kind == bookings.ExtraAdjustment && (!b.IsShortDelivery() || b.BalanceStatus != bookings.BalanceNone || b.BalancePaymentIntentID != "") {

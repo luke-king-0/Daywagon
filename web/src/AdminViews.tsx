@@ -139,9 +139,10 @@ export function AdminHome(props: { onExpired: () => void }) {
   const state = useAdminData(
     async () => {
       // Both reads start together; the blocks default range (90 days) covers the 60-day booking horizon.
-      const [up, bl] = await Promise.allSettled([
+      const [up, bl, reminders] = await Promise.allSettled([
         adminApi.upcoming(60),
         adminApi.blocks(),
+        adminApi.handoffReminders(),
       ]);
       if (up.status === 'rejected') throw up.reason;
       const blocked = new Set<string>();
@@ -153,7 +154,20 @@ export function AdminHome(props: { onExpired: () => void }) {
       } else if (bl.reason instanceof AdminError && bl.reason.status === 401) {
         throw bl.reason;
       } else blocksFailed = true;
-      return { up: up.value, blocked, blocksFailed };
+      if (
+        reminders.status === 'rejected' &&
+        reminders.reason instanceof AdminError &&
+        reminders.reason.status === 401
+      ) {
+        throw reminders.reason;
+      }
+      return {
+        up: up.value,
+        blocked,
+        blocksFailed,
+        reminders:
+          reminders.status === 'fulfilled' ? reminders.value.reminders : null,
+      };
     },
     [],
     props.onExpired,
@@ -169,6 +183,34 @@ export function AdminHome(props: { onExpired: () => void }) {
   return (
     <div class="step-panel">
       <Title>Next 14 days</Title>
+      {state.data?.reminders === null && (
+        <p class="hint" role="status">
+          Couldn't check handoff reminders.{' '}
+          <button type="button" class="admin-btn" onClick={state.reload}>
+            Retry
+          </button>
+        </p>
+      )}
+      {Boolean(state.data?.reminders?.length) && (
+        <section class="admin-card" aria-labelledby="handoff-reminders">
+          <h2 id="handoff-reminders" class="admin-window">
+            Handoffs to confirm
+          </h2>
+          <p class="due">
+            Open a booking to mark the handoff if the equipment went out.
+          </p>
+          <ul class="admin-list">
+            {state.data?.reminders?.map((reminder) => (
+              <li key={reminder.bookingId}>
+                <a href={`#/admin/booking/${reminder.bookingId}`}>
+                  {reminder.customerName} · {formatDay(reminder.date)} ·{' '}
+                  {reminder.selfPickup ? 'Customer pick-up' : 'Delivery'}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <form
         class="admin-card admin-jump bf"
         aria-label="Jump to a date"

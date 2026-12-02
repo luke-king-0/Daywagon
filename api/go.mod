@@ -10,6 +10,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/geoplaces v1.19.8
 	github.com/aws/aws-sdk-go-v2/service/georoutes v1.21.8
 	github.com/aws/aws-sdk-go-v2/service/location v1.60.7
+	github.com/aws/aws-sdk-go-v2/service/sns v1.48.2
 	github.com/aws/aws-sdk-go-v2/service/ssm v1.84.2
 	github.com/aws/smithy-go v1.28.11
 	github.com/awslabs/aws-lambda-go-api-proxy v0.16.2

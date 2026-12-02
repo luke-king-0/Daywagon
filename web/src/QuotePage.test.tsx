@@ -207,7 +207,7 @@ describe('quote screen, pricing and revealed', () => {
     const total = screen.getAllByText('$115.00')[0];
     const due = screen.getByText('$25 deposit today');
     expect(due.closest('.price-payment')?.textContent).toContain(
-      '$90 charged on delivery day',
+      '$90 normally charged within one business day after we deliver',
     );
     const map = document.querySelector('.map-box')!;
     const lines = screen.getByText('Starter kit');

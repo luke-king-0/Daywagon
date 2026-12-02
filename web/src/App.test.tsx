@@ -239,7 +239,9 @@ describe('quote page', () => {
     );
     expect(c.textContent).toContain('Collection distance');
     expect(c.textContent).toContain('$25 deposit today');
-    expect(c.textContent).toContain('$142.60 charged on delivery day');
+    expect(c.textContent).toContain(
+      '$142.60 normally charged within one business day after we deliver',
+    );
     expect(c.textContent).not.toContain('Booking opens soon');
     // the sticky bar holds the step's one action; the price card has none of its own
     expect(
@@ -764,7 +766,7 @@ describe('quote errors', () => {
     const price = await findCard();
     expect(within(price).getByText('$25 deposit today')).toBeTruthy();
     expect(price.querySelector('.price-payment')?.textContent).toContain(
-      '$142.60 charged on delivery day',
+      '$142.60 normally charged within one business day after we deliver',
     );
   });
 });

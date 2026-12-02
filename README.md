@@ -35,6 +35,27 @@ require the founder or explicit approval in chat.
 
 GitHub Actions runs `make lint test synth` on pushes and pull requests using read-only repository access.
 
+### Evening owner reminders
+
+The scheduled sweep runs at 9 pm in `America/New_York`, including after daylight saving changes. It opens
+owner tasks for unmarked handoffs whose windows have ended. No balance is collected until the handoff is
+recorded. The sweep can still retry outstanding balances after a recorded handoff.
+
+Set `OWNER_REMINDER_EMAIL` in the deployment environment to add the owner's address to the stage's SNS topic.
+Keep that setting on future deploys while email is enabled. The owner must confirm the SNS subscription in
+their inbox before receiving reminders. Without an address, dashboard reminders and balance rules still work.
+The digest contains only outstanding counts and a link to owner admin. An atomic daily claim suppresses
+scheduler and Lambda replays. A confirmed SNS rejection releases the claim for a retry. If the publish result is
+unknown, the failure is logged and the claim is retained to avoid a second copy. The dashboard remains available
+regardless of email delivery.
+
+**Configuration follow-up.** Use AWS Systems Manager Parameter Store for stage-specific configuration that
+changes between deployments. Move the owner reminder recipient from `OWNER_REMINDER_EMAIL` to
+`/readyborrow/dev/owner-reminder-email` in Sandbox and `/readyborrow/prod/owner-reminder-email` in Production.
+When rolling out that change, create both parameters with the owner's approved email address and have the stack
+read the parameter for its own stage when configuring the SNS subscription. Keep the address out of Git. A new
+or changed email subscription still needs the owner to confirm it.
+
 ### Phone layout smoke check
 
 Build the site and run the headless Chromium check at 360, 390 and 430px. Install Playwright Core in a temporary

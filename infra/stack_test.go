@@ -115,6 +115,7 @@ func TestTableIndexes(t *testing.T) {
 		"IndexName": "pending-money", "KeySchema": keySchema("moneyQueue", "moneyCheckedAt"),
 		"Projection": map[string]any{"ProjectionType": "ALL"},
 	}}
+
 	if !reflect.DeepEqual(bookings["GlobalSecondaryIndexes"], wantMoney) {
 		t.Errorf("bookings GSIs = %v", bookings["GlobalSecondaryIndexes"])
 	}
@@ -982,13 +983,13 @@ func TestBalanceSchedule(t *testing.T) {
 			tpl.HasResourceProperties(jsii.String("AWS::Scheduler::Schedule"), m(map[string]any{
 				"Name":                       "ReadyBorrow-" + stage + "-balance",
 				"GroupName":                  map[string]any{"Ref": *groupID},
-				"ScheduleExpression":         "cron(0 19 * * ? *)",
+				"ScheduleExpression":         "cron(0 21 * * ? *)",
 				"ScheduleExpressionTimezone": "America/New_York",
 				"FlexibleTimeWindow":         map[string]any{"Mode": "OFF"},
 				"Target": map[string]any{
 					"Arn":         fnArn,
 					"RoleArn":     map[string]any{"Fn::GetAtt": []any{*roleID, "Arn"}},
-					"Input":       `{"job":"balance"}`,
+					"Input":       `{"job":"balance","scheduledTime":"<aws.scheduler.scheduled-time>"}`,
 					"RetryPolicy": map[string]any{"MaximumRetryAttempts": 2},
 				},
 			}))
@@ -1035,4 +1036,30 @@ func TestAlarms(t *testing.T) {
 		"Period":           300,
 		"Threshold":        1,
 	}))
+}
+
+func TestOwnerReminderEmailIsOptionalAndPublishIsScoped(t *testing.T) {
+	synth(t, "dev").ResourceCountIs(jsii.String("AWS::SNS::Topic"), jsii.Number(0))
+	tpl := synthProps(t, StackProps{Stage: "dev", OwnerReminderEmail: "owner@example.test"})
+	topics := *tpl.FindResources(jsii.String("AWS::SNS::Topic"), nil)
+	if len(topics) != 1 {
+		t.Fatalf("topics = %v", topics)
+	}
+	for id := range topics {
+		topicRef := map[string]any{"Ref": id}
+		tpl.HasResourceProperties(jsii.String("AWS::SNS::Topic"), m(map[string]any{
+			"TopicName": "ReadyBorrow-dev-owner-reminders",
+		}))
+		tpl.HasResourceProperties(jsii.String("AWS::SNS::Subscription"), m(map[string]any{
+			"TopicArn": topicRef, "Protocol": "email", "Endpoint": "owner@example.test",
+		}))
+		tpl.HasResourceProperties(jsii.String("AWS::IAM::Policy"), m(map[string]any{
+			"PolicyDocument": map[string]any{"Statement": assertions.Match_ArrayWith(&[]any{
+				map[string]any{"Action": "sns:Publish", "Effect": "Allow", "Resource": topicRef},
+			})},
+		}))
+		tpl.HasResourceProperties(jsii.String("AWS::Lambda::Function"), m(map[string]any{
+			"Environment": map[string]any{"Variables": map[string]any{"OWNER_REMINDER_TOPIC_ARN": topicRef}},
+		}))
+	}
 }
