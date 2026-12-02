@@ -1954,6 +1954,16 @@ describe('party rentals in the admin', () => {
     expect(post(calls, 'settle-balance')).toBeTruthy();
   });
 
+  it('shows zero remaining rental balance after payment', async () => {
+    openBooking({
+      ...BOOKING,
+      balance: { ...BOOKING.balance, status: 'paid' },
+    });
+    const label = await screen.findByText('Remaining rental balance');
+    expect(label.nextElementSibling?.textContent).toBe('$0.00');
+    expect(screen.queryByText('Due later')).toBeNull();
+  });
+
   it('offers Adjusted balance and labels Original due later once a short delivery balance is settled', async () => {
     openBooking({
       ...BOOKING,

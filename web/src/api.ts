@@ -509,6 +509,7 @@ export interface ReservationChallenge {
   challengeId: string;
   expiresIn: number;
   resendAfter: number;
+  simulated?: boolean;
 }
 
 export interface ReservationDirectoryEntry {

@@ -262,16 +262,13 @@ export function DayStrip(props: {
   useEffect(() => {
     const el = stripRef.current;
     if (!el) return;
-    if (!scrolledToOpen.current && !props.selected && entries.length > 1) {
-      const firstHasOpen = entries[0]?.[1].some((o) => o.enabled);
-      if (!firstHasOpen) {
-        const openEl = el.querySelector<HTMLElement>(
-          '.dp-wkd[data-has-open="true"]',
-        );
-        if (openEl) {
-          el.scrollLeft = openEl.offsetLeft;
-        }
-      }
+    if (!scrolledToOpen.current && entries.length > 1) {
+      const group =
+        el
+          .querySelector<HTMLElement>('.dp-chip.on')
+          ?.closest<HTMLElement>('.dp-wkd') ??
+        el.querySelector<HTMLElement>('.dp-wkd[data-has-open="true"]');
+      if (group) el.scrollLeft = group.offsetLeft;
       scrolledToOpen.current = true;
     }
     syncScroll();
@@ -303,7 +300,7 @@ export function DayStrip(props: {
       {entries.length > 1 && (
         <div class="dp-strip-nav">
           <span class="dp-scroll-hint">
-            {hasWeekdays ? 'Swipe for more weeks' : 'Swipe for more weekends'}
+            {hasWeekdays ? 'Choose a week' : 'Choose a weekend'}
           </span>
           <div class="dp-strip-btns">
             <button

@@ -657,7 +657,7 @@ describe('date picker', () => {
     try {
       picker();
       await btn(/Saturday, December 12$/);
-      expect(screen.getByText('Swipe for more weekends')).toBeTruthy();
+      expect(screen.getByText('Choose a weekend')).toBeTruthy();
       expect(
         screen.getByRole('button', { name: 'More delivery days' }),
       ).toBeTruthy();

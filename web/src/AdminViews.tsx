@@ -771,12 +771,14 @@ function Detail(props: {
           </Row>
           <Row
             label={
-              b.balance?.status === 'none' && b.dueLaterCents > 0
-                ? 'Original due later'
-                : 'Due later'
+              b.balance?.status === 'paid'
+                ? 'Remaining rental balance'
+                : b.balance?.status === 'none' && b.dueLaterCents > 0
+                  ? 'Original due later'
+                  : 'Due later'
             }
           >
-            {formatMoney(b.dueLaterCents)}
+            {formatMoney(b.balance?.status === 'paid' ? 0 : b.dueLaterCents)}
           </Row>
           <Row label="Card saved">{hasSavedCard ? 'Yes' : 'No'}</Row>
           <Row label="Deposit paid">

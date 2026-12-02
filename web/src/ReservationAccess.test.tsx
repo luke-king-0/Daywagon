@@ -37,7 +37,12 @@ it('texts only an explicitly requested code, then lists and opens a verified res
         expect(JSON.parse(String(req?.body))).toEqual({ phone: '5135550100' });
         return answer(
           json(
-            { challengeId: 'challenge', expiresIn: 600, resendAfter: 30 },
+            {
+              challengeId: 'challenge',
+              expiresIn: 600,
+              resendAfter: 30,
+              simulated: true,
+            },
             202,
           ),
         );
@@ -68,6 +73,7 @@ it('texts only an explicitly requested code, then lists and opens a verified res
   fireEvent.input(phone, { target: { value: '5135550100' } });
   press('Text me a code');
   const code = await screen.findByLabelText('One-time code');
+  expect(screen.getByText(/private admin SMS outbox/)).toBeTruthy();
   fireEvent.input(code, { target: { value: '654320' } });
   press('Verify code');
   await screen.findByText(/code didn’t work/);

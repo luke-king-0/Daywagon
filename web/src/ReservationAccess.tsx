@@ -198,6 +198,7 @@ export function ReservationSignIn(props: {
   onVerified: () => void;
 }) {
   const [phone, setPhone] = useState('');
+  const [simulated, setSimulated] = useState(false);
   const [challenge, setChallenge] = useState('');
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
@@ -222,6 +223,7 @@ export function ReservationSignIn(props: {
     setError('');
     try {
       const next = await sendReservationCode(props.token, phone);
+      setSimulated(next.simulated === true);
       setChallenge(next.challengeId);
       setResendAt(Date.now() + next.resendAfter * 1000);
       setCode('');
@@ -280,7 +282,9 @@ export function ReservationSignIn(props: {
         {challenge ? (
           <>
             <p role="status">
-              If the details match a reservation, a code will arrive shortly.
+              {simulated
+                ? 'Dev test: check the private admin SMS outbox for the code. No text is sent to your phone.'
+                : 'If the details match a reservation, a code will arrive shortly.'}
             </p>
             <div class="bf-field">
               <label for="verify-code">One-time code</label>
@@ -296,29 +300,31 @@ export function ReservationSignIn(props: {
                 onInput={(e) => setCode(e.currentTarget.value)}
               />
             </div>
-            <button class="mp-btn" type="submit" disabled={busy}>
-              Verify code
-            </button>{' '}
-            <button
-              class="mp-btn"
-              type="button"
-              disabled={busy || resendAt !== 0}
-              onClick={() => void send()}
-            >
-              Send a new code
-            </button>{' '}
-            <button
-              class="mp-btn"
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                setChallenge('');
-                setError('');
-                setCode('');
-              }}
-            >
-              Change number
-            </button>
+            <div class="verify-actions">
+              <button class="mp-btn" type="submit" disabled={busy}>
+                Verify code
+              </button>{' '}
+              <button
+                class="mp-btn"
+                type="button"
+                disabled={busy || resendAt !== 0}
+                onClick={() => void send()}
+              >
+                Send a new code
+              </button>{' '}
+              <button
+                class="mp-btn"
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setChallenge('');
+                  setError('');
+                  setCode('');
+                }}
+              >
+                Change number
+              </button>
+            </div>
           </>
         ) : (
           <>
