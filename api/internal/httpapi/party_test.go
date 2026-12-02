@@ -399,3 +399,38 @@ func TestPartyWebhookConfirmAndExpire(t *testing.T) {
 		t.Errorf("released hold status = %q", st)
 	}
 }
+
+func TestConfirmedPartyPickupReplaysBelowNewMinimum(t *testing.T) {
+	req := bookingRequest{
+		Product: pricing.Party, Plan: pricing.PartyPlan, Items: map[string]int{pricing.Chairs: 4},
+		SelfPickup: true, SelfReturn: true, HoldID: strings.Repeat("a", 32), SubmissionID: testSubmissionID,
+		Contact:     contactJSON{Name: "Pat Party", Phone: "5135550199", Email: "pat@example.com"},
+		AgreedTerms: true, TermsVersion: pricing.DefaultConfig().TermsVersion,
+	}
+	contact, ok := validContact(req.Contact, "")
+	if !ok {
+		t.Fatal("invalid fixture contact")
+	}
+	bs := bookings.NewMemory()
+	id, err := bs.Create(context.Background(), bookings.Booking{
+		HoldID: req.HoldID, Status: bookings.StatusConfirmed, SubmissionID: req.SubmissionID,
+		Fingerprint: req.fingerprint(contact, req.Plan), Product: req.Product, Items: req.Items,
+		SelfPickup: true, SelfReturn: true, Contact: contact,
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := fixtureRouter(RouterDeps{
+		Config: config.Config{Stage: "dev", SelfPickupEnabled: true, PublicBaseURL: "https://rent.example.test"},
+		Stock:  stock.NewMemory(stock.DefaultConfig().Limits), Bookings: bs, Payments: &payments.Fake{},
+	})
+	body, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, postBooking(string(body)))
+	if w.Code != http.StatusOK || decodeBookingResp(t, w).BookingID != id {
+		t.Fatalf("replay = %d %s", w.Code, w.Body)
+	}
+}

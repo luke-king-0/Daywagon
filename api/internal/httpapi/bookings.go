@@ -283,8 +283,10 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			DollyPacks:     req.AddOns.Dollies,
 		}
 		selection := pricing.Input{Product: req.Product, Items: req.Items, Plan: req.Plan, AddOns: addOns, SelfPickup: req.SelfPickup, SelfReturn: req.SelfReturn}
-		if err := pricing.ValidateSelection(pcfg, selection); err != nil {
-			writeQuoteError(r.Context(), w, err)
+		// An existing checkout keeps the price and minimum it was booked under.
+		selectionErr := pricing.ValidateSelection(pcfg, selection)
+		if selectionErr != nil && !errors.Is(selectionErr, pricing.ErrPartyPickupMinimum) {
+			writeQuoteError(r.Context(), w, selectionErr)
 			return
 		}
 		// A drop-off sent with selfPickup is ignored, so it is never looked up or stored.
@@ -381,6 +383,11 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			// The same attempt again, whose Stripe session was never saved: send the same Checkout inputs under the
 			// same idempotency key, so Stripe returns the session it already made or makes the only one.
 			startCheckout(r.Context(), w, cfg, pay, store, holdStore, *owned, true)
+			return
+		}
+
+		if selectionErr != nil {
+			writeQuoteError(r.Context(), w, selectionErr)
 			return
 		}
 
