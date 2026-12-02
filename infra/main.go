@@ -29,7 +29,7 @@ func main() {
 	policyARN, _ := app.Node().TryGetContext(jsii.String("notifyCodePolicyArn")).(string)
 	targetAccount, _ := app.Node().TryGetContext(jsii.String("targetAccount")).(string)
 	if notifyARN != "" || policyARN != "" {
-		notifyPattern := regexp.MustCompile(`^arn:aws:sms-voice:us-east-2:([0-9]{12}):notify-configuration/nc-[A-Za-z0-9]+$`)
+		notifyPattern := regexp.MustCompile(`^arn:aws:sms-voice:us-east-2:([0-9]{12}):notify-configuration/(notify-[0-9a-f]{32}|nc-[A-Za-z0-9]+)$`)
 		policyPattern := regexp.MustCompile(`^arn:aws:end-user-messaging:us-east-2:([0-9]{12}):notify-code-configuration/cc-[A-Za-z0-9]+$`)
 		n, c := notifyPattern.FindStringSubmatch(notifyARN), policyPattern.FindStringSubmatch(policyARN)
 		if len(n) == 0 || len(c) == 0 || n[1] != c[1] || (targetAccount != "" && n[1] != targetAccount) || siteOrigin == "" {

@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	notifyARN     = regexp.MustCompile(`^arn:aws:sms-voice:us-east-2:[0-9]{12}:notify-configuration/nc-[A-Za-z0-9]+$`)
+	notifyARN     = regexp.MustCompile(`^arn:aws:sms-voice:us-east-2:[0-9]{12}:notify-configuration/(notify-[0-9a-f]{32}|nc-[A-Za-z0-9]+)$`)
 	codePolicyARN = regexp.MustCompile(`^arn:aws:end-user-messaging:us-east-2:[0-9]{12}:notify-code-configuration/cc-[A-Za-z0-9]+$`)
 )
 

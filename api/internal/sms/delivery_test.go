@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	senderFixtureARN = "arn:aws:sms-voice:us-east-2:111122223333:notify-configuration/nc-fixture"
+	senderFixtureARN = "arn:aws:sms-voice:us-east-2:111122223333:notify-configuration/notify-0123456789abcdef0123456789abcdef"
 	policyFixtureARN = "arn:aws:end-user-messaging:us-east-2:111122223333:notify-code-configuration/cc-fixture"
 )
 

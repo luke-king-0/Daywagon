@@ -45,7 +45,7 @@ retention policy before launch. The dev code inbox is separate and short-lived.
    verification template `notify-code-verification-english-004`, the shortest active US English SMS option found.
    AWS fixes the text as `Notify: Your OTP code sent by {{brandName}} is {{code}}.` and fills the Daywagon
    name and generated code. Do not associate a phone
-   pool. Record the `arn:aws:sms-voice:us-east-2:…:notify-configuration/nc-…` once status is **Active**.
+   pool. Record the `arn:aws:sms-voice:us-east-2:…:notify-configuration/notify-…` once status is **Active**.
    [AWS configuration steps](https://docs.aws.amazon.com/end-user-messaging/latest/userguide/nx-notify-get-set-up-create.html)
 2. Under **Notify → Code configurations** create a numeric policy with six digits, 10 minutes, and five attempts.
    In the advanced channel settings select the same approved template for the managed Notify route, not an inline

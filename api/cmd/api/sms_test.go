@@ -18,7 +18,7 @@ func TestOTPProviderUsesFakeOnlyInDevAndLocal(t *testing.T) {
 		}
 	}
 	cfg := config.Config{Stage: "dev", FakeOTPEnabled: true,
-		NotifyConfigurationARN: "arn:aws:sms-voice:us-east-2:111122223333:notify-configuration/nc-fixture"}
+		NotifyConfigurationARN: "arn:aws:sms-voice:us-east-2:111122223333:notify-configuration/notify-0123456789abcdef0123456789abcdef"}
 	if provider, fake := newOTPProvider(cfg, aws.Config{Region: "us-east-2"}, sms.NewMemory()); provider != nil || fake {
 		t.Fatal("partial Notify config silently fell back to fake")
 	}
