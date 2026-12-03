@@ -2,7 +2,7 @@
   font-family: 'Bricolage Grotesque';
   src: url('/fonts/bricolage-grotesque.woff2') format('woff2');
   font-style: normal;
-  font-weight: 800;
+  font-weight: 740 800;
   font-display: swap;
 }
 
@@ -285,20 +285,16 @@ html {
   gap: var(--space-8);
 }
 
-.site-header a.brand,
-.site-header:not(.admin-header) a.brand-name {
+.site-header a.brand {
   color: var(--bg);
   text-decoration: none;
+  min-height: 28px;
 }
 
-.logo {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-7);
-  background: var(--green);
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.site-header .brand .brand-name {
+  font-size: 22px;
+  font-weight: 740;
+  letter-spacing: -0.93px;
 }
 
 .brand-name {
