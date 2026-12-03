@@ -1302,6 +1302,22 @@ describe('more booking and day paths', () => {
     expect(screen.queryByRole('link', { name: 'Directions' })).toBeNull();
   });
 
+  it('pairs customer pickup and doorstep collection with their own appointments', async () => {
+    const b = { ...BOOKING, selfPickup: true, dropoff: undefined };
+    stub(signedIn({ 'GET /api/admin/bookings/abc': json(b) }));
+    open('#/admin/booking/abc');
+    const dates = (
+      await screen.findByRole('heading', { name: 'Rental dates' })
+    ).closest('section')!;
+    expect(
+      within(dates).getByText('Customer pick-up').nextElementSibling
+        ?.textContent,
+    ).toBe('Sat Dec 5, 8–11 AM');
+    expect(
+      within(dates).getByText('Collection').nextElementSibling?.textContent,
+    ).toBe('Sat Dec 12, 1–4 PM');
+  });
+
   it('a 500 on the day shows an error and Try again loads it', async () => {
     let fail = true;
     stub(

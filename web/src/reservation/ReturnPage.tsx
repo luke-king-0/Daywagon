@@ -438,8 +438,8 @@ export function ReturnPage(props: {
           <a class="rp-link" href="/?page=reservation">
             Manage reservation
           </a>{' '}
-          and verify the phone number on your booking. Then choose Pay the
-          deposit.
+          and verify the phone number on your booking. Open the matching
+          reservation from the list, then choose Pay the deposit.
         </p>
         <Home />
       </Shell>

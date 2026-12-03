@@ -650,7 +650,7 @@ describe('return page', () => {
     });
     expect(link.getAttribute('href')).toBe('/?page=reservation');
     expect(link.parentElement?.textContent).toBe(
-      'Open Manage reservation and verify the phone number on your booking. Then choose Pay the deposit.',
+      'Open Manage reservation and verify the phone number on your booking. Open the matching reservation from the list, then choose Pay the deposit.',
     );
     expect(document.querySelector('a[href*="manage="]')).toBeNull();
     expect(screen.queryByText(/manage=sample/)).toBeNull();
