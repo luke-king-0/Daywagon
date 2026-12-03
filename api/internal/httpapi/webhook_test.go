@@ -1176,7 +1176,7 @@ func TestSecondLatePaidLinkIsRefundedWhilePrimaryIsPending(t *testing.T) {
 				pay.createStatus = payments.RefundSucceeded
 			}
 			win := func() error { return completed(ctx, primary, stale, pay, e.bookings, nil) }
-			var store bookings.Store = e.bookings
+			store := e.bookings
 			if scenario == "wins during attach" || scenario == "confirms during attach" {
 				store = attachLateDepositFirst{Store: store, win: win}
 			} else if err := win(); err != nil {
