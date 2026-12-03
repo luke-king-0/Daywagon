@@ -73,7 +73,7 @@ func TestManagePayBalanceReturnsOnlyThePinnedIntent(t *testing.T) {
 	}
 	wantStatus(t, e.post(token, "pay-balance", "{}"), http.StatusConflict, "wrong_status")
 	b := e.charge(id, payments.FakeDecline)
-	if out := decode(t, e.get(token)); out["balanceStatus"] != "failed" || out["canPayBalance"] != true {
+	if out := decode(t, e.get(token)); out["balanceStatus"] != "failed" || out["canPayBalance"] != true || out["paidCents"] != float64(2500) || out["remainingCents"] != float64(7400) {
 		t.Fatalf("declined balance: %v", out)
 	}
 	for range 2 {
@@ -125,7 +125,7 @@ func TestManageFakeBalanceFormConfirmsAndSettlesTheSameIntent(t *testing.T) {
 	}
 	wantStatus(t, e.post(token, "pay-balance/fake", "{}"), http.StatusOK, "")
 	wantStatus(t, e.post(token, "pay-balance/fake", "{}"), http.StatusConflict, "wrong_status")
-	if got := decode(t, e.get(token)); got["balanceStatus"] != "paid" || fake.CreatedCharges() != 1 {
+	if got := decode(t, e.get(token)); got["balanceStatus"] != "paid" || got["paidCents"] != float64(9900) || got["remainingCents"] != float64(0) || fake.CreatedCharges() != 1 {
 		t.Fatalf("balance = %v", got)
 	}
 }
@@ -164,6 +164,17 @@ func TestCustomerCancelRefundsTheBalanceAndDepositIndependently(t *testing.T) {
 	e.paid(id)
 	ctx := context.Background()
 	b, _ := e.store.Get(ctx, id)
+	deposit, err := e.pay.CreateIntent(ctx, payments.IntentInput{BookingID: id, Purpose: payments.PurposeDeposit,
+		AmountCents: b.Quote.DepositCents, CustomerID: b.StripeCustomerID, IdempotencyKey: "deposit-" + id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pay.PayFakeIntent(ctx, deposit.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.SetPayment(ctx, id, bookings.PaymentFields{DepositPaymentIntentID: deposit.ID}); err != nil {
+		t.Fatal(err)
+	}
 	pi, err := e.pay.CreateIntent(ctx, payments.IntentInput{BookingID: id, Purpose: payments.PurposeBalance,
 		AmountCents: bookings.BalanceCents(b.Quote), CustomerID: b.StripeCustomerID, IdempotencyKey: "legacy-balance-" + id})
 	if err != nil {
@@ -192,6 +203,23 @@ func TestCustomerCancelRefundsTheBalanceAndDepositIndependently(t *testing.T) {
 	cur, _ = e.store.Get(context.Background(), id)
 	if cur.BalanceRefundStatus != bookings.BalanceRefundDone || e.pay.CreatedRefunds() != 2 {
 		t.Fatalf("refund state = %s, provider refunds %d", cur.BalanceRefundStatus, e.pay.CreatedRefunds())
+	}
+	got := decode(t, e.get(token))
+	if got["balanceRefundStatus"] != "refunded" || got["balanceCents"] != float64(7400) ||
+		got["paidCents"] != float64(9900) || got["remainingCents"] != float64(0) ||
+		got["refund"].(map[string]any)["cents"] != float64(2500) {
+		t.Fatalf("manage refund outcome: %v", got)
+	}
+	if admin := balanceView(cur); !admin.Refunded || admin.Cents != 7400 {
+		t.Fatalf("admin balance: %+v", admin)
+	}
+	refunds, err := e.pay.ListRefunds(ctx, pi.ID)
+	if err != nil || len(refunds) != 1 || refunds[0].AmountCents != 7400 {
+		t.Fatalf("processor balance refunds: %+v, %v", refunds, err)
+	}
+	depositRefunds, err := e.pay.ListRefunds(ctx, deposit.ID)
+	if err != nil || len(depositRefunds) != 1 || depositRefunds[0].AmountCents != 2500 {
+		t.Fatalf("processor deposit refunds: %+v, %v", depositRefunds, err)
 	}
 	for _, r := range e.pay.Refunds() {
 		if r.IdempotencyKey == "refund:"+id+":balance" && r.PaymentIntentID != b.BalancePaymentIntentID {

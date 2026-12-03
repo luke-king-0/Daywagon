@@ -441,6 +441,9 @@ export interface Booking {
   totalCents?: number;
   balanceCents?: number;
   balanceStatus?: string;
+  refund?: ManageBooking['refund'];
+  balanceRefundStatus?: string;
+  balanceRefundCents?: number;
   // When a free cancel or date change ends (ISO, New York time). Absent from an older API.
   cancelDeadline?: string;
   // Self-pickup bookings only: the dropoff* fields are then the pickup appointment.
@@ -527,6 +530,7 @@ export interface ManageBooking {
   // status is empty until the booking is confirmed. canPayBalance is true when the customer may pay it now.
   balanceCents: number;
   balanceStatus: string;
+  balanceRefundStatus?: string;
   canPayBalance: boolean;
 }
 

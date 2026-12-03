@@ -87,7 +87,8 @@ type manageViewJSON struct {
 	// the drop-off is unknown.
 	CancelDeadline string `json:"cancelDeadline,omitempty"`
 	// Refund is how a cancelled booking's deposit ended. Present only on a cancelled booking whose deposit was paid.
-	Refund *manageRefundJSON `json:"refund,omitempty"`
+	Refund              *manageRefundJSON `json:"refund,omitempty"`
+	BalanceRefundStatus string            `json:"balanceRefundStatus,omitempty"`
 }
 
 // manageRefundJSON is the outcome of a cancelled booking's deposit: Cents refunded (or being refunded), Kept when the
@@ -105,10 +106,24 @@ func refundOutcome(b bookings.Booking) *manageRefundJSON {
 		return nil
 	}
 	cents := customerRefundCents(b)
-	if cents == 0 && b.DepositRefundID != "" {
-		cents = b.Quote.DepositCents // an admin cancel that refunded the whole deposit
+	if b.DepositRefundID != "" {
+		for i := len(b.History) - 1; i >= 0; i-- {
+			if h := b.History[i]; h.Action == "refunded" && h.Details.Refunded != nil {
+				return &manageRefundJSON{Cents: *h.Details.Refunded}
+			}
+		}
+		if cents == 0 {
+			cents = b.Quote.DepositCents
+		}
+		return &manageRefundJSON{Cents: cents}
 	}
-	return &manageRefundJSON{Cents: cents, Kept: keptByPolicy(b), Failed: b.DepositRefundFailed && b.DepositRefundID == ""}
+	if b.DepositRefundFailed && cents == 0 && !keptByPolicy(b) {
+		cents = b.Quote.DepositCents
+	}
+	if cents == 0 && !keptByPolicy(b) {
+		return nil
+	}
+	return &manageRefundJSON{Cents: cents, Kept: keptByPolicy(b), Failed: !keptByPolicy(b)}
 }
 
 // firstName is the first word of a name.
@@ -222,6 +237,7 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 	}
 	paid, state := customerPayment(b)
 	out.PaidCents = paid
+	out.BalanceRefundStatus = b.BalanceRefundStatus
 	out.BalanceCents = bookings.BalanceCents(b.Quote)
 	if bookings.BalanceChargeable(b.Status) {
 		out.BalanceStatus = state

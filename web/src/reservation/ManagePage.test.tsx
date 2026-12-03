@@ -674,12 +674,17 @@ describe('money, refund and wording', () => {
           canCancel: false,
           canReschedule: false,
           refund: { cents: 2500, kept: false, failed: false },
+          balanceCents: 7400,
+          balanceRefundStatus: 'refunded',
         }),
       ),
     });
     open();
     expect(
       await screen.findByText(/\$25\.00 refunded to your original card/),
+    ).toBeTruthy();
+    expect(
+      screen.getByText('$74.00 balance refunded to your original card.'),
     ).toBeTruthy();
     expect(screen.queryByText(/is charged to your card/)).toBeNull();
   });
@@ -709,7 +714,7 @@ describe('money, refund and wording', () => {
     });
     open();
     expect(
-      await screen.findByText(/couldn't refund your \$25\.00 automatically/),
+      await screen.findByText(/couldn't confirm your \$25\.00 deposit refund/),
     ).toBeTruthy();
   });
 

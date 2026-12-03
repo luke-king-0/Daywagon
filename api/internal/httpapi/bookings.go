@@ -1063,7 +1063,10 @@ type bookingStatusJSON struct {
 	HandoffAddress      string `json:"handoffAddress,omitempty"`
 	HandoffInstructions string `json:"handoffInstructions,omitempty"`
 	// Refunded is set on a cancelled booking whose deposit was refunded or is being refunded.
-	Refunded bool `json:"refunded,omitempty"`
+	Refunded            bool              `json:"refunded,omitempty"`
+	Refund              *manageRefundJSON `json:"refund,omitempty"`
+	BalanceRefundStatus string            `json:"balanceRefundStatus,omitempty"`
+	BalanceRefundCents  int64             `json:"balanceRefundCents,omitempty"`
 }
 
 // windowLabel is the calendar's label for a window id (including legacy launch windows so older bookings still
@@ -1192,7 +1195,12 @@ func getBooking(cfg config.Config, store bookings.Store, sessions *sms.Service) 
 				out.CancelDeadline = at.Format(time.RFC3339)
 			}
 		}
-		out.Refunded = b.Status == bookings.StatusCancelled && (b.DepositRefundID != "" || b.DepositRefundFailed)
+		out.Refunded = b.Status == bookings.StatusCancelled && b.DepositRefundID != ""
+		out.Refund = refundOutcome(b)
+		out.BalanceRefundStatus = b.BalanceRefundStatus
+		if b.BalanceRefundStatus == bookings.BalanceRefundDone {
+			out.BalanceRefundCents = bookings.BalanceCents(b.Quote)
+		}
 		if !unsavedReview && (b.SelfPickup || b.SelfReturn) && b.Handoff != nil {
 			out.HandoffLabel, out.HandoffAddress, out.HandoffInstructions = b.Handoff.Label, b.Handoff.Address, b.Handoff.Instructions
 		}

@@ -220,10 +220,39 @@ type cancelRequest struct {
 // response.
 func refundDeposit(ctx context.Context, w http.ResponseWriter, store bookings.Store, pay payments.Checkout, b bookings.Booking, amount int64) (refunded, ok bool) {
 	attempt, _ := strconv.Atoi(b.DepositRefundAttempt)
-	res, err := pay.Refund(ctx, payments.RefundInput{
-		PaymentIntentID: b.DepositPaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":" + strconv.Itoa(attempt),
-		AmountCents: partialAmount(amount, b.Quote.DepositCents),
-	})
+	var res payments.RefundResult
+	var err error
+	var pendingID string
+	for i := len(b.History) - 1; i >= 0; i-- {
+		if pendingID = b.History[i].Details.PendingRefundID; pendingID != "" {
+			break
+		}
+	}
+	if pendingID != "" {
+		// Read the existing refund even after the processor forgets the key.
+		var refunds []payments.RefundResult
+		refunds, err = pay.ListRefunds(ctx, b.DepositPaymentIntentID)
+		for _, refund := range refunds {
+			if refund.RefundID == pendingID {
+				res = refund
+				break
+			}
+		}
+		if err != nil || res.Status != payments.RefundSucceeded {
+			return false, true
+		}
+	} else {
+		res, err = pay.Refund(ctx, payments.RefundInput{
+			PaymentIntentID: b.DepositPaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":" + strconv.Itoa(attempt),
+			AmountCents: partialAmount(amount, b.Quote.DepositCents),
+		})
+		if err == nil && (res.RefundID == "" || res.Status != payments.RefundSucceeded) {
+			if res.Status != payments.RefundFailed && res.Status != "canceled" {
+				pendingID = res.RefundID
+			}
+			err = errors.New("deposit refund not confirmed")
+		}
+	}
 	yes, no := true, false
 	if err != nil {
 		logErrorKind(ctx, "admin refund failed", err)
@@ -233,7 +262,7 @@ func refundDeposit(ctx context.Context, w http.ResponseWriter, store bookings.St
 		}
 		t := bookings.Transition{
 			From: bookings.StatusCancelled, To: bookings.StatusCancelled, OnlyIfNoRefund: true,
-			Entry: nowEntry("refund_failed", bookings.HistoryDetails{}), Payment: p,
+			Entry: nowEntry("refund_failed", bookings.HistoryDetails{PendingRefundID: pendingID}), Payment: p,
 		}
 		// A concurrent request already refunded: the money moved, so don't show "failed".
 		err = store.Apply(ctx, b.ID, t)
@@ -246,7 +275,9 @@ func refundDeposit(ctx context.Context, w http.ResponseWriter, store bookings.St
 		logTransition(ctx, "refund_failed")
 		return false, true
 	}
-	if amount <= 0 {
+	if res.AmountCents > 0 {
+		amount = res.AmountCents
+	} else if amount <= 0 {
 		amount = b.Quote.DepositCents
 	}
 	t := bookings.Transition{

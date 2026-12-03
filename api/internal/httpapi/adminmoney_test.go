@@ -468,10 +468,10 @@ func TestRefundFailureThenRetry(t *testing.T) {
 	if d, _ := e.detail(t, id); d["refundFailed"] != true || d["refunded"] != false {
 		t.Errorf("detail = %v", d)
 	}
-	// GET /api/bookings/{id} reports refunded: true even while the retry is pending.
+	// The receipt must not call an unconfirmed deposit refund refunded.
 	gw := httptest.NewRecorder()
 	e.h.ServeHTTP(gw, httptest.NewRequest(http.MethodGet, "/api/bookings/"+id, nil))
-	if gw.Code != http.StatusOK || decode(t, gw)["status"] != "cancelled" || decode(t, gw)["refunded"] != true {
+	if gw.Code != http.StatusOK || decode(t, gw)["status"] != "cancelled" || decode(t, gw)["refunded"] != nil {
 		t.Errorf("public booking = %d %s", gw.Code, gw.Body)
 	}
 
@@ -1120,5 +1120,42 @@ func TestApprovePayLinkStalePlanGetsANewKey(t *testing.T) {
 	bk.PayLinkExpiresAt = now.Add(2 * time.Hour).UTC().Format(time.RFC3339)
 	if s, exp := payLinkPlan(bk, now); s != "0-r2" || exp.Format(time.RFC3339) != bk.PayLinkExpiresAt {
 		t.Errorf("plan = %q %v", s, exp)
+	}
+}
+
+type pendingDepositRefund struct {
+	payments.Checkout
+	status  string
+	creates int
+}
+
+func (p *pendingDepositRefund) Refund(context.Context, payments.RefundInput) (payments.RefundResult, error) {
+	p.creates++
+	return payments.RefundResult{RefundID: "re_pending", Status: payments.RefundPending, AmountCents: 1200}, nil
+}
+
+func (p *pendingDepositRefund) ListRefunds(context.Context, string) ([]payments.RefundResult, error) {
+	return []payments.RefundResult{{RefundID: "re_pending", Status: p.status, AmountCents: 1200}}, nil
+}
+
+func TestDepositRefundOnlyRecordsConfirmedAmount(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	id, _ := e.seedPaid(t)
+	wantStatus(t, e.act(id, "cancel", map[string]any{"refund": false}), http.StatusOK, "")
+	ctx := context.Background()
+	pay := &pendingDepositRefund{status: payments.RefundPending}
+	if refunded, ok := refundDeposit(ctx, httptest.NewRecorder(), e.store, pay, e.booking(t, id), 0); refunded || !ok {
+		t.Fatalf("pending deposit reported refunded: %v, %v", refunded, ok)
+	}
+	b := e.booking(t, id)
+	if b.DepositRefundID != "" || !b.DepositRefundFailed || b.DepositRefundAttempt != "" {
+		t.Fatalf("pending refund recorded as complete or advanced the retry key: %+v", refundOutcome(b))
+	}
+	pay.status = payments.RefundSucceeded
+	if refunded, ok := refundDeposit(ctx, httptest.NewRecorder(), e.store, pay, b, 0); !refunded || !ok {
+		t.Fatalf("confirmed deposit reported unconfirmed: %v, %v", refunded, ok)
+	}
+	if got := refundOutcome(e.booking(t, id)); got == nil || got.Failed || got.Cents != 1200 || pay.creates != 1 {
+		t.Fatalf("actual refund: %+v", got)
 	}
 }
