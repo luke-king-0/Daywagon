@@ -141,19 +141,24 @@ type Trip struct {
 
 // Result is the full quote.
 type Result struct {
-	Lines          []Line `json:"lines"`
-	Trips          []Trip `json:"trips"`
-	SubtotalCents  int64  `json:"subtotalCents"`
-	TaxCents       int64  `json:"taxCents"`
-	TotalCents     int64  `json:"totalCents"`
-	DepositCents   int64  `json:"depositCents"`
-	DueLaterCents  int64  `json:"dueLaterCents"`
-	NeedsReview    bool   `json:"needsReview"`
-	PricingVersion string `json:"pricingVersion"`
+	Tax            *TaxSnapshot `json:"tax,omitempty" dynamodbav:"Tax,omitempty"`
+	Lines          []Line       `json:"lines"`
+	Trips          []Trip       `json:"trips"`
+	SubtotalCents  int64        `json:"subtotalCents"`
+	TaxCents       int64        `json:"taxCents"`
+	TotalCents     int64        `json:"totalCents"`
+	DepositCents   int64        `json:"depositCents"`
+	DueLaterCents  int64        `json:"dueLaterCents"`
+	NeedsReview    bool         `json:"needsReview"`
+	PricingVersion string       `json:"pricingVersion"`
 }
 
 // Quote prices in. It returns the same Result for the same cfg and in.
 func Quote(cfg Config, in Input) (Result, error) {
+	return quote(cfg, in, nil)
+}
+
+func quote(cfg Config, in Input, tax *TaxSnapshot) (Result, error) {
 	if err := ValidateSelection(cfg, in); err != nil {
 		return Result{}, err
 	}
@@ -203,7 +208,15 @@ func Quote(cfg Config, in Input) (Result, error) {
 	for _, l := range res.Lines {
 		res.SubtotalCents += l.AmountCents
 	}
-	res.TaxCents = taxHalfUp(res.SubtotalCents, cfg.TaxRateBasisPoints)
+	if tax != nil {
+		if tax.TaxableCents > res.SubtotalCents {
+			return Result{}, ErrTaxUnresolved
+		}
+		res.Tax = tax
+		res.TaxCents = taxHalfUp(tax.TaxableCents, tax.RateBasisPoints)
+	} else {
+		res.TaxCents = taxHalfUp(res.SubtotalCents, cfg.TaxRateBasisPoints)
+	}
 	res.TotalCents = res.SubtotalCents + res.TaxCents
 	if in.Product == Party {
 		res.DepositCents = min(res.DepositCents, res.TotalCents)

@@ -62,6 +62,14 @@ When Daywagon handles both ends, each visit costs 90% of its own standard zone f
 
 - [ ] Exercise Ohio Finder timeout and HTTP 200 with no rate. Checkout should take no payment until it can determine tax. Retry an existing booking after a simulated rate change and verify the original stored total and a single deposit charge.
 
+### Rental-tax draft foundation
+
+The offline fixtures exercise all four possession cases above, independent of the end-of-rental stop. The explicit tax quote rejects unresolved tax and stores its source, jurisdiction, date, rate and taxable amount in the booking quote. The saved quote remains unchanged when a new simulated lookup returns a different rate. No credentials, runtime endpoint, or checkout changes are included. The fixed 6.75% dev estimate remains unchanged and is not a fallback in the explicit-tax path.
+
+The adapter follows the [Ohio Finder REST guide](https://thefinder.tax.ohio.gov/webservice) and [address OpenAPI contract](https://thefinder.tax.ohio.gov/contracts/tax-rates-by-address-1.0.0.json). Before wiring, confirm the production hostname (the guide and OpenAPI show different hosts), rate units and precision, normalized street matching, and whether additional transit identifiers must be retained. The fixtures assume fractional rates and intentionally reject unconfirmed address matches. The current place seam supplies a label and coordinates, not structured verification for tax. Resolve structured delivery and configured handoff addresses before enabling the path.
+
+Founder and adviser decisions remain open on registrations, which date sets the rate, deposit and balance treatment, taxable lines and optional collection, extensions, and cross-border use. After those decisions, connect quote, hold, checkout and receipt to the approved policy. Verify unresolved-tax checkout blocks payment and that retries use the saved amounts with one deposit charge. The offline tests do not exercise those live paths.
+
 ## Referral pilot shortlist
 
 | Prospect | First discovery question |

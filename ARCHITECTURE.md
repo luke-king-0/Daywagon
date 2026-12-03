@@ -28,3 +28,5 @@ A customer chooses rental equipment and handoff dates in the Preact storefront. 
 5. **Integration or scheduled job.** Put delivery or reconciliation in its owning domain package. Wire it in `api/cmd/api/`. Change `infra/stack.go` for its resources, permissions and schedule. Verify fake-client behavior, the synthesized template and a scoped dev smoke.
 
 Use integer cents for money and America/New_York for business dates. Keep DynamoDB transaction conditions with the writes they protect. Record user-visible behavior with regression tests next to the code. Run `make test lint build` and, for stack changes, `make synth STAGE=dev`.
+
+Rental-tax calculation fixtures live with pricing in `api/internal/pricing/rental_tax*.go`. Use the dated address adapter only with server-verified possession and an explicit taxable amount. Pass the resolved snapshot to `QuoteWithRentalTax` and store the resulting quote with the booking. The HTTP flow still uses the legacy estimate until the launch decisions and checkout wiring are complete.
