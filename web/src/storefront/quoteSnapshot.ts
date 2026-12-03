@@ -4,7 +4,7 @@ import type { PickedAddress } from './AddressField';
 import type { QuotedSpots } from './RouteMap';
 import { FALLBACK_PRICING } from './pricing';
 
-const QUOTE_STORAGE_KEY = 'rb.quote.v1';
+const QUOTE_STORAGE_KEY = 'rb.quote.v2';
 // A saved quote is dropped after this long, so a stale price or address never comes back from an old tab.
 const QUOTE_SNAPSHOT_TTL_MS = 30 * 60 * 1000;
 

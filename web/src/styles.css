@@ -71,8 +71,8 @@
   --quote-map-bg: #e8eee6;
   --quote-map-border: #d5ddd3;
   --map-drop: #1e5b3e;
-  --map-free: #24754b;
-  --map-paid: #ae461c;
+  --map-drop-line: #24754b;
+  --map-collection-line: #ae461c;
   --map-casing: #ffffff;
   --scrim: rgba(20, 33, 43, 0.5);
 
@@ -628,21 +628,6 @@ label,
 .map-label--hub {
   padding: var(--space-2) var(--space-8);
   border-radius: var(--radius-pill);
-}
-
-.map-split {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-}
-
-.map-split-dot {
-  width: 12px;
-  height: 12px;
-  box-sizing: border-box;
-  border-radius: var(--radius-circle);
-  background: var(--white);
-  border: 3px solid var(--green);
 }
 
 .map-num {

@@ -83,7 +83,6 @@ export interface PartyItemPricing {
 // What a party rental costs. Absent from an older API, which has no party rentals.
 export interface PartyPricing {
   items: Record<string, PartyItemPricing>;
-  deliveryCents: number;
   // The least a delivered party order may cost in items.
   minOrderCents: number;
   pickupMinimumCents: number;
@@ -108,12 +107,15 @@ export interface PricingAddOn {
 export interface Pricing {
   owned?: Record<string, number>;
   cancelFreeHours?: { moving: number; party: number };
-  freeRoadMiles: number;
+  deliveryZones: {
+    maxRoadMiles: number;
+    legCents: number;
+    standardPairCents: number;
+    flexPairCents: number;
+  }[];
   perMileCents: number;
   reviewRoadMiles: number;
   baseCents: number;
-  selfReturnDiscountCents: number;
-  selfPickupDiscountCents: number;
   // True only when the API can book self-pickup. The site offers it only then.
   selfPickupAvailable: boolean;
   // The handoff spot's customer-facing name, sent only while self-pickup is available.
@@ -127,8 +129,12 @@ export interface Pricing {
   termsVersion: string;
 }
 
-export function getPricing(): Promise<Pricing> {
-  return getJSON<Pricing>('/api/pricing');
+export async function getPricing(): Promise<Pricing> {
+  const pricing = await getJSON<Pricing>('/api/pricing');
+  if (!Array.isArray(pricing.deliveryZones) || !pricing.deliveryZones.length) {
+    throw new Error('Delivery zone pricing is unavailable');
+  }
+  return pricing;
 }
 
 export interface LatLng {
@@ -177,11 +183,14 @@ export interface QuoteTrip {
   billableMiles: number;
   feeCents: number;
   needsReview: boolean;
-  freePath: [number, number][];
-  paidPath: [number, number][];
+  zoneMaxRoadMiles: number;
+  path: [number, number][];
 }
 
+const QUOTE_PRICING_MODEL = 'visit-zones';
+
 export interface Quote {
+  pricingModel: string;
   lines: QuoteLine[];
   trips: QuoteTrip[];
   subtotalCents: number;
@@ -237,8 +246,22 @@ function withSource<T extends { source?: Source }>(req: T): T {
   return source ? { ...req, source } : req;
 }
 
-export function quote(req: QuoteRequest, signal?: AbortSignal): Promise<Quote> {
-  return postJSON<Quote>('/api/quote', withSource(req), signal);
+export async function quote(
+  req: QuoteRequest,
+  signal?: AbortSignal,
+): Promise<Quote> {
+  const result = await postJSON<Quote>(
+    '/api/quote',
+    {
+      ...withSource(req),
+      pricingModel: QUOTE_PRICING_MODEL,
+    },
+    signal,
+  );
+  if (result.pricingModel !== QUOTE_PRICING_MODEL) {
+    throw new RequestError(409, 'pricing_changed');
+  }
+  return result;
 }
 
 export interface AvailabilityWindow {

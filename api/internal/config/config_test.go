@@ -9,7 +9,7 @@ import (
 	"github.com/luke-king-0/Daywagon/api/internal/pricing"
 )
 
-var defaultHub = pricing.Point{Lat: 39.028, Lng: -84.218}
+var defaultHub = pricing.Point{Lat: 39.072735, Lng: -84.338062}
 
 func TestLoadDefaults(t *testing.T) {
 	t.Setenv("STAGE", "")
@@ -120,7 +120,7 @@ func TestLoadInvalidHubFallsBackAndWarns(t *testing.T) {
 func TestLoadHubFallsBackPerField(t *testing.T) {
 	t.Setenv("HUB_LAT", "39.5")
 	t.Setenv("HUB_LNG", "west")
-	if got := Load().Hub; got != (pricing.Point{Lat: 39.5, Lng: -84.218}) {
+	if got := Load().Hub; got != (pricing.Point{Lat: 39.5, Lng: -84.338062}) {
 		t.Fatalf("Hub = %+v", got)
 	}
 }

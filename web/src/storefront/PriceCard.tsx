@@ -1,9 +1,9 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
-import type { Pricing, Quote } from '../api';
+import type { Quote } from '../api';
 import { formatMoney } from '../shared/money';
 import { prefersReducedMotion } from '../shared/motion';
 import { dollars } from './pricing';
-import { balanceTiming, quoteIsSelfPickup } from '../shared/wording';
+import { balanceTiming } from '../shared/wording';
 
 export type QuoteStatus = 'idle' | 'loading' | 'ready' | 'error';
 
@@ -28,6 +28,8 @@ const RATE_LIMITED_ERROR =
 
 // A null or '' code (network failure, non-JSON body) or a 5xx is an outage, so the advice is to retry.
 export function quoteErrorMessage(code: string | null, status = 0): string {
+  if (code === 'pricing_changed' || code === 'invalid_json')
+    return 'Pricing has changed. Reload this page to get a current quote.';
   if (code === 'no_route') return NO_ROUTE_ERROR;
   if (code === 'out_of_area') return OUT_OF_AREA_ERROR;
   if (code === 'invalid_location') return INVALID_LOCATION_ERROR;
@@ -43,6 +45,8 @@ export function quoteErrorMessage(code: string | null, status = 0): string {
 
 export function isRetryableQuoteError(code: string | null): boolean {
   return (
+    code !== 'pricing_changed' &&
+    code !== 'invalid_json' &&
     code !== 'out_of_area' &&
     code !== 'no_route' &&
     code !== 'invalid_location' &&
@@ -52,6 +56,7 @@ export function isRetryableQuoteError(code: string | null): boolean {
 
 // The quote-stage action. It is enabled only for a settled price for the current inputs.
 export function Cta(props: {
+  addressAction?: string;
   equipment?: string;
   needsReview: boolean;
   // Both stops are self-service, so nothing is delivered.
@@ -71,15 +76,16 @@ export function Cta(props: {
       aria-describedby={props.disabled ? props.describedBy : undefined}
       onClick={props.onClick}
     >
-      {props.needsReview
-        ? "Pick dates (we'll confirm)"
-        : props.party
-          ? props.equipment
-            ? 'Check dates for ' + props.equipment
-            : 'Pick your party date'
-          : props.bothSelf
-            ? 'Pick your dates'
-            : 'Pick delivery dates'}
+      {props.addressAction ??
+        (props.needsReview
+          ? "Pick dates (we'll confirm)"
+          : props.party
+            ? props.equipment
+              ? 'Check dates for ' + props.equipment
+              : 'Pick your party date'
+            : props.bothSelf
+              ? 'Pick your dates'
+              : 'Pick delivery dates')}
     </button>
   );
 }
@@ -89,10 +95,12 @@ export function PriceHeadline({
   quote,
   reviewMiles,
   lastPrice = false,
+  selfPickup,
 }: {
   quote: Quote;
   reviewMiles: number;
   lastPrice?: boolean;
+  selfPickup?: boolean;
 }) {
   const total = quote.totalCents;
   const previousTotal = useRef(total);
@@ -143,7 +151,7 @@ export function PriceHeadline({
           </p>
           <p class="due">
             <strong>{dollars(quote.dueLaterCents)}</strong> normally charged{' '}
-            {balanceTiming(quoteIsSelfPickup(quote.lines))}
+            {balanceTiming(selfPickup)}
           </p>
         </div>
       )}
@@ -151,42 +159,9 @@ export function PriceHeadline({
   );
 }
 
-function quoteLines(quote: Quote, pricing: Pricing): Quote['lines'] {
-  const partyDelivery = quote.lines.some(
-    (line) => line.code === 'party_delivery',
-  );
-  const distanceLines = partyDelivery
-    ? quote.lines.filter(
-        (line) =>
-          line.code === 'dropoff_distance' || line.code === 'pickup_distance',
-      )
-    : [];
-  const distanceCents = distanceLines.reduce(
-    (sum, line) => sum + line.amountCents,
-    0,
-  );
-  return distanceLines.length > 0
-    ? [
-        ...quote.lines.filter((line) => !distanceLines.includes(line)),
-        {
-          code: 'party_distance',
-          label: 'Distance fee',
-          amountCents: distanceCents,
-          why: `For road miles beyond ${pricing.freeRoadMiles} on each trip.`,
-        },
-      ]
-    : quote.lines;
-}
-
 // The itemised lines under the headline. The total and the due-later line are above, so they are not repeated.
-export function PriceLines({
-  quote,
-  pricing,
-}: {
-  quote: Quote;
-  pricing: Pricing;
-}) {
-  const visibleLines = quoteLines(quote, pricing);
+export function PriceLines({ quote }: { quote: Quote }) {
+  const visibleLines = quote.lines;
   const previousQuote = useRef(quote);
   const [changed, setChanged] = useState<ReadonlySet<string>>(() => new Set());
   useLayoutEffect(() => {
@@ -194,10 +169,7 @@ export function PriceLines({
     if (previous === quote) return;
     previousQuote.current = quote;
     const previousAmounts = new Map(
-      quoteLines(previous, pricing).map((line) => [
-        line.code,
-        line.amountCents,
-      ]),
+      previous.lines.map((line) => [line.code, line.amountCents]),
     );
     setChanged(
       new Set(
@@ -217,9 +189,7 @@ export function PriceLines({
         >
           <span class="line-text">
             <span class="line-label">{l.label}</span>
-            <span class="line-why">
-              {l.code === 'party_delivery' ? 'Flat fee for both trips' : l.why}
-            </span>
+            <span class="line-why">{l.why}</span>
           </span>
           <span class="line-amount">{formatMoney(l.amountCents)}</span>
         </div>

@@ -361,10 +361,23 @@ describe('return page', () => {
   it('says Return by, without a window, for a self-return booking', async () => {
     vi.useFakeTimers();
     visit('?booking=b1&status=success', [
-      () => json(booking({ selfReturn: true })),
+      () =>
+        json(
+          booking({
+            selfReturn: true,
+            dropAddress: '21 Oak Dr',
+            collectionAddress: '1 Hub Way',
+            handoffAddress: '1 Hub Way',
+            handoffLabel: 'Return hub',
+            handoffInstructions: 'Ring the bell.',
+          }),
+        ),
     ]);
     await flush();
     expect(screen.getByText('Return by: Sat Dec 12')).toBeTruthy();
+    expect(screen.getByText('1 Hub Way')).toBeTruthy();
+    expect(screen.getByText('Ring the bell.')).toBeTruthy();
+    expect(screen.getByText('21 Oak Dr')).toBeTruthy();
     expect(screen.queryByText(/^Collection:/)).toBeNull();
     expect(screen.getByText('Delivery: Sat Dec 5, 8–11 AM')).toBeTruthy();
   });

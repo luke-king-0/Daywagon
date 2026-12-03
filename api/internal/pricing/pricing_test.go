@@ -28,11 +28,11 @@ func TestQuoteBaseNoDistance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 13900 + 6.75% = 938.25 -> 938
-	if r.SubtotalCents != 13900 || r.TaxCents != 938 || r.TotalCents != 14838 || r.DepositCents != 2500 || r.DueLaterCents != 12338 {
+	// 6500 + two 1350 visits = 9200.
+	if r.SubtotalCents != 9200 || r.TaxCents != 621 || r.TotalCents != 9821 || r.DepositCents != 2500 || r.DueLaterCents != 7321 {
 		t.Fatalf("totals: %+v", r)
 	}
-	if len(r.Lines) != 1 || r.Lines[0].Code != "base" || r.NeedsReview || r.PricingVersion == "" {
+	if len(r.Lines) != 3 || r.Lines[0].Code != "base" || r.NeedsReview || r.PricingVersion == "" {
 		t.Fatalf("result: %+v", r)
 	}
 	if len(r.Trips) != 2 || r.Trips[0].Kind != "dropoff" || r.Trips[1].Kind != "pickup" {
@@ -40,75 +40,47 @@ func TestQuoteBaseNoDistance(t *testing.T) {
 	}
 }
 
-func TestBillableMiles(t *testing.T) {
-	cfg := DefaultConfig()
-	tests := []struct {
-		name      string
-		raw       float64
-		billed    int
-		billable  int
-		fee       int64
-		roadMiles float64
+func TestVisitPricesAtZoneBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		miles                  float64
+		zone, billed, over     int
+		single, standard, flex int64
 	}{
-		{"zero", 0, 0, 0, 0, 0},
-		{"inside free", 9.2, 10, 0, 0, 9.2},
-		{"exactly 12.0", 12.0, 12, 0, 0, 12},
-		{"12.01 bills 1", 12.01, 13, 1, 200, 12},
-		{"14.0", 14.0, 14, 2, 400, 14},
-		{"20.2 rounds up", 20.2, 21, 9, 1800, 20.2},
-		{"far", 40.5, 41, 29, 5800, 40.5},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := newTrip(cfg, "pickup", tt.raw)
-			if got.BilledMiles != tt.billed || got.BillableMiles != tt.billable || got.FeeCents != tt.fee || got.RoadMiles != tt.roadMiles {
-				t.Fatalf("got %+v", got)
+		{0, 6, 0, 0, 1500, 1350, 1150}, {6, 6, 6, 0, 1500, 1350, 1150},
+		{6.01, 12, 7, 0, 2500, 2250, 1900}, {12, 12, 12, 0, 2500, 2250, 1900},
+		{12.01, 20, 13, 0, 4000, 3600, 3250}, {20, 20, 20, 0, 4000, 3600, 3250},
+		{20.01, 20, 21, 1, 4250, 3850, 3500}, {22, 20, 22, 2, 4500, 4100, 3750},
+	} {
+		for _, rate := range []struct {
+			paired, flex bool
+			want         int64
+		}{
+			{false, false, tc.single}, {true, false, tc.standard}, {true, true, tc.flex}, {false, true, tc.single},
+		} {
+			trip := newTrip(DefaultConfig(), KindPickup, tc.miles, rate.paired, rate.flex)
+			if trip.FeeCents != rate.want || trip.ZoneMaxRoadMiles != tc.zone || trip.BilledMiles != tc.billed || trip.BillableMiles != tc.over {
+				t.Fatalf("%v mi, paired=%v flex=%v: %+v", tc.miles, rate.paired, rate.flex, trip)
 			}
-		})
+		}
 	}
 }
 
-func TestQuoteDistanceLines(t *testing.T) {
-	tests := []struct {
-		name     string
-		miles    float64
-		billable int
-		fee      int64
-	}{
-		{"12.0 mi", 12, 0, 0},
-		{"12.01 mi", 12.01, 1, 200},
-		{"14 mi", 14, 2, 400},
-		{"9 mi", 9, 0, 0},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			r, err := Quote(DefaultConfig(), base(0, mi(tt.miles)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			tr := r.Trips[1]
-			if tr.BillableMiles != tt.billable || tr.FeeCents != tt.fee {
-				t.Fatalf("trip %+v", tr)
-			}
-			l, ok := lineByCode(r, "pickup_distance")
-			if ok != (tt.fee > 0) || (ok && l.AmountCents != tt.fee) {
-				t.Fatalf("distance line %+v ok=%v", l, ok)
-			}
-		})
-	}
-}
-
-func TestPickupWhyAndSubtotal(t *testing.T) {
-	r, err := Quote(DefaultConfig(), base(0, mi(20.4)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	l, _ := lineByCode(r, "pickup_distance")
-	if l.Label != "Collection distance" || l.Why != "Collection: 21 road mi, 9 mi beyond included mileage" || r.SubtotalCents != 13900+1800 {
-		t.Fatalf("line %+v subtotal %d", l, r.SubtotalCents)
-	}
-	if _, ok := lineByCode(r, "dropoff_distance"); ok {
-		t.Fatal("dropoff at the hub must have no distance line")
+func TestMixedZonePair(t *testing.T) {
+	in := base(6, mi(20.01))
+	for _, tc := range []struct {
+		flex       bool
+		drop, pick int64
+	}{{false, 1350, 3850}, {true, 1150, 3500}} {
+		in.FlexPair = tc.flex
+		r, err := Quote(DefaultConfig(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		drop, _ := lineByCode(r, "dropoff_distance")
+		pick, _ := lineByCode(r, "pickup_distance")
+		if drop.AmountCents != tc.drop || pick.AmountCents != tc.pick || r.SubtotalCents != 6500+tc.drop+tc.pick {
+			t.Fatalf("mixed addresses: %+v", r)
+		}
 	}
 }
 
@@ -125,7 +97,7 @@ func TestNeedsReview(t *testing.T) {
 	}
 	// Review on the drop-off trip alone also counts, and still prices.
 	r, err := Quote(cfg, base(30.01, mi(0)))
-	if err != nil || !r.NeedsReview || r.Trips[0].BilledMiles != 31 || r.Trips[0].FeeCents != 3800 {
+	if err != nil || !r.NeedsReview || r.Trips[0].BilledMiles != 31 || r.Trips[0].FeeCents != 6350 {
 		t.Fatalf("dropoff review: %+v %v", r, err)
 	}
 }
@@ -164,7 +136,7 @@ func TestSelfReturn(t *testing.T) {
 		t.Fatalf("trips: %+v", r.Trips)
 	}
 	l, ok := lineByCode(r, "self_return")
-	if !ok || l.AmountCents != -2000 || r.SubtotalCents != 11900 {
+	if ok || r.SubtotalCents != 8000 {
 		t.Fatalf("line %+v subtotal %d", l, r.SubtotalCents)
 	}
 }
@@ -178,16 +150,17 @@ func TestPlanAndAddOns(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Line{
-		{Code: "base", AmountCents: 13900},
-		{Code: "plan_2w", AmountCents: 4000},
+		{Code: "base", AmountCents: 6500},
+		{Code: "plan_2w", AmountCents: 3000},
 		{Code: "big_totes", AmountCents: 4000},
 		{Code: "dollies", AmountCents: 3000},
+		{Code: "dropoff_distance", AmountCents: 1350}, {Code: "pickup_distance", AmountCents: 1350},
 	}
 	if len(r.Lines) != len(want) {
 		t.Fatalf("lines: %+v", r.Lines)
 	}
 	labels := []string{"Starter kit (25 large 27-gallon totes, dolly)", "2-week rental", "+10 big totes", "+3 dollies"}
-	whys := []string{"Includes delivery within the free miles", "One extra week", "2 packs of 5", "Extra dollies"}
+	whys := []string{"One-week kit rental", "One extra week", "2 packs of 5", "Extra dollies"}
 	for i := range labels {
 		if r.Lines[i].Label != labels[i] || r.Lines[i].Why != whys[i] {
 			t.Fatalf("line %d text: %q / %q", i, r.Lines[i].Label, r.Lines[i].Why)
@@ -198,7 +171,7 @@ func TestPlanAndAddOns(t *testing.T) {
 			t.Fatalf("line %d: %+v, want %+v", i, r.Lines[i], w)
 		}
 	}
-	if r.SubtotalCents != 24900 {
+	if r.SubtotalCents != 19200 {
 		t.Fatalf("subtotal %d", r.SubtotalCents)
 	}
 }
@@ -268,7 +241,7 @@ func TestTaxHalfUp(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.BaseCents = 200
 	cfg.DepositCents = 0
-	r, err := Quote(cfg, base(0, mi(0)))
+	r, err := Quote(cfg, Input{SelfPickup: true, SelfReturn: true, Plan: "1w"})
 	if err != nil || r.TaxCents != 14 || r.TotalCents != 214 || r.DueLaterCents != 214 {
 		t.Fatalf("via Quote: %+v %v", r, err)
 	}
@@ -277,7 +250,7 @@ func TestTaxHalfUp(t *testing.T) {
 func TestTotalBelowDeposit(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.BaseCents = 1000
-	if _, err := Quote(cfg, base(0, mi(0))); !errors.Is(err, ErrTotalBelowDeposit) {
+	if _, err := Quote(cfg, Input{SelfPickup: true, SelfReturn: true, Plan: "1w"}); !errors.Is(err, ErrTotalBelowDeposit) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -300,10 +273,10 @@ func TestFourDeliveryCombinations(t *testing.T) {
 		codes               []string
 		trips               []string
 	}{
-		{"both doorstep", false, false, 13900, []string{"base"}, []string{"dropoff", "pickup"}},
-		{"self-pickup, doorstep collection", true, false, 12900, []string{"base", "self_pickup"}, []string{"pickup"}},
-		{"doorstep delivery, self-return", false, true, 11900, []string{"base", "self_return"}, []string{"dropoff"}},
-		{"both self-service", true, true, 10900, []string{"base", "self_pickup", "self_return"}, []string{}},
+		{"both doorstep", false, false, 9200, []string{"base", "dropoff_distance", "pickup_distance"}, []string{"dropoff", "pickup"}},
+		{"self-pickup, doorstep collection", true, false, 8000, []string{"base", "pickup_distance"}, []string{"pickup"}},
+		{"doorstep delivery, self-return", false, true, 8000, []string{"base", "dropoff_distance"}, []string{"dropoff"}},
+		{"both self-service", true, true, 6500, []string{"base"}, []string{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -331,9 +304,7 @@ func TestFourDeliveryCombinations(t *testing.T) {
 			}
 		})
 	}
-	if c := DefaultConfig(); c.BaseCents-c.SelfPickupDiscountCents-c.SelfReturnDiscountCents != 10900 || c.SelfPickupDiscountCents != 1000 {
-		t.Fatalf("credits: %+v", c)
-	}
+
 }
 
 func TestSelfPickupSkipsDropoffMilesAndReview(t *testing.T) {
@@ -342,8 +313,8 @@ func TestSelfPickupSkipsDropoffMilesAndReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Only the pickup leg's 9 billable miles are charged: 13900 - 1000 + 1800.
-	if r.NeedsReview || len(r.Trips) != 1 || r.Trips[0].Kind != "pickup" || r.SubtotalCents != 13900-1000+1800 {
+	// Only collection is staffed, including its one mile of overage.
+	if r.NeedsReview || len(r.Trips) != 1 || r.Trips[0].Kind != "pickup" || r.SubtotalCents != 6500+4250 {
 		t.Fatalf("result: %+v", r)
 	}
 }
@@ -353,19 +324,13 @@ func TestStopLabelsUseDeliveryAndCollection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l, ok := lineByCode(r, "dropoff_distance"); !ok || l.Label != "Delivery distance" {
+	if l, ok := lineByCode(r, "dropoff_distance"); !ok || l.Label != "Delivery (paired rate)" {
 		t.Fatalf("dropoff line: %+v", l)
 	}
 	r, err = Quote(DefaultConfig(), Input{SelfPickup: true, SelfReturn: true, Plan: "1w"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	sp, _ := lineByCode(r, "self_pickup")
-	sr, _ := lineByCode(r, "self_return")
-	if sp.Label != "You pick it up at our spot" || sr.Label != "You return it to our spot" {
-		t.Fatalf("self lines: %+v %+v", sp, sr)
-	}
-	// 18b B4: nobody delivers a self-pickup kit, so the kit line never mentions delivery.
 	if base, _ := lineByCode(r, "base"); strings.Contains(base.Why, "delivery") || base.Why == "" {
 		t.Fatalf("self-pickup base line says %q", base.Why)
 	}
@@ -377,17 +342,17 @@ func TestFourDayPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// $109 base = $139 - $30; 6.75% tax on 10900 = 735.75 -> 736; total = 11636.
-	if r.SubtotalCents != 10900 || r.TaxCents != 736 || r.TotalCents != 11636 || r.DepositCents != 2500 || r.DueLaterCents != 9136 {
+	// Four days plus two local visits at the paired rate costs $82 before tax.
+	if r.SubtotalCents != 8200 || r.TaxCents != 554 || r.TotalCents != 8754 || r.DepositCents != 2500 || r.DueLaterCents != 6254 {
 		t.Fatalf("4d totals: %+v", r)
 	}
 	l, ok := lineByCode(r, "plan_4d")
-	if !ok || l.Label != "4-day rental" || l.AmountCents != -3000 || l.Why == "" {
+	if !ok || l.Label != "4-day rental" || l.AmountCents != -1000 || l.Why == "" {
 		t.Fatalf("plan_4d line: %+v ok=%v", l, ok)
 	}
-	// Self-pickup + self-return on 4d: 10900 - 1000 - 2000 = 7900, still above $25 deposit.
+	// Self-service pays only for the four-day rental.
 	r2, err := Quote(DefaultConfig(), Input{SelfPickup: true, SelfReturn: true, Plan: "4d"})
-	if err != nil || r2.SubtotalCents != 7900 {
+	if err != nil || r2.SubtotalCents != 5500 {
 		t.Fatalf("4d self-service: %+v %v", r2, err)
 	}
 }

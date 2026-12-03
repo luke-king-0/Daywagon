@@ -892,6 +892,7 @@ describe('quote page dates', () => {
     depositCents: 2500,
     dueLaterCents: 12373,
     needsReview,
+    pricingModel: 'visit-zones',
     pricingVersion: 'v1',
   });
 
@@ -941,9 +942,9 @@ describe('quote page dates', () => {
     render(<App />);
     expect(
       screen
-        .getByRole('button', { name: 'Pick delivery dates' })
+        .getByRole('button', { name: 'Enter delivery address' })
         .hasAttribute('disabled'),
-    ).toBe(true);
+    ).toBe(false);
     await quoted();
     expect(card().textContent).not.toContain('Booking opens soon');
     const cta = within(card()).getByRole('button', {

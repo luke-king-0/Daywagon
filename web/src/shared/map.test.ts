@@ -90,12 +90,11 @@ const HUB = { lat: 39.03, lng: -84.22 };
 function trip(over: Partial<TripDraw> = {}): TripDraw {
   return {
     pin: { lat: 39.1, lng: -84.1 },
-    freePath: [
+    path: [
       [-84.2, 39.0],
       [-84.1, 39.1],
     ],
-    paidPath: [],
-    pill: 'Drop-off · Free',
+    pill: 'Delivery',
     pinTone: 'drop',
     pillMuted: false,
     ...over,
@@ -106,16 +105,12 @@ const draw = (over: Partial<TripsDraw> = {}): TripsDraw => ({
   drop: trip(),
   pickup: null,
   hub: HUB,
-  freeMiles: 15,
   needsReview: false,
   ...over,
 });
 
 const fire = (name: string, e?: unknown) =>
   gl.state.handlers[name]?.forEach((cb) => cb(e));
-const hasSplit = () =>
-  gl.state.markers.some((m) => m.element.classList.contains('map-split'));
-
 beforeEach(() => {
   gl.state.handlers = {};
   gl.state.styles.length = 0;
@@ -160,28 +155,16 @@ describe('createMap', () => {
     expect(gl.state.fitBounds).toHaveBeenCalled();
   });
 
-  it('draws the split marker with the free miles only when there is a paid part', () => {
+  it('draws one line for each staffed visit', () => {
     const map = createMap(document.createElement('div'), 'style', HUB, vi.fn());
     fire('load');
-    map.setTrips(draw());
-    expect(hasSplit()).toBe(false);
-
-    gl.state.markers.length = 0;
-    map.setTrips(
-      draw({
-        drop: trip({
-          paidPath: [
-            [-84.1, 39.1],
-            [-84.0, 39.2],
-          ],
-        }),
-      }),
-    );
-    expect(hasSplit()).toBe(true);
-    const split = gl.state.markers.find((m) =>
-      m.element.classList.contains('map-split'),
-    )!;
-    expect(split.element.textContent).toBe('15 mi included');
+    map.setTrips(draw({ pickup: trip() }));
+    const features = gl.state.setData.mock.calls.at(-1)![0].features;
+    expect(
+      features.map(
+        (feature: { properties: { part: string } }) => feature.properties.part,
+      ),
+    ).toEqual(['drop', 'pickup']);
   });
 
   it('eases to the hub when there are no trips', () => {

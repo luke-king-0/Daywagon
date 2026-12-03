@@ -36,6 +36,7 @@ const QUOTE: Quote = {
   depositCents: 2500,
   dueLaterCents: 13200,
   needsReview: false,
+  pricingModel: 'visit-zones',
   pricingVersion: 'v1',
 };
 
@@ -135,6 +136,7 @@ const UUID_V4 =
 function Flow(props: {
   quote: Quote;
   selfReturn: boolean;
+  selfPickup?: boolean;
   termsVersion: string;
   isCurrentStep?: () => boolean;
 }) {
@@ -164,7 +166,9 @@ function Flow(props: {
               plan: '1w',
               selfReturn: props.selfReturn,
               addOns: ADD_ONS,
-              dropoff: { placeId: 'd1' },
+              ...(props.selfPickup
+                ? { selfPickup: true }
+                : { dropoff: { placeId: 'd1' } }),
               ...(props.selfReturn ? {} : { pickup: { placeId: 'p1' } }),
               dropoffDate: d.date,
               dropoffWindow: d.windowId,
@@ -212,6 +216,7 @@ async function openForm(
   over: {
     quote?: Quote;
     selfReturn?: boolean;
+    selfPickup?: boolean;
     termsVersion?: string;
     isCurrentStep?: () => boolean;
   } = {},
@@ -220,6 +225,7 @@ async function openForm(
     <Flow
       quote={over.quote ?? QUOTE}
       selfReturn={over.selfReturn ?? false}
+      selfPickup={over.selfPickup}
       termsVersion={over.termsVersion ?? TERMS_VERSION}
       isCurrentStep={over.isCurrentStep}
     />,
@@ -362,19 +368,7 @@ describe('booking form', () => {
 
   it('says pick-up day, never delivery, for a self-pickup quote', async () => {
     stub();
-    await openForm({
-      quote: {
-        ...QUOTE,
-        lines: [
-          {
-            code: 'self_pickup',
-            label: 'Self pick-up',
-            amountCents: -1000,
-            why: '',
-          },
-        ],
-      },
-    });
+    await openForm({ selfPickup: true });
     expect(
       screen.getByText(
         /authorize Daywagon to charge the remaining \$132\.00 to this card within one business day after you pick up your equipment/,

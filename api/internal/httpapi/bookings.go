@@ -267,10 +267,6 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "terms_not_accepted"})
 			return
 		}
-		if req.TermsVersion != pcfg.TermsVersion {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "terms_changed"})
-			return
-		}
 		if req.Product == pricing.Party && req.Plan == "" {
 			req.Plan = pricing.PartyPlan
 		}
@@ -384,6 +380,11 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			return
 		}
 
+		// A matching retry above uses its saved prices and the terms originally accepted.
+		if req.TermsVersion != pcfg.TermsVersion {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "terms_changed"})
+			return
+		}
 		if hold.LegacyCheckout() {
 			// Replay above can return the original Checkout or resume its exact
 			// inputs. A new attempt must select windows backed by a fresh hold.
@@ -481,9 +482,10 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		if pr.res.NeedsReview {
 			b.Status, b.Mode = bookings.StatusPendingReview, bookings.ModeSetup
 		}
-		if req.SelfPickup {
+		if (req.SelfPickup || req.SelfReturn) && !cal.Handoff.HasPlaceholders() {
 			b.Handoff = &bookings.Handoff{Label: cal.Handoff.Label, Address: cal.Handoff.Address, Instructions: cal.Handoff.Instructions}
-		} else {
+		}
+		if !req.SelfPickup {
 			b.Dropoff = bookings.Address{PlaceID: dropPlace.PlaceID, Label: dropPlace.Label, Lat: dropPlace.Lat, Lng: dropPlace.Lng}
 		}
 		if pickPlace != nil {
@@ -1191,7 +1193,7 @@ func getBooking(cfg config.Config, store bookings.Store, sessions *sms.Service) 
 			}
 		}
 		out.Refunded = b.Status == bookings.StatusCancelled && (b.DepositRefundID != "" || b.DepositRefundFailed)
-		if !unsavedReview && b.SelfPickup && b.Handoff != nil {
+		if !unsavedReview && (b.SelfPickup || b.SelfReturn) && b.Handoff != nil {
 			out.HandoffLabel, out.HandoffAddress, out.HandoffInstructions = b.Handoff.Label, b.Handoff.Address, b.Handoff.Instructions
 		}
 		writeJSON(w, http.StatusOK, out)

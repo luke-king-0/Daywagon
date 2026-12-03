@@ -17,7 +17,7 @@ import { dollars, TERMS_VERSION } from './pricing';
 import { SITE_CONTENT } from '../shared/siteContent';
 import { SMSConsent, smsError } from '../shared/SMSConsent';
 import { clearSubmission, submissionIdFor } from './submission';
-import { balanceTiming, quoteIsSelfPickup } from '../shared/wording';
+import { balanceTiming } from '../shared/wording';
 
 // The body of one booking attempt: the request without its submission id and honeypot.
 type AttemptBody = Omit<BookingRequest, 'submissionId' | 'website'>;
@@ -734,10 +734,8 @@ export function BookingForm(props: Props) {
           ) : (
             <>
               <p class="bf-verify-note">
-                Verify your mobile number before{' '}
-                {quote.needsReview ? 'saving your card' : 'paying your deposit'}
-                . Enter a 10-digit US mobile number to get a one-time code by
-                text.
+                We’ll text you a code to verify the number you’ll use to manage
+                this reservation.
               </p>
               <div class="verify-actions">
                 <button
@@ -875,9 +873,9 @@ export function BookingForm(props: Props) {
       </div>
       <p class="bf-checkout-note">
         {quote.needsReview
-          ? `Stripe securely saves your card. You won’t be charged today. By continuing, you authorize Daywagon to charge the deposit if we approve your trip${quote.dueLaterCents > 0 ? `, and the remaining balance ${balanceTiming(quoteIsSelfPickup(quote.lines))}` : ''}.`
+          ? `Stripe securely saves your card. You won’t be charged today. By continuing, you authorize Daywagon to charge the deposit if we approve your trip${quote.dueLaterCents > 0 ? `, and the remaining balance ${balanceTiming(props.request.selfPickup)}` : ''}.`
           : quote.dueLaterCents > 0
-            ? `Stripe securely takes your deposit. By continuing, you authorize Daywagon to charge the remaining ${formatMoney(quote.dueLaterCents)} to this card ${balanceTiming(quoteIsSelfPickup(quote.lines))}.`
+            ? `Stripe securely takes your deposit. By continuing, you authorize Daywagon to charge the remaining ${formatMoney(quote.dueLaterCents)} to this card ${balanceTiming(props.request.selfPickup)}.`
             : 'Stripe securely takes your deposit.'}
       </p>
       {message && (

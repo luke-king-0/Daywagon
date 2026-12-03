@@ -73,6 +73,37 @@ func TestBookingReplayDifferentCustomerOnConfirmedHold(t *testing.T) {
 	}
 }
 
+// A checkout created under earlier prices keeps its saved terms and original session on retry.
+func TestBookingReplayAfterTermsChange(t *testing.T) {
+	e := newBookingEnv()
+	holdID, _ := e.hold(t)
+	body := bookBodyWithFields(holdID, "near", "near", goodContact, `,"agreedTerms":true,"termsVersion":"2026-12-02.preview.1"`)
+	var req bookingRequest
+	if err := json.Unmarshal([]byte(body), &req); err != nil {
+		t.Fatal(err)
+	}
+	contact, ok := validContact(req.Contact, "")
+	if !ok {
+		t.Fatal("invalid fixture contact")
+	}
+	ctx := context.Background()
+	id, err := e.bookings.Create(ctx, bookings.Booking{HoldID: holdID, Status: bookings.StatusPendingPayment,
+		SubmissionID: req.SubmissionID, Fingerprint: req.fingerprint(contact, req.Plan), TermsVersion: req.TermsVersion}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const oldURL = "https://checkout.example.test/original"
+	if err = e.bookings.SetSession(ctx, id, "", oldURL); err != nil {
+		t.Fatal(err)
+	}
+	w := e.do(http.MethodPost, "/api/bookings", body)
+	wantStatus(t, w, http.StatusOK, "")
+	got := decodeBookingResp(t, w)
+	if got.BookingID != id || got.CheckoutURL != oldURL || len(e.pay.Inputs()) != 0 {
+		t.Fatalf("replay used a new checkout: %+v", got)
+	}
+}
+
 // The same customer's contact, written differently (case, spaces, phone format), is the same request.
 func TestBookingReplayNormalizesTheContact(t *testing.T) {
 	e := newWebhookEnv()

@@ -254,7 +254,7 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 	if b.Pickup != nil {
 		out.PickupLabel = b.Pickup.Label
 	}
-	if b.SelfPickup && b.Handoff != nil {
+	if (b.SelfPickup || b.SelfReturn) && b.Handoff != nil {
 		out.Handoff = &handoffJSON{Label: b.Handoff.Label, Address: b.Handoff.Address, Instructions: b.Handoff.Instructions}
 	}
 	if out.CanCancel {

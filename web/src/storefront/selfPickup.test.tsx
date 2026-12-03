@@ -26,29 +26,16 @@ const line = (code: string, label: string, amountCents: number) => ({
   amountCents,
   why: '',
 });
-const trip = (kind: 'dropoff' | 'pickup', feeCents = 0) => ({
+const trip = (kind: 'dropoff' | 'pickup', feeCents: number) => ({
   kind,
   roadMiles: 5,
-  billedMiles: 5 + feeCents / 200,
-  billableMiles: feeCents / 200,
+  billedMiles: 5,
+  billableMiles: 0,
   feeCents,
   needsReview: false,
-  freePath: [],
-  paidPath: [],
+  path: [],
+  zoneMaxRoadMiles: 6,
 });
-const quoteOf = (over: Record<string, unknown>) => ({
-  lines: [line('base', 'Starter kit', 13900)],
-  trips: [trip('dropoff'), trip('pickup')],
-  subtotalCents: 13900,
-  taxCents: 0,
-  totalCents: 13900,
-  depositCents: 2500,
-  dueLaterCents: 11400,
-  needsReview: false,
-  pricingVersion: 'v1',
-  ...over,
-});
-
 const DELIVERY = [{ id: 'sat-pm', label: 'Sat 1–4 PM' }];
 const HANDOFF = [{ id: 'pickup-sat-am', label: 'Sat 9–10 AM' }];
 // Dec 3 to Dec 27, with windows on Saturdays only.
@@ -115,24 +102,34 @@ function stub(available: boolean) {
         quotes.push(b);
         const sp = b.selfPickup === true;
         const sr = b.selfReturn === true;
+        const fee = !sp && !sr ? 1350 : 1500;
+        const trips = [
+          ...(sp ? [] : [trip('dropoff', fee)]),
+          ...(sr ? [] : [trip('pickup', fee)]),
+        ];
+        const total = 6500 + fee * trips.length;
         return Promise.resolve(
-          json(
-            quoteOf({
-              lines: [
-                line('base', 'Starter kit', 13900),
-                ...(sp
-                  ? [line('self_pickup', 'You pick it up at our spot', -1000)]
-                  : []),
-                ...(sr
-                  ? [line('self_return', 'You return it to our spot', -2000)]
-                  : []),
-              ],
-              trips: [
-                ...(sp ? [] : [trip('dropoff', 400)]),
-                ...(sr ? [] : [trip('pickup')]),
-              ],
-            }),
-          ),
+          json({
+            lines: [
+              line('base', 'Starter kit', 6500),
+              ...trips.map((t) =>
+                line(
+                  t.kind + '_distance',
+                  t.kind === 'dropoff' ? 'Delivery visit' : 'Collection visit',
+                  fee,
+                ),
+              ),
+            ],
+            trips,
+            subtotalCents: total,
+            taxCents: 0,
+            totalCents: total,
+            depositCents: 2500,
+            dueLaterCents: total - 2500,
+            needsReview: false,
+            pricingModel: 'visit-zones',
+            pricingVersion: 'zones',
+          }),
         );
       }
       if (url.startsWith('/api/availability')) {
@@ -235,7 +232,7 @@ describe('self-pickup unavailable', () => {
     await pick(PICK, 'pick rd');
     await readyQuoteAction();
     expect(screen.queryByRole('switch', PICKUP_SWITCH)).toBeNull();
-    expect(screen.queryByText(/handoff/i)).toBeNull();
+    expect(screen.queryByText('Amelia Library lot')).toBeNull();
     expect(quotes.at(-1)).not.toHaveProperty('selfPickup');
     expect(quotes.at(-1)).toHaveProperty('dropoff');
   });
@@ -245,6 +242,8 @@ describe('self-pickup on the quote screen', () => {
   async function quoted() {
     const s = stub(true);
     render(<App />);
+    fireEvent.click(await screen.findByRole('switch', PICKUP_SWITCH));
+    fireEvent.click(screen.getByRole('switch', RETURN_SWITCH));
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
     await readyQuoteAction();
@@ -252,14 +251,39 @@ describe('self-pickup on the quote screen', () => {
     return s;
   }
 
-  it('offers the choice off by default, with the credit, the avoided mileage and the spot', async () => {
+  it('names who handles each trip as the customer changes the two switches independently', async () => {
+    stub(true);
+    render(<App />);
+    const pickup = await screen.findByRole('switch', PICKUP_SWITCH);
+    const end = screen.getByRole('switch', RETURN_SWITCH);
+    const summary = screen.getByText(
+      'You pick up and return at Amelia Library lot.',
+    );
+    fireEvent.click(pickup);
+    fireEvent.click(end);
+    fireEvent.click(end);
+    expect(summary.textContent).toBe(
+      'We deliver to your starting address. You return the kit at Amelia Library lot.',
+    );
+    fireEvent.click(pickup);
+    expect(summary.textContent).toBe(
+      'You pick up and return at Amelia Library lot.',
+    );
+    fireEvent.click(end);
+    expect(summary.textContent).toBe(
+      'You pick up at Amelia Library lot. We collect from your new address.',
+    );
+    fireEvent.click(pickup);
+    expect(summary.textContent).toBe(
+      'We do both. We deliver to your starting address and collect from your new address.',
+    );
+  });
+
+  it('describes free pickup at the handoff spot', async () => {
     await quoted();
-    const sw = screen.getByRole('switch', PICKUP_SWITCH);
-    expect(sw.getAttribute('aria-checked')).toBe('false');
-    expect(sw.textContent).toContain('at Amelia Library lot');
-    // $10 credit plus the $4 delivery mileage the delivered quote charged
-    expect(sw.textContent).toContain('Save $14 before tax');
-    expect(sw.textContent).toContain('$10 off plus $4 in delivery mileage');
+    expect(screen.getByRole('switch', PICKUP_SWITCH).textContent).toContain(
+      'Pick up at Amelia Library lot for free.',
+    );
   });
 
   it('hides the drop-off field, keeps its address and re-quotes with selfPickup', async () => {
@@ -273,8 +297,8 @@ describe('self-pickup on the quote screen', () => {
     const slots = [...document.querySelectorAll('.addresses .slot')];
     expect((slots[0] as HTMLElement).hidden).toBe(true);
     expect((slots[1] as HTMLElement).hidden).toBe(false);
-    // the credit line renders from the server's lines
-    await screen.findByText('You pick it up at our spot');
+    await screen.findByText('Collection visit');
+    expect(screen.queryByText('Delivery visit')).toBeNull();
     expect(screen.queryByText('Delivery · Free')).toBeNull();
     // toggling back shows the typed address again and delivers
     fireEvent.click(screen.getByRole('switch', PICKUP_SWITCH));
@@ -304,9 +328,11 @@ describe('self-pickup on the quote screen', () => {
   it('quotes with no addresses when both stops are self-service, and shows the service area', async () => {
     const { quotes } = stub(true);
     render(<App />);
-    fireEvent.click(await screen.findByRole('switch', PICKUP_SWITCH));
-    expect(quotes).toHaveLength(0);
-    fireEvent.click(screen.getByRole('switch', RETURN_SWITCH));
+    expect(
+      (await screen.findByRole('switch', PICKUP_SWITCH)).getAttribute(
+        'aria-checked',
+      ),
+    ).toBe('true');
     await readyQuoteAction('Pick your dates');
     expect(quotes).toHaveLength(1);
     expect(quotes[0]).toEqual(
@@ -314,8 +340,9 @@ describe('self-pickup on the quote screen', () => {
     );
     expect(quotes[0]).not.toHaveProperty('dropoff');
     expect(quotes[0]).not.toHaveProperty('pickup');
-    expect(screen.getByText('You pick it up at our spot')).toBeTruthy();
-    expect(screen.getByText('You return it to our spot')).toBeTruthy();
+    expect(document.querySelector('.price-total')?.textContent).toBe('$65.00');
+    expect(screen.queryByText('Delivery visit')).toBeNull();
+    expect(screen.queryByText('Collection visit')).toBeNull();
     expect(screen.queryByText('View route map')).toBeNull();
     // nothing is delivered, so the button does not say delivery
     expect(
@@ -338,7 +365,8 @@ describe('self-pickup dates and booking', () => {
   async function toDates() {
     const s = stub(true);
     render(<App />);
-    fireEvent.click(await screen.findByRole('switch', PICKUP_SWITCH));
+    await screen.findByRole('switch', PICKUP_SWITCH);
+    fireEvent.click(screen.getByRole('switch', RETURN_SWITCH));
     await pick(PICK, 'pick rd');
     fireEvent.click(await readyQuoteAction());
     await screen.findByRole('button', { name: /Saturday, December 5$/ });
@@ -415,6 +443,8 @@ describe('self-pickup changed after dates were chosen', () => {
   it('drops a delivery selection when self-pickup is turned on, and holds a handoff window', async () => {
     const { holds } = stub(true);
     render(<App />);
+    fireEvent.click(await screen.findByRole('switch', PICKUP_SWITCH));
+    fireEvent.click(screen.getByRole('switch', RETURN_SWITCH));
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
     fireEvent.click(await readyQuoteAction());
@@ -474,8 +504,6 @@ describe('self-pickup changed after dates were chosen', () => {
   it('holds and books with both stops self-service and no addresses', async () => {
     const { holds, bookings } = stub(true);
     render(<App />);
-    fireEvent.click(await screen.findByRole('switch', PICKUP_SWITCH));
-    fireEvent.click(screen.getByRole('switch', RETURN_SWITCH));
     fireEvent.click(await readyQuoteAction('Pick your dates'));
     fireEvent.click(
       await screen.findByRole('button', { name: /Saturday, December 5$/ }),

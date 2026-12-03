@@ -25,19 +25,22 @@ type AddOnPack struct {
 	Max int
 }
 
+// DeliveryZone prices a one-way visit from Beechmont. Zones are ordered by distance.
+type DeliveryZone struct {
+	MaxRoadMiles      int   `json:"maxRoadMiles"`
+	LegCents          int64 `json:"legCents"`
+	StandardPairCents int64 `json:"standardPairCents"`
+	FlexPairCents     int64 `json:"flexPairCents"`
+}
+
 // Config holds every price. All money is integer cents.
 type Config struct {
-	Party     PartyConfig
-	BaseCents int64
-	// SelfReturnDiscountCents and SelfPickupDiscountCents are the credits for a skipped pickup trip and a skipped
-	// drop-off trip. BaseCents is the full-service price, so each credit comes off it.
-	SelfReturnDiscountCents int64
-	SelfPickupDiscountCents int64
-	DepositCents            int64
-	// FreeRoadMilesPerTrip is PROPOSED (roadmap D5, run decision), not founder-confirmed.
-	FreeRoadMilesPerTrip int
-	PerMileCents         int64
-	// ReviewRoadMiles is PROPOSED too: a trip longer than this sets NeedsReview.
+	Party         PartyConfig
+	BaseCents     int64
+	DepositCents  int64
+	DeliveryZones [3]DeliveryZone
+	PerMileCents  int64
+	// ReviewRoadMiles flags longer visits for owner review.
 	ReviewRoadMiles float64
 	// MaxServiceMiles is the straight-line distance from the hub beyond which a drop-off or pickup is refused,
 	// before any paid route lookup.
@@ -60,30 +63,30 @@ const (
 	KindPickup  = "pickup"
 )
 
-// DefaultConfig returns the launch prices. PROPOSED, not founder-confirmed (roadmap D16): the add-on prices
-// and the 2w plan with its +$40.
+// DefaultConfig returns the pilot prices.
 func DefaultConfig() Config {
 	return Config{
-		Party:                   defaultParty(),
-		BaseCents:               13900,
-		SelfReturnDiscountCents: 2000,
-		SelfPickupDiscountCents: 1000,
-		DepositCents:            2500,
-		FreeRoadMilesPerTrip:    12,
-		PerMileCents:            200,
-		ReviewRoadMiles:         30,
-		MaxServiceMiles:         100,
-		TaxRateBasisPoints:      675,
-		BigTotes:                AddOnPack{Qty: 5, PriceCents: 2000, Max: 10},
-
-		Dollies: AddOnPack{Qty: 1, PriceCents: 1000, Max: 10},
-		Plans: map[string]PlanOption{
-			"4d": {ExtraCents: -3000, Name: "4-day rental", Why: "4-day rental"},
-			"1w": {ExtraCents: 0, Name: "1-week rental"},
-			"2w": {ExtraCents: 4000, Name: "2-week rental", Why: "One extra week"},
+		Party:        defaultParty(),
+		BaseCents:    6500,
+		DepositCents: 2500,
+		DeliveryZones: [3]DeliveryZone{
+			{MaxRoadMiles: 6, LegCents: 1500, StandardPairCents: 2700, FlexPairCents: 2300},
+			{MaxRoadMiles: 12, LegCents: 2500, StandardPairCents: 4500, FlexPairCents: 3800},
+			{MaxRoadMiles: 20, LegCents: 4000, StandardPairCents: 7200, FlexPairCents: 6500},
 		},
-		Version:      "2026-12-02.1",
-		TermsVersion: "2026-12-02.preview.1",
+		PerMileCents:       250,
+		ReviewRoadMiles:    30,
+		MaxServiceMiles:    100,
+		TaxRateBasisPoints: 675,
+		BigTotes:           AddOnPack{Qty: 5, PriceCents: 2000, Max: 10},
+		Dollies:            AddOnPack{Qty: 1, PriceCents: 1000, Max: 10},
+		Plans: map[string]PlanOption{
+			"4d": {ExtraCents: -1000, Name: "4-day rental", Why: "4-day rental"},
+			"1w": {ExtraCents: 0, Name: "1-week rental"},
+			"2w": {ExtraCents: 3000, Name: "2-week rental", Why: "One extra week"},
+		},
+		Version:      "2026-12-02.2",
+		TermsVersion: "2026-12-02.preview.2",
 	}
 }
 
@@ -103,6 +106,8 @@ type AddOns struct {
 // the kit at the handoff spot, so there is no drop-off trip and DropoffMiles is ignored. SelfReturn means the
 // customer brings it back, so there is no pickup trip and PickupMiles is nil.
 type Input struct {
+	// FlexPair is reserved for a pair of visits guaranteed on batched routes.
+	FlexPair     bool
 	Product      string
 	Items        map[string]int
 	DropoffMiles float64
@@ -124,11 +129,12 @@ type Line struct {
 // Trip is one priced drive leg from the hub (not stock.Trip, which is the dates and windows of a rental).
 // BilledMiles is the road distance rounded up, which is what the customer sees and what the fee uses.
 type Trip struct {
-	Kind          string  `json:"kind"`
-	RoadMiles     float64 `json:"roadMiles"`
-	BilledMiles   int     `json:"billedMiles"`
-	BillableMiles int     `json:"billableMiles"`
-	FeeCents      int64   `json:"feeCents"`
+	ZoneMaxRoadMiles int     `json:"zoneMaxRoadMiles"`
+	Kind             string  `json:"kind"`
+	RoadMiles        float64 `json:"roadMiles"`
+	BilledMiles      int     `json:"billedMiles"`
+	BillableMiles    int     `json:"billableMiles"`
+	FeeCents         int64   `json:"feeCents"`
 	// NeedsReview is true when this trip's raw road miles exceed Config.ReviewRoadMiles.
 	NeedsReview bool `json:"needsReview"`
 }
@@ -160,16 +166,7 @@ func Quote(cfg Config, in Input) (Result, error) {
 	} else {
 		plan := cfg.Plans[in.Plan]
 
-		baseWhy := "Includes delivery within the free miles"
-		if in.SelfPickup {
-			baseWhy = "The full kit, ready for you to pick up" // nobody delivers it
-		}
-		res = Result{
-			Lines:          []Line{{Code: "base", Label: "Starter kit (25 large 27-gallon totes, dolly)", AmountCents: cfg.BaseCents, Why: baseWhy}},
-			Trips:          []Trip{},
-			DepositCents:   cfg.DepositCents,
-			PricingVersion: cfg.Version,
-		}
+		res.Lines = []Line{{Code: "base", Label: "Starter kit (25 large 27-gallon totes, dolly)", AmountCents: cfg.BaseCents, Why: "One-week kit rental"}}
 		if plan.ExtraCents != 0 {
 			why := plan.Why
 			if why == "" {
@@ -179,42 +176,28 @@ func Quote(cfg Config, in Input) (Result, error) {
 		}
 		res.Lines = appendPack(res.Lines, "big_totes", "big tote", "big totes", in.AddOns.BigTotePacks, cfg.BigTotes)
 		res.Lines = appendPack(res.Lines, "dollies", "dolly", "dollies", in.AddOns.DollyPacks, cfg.Dollies)
-
 	}
-	legs := []struct {
-		kind, label string
-		miles       float64
-	}{}
+	paired := !in.SelfPickup && !in.SelfReturn
+	addVisit := func(kind, label string, miles float64) {
+		trip := newTrip(cfg, kind, miles, paired, in.FlexPair)
+		res.Trips = append(res.Trips, trip)
+		res.NeedsReview = res.NeedsReview || trip.NeedsReview
+		why := fmt.Sprintf("%d billed road mi from Beechmont (up to %d mi zone)", trip.BilledMiles, trip.ZoneMaxRoadMiles)
+		if trip.BillableMiles > 0 {
+			why = fmt.Sprintf("%d billed road mi from Beechmont (%d mi beyond the %d mi zone)", trip.BilledMiles, trip.BillableMiles, trip.ZoneMaxRoadMiles)
+		}
+		if paired && in.FlexPair {
+			label += " (flex pair)"
+		} else if paired {
+			label += " (paired rate)"
+		}
+		res.Lines = append(res.Lines, Line{Code: kind + "_distance", Label: label, AmountCents: trip.FeeCents, Why: why})
+	}
 	if !in.SelfPickup {
-		legs = append(legs, struct {
-			kind, label string
-			miles       float64
-		}{KindDropoff, "Delivery", in.DropoffMiles})
+		addVisit(KindDropoff, "Delivery", in.DropoffMiles)
 	}
 	if !in.SelfReturn {
-		legs = append(legs, struct {
-			kind, label string
-			miles       float64
-		}{KindPickup, "Collection", *in.PickupMiles})
-	}
-	for _, l := range legs {
-		t := newTrip(cfg, l.kind, l.miles)
-		res.Trips = append(res.Trips, t)
-		res.NeedsReview = res.NeedsReview || t.NeedsReview
-		if t.FeeCents > 0 {
-			res.Lines = append(res.Lines, Line{
-				Code:        l.kind + "_distance",
-				Label:       l.label + " distance",
-				AmountCents: t.FeeCents,
-				Why:         fmt.Sprintf("%s: %d road mi, %d mi beyond included mileage", l.label, t.BilledMiles, t.BillableMiles),
-			})
-		}
-	}
-	if in.SelfPickup && in.Product != Party {
-		res.Lines = append(res.Lines, Line{Code: "self_pickup", Label: "You pick it up at our spot", AmountCents: -cfg.SelfPickupDiscountCents, Why: "You pick the kit up at our spot, so there is no delivery trip"})
-	}
-	if in.SelfReturn && in.Product != Party {
-		res.Lines = append(res.Lines, Line{Code: "self_return", Label: "You return it to our spot", AmountCents: -cfg.SelfReturnDiscountCents, Why: "You return the kit to our spot, so there is no collection trip"})
+		addVisit(KindPickup, "Collection", *in.PickupMiles)
 	}
 
 	for _, l := range res.Lines {
@@ -270,17 +253,32 @@ func appendPack(lines []Line, code, singular, plural string, n int, p AddOnPack)
 	})
 }
 
-// newTrip bills whole road miles, so 12.01 mi bills 1 and 12.0 bills 0.
-func newTrip(cfg Config, kind string, roadMiles float64) Trip {
+// newTrip assigns the raw distance to its zone, rounding up only the overage.
+func newTrip(cfg Config, kind string, roadMiles float64, paired, flexPair bool) Trip {
 	billed := int(math.Ceil(roadMiles))
-	billable := max(0, billed-cfg.FreeRoadMilesPerTrip)
+	zone := cfg.DeliveryZones[len(cfg.DeliveryZones)-1]
+	for _, z := range cfg.DeliveryZones {
+		if roadMiles <= float64(z.MaxRoadMiles) {
+			zone = z
+			break
+		}
+	}
+	billable := max(0, billed-zone.MaxRoadMiles)
+	fee := zone.LegCents
+	if paired {
+		fee = zone.StandardPairCents / 2
+		if flexPair {
+			fee = zone.FlexPairCents / 2
+		}
+	}
 	return Trip{
-		Kind:          kind,
-		RoadMiles:     math.Round(roadMiles*10) / 10,
-		BilledMiles:   billed,
-		BillableMiles: billable,
-		FeeCents:      int64(billable) * cfg.PerMileCents,
-		NeedsReview:   roadMiles > cfg.ReviewRoadMiles,
+		Kind:             kind,
+		RoadMiles:        math.Round(roadMiles*10) / 10,
+		BilledMiles:      billed,
+		ZoneMaxRoadMiles: zone.MaxRoadMiles,
+		BillableMiles:    billable,
+		FeeCents:         fee + int64(billable)*cfg.PerMileCents,
+		NeedsReview:      roadMiles > cfg.ReviewRoadMiles,
 	}
 }
 

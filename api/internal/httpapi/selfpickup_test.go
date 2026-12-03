@@ -192,7 +192,7 @@ func TestSelfPickupDisabled(t *testing.T) {
 		t.Error("disabled self-pickup reached places or payments")
 	}
 	// Quotes still price it.
-	if res := quoteRes(t, postQuoteWith(newFakeRoutes(), nil, `{"selfPickup":true,"selfReturn":true}`)); res.SubtotalCents != 10900 {
+	if res := quoteRes(t, postQuoteWith(newFakeRoutes(), nil, `{"selfPickup":true,"selfReturn":true}`)); res.SubtotalCents != 6500 {
 		t.Errorf("quote subtotal = %d", res.SubtotalCents)
 	}
 }
@@ -325,16 +325,16 @@ func TestFourCombinationsEndToEnd(t *testing.T) {
 		subtotal               int64
 		places, routeCalls     int
 	}{
-		{"both doorstep", false, false, 13900, 2, 2},
-		{"self-pickup", true, false, 12900, 1, 1},
-		{"self-return", false, true, 11900, 1, 1},
-		{"both self-service", true, true, 10900, 0, 0},
+		{"both doorstep", false, false, 9200, 2, 2},
+		{"self-pickup", true, false, 8000, 1, 1},
+		{"self-return", false, true, 8000, 1, 1},
+		{"both self-service", true, true, 6500, 0, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			e := pickupEnv(t)
 			win := "wke-0800"
-			// Quote: the same addresses the booking resolves (5 road miles, within the free miles).
+			// Quote: the same addresses the booking resolves (5 road miles, in the nearest zone).
 			qb := `{`
 			if tt.selfPickup {
 				qb += `"selfPickup":true`
@@ -376,7 +376,7 @@ func TestFourCombinationsEndToEnd(t *testing.T) {
 			if len(e.places.storageCalls) != tt.places || len(e.routes.(*fakeRoutes).calls) != tt.routeCalls {
 				t.Errorf("places %v, route calls %d", e.places.storageCalls, len(e.routes.(*fakeRoutes).calls))
 			}
-			if (b.Dropoff == bookings.Address{}) != tt.selfPickup || (b.Pickup == nil) != tt.selfReturn || (b.Handoff != nil) != tt.selfPickup {
+			if (b.Dropoff == bookings.Address{}) != tt.selfPickup || (b.Pickup == nil) != tt.selfReturn || (b.Handoff != nil) != (tt.selfPickup || tt.selfReturn) {
 				t.Errorf("stored addresses %+v / %+v / %+v", b.Dropoff, b.Pickup, b.Handoff)
 			}
 			if in := e.pay.Inputs(); len(in) != 1 || in[0].AmountCents != q.DepositCents {
@@ -387,7 +387,9 @@ func TestFourCombinationsEndToEnd(t *testing.T) {
 }
 
 func TestSelfPickupPlaceholderGuard(t *testing.T) {
-	// Placeholders remain in the default config, so the env var alone does not enable self-pickup.
+	original := defaultCalendar
+	t.Cleanup(func() { defaultCalendar = original })
+	defaultCalendar = func() calendar.Config { c := original(); c.Handoff.Label = "[FOUNDER TO CONFIRM]"; return c }
 	e := newBookingEnv()
 	e.cfg.SelfPickupEnabled = true
 	sat := nextSaturday(3)
@@ -423,6 +425,9 @@ func TestSelfPickupPlaceholderGuard(t *testing.T) {
 }
 
 func TestWarnSelfPickupPlaceholders(t *testing.T) {
+	original := defaultCalendar
+	t.Cleanup(func() { defaultCalendar = original })
+	defaultCalendar = func() calendar.Config { c := original(); c.Handoff.Label = "[FOUNDER TO CONFIRM]"; return c }
 	var buf bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
@@ -444,44 +449,22 @@ func TestWarnSelfPickupPlaceholders(t *testing.T) {
 	}
 }
 
-func TestSelfPickupStageFixtures(t *testing.T) {
-	// Dev uses the fake fixture handoff, which has no placeholder marker, so the env var enables it.
-	dev := calendarFor(config.Config{Stage: "dev", SelfPickupEnabled: true}).Handoff
-	if !dev.Enabled || dev.Label != "DEV TEST handoff spot (not real)" || dev.Address != "123 Test Rd, Amelia, OH (dev only)" ||
-		dev.Instructions != "Dev test only. Not a real pickup location." || len(dev.Windows) != 20 {
-		t.Errorf("dev handoff = %+v", dev)
-	}
-	if calendarFor(config.Config{Stage: "dev"}).Handoff.Enabled {
-		t.Error("dev enabled without the env var")
-	}
-	// Prod and other stages keep the placeholders, so the env var leaves it off.
-	for _, stage := range []string{"prod", "", "local"} {
-		if calendarFor(config.Config{Stage: stage, SelfPickupEnabled: true}).Handoff.Enabled {
-			t.Errorf("stage %q enabled with placeholders", stage)
+func TestBeechmontHandoff(t *testing.T) {
+	for _, stage := range []string{"dev", "prod"} {
+		handoff := calendarFor(config.Config{Stage: stage, SelfPickupEnabled: true}).Handoff
+		if !handoff.Enabled || handoff.Address != "7890 Beechmont Ave, Cincinnati, OH 45255" || len(handoff.Windows) != 20 {
+			t.Errorf("%s handoff = %+v", stage, handoff)
 		}
-	}
-	// The dev warning does not fire.
-	var buf bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	WarnSelfPickupPlaceholders(config.Config{Stage: "dev", SelfPickupEnabled: true})
-	if buf.Len() != 0 {
-		t.Errorf("dev warned: %s", buf.String())
-	}
-	WarnSelfPickupPlaceholders(config.Config{Stage: "prod", SelfPickupEnabled: true})
-	if !strings.Contains(buf.String(), "kind=self_pickup_placeholders") {
-		t.Errorf("prod log = %q", buf.String())
 	}
 }
 
 func TestQuoteSelfPickupUnavailableWhenOff(t *testing.T) {
 	rec := &fakeRecorder{}
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(`{"selfPickup":true,"selfReturn":true}`))
+	r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(`{"pricingModel":"visit-zones","selfPickup":true,"selfReturn":true}`))
 	r.Header.Set("Content-Type", "application/json")
 	NewRouter(RouterDeps{
-		Config: config.Config{Hub: testHub, Stage: "prod", SelfPickupEnabled: true},
+		Config: config.Config{Hub: testHub, Stage: "prod", SelfPickupEnabled: false},
 		Routes: newFakeRoutes(),
 		Demand: rec,
 	}).ServeHTTP(w, r)
@@ -491,11 +474,11 @@ func TestQuoteSelfPickupUnavailableWhenOff(t *testing.T) {
 	// Doorstep quotes are unaffected.
 	if res := quoteRes(t, func() *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(`{"selfReturn":true,"dropoff":{"lat":39.036,"lng":-84.23}}`))
+		r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(`{"pricingModel":"visit-zones","selfReturn":true,"dropoff":{"lat":39.036,"lng":-84.23}}`))
 		r.Header.Set("Content-Type", "application/json")
 		NewRouter(RouterDeps{Config: config.Config{Hub: testHub}, Routes: newFakeRoutes()}).ServeHTTP(w, r)
 		return w
-	}()); res.SubtotalCents != 11900 {
+	}()); res.SubtotalCents != 8000 {
 		t.Errorf("doorstep subtotal = %d", res.SubtotalCents)
 	}
 }

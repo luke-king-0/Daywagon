@@ -86,8 +86,7 @@ type Address struct {
 	Lng     float64 `json:"lng"`
 }
 
-// Handoff is the self-pickup handoff spot as the customer saw it at booking, kept so later config changes do not
-// rewrite it.
+// Handoff records the customer pickup or return location as shown at booking.
 type Handoff struct {
 	Label        string `json:"label"`
 	Address      string `json:"address"`

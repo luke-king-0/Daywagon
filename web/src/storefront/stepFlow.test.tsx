@@ -29,6 +29,7 @@ const QUOTE = {
   depositCents: 2500,
   dueLaterCents: 13200,
   needsReview: false,
+  pricingModel: 'visit-zones',
   pricingVersion: 'v1',
 };
 
@@ -723,7 +724,7 @@ describe('step flow', () => {
     stub();
     const view = render(<App />);
     await toDetails();
-    expect(sessionStorage.getItem('rb.quote.v1')).toContain('Drop St');
+    expect(sessionStorage.getItem('rb.quote.v2')).toContain('Drop St');
     const home = screen
       .getByRole('link', { name: 'Daywagon home' })
       .getAttribute('href');
@@ -733,7 +734,7 @@ describe('step flow', () => {
     const next = stub();
     render(<App />);
     await waitFor(() => expect(window.location.search).toBe(''));
-    expect(sessionStorage.getItem('rb.quote.v1')).toBeNull();
+    expect(sessionStorage.getItem('rb.quote.v2')).toBeNull();
     expect(screen.queryByText(PLACES.d1.label)).toBeNull();
     expect(screen.queryByRole('form', { name: 'Booking details' })).toBeNull();
     expect(next.calls.filter((c) => c.url === '/api/quote')).toHaveLength(0);
@@ -744,13 +745,13 @@ describe('step flow', () => {
     stub();
     render(<App />);
     await toDetails();
-    expect(sessionStorage.getItem('rb.quote.v1')).toContain('Drop St');
+    expect(sessionStorage.getItem('rb.quote.v2')).toContain('Drop St');
     await fillContact();
     fireEvent.click(screen.getByRole('button', { name: 'Pay $25 deposit' }));
     await waitFor(() =>
       expect(assign).toHaveBeenCalledWith('https://pay.example/s'),
     );
-    expect(sessionStorage.getItem('rb.quote.v1')).toBeNull();
+    expect(sessionStorage.getItem('rb.quote.v2')).toBeNull();
   });
 
   it('returns to the dates with a notice when the booking finds the hold gone', async () => {

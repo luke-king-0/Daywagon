@@ -59,11 +59,10 @@ type PartyItem struct {
 	Max        int    `json:"max"`
 }
 
-// PartyConfig holds the party rental catalogue, flat delivery/collection fee and delivery item minimum.
+// PartyConfig holds the party rental catalogue and merchandise minimums.
 type PartyConfig struct {
 	PickupMinimumCents int64                `json:"pickupMinimumCents"`
 	Items              map[string]PartyItem `json:"items"`
-	DeliveryCents      int64                `json:"deliveryCents"`
 	MinOrderCents      int64                `json:"minOrderCents"`
 }
 
@@ -72,7 +71,7 @@ func defaultParty() PartyConfig {
 	for _, item := range partyCatalogue {
 		items[item.Key] = item.Pricing
 	}
-	return PartyConfig{Items: items, DeliveryCents: 4000, MinOrderCents: 5000, PickupMinimumCents: 3500}
+	return PartyConfig{Items: items, MinOrderCents: 5000, PickupMinimumCents: 3500}
 }
 
 // ValidateSelection checks product, plan, add-ons, party items and delivery minimum before routing or quoting.
@@ -115,9 +114,6 @@ func partyLines(cfg PartyConfig, in Input) []Line {
 		}
 		item := cfg.Items[sku]
 		lines = append(lines, Line{Code: sku, Label: fmt.Sprintf("%d × %s", n, item.Label), AmountCents: int64(n) * item.PriceCents, Why: "Weekend rental"})
-	}
-	if !in.SelfPickup {
-		lines = append(lines, Line{Code: "party_delivery", Label: "Delivery and collection", AmountCents: cfg.DeliveryCents, Why: "Stacked ground-level delivery"})
 	}
 	return lines
 }

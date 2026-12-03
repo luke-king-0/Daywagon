@@ -9,6 +9,7 @@ function LegalPage(props: {
   title: string;
   children: ComponentChildren;
   archived?: boolean;
+  updated?: string;
 }) {
   return (
     <>
@@ -23,7 +24,7 @@ function LegalPage(props: {
         <h1>
           {props.title} {props.archived && <span class="badge">Draft</span>}
         </h1>
-        <p class="legal-updated">Last updated: {UPDATED}</p>
+        <p class="legal-updated">Last updated: {props.updated ?? UPDATED}</p>
         {props.archived && (
           <p class="legal-note">
             This is a draft and is not final. Items marked {TBC} are not decided
@@ -49,9 +50,16 @@ function Section(props: { title: string; children: ComponentChildren }) {
 }
 
 export function TermsPage({ version }: { version: string | null }) {
-  if (!version || version === TERMS_VERSION)
+  if (
+    !version ||
+    version === TERMS_VERSION ||
+    version === '2026-12-02.preview.1'
+  )
     return (
-      <LegalPage title="Rental terms">
+      <LegalPage
+        title="Rental terms"
+        updated={version === '2026-12-02.preview.1' ? UPDATED : '2026-12-02'}
+      >
         <p>
           Daywagon Rentals · Based in Amelia and Batavia, serving the Cincinnati
           area. These terms cover the reservation shown in your quote.
@@ -65,6 +73,17 @@ export function TermsPage({ version }: { version: string | null }) {
             tables before return. Coolers are supplied empty.
           </p>
         </Section>
+        {version !== '2026-12-02.preview.1' && (
+          <Section title="Delivery and collection charges">
+            <p>
+              Customer pickup and return are free. Each visit by Daywagon is
+              priced by road distance from our hub to its address. Booking both
+              delivery and collection reduces each base visit fee by 10%. Miles
+              beyond the outer zone are charged at the full rate per started
+              mile. Your quote shows the charges before checkout.
+            </p>
+          </Section>
+        )}
         <Section title="Deposit and balance">
           <p>
             You verify your booking phone before checkout. Your quote shows the

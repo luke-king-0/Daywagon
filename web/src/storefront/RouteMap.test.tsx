@@ -30,27 +30,26 @@ const drop: QuoteTrip = {
   roadMiles: 5.2,
   billedMiles: 6,
   billableMiles: 0,
-  feeCents: 0,
+  feeCents: 1350,
   needsReview: false,
-  freePath: [
+  path: [
     [-84.2, 39.0],
     [-84.1, 39.1],
   ],
-  paidPath: [],
+  zoneMaxRoadMiles: 6,
 };
 const pick: QuoteTrip = {
   kind: 'pickup',
   roadMiles: 20.8,
   billedMiles: 21,
-  billableMiles: 9,
-  feeCents: 1800,
+  zoneMaxRoadMiles: 20,
+  billableMiles: 1,
+  feeCents: 3850,
   needsReview: false,
-  freePath: [
+  path: [
     [-84.2, 39.0],
     [-84.0, 39.0],
-  ],
-  paidPath: [
-    [-84.0, 39.0],
+
     [-83.9, 39.0],
   ],
 };
@@ -65,6 +64,7 @@ function quote(over: Partial<Quote> = {}): Quote {
     depositCents: 0,
     dueLaterCents: 0,
     needsReview: false,
+    pricingModel: 'visit-zones',
     pricingVersion: 'v1',
     ...over,
   };
@@ -121,7 +121,7 @@ describe('RouteMap', () => {
   it('loads on demand and tears down after closing', async () => {
     stubConfig();
     createMap.mockReturnValue(handle);
-    render(<RouteMap freeMiles={12} quote={quote()} spots={spots} />);
+    render(<RouteMap quote={quote()} spots={spots} />);
     expect(fetch).not.toHaveBeenCalled();
     expect(document.querySelector('.map-box')).toBeNull();
     const details = openMap();
@@ -135,7 +135,7 @@ describe('RouteMap', () => {
     expect(handle.fitToContent).toHaveBeenCalled();
     expect(
       screen.getByText(
-        'Delivery 6 road miles, no distance fee. Collection 21 road miles, plus $18.00 in distance fees.',
+        'Delivery 6 road miles, $13.50. Collection 21 road miles, $38.50.',
       ),
     ).toBeTruthy();
     details.open = false;
@@ -146,21 +146,15 @@ describe('RouteMap', () => {
 
   it('shows a single party location without a free delivery badge or duplicate path', () => {
     const q = quote({ trips: [drop, { ...drop, kind: 'pickup' }] });
-    const drawn = buildTrips(
-      q,
-      { ...spots, pickup: spots.dropoff },
-      HUB,
-      12,
-      true,
-    );
+    const drawn = buildTrips(q, { ...spots, pickup: spots.dropoff }, HUB, true);
     expect(drawn.drop).toMatchObject({
       pin: spots.dropoff,
-      freePath: drop.freePath,
+      path: drop.path,
       pill: 'Party location',
     });
     expect(drawn.pickup).toBeNull();
     expect(summaryText(q, false, false, true)).toBe(
-      'Party location, 6 road miles each way.',
+      'Party location, 6 road miles each way. Delivery $13.50, collection $13.50.',
     );
   });
 
@@ -172,7 +166,6 @@ describe('RouteMap', () => {
       }),
       spots,
       HUB,
-      12,
     );
     expect(drawn.drop?.pill).toBe('Delivery');
     expect(drawn.pickup?.pill).toBe("Collection · We'll confirm");
@@ -183,7 +176,6 @@ describe('RouteMap', () => {
     stubConfig();
     render(
       <RouteMap
-        freeMiles={12}
         quote={quote({ trips: [] })}
         spots={{ ...spots, selfReturn: true, selfPickup: true }}
       />,
@@ -194,14 +186,13 @@ describe('RouteMap', () => {
       quote({ trips: [drop] }),
       { ...spots, selfReturn: true },
       HUB,
-      12,
     );
     expect(drawn.pickup).toBeNull();
   });
 
   it('reports an unavailable map when its config fails', async () => {
     stubConfig(false);
-    render(<RouteMap freeMiles={12} quote={quote()} spots={spots} />);
+    render(<RouteMap quote={quote()} spots={spots} />);
     openMap();
     expect(await screen.findByText('Map unavailable')).toBeTruthy();
     expect(createMap).not.toHaveBeenCalled();
@@ -212,7 +203,7 @@ describe('RouteMap', () => {
     createMap.mockImplementationOnce(() => {
       throw new Error('WebGL unavailable');
     });
-    render(<RouteMap freeMiles={12} quote={quote()} spots={spots} />);
+    render(<RouteMap quote={quote()} spots={spots} />);
     openMap();
     expect(await screen.findByText('Map unavailable')).toBeTruthy();
   });
@@ -220,7 +211,7 @@ describe('RouteMap', () => {
   it('reports an unavailable map when its style or WebGL fails', async () => {
     stubConfig();
     createMap.mockReturnValue(handle);
-    render(<RouteMap freeMiles={12} quote={quote()} spots={spots} />);
+    render(<RouteMap quote={quote()} spots={spots} />);
     openMap();
     await waitFor(() => expect(createMap).toHaveBeenCalled());
     createMap.mock.calls[0][3]();

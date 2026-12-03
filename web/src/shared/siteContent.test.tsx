@@ -45,6 +45,7 @@ const QUOTE: Quote = {
   depositCents: 2500,
   dueLaterCents: 13200,
   needsReview: false,
+  pricingModel: 'visit-zones',
   pricingVersion: 'v1',
 };
 
@@ -115,11 +116,15 @@ describe('landing with published content', () => {
 
   it('shows the damage answer and the late-fee suffix', () => {
     render(<Landing pricing={FALLBACK_PRICING} />);
-    expect(document.querySelectorAll('.faq summary')).toHaveLength(5);
+    expect(
+      screen.getByText('How much are delivery and collection?'),
+    ).toBeTruthy();
     expect(screen.getByText('What if a tote is damaged or lost?')).toBeTruthy();
     expect(screen.getByText('D')).toBeTruthy();
     expect(
-      screen.getByText('Need longer? Message us before your collection day. L'),
+      screen.getByText(
+        'Contact Daywagon before your return date to ask for extra days. We’ll check availability and confirm the price before you decide. L',
+      ),
     ).toBeTruthy();
   });
 

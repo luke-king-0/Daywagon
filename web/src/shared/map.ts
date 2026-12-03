@@ -17,8 +17,7 @@ export type PinTone = 'drop' | 'pickup' | 'muted';
 // One trip as the map draws it. Paths are [lng, lat] lists; the pill text is already formatted.
 export interface TripDraw {
   pin: LngLat;
-  freePath: [number, number][];
-  paidPath: [number, number][];
+  path: [number, number][];
   pill: string;
   pinTone: PinTone;
   // The pill is grey on white instead of the trip colour (self-return).
@@ -31,8 +30,6 @@ export interface TripsDraw {
   drop: TripDraw | null;
   pickup: TripDraw | null;
   hub: LngLat;
-  // Road miles each trip gets free, for the split marker label.
-  freeMiles: number;
   needsReview: boolean;
 }
 
@@ -51,8 +48,8 @@ export const COLOR_FALLBACKS = {
   '--drop': '#1e5b3e',
   '--muted-pin': '#697874',
   '--map-drop': '#1e5b3e',
-  '--map-free': '#24754b',
-  '--map-paid': '#ae461c',
+  '--map-drop-line': '#24754b',
+  '--map-collection-line': '#ae461c',
   '--map-casing': '#ffffff',
 } as const;
 
@@ -122,13 +119,13 @@ function hubElement(fill: string): HTMLElement {
 
 interface LineFeature {
   type: 'Feature';
-  properties: { part: 'free' | 'paid' };
+  properties: { part: 'drop' | 'pickup' };
   geometry: { type: 'LineString'; coordinates: [number, number][] };
 }
 
 function lineFeature(
   coords: [number, number][],
-  part: 'free' | 'paid',
+  part: 'drop' | 'pickup',
 ): LineFeature {
   return {
     type: 'Feature',
@@ -185,8 +182,8 @@ export function createMap(
   });
   map.addControl(new maplibregl.NavigationControl({ showCompass: false }));
 
-  const free = color('--map-free');
-  const paid = color('--map-paid');
+  const dropColor = color('--map-drop-line');
+  const pickupColor = color('--map-collection-line');
   const markers: maplibregl.Marker[] = [];
   let dropPin: maplibregl.Marker | undefined;
   let pickupPin: maplibregl.Marker | undefined;
@@ -266,11 +263,11 @@ export function createMap(
     const features: LineFeature[] = [];
     for (const trip of [t.drop, t.pickup]) {
       if (!trip) continue;
-      if (trip.freePath.length > 1)
-        features.push(lineFeature(trip.freePath, 'free'));
-      if (trip.paidPath.length > 1)
-        features.push(lineFeature(trip.paidPath, 'paid'));
-      points.push(...trip.freePath, ...trip.paidPath);
+      if (trip.path.length > 1)
+        features.push(
+          lineFeature(trip.path, trip === t.drop ? 'drop' : 'pickup'),
+        );
+      points.push(...trip.path);
       points.push([trip.pin.lng, trip.pin.lat]);
     }
     (map.getSource('trips') as maplibregl.GeoJSONSource).setData({
@@ -281,7 +278,7 @@ export function createMap(
     // Hub marker and its label.
     addMarker(hubElement(color('--green')), t.hub, 'center');
     addMarker(
-      el('div', 'map-label map-label--hub', 'Amelia · we start here'),
+      el('div', 'map-label map-label--hub', 'Beechmont Ave · we start here'),
       t.hub,
       'top',
       [0, 14],
@@ -296,7 +293,7 @@ export function createMap(
         trip.pinTone === 'drop'
           ? color('--map-drop')
           : trip.pinTone === 'pickup'
-            ? paid
+            ? pickupColor
             : color('--muted-pin');
       const pinMarker = addMarker(pinElement(fill), trip.pin, 'bottom');
       if (key === 'drop') dropPin = pinMarker;
@@ -313,17 +310,6 @@ export function createMap(
       const m = addMarker(pill, trip.pin, 'bottom', [0, -PIN_H - PILL_GAP]);
       if (key === 'drop') dropPill = m;
       else pickupPill = m;
-
-      // The split marker only exists when there is a paid part.
-      if (trip.paidPath.length > 1 && trip.freePath.length > 0) {
-        const [lng, lat] = trip.freePath[trip.freePath.length - 1];
-        const wrap = el('div', 'map-split');
-        wrap.append(
-          el('span', 'map-split-dot'),
-          el('span', 'map-label', `${t.freeMiles} mi included`),
-        );
-        addMarker(wrap, { lat, lng }, 'center');
-      }
     }
     placePills();
   }
@@ -346,20 +332,20 @@ export function createMap(
       },
     });
     map.addLayer({
-      id: 'trips-free',
+      id: 'trips-drop',
       type: 'line',
       source: 'trips',
-      filter: ['==', ['get', 'part'], 'free'],
+      filter: ['==', ['get', 'part'], 'drop'],
       layout: round,
-      paint: { 'line-color': free, 'line-width': 4 },
+      paint: { 'line-color': dropColor, 'line-width': 4 },
     });
     map.addLayer({
-      id: 'trips-paid',
+      id: 'trips-pickup',
       type: 'line',
       source: 'trips',
-      filter: ['==', ['get', 'part'], 'paid'],
+      filter: ['==', ['get', 'part'], 'pickup'],
       layout: round,
-      paint: { 'line-color': paid, 'line-width': 4 },
+      paint: { 'line-color': pickupColor, 'line-width': 4 },
     });
     loaded = true;
     if (pending) {

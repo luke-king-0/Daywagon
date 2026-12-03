@@ -166,11 +166,11 @@ func DefaultConfig() Config {
 	ws := defaultWindows()
 	return Config{
 		Windows: ws,
-		// Placeholder handoff spot: [FOUNDER TO CONFIRM] before enabling real pickup.
+		// Scheduled customer pickup and return location.
 		Handoff: Handoff{
-			Label:        "[FOUNDER TO CONFIRM] Handoff spot",
-			Address:      "[FOUNDER TO CONFIRM] Handoff address",
-			Instructions: "[FOUNDER TO CONFIRM] Handoff instructions",
+			Label:        "Extra Space Storage on Beechmont Ave",
+			Address:      "7890 Beechmont Ave, Cincinnati, OH 45255",
+			Instructions: "Meet Daywagon at your car.",
 			Windows:      defaultWindows(),
 		},
 		LeadDays:       2,
@@ -240,17 +240,6 @@ func (c Config) DropoffWindows(selfPickup bool) []Window {
 		return c.Handoff.Windows
 	}
 	return c.Windows
-}
-
-// DevHandoff returns the clearly fake handoff used on the dev stage so self-pickup can be exercised there. It has
-// no placeholder marker. Windows are the configured ones.
-func DevHandoff(windows []Window) Handoff {
-	return Handoff{
-		Label:        "DEV TEST handoff spot (not real)",
-		Address:      "123 Test Rd, Amelia, OH (dev only)",
-		Instructions: "Dev test only. Not a real pickup location.",
-		Windows:      windows,
-	}
 }
 
 // DropoffWindowsOn lists the windows a drop-off (or self-pickup appointment) can use on d.

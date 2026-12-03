@@ -45,7 +45,7 @@ function LastStop({ b }: { b: Booking }) {
       return (
         <li class="route-stop">
           Return: {formatDay(b.pickupDate)}, {shortLabel(b.pickupWindowLabel)}
-          {b.collectionAddress && !(b.selfPickup && b.handoffAddress) && (
+          {b.collectionAddress && !b.handoffAddress && (
             <span class="receipt-address">{b.collectionAddress}</span>
           )}
         </li>
@@ -54,7 +54,7 @@ function LastStop({ b }: { b: Booking }) {
     return (
       <li class="route-stop">
         Return by: {formatDay(b.pickupDate)}
-        {b.collectionAddress && !(b.selfPickup && b.handoffAddress) && (
+        {b.collectionAddress && !b.handoffAddress && (
           <span class="receipt-address">{b.collectionAddress}</span>
         )}
       </li>
@@ -102,15 +102,16 @@ function Trip({ b }: { b: Booking }) {
         </li>
         <LastStop b={b} />
       </ul>
-      {b.selfPickup && (
-        <div class="rp-handoff">
-          <p>
-            <strong>{b.handoffLabel}</strong>
-          </p>
-          {b.handoffAddress && <p>{b.handoffAddress}</p>}
-          {b.handoffInstructions && <p>{b.handoffInstructions}</p>}
-        </div>
-      )}
+      {(b.selfPickup || b.selfReturn) &&
+        (b.handoffLabel || b.handoffAddress || b.handoffInstructions) && (
+          <div class="rp-handoff">
+            <p>
+              <strong>{b.handoffLabel}</strong>
+            </p>
+            {b.handoffAddress && <p>{b.handoffAddress}</p>}
+            {b.handoffInstructions && <p>{b.handoffInstructions}</p>}
+          </div>
+        )}
     </>
   );
 }

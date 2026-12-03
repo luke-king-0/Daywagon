@@ -24,10 +24,10 @@ import (
 	"github.com/aws/jsii-runtime-go"
 )
 
-// Placeholder hub (Amelia, OH) until the real one is chosen. Set explicitly so the deployed value is visible.
+// Dispatch hub at 7890 Beechmont Ave, Cincinnati, OH. Set explicitly so the deployed value is visible.
 const (
-	hubLat = "39.028"
-	hubLng = "-84.218"
+	hubLat = "39.072735"
+	hubLng = "-84.338062"
 )
 
 // StackProps configures the ReadyBorrow stack.
@@ -210,9 +210,7 @@ func NewSiteStack(scope constructs.Construct, p StackProps) awscdk.Stack {
 		topic.GrantPublish(fn)
 		fn.AddEnvironment(jsii.String("OWNER_REMINDER_TOPIC_ARN"), topic.TopicArn(), nil)
 	}
-	// Scheduled kit pickup is exercised on dev only, using the API's fake dev handoff. Prod stays off until the
-	// founder confirms the real handoff values. Fake payments are also dev-only until Stripe SSM params exist.
-	// Both are environment variables, not IAM.
+	// Enable pickup and simulated payments for the dev rollout.
 	if p.Stage == "dev" {
 		fn.AddEnvironment(jsii.String("SELF_PICKUP_ENABLED"), jsii.String("true"), nil)
 		fn.AddEnvironment(jsii.String("FAKE_PAYMENTS_ENABLED"), jsii.String("true"), nil)
