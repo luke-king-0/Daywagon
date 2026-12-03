@@ -1,6 +1,6 @@
-export function SiteBrand() {
+export function SiteBrand({ href }: { href: string }) {
   return (
-    <a class="brand" href="/?home=1" aria-label="Daywagon home">
+    <a class="brand" href={href} aria-label="Daywagon home">
       <svg width="35" height="23" viewBox="16 17 95 61" aria-hidden="true">
         <path
           fill="currentColor"
@@ -39,7 +39,7 @@ export function SiteHeader({
   return (
     <header class="site-header">
       <div class="header-inner">
-        <SiteBrand />
+        <SiteBrand href="/?home=1" />
         <div class="header-nav">
           <a class="reservation-nav" href="/?page=reservation">
             Manage reservation

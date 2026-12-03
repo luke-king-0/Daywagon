@@ -17,7 +17,7 @@ function LegalPage(props: {
     <>
       <header class="site-header">
         <div class="header-inner">
-          <SiteBrand />
+          <SiteBrand href="/" />
         </div>
       </header>
       <main class="page legal">
