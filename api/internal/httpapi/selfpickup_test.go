@@ -49,8 +49,12 @@ func pickupHoldBody(drop calendar.Date, win string, selfPickup bool, extra ...st
 	for _, x := range extra {
 		sp += x
 	}
+	pickWindow := "wke-1400"
+	if strings.Contains(sp, `"selfReturn":true`) {
+		pickWindow = calendar.ReturnWindow(drop.AddDays(1)).ID
+	}
 	return `{"dropoffDate":"` + drop.String() + `","dropoffWindow":"` + win + `","pickupDate":"` + drop.AddDays(1).String() +
-		`","pickupWindow":"wke-1400","plan":"1w","addOns":{"bigTotes":0,"smallTotes":0,"dollies":0}` + sp + `}`
+		`","pickupWindow":"` + pickWindow + `","plan":"1w","addOns":{"bigTotes":0,"smallTotes":0,"dollies":0}` + sp + `}`
 }
 
 // holdWith holds a Saturday-to-Sunday trip `weeks` weeks after the first bookable one, so several holds fit the stock.

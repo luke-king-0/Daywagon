@@ -27,10 +27,10 @@ func TestValidatePartyTrip(t *testing.T) {
 	}
 	for _, tc := range valid {
 		t.Run("valid/"+tc.name, func(t *testing.T) {
-			if err := ValidatePartyTrip(cfg, now, false, Date(tc.party), Date(tc.drop), tc.dwin, Date(tc.pick), tc.pwin, "party-weekend"); err != nil {
+			if err := ValidatePartyTrip(cfg, now, false, Date(tc.party), Date(tc.drop), tc.dwin, Date(tc.pick), tc.pwin, "party-weekend", false); err != nil {
 				t.Errorf("unexpected error: %v", err)
 			}
-			if err := ValidateTrip(cfg, now, false, Date(tc.drop), tc.dwin, Date(tc.pick), tc.pwin, "party-weekend"); err != nil {
+			if err := ValidateTrip(cfg, now, false, Date(tc.drop), tc.dwin, Date(tc.pick), tc.pwin, "party-weekend", false); err != nil {
 				t.Errorf("ValidateTrip unexpected error: %v", err)
 			}
 		})
@@ -52,7 +52,7 @@ func TestValidatePartyTrip(t *testing.T) {
 	}
 	for _, tc := range invalid {
 		t.Run("invalid/"+tc.name, func(t *testing.T) {
-			err := ValidatePartyTrip(cfg, now, false, Date(tc.party), Date(tc.drop), tc.dwin, Date(tc.pick), tc.pwin, tc.plan)
+			err := ValidatePartyTrip(cfg, now, false, Date(tc.party), Date(tc.drop), tc.dwin, Date(tc.pick), tc.pwin, tc.plan, false)
 			if !errors.Is(err, tc.want) {
 				t.Errorf("got %v, want %v", err, tc.want)
 			}
@@ -70,18 +70,18 @@ func TestValidatePartySelfPickupUsesHandoffReturnWindows(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, cfg.Location)
 
 	// Handoff return window is accepted for self-pickup party trips.
-	if err := ValidatePartyTrip(cfg, now, true, "2026-12-12", "2026-12-11", "handoff-fri", "2026-12-13", "handoff-sun", "party-weekend"); err != nil {
+	if err := ValidatePartyTrip(cfg, now, true, "2026-12-12", "2026-12-11", "handoff-fri", "2026-12-13", "handoff-sun", "party-weekend", false); err != nil {
 		t.Fatalf("ValidatePartyTrip handoff return: %v", err)
 	}
-	if err := ValidateTrip(cfg, now, true, "2026-12-11", "handoff-fri", "2026-12-13", "handoff-sun", "party-weekend"); err != nil {
+	if err := ValidateTrip(cfg, now, true, "2026-12-11", "handoff-fri", "2026-12-13", "handoff-sun", "party-weekend", false); err != nil {
 		t.Fatalf("ValidateTrip handoff return: %v", err)
 	}
 
 	// Delivery-only Sunday window (wke-1400) is rejected when the handoff calendar differs.
-	if err := ValidatePartyTrip(cfg, now, true, "2026-12-12", "2026-12-11", "handoff-fri", "2026-12-13", "wke-1400", "party-weekend"); !errors.Is(err, ErrInvalidWindow) {
+	if err := ValidatePartyTrip(cfg, now, true, "2026-12-12", "2026-12-11", "handoff-fri", "2026-12-13", "wke-1400", "party-weekend", false); !errors.Is(err, ErrInvalidWindow) {
 		t.Fatalf("ValidatePartyTrip delivery-only return = %v, want ErrInvalidWindow", err)
 	}
-	if err := ValidateTrip(cfg, now, true, "2026-12-11", "handoff-fri", "2026-12-13", "wke-1400", "party-weekend"); !errors.Is(err, ErrInvalidWindow) {
+	if err := ValidateTrip(cfg, now, true, "2026-12-11", "handoff-fri", "2026-12-13", "wke-1400", "party-weekend", false); !errors.Is(err, ErrInvalidWindow) {
 		t.Fatalf("ValidateTrip delivery-only return = %v, want ErrInvalidWindow", err)
 	}
 }

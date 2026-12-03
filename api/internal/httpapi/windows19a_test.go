@@ -51,8 +51,9 @@ func TestCrewCapFullWindowVsSoldOutInAPI(t *testing.T) {
 	wantStatus(t, postHold(st, mon, "wkd-1700", tue, "wkd-1900", ""), http.StatusConflict, "window_full")
 	// Competing for the pickup window also fails with 409 window_full.
 	wantStatus(t, postHold(st, mon, "wkd-1900", tue, "wkd-1700", ""), http.StatusConflict, "window_full")
-	// Self-return does not claim a pickup window slot, so a trip dropping Monday 7–9 pm with selfReturn succeeds even though Tuesday 5–7 pm is full.
-	wantStatus(t, postHold(st, mon, "wkd-1900", tue, "wkd-1700", `,"selfReturn":true`), http.StatusCreated, "")
+	// The fixed return overlaps Tuesday's staffed collection, but Monday's does not.
+	wantStatus(t, postHold(st, mon, "wkd-1900", tue, "return-1800", `,"selfReturn":true`), http.StatusConflict, "window_full")
+	wantStatus(t, postHold(st, mon, "wkd-1900", tue.AddDays(1), "return-1800", `,"selfReturn":true`), http.StatusCreated, "")
 
 	// Availability: Monday now has both windows full (available:false, full:true, fits:true),
 	// Tuesday has wkd-1700 full and wkd-1900 open.
@@ -406,7 +407,7 @@ func TestManageAvailabilityCreditsOnlyBookingAndPreservesBlock(t *testing.T) {
 	}
 }
 
-func TestBlockedCollectionAllowsReturnOrOtherWindow(t *testing.T) {
+func TestBlockedCollectionBlocksOverlappingReturn(t *testing.T) {
 	confirmedCalendar(t)
 	store := bigStockMem()
 	cfg := config.Config{SelfPickupEnabled: true}
@@ -432,11 +433,15 @@ func TestBlockedCollectionAllowsReturnOrOtherWindow(t *testing.T) {
 	wantStatus(t, do("POST", "/api/holds", strings.Replace(body, `"pickupWindow":"wkd-1700"`, `"pickupWindow":"wkd-1900"`, 1)), 201, "")
 	body = strings.Replace(body, `"dropoffWindow":"wkd-1700"`, `"dropoffWindow":"wkd-1900"`, 1)
 	body = strings.Replace(body, `"selfReturn":false`, `"selfReturn":true`, 1)
-	wantStatus(t, do("POST", "/api/holds", body), 201, "")
+	body = strings.Replace(body, `"pickupWindow":"wkd-1700"`, `"pickupWindow":"return-1800"`, 1)
+	wantStatus(t, do("POST", "/api/holds", body), 409, "date_blocked")
 	w := do("GET", "/api/availability?selfPickup=true&from="+p.String()+"&to="+p.String(), "")
 	var av struct{ Days []availabilityDay }
 	if err := json.Unmarshal(w.Body.Bytes(), &av); err != nil || len(av.Days) != 1 {
 		t.Fatalf("unexpected availability: %s", w.Body.String())
+	}
+	if got := av.Days[0].ReturnWindows; len(got) != 1 || got[0].Reason != "blocked" {
+		t.Fatalf("return availability: %+v", got)
 	}
 	for _, ws := range [][]windowJSON{av.Days[0].Windows, av.Days[0].DeliveryWindows} {
 		if len(ws) != 2 || ws[0].Reason != "blocked" || ws[1].Reason != "full" {

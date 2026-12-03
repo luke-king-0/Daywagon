@@ -797,11 +797,18 @@ describe('date picker', () => {
     );
   });
 
-  it('with self-return asks for a return-by day', async () => {
-    const f = stub({});
+  it('displays the fixed return appointment and submits its window', async () => {
+    const window = { id: 'return-1000', label: '10–10:30 am', available: true };
+    const f = stub({
+      days: () =>
+        makeDays({
+          '2026-12-12': { returnWindows: [window] },
+          '2026-12-06': { returnWindows: [{ ...window, available: false }] },
+        }),
+    });
     picker({ selfReturn: true });
     await pickDropSat5();
-    // the chip is the choice: self-return needs only the day
+    // Selecting the day selects the fixed appointment.
     const sat12 = screen.getByRole('button', {
       name: /Saturday, December 12$/,
     });
@@ -809,12 +816,11 @@ describe('date picker', () => {
     expect(sat12.getAttribute('aria-pressed')).toBe('true');
     expect(
       within(screen.getByRole('region', { name: 'Your schedule' })).getByText(
-        'Return by',
+        'Return',
       ),
     ).toBeTruthy();
     expect(
-      screen.getByText('Return by').closest('li')?.querySelector('time')
-        ?.dateTime,
+      screen.getByText('Return').closest('li')?.querySelector('time')?.dateTime,
     ).toBe('2026-12-12');
     expect(screen.getByText('Scheduled rental: 7 days.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
@@ -822,7 +828,7 @@ describe('date picker', () => {
     expect(holdBodies(f)[0]).toMatchObject({
       selfReturn: true,
       pickupDate: '2026-12-12',
-      pickupWindow: 'sat-am',
+      pickupWindow: 'return-1000',
     });
   });
 

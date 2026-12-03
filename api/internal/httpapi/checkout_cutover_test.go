@@ -25,7 +25,7 @@ func TestLegacySelfReturnCheckoutReplay(t *testing.T) {
 		e := newBookingEnv()
 		e.pay.LoseCreateReply = lostReply
 		d := nextSaturday(3)
-		hb := strings.Replace(holdBody(d, d.AddDays(1), ""), `"selfReturn":false`, `"selfReturn":true`, 1)
+		hb := holdBody(d, d.AddDays(1), `,"selfReturn":true`)
 		w := e.do(http.MethodPost, "/api/holds", hb)
 		wantStatus(t, w, http.StatusCreated, "")
 		var h struct{ HoldID string }

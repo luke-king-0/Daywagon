@@ -13,8 +13,8 @@ import (
 
 // Schedule kinds: what the owner does at a stop. See stock.Trip for the dropoff/pickup naming: KindDropoff is a
 // Delivery, KindPickup is the owner collecting the kit (Collection), KindHandoffPickup is the customer collecting
-// it at the handoff spot (self pickup), KindHandoffReturn is a timed party self-return appointment at the handoff
-// spot, and KindSelfReturn is an untimed moving tote self-return by date.
+// it at the handoff spot (self pickup), KindHandoffReturn is a party self-return appointment at the handoff
+// spot, and KindSelfReturn is a moving tote self-return.
 const (
 	KindDropoff       = "dropoff"
 	KindHandoffPickup = "handoff_pickup"
@@ -108,8 +108,8 @@ func ScheduleItems(b Booking) []ScheduleItem {
 }
 
 func (s ScheduleItem) times() (string, string) {
-	// Moving self-return selects a date. The form sends a placeholder pickup window.
-	if s.Kind == KindSelfReturn {
+	// Old moving returns have a placeholder window and are untimed.
+	if s.Kind == KindSelfReturn && !calendar.IsReturnWindow(s.WindowID) {
 		return "00:00", "00:00"
 	}
 	if w, ok := calendar.DefaultConfig().FindWindow(s.WindowID, s.Kind == KindHandoffPickup || s.Kind == KindHandoffReturn); ok {

@@ -216,8 +216,12 @@ func TestAvailabilityNilStore(t *testing.T) {
 }
 
 func holdBody(drop, pick calendar.Date, extra string) string {
+	pickWindow := "wke-1400"
+	if strings.Contains(extra, `"selfReturn":true`) {
+		pickWindow = calendar.ReturnWindow(pick).ID
+	}
 	return `{"dropoffDate":"` + drop.String() + `","dropoffWindow":"wke-0800","pickupDate":"` + pick.String() +
-		`","pickupWindow":"wke-1400","plan":"1w","selfReturn":false,"addOns":{"bigTotes":0,"smallTotes":0,"dollies":0}` + extra + `}`
+		`","pickupWindow":"` + pickWindow + `","plan":"1w","selfReturn":false,"addOns":{"bigTotes":0,"smallTotes":0,"dollies":0}` + extra + `}`
 }
 
 func TestHoldCreated(t *testing.T) {
