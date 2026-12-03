@@ -9,6 +9,7 @@ import {
   within,
 } from '@testing-library/preact';
 import { App } from '../App';
+import { FALLBACK_PRICING } from './pricing';
 import {
   DatePicker,
   DayCalendar,
@@ -98,13 +99,14 @@ function Harness(props: {
   plan: QuoteRequest['plan'];
   planDays: number;
   selfReturn: boolean;
+  active?: boolean;
 }) {
   const sel = useDateSelection({
     plan: props.plan,
     planDays: props.planDays,
     selfReturn: props.selfReturn,
     addOns: NO_ADD_ONS,
-    active: true,
+    active: props.active ?? true,
     resetKey: '',
   });
   return (
@@ -378,8 +380,17 @@ describe('date picker', () => {
         .getByRole('button', { name: 'Hold these dates' })
         .hasAttribute('disabled'),
     ).toBe(false);
-    pickSat12();
-    expect(screen.getByText('Scheduled rental: 7 days.')).toBeTruthy();
+    click('Hold these dates');
+    await screen.findByText(/^Held until /);
+    const schedule = within(
+      screen.getByRole('region', { name: 'Your schedule' }),
+    );
+    expect(
+      schedule.getByText(
+        'Scheduled rental: 1 day. Your plan covers up to 7 days. The plan price stays the same.',
+      ),
+    ).toBeTruthy();
+    expect(schedule.getByText('1–4 PM')).toBeTruthy();
   });
 
   it('makes later pickups infeasible after a day that does not fit', async () => {
@@ -437,16 +448,17 @@ describe('date picker', () => {
     await pickDropSat5();
     expect(screen.getByText('Delivery Sat Dec 5 · 8–11 AM')).toBeTruthy();
     pickSat12();
-    expect(
-      within(screen.getByRole('region', { name: 'Your schedule' })).getByText(
-        '1–4 PM',
-      ),
-    ).toBeTruthy();
     const schedule = within(
       screen.getByRole('region', { name: 'Your schedule' }),
     );
-    expect(schedule.getByText('Confirmed delivery address')).toBeTruthy();
-    expect(schedule.getAllByRole('listitem')).toHaveLength(2);
+    const [delivery, collection] = schedule.getAllByRole('listitem');
+    expect(delivery.querySelector('time')?.dateTime).toBe('2026-12-05');
+    expect(within(delivery).getByText('8–11 AM')).toBeTruthy();
+    expect(
+      within(delivery).getByText('Confirmed delivery address'),
+    ).toBeTruthy();
+    expect(collection.querySelector('time')?.dateTime).toBe('2026-12-12');
+    expect(within(collection).getByText('1–4 PM')).toBeTruthy();
     fireEvent.click(hold);
     const status = await screen.findByRole('status');
     await waitFor(() =>
@@ -465,6 +477,41 @@ describe('date picker', () => {
         addOns: NO_ADD_ONS,
       },
     ]);
+  });
+
+  it('keeps held appointments when revisiting Dates with no public stock, then revalidates on expiry', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-01T15:12:00Z'));
+    let soldOut = false;
+    const f = stub({
+      days: () => makeDays(soldOut ? { '2026-12-05': { fits: false } } : {}),
+    });
+    const view = picker();
+    await pickDropSat5();
+    pickSat12();
+    click('Hold these dates');
+    await screen.findByText(/^Held until /);
+    soldOut = true;
+    const props = { plan: '1w' as const, planDays: 7, selfReturn: false };
+    view.rerender(<Harness {...props} active={false} />);
+    view.rerender(<Harness {...props} active />);
+    const schedule = screen.getByRole('region', { name: 'Your schedule' });
+    expect(within(schedule).getByText('8–11 AM')).toBeTruthy();
+    expect(within(schedule).getByText('1–4 PM')).toBeTruthy();
+    expect(availCalls(f)).toHaveLength(1);
+
+    vi.setSystemTime(new Date('2026-12-01T15:43:00Z'));
+    await waitFor(() => expect(availCalls(f)).toHaveLength(2), {
+      timeout: 3000,
+    });
+    expect(releaseCalls(f)).toHaveLength(1);
+    await waitFor(() =>
+      expect(
+        within(
+          screen.getByRole('region', { name: 'Your schedule' }),
+        ).getAllByText('Not selected yet'),
+      ).toHaveLength(2),
+    );
   });
 
   it('releases the hold on Change dates, and on unmount', async () => {
@@ -765,6 +812,10 @@ describe('date picker', () => {
         'Return by',
       ),
     ).toBeTruthy();
+    expect(
+      screen.getByText('Return by').closest('li')?.querySelector('time')
+        ?.dateTime,
+    ).toBe('2026-12-12');
     expect(screen.getByText('Scheduled rental: 7 days.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
     await waitFor(() => expect(holdBodies(f)).toHaveLength(1));
@@ -923,7 +974,14 @@ describe('hold countdown threshold', () => {
 });
 
 describe('quote page dates', () => {
+  const handoff = '30 Handoff Lane, Amelia';
   const places = {
+    p1: {
+      placeId: 'p1',
+      label: '20 Collection Rd, Mt Orab',
+      lat: 39.02,
+      lng: -83.92,
+    },
     d1: {
       placeId: 'd1',
       label: '10 Drop St, Batavia',
@@ -948,14 +1006,19 @@ describe('quote page dates', () => {
 
   function stubPage(needsReview = false) {
     const f = vi.fn((url: string) => {
-      if (url === '/api/pricing') return Promise.resolve(json({}, 503));
-      if (url === '/api/map-config') return Promise.resolve(json({}, 503));
-      if (url.startsWith('/api/places/suggest'))
+      if (url === '/api/pricing')
         return Promise.resolve(
-          json({ suggestions: [{ placeId: 'd1', label: places.d1.label }] }),
+          json({ ...FALLBACK_PRICING, handoffLabel: handoff }),
         );
+      if (url === '/api/map-config') return Promise.resolve(json({}, 503));
+      if (url.startsWith('/api/places/suggest')) {
+        const place = url.includes('collect') ? places.p1 : places.d1;
+        return Promise.resolve(json({ suggestions: [place] }));
+      }
       if (url.startsWith('/api/places/'))
-        return Promise.resolve(json(places.d1));
+        return Promise.resolve(
+          json(url.endsWith('/p1') ? places.p1 : places.d1),
+        );
       if (url === '/api/quote')
         return Promise.resolve(json(quote(needsReview)));
       if (url.startsWith('/api/availability'))
@@ -966,15 +1029,25 @@ describe('quote page dates', () => {
     return f;
   }
 
-  async function quoted() {
+  async function quoted(selfReturn = true) {
     const label = "Delivery address (where you're moving from)";
     fireEvent.input(screen.getByLabelText(label), {
       target: { value: 'drop' },
     });
     fireEvent.click(await screen.findByRole('option'));
-    fireEvent.click(
-      screen.getByRole('switch', { name: /I'll return it myself/ }),
-    );
+    if (selfReturn) {
+      fireEvent.click(
+        screen.getByRole('switch', { name: /I'll return it myself/ }),
+      );
+    } else {
+      fireEvent.input(
+        screen.getByLabelText("Collection address (where you're moving to)"),
+        {
+          target: { value: 'collect' },
+        },
+      );
+      fireEvent.click(await screen.findByRole('option'));
+    }
     await screen.findAllByText('$148.73');
     await waitFor(() =>
       expect(
@@ -1009,6 +1082,24 @@ describe('quote page dates', () => {
     await btn(/Saturday, December 5$/);
     expect(availCalls(f as never)).toHaveLength(1);
   });
+
+  it.each([false, true])(
+    'routes the schedule addresses with self-return %s',
+    async (selfReturn) => {
+      stubPage();
+      render(<App />);
+      await quoted(selfReturn);
+      click('Pick delivery dates');
+      const schedule = within(
+        await screen.findByRole('region', { name: 'Your schedule' }),
+      );
+      const [delivery, returnStop] = schedule.getAllByRole('listitem');
+      expect(within(delivery).getByText(places.d1.label)).toBeTruthy();
+      expect(
+        within(returnStop).getByText(selfReturn ? handoff : places.p1.label),
+      ).toBeTruthy();
+    },
+  );
 
   it('labels the CTA for a quote that needs review', async () => {
     stubPage(true);

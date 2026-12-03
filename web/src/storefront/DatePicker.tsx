@@ -785,7 +785,8 @@ export function useDateSelection({
   }, [resetKey, plan, planDays]);
 
   useEffect(() => {
-    if (!active) return;
+    // Public availability excludes this customer's held stock. Keep the held choices until release.
+    if (!active || hold) return;
     // Fresh data on every entry (and retry): never show the last list or error as live while this loads.
     setDays(null);
     setLoadFailed(false);
@@ -816,6 +817,7 @@ export function useDateSelection({
     return () => ctrl.abort();
   }, [
     active,
+    hold,
     selfPickup,
     selfReturn,
     planDays,
@@ -933,7 +935,7 @@ export function useDateSelection({
 
   // The doorstep stops are Delivery and Collection; with self-pickup the first stop is a Pick-up at our spot.
   const summary = drop
-    ? `${party && partyDate ? `Party ${formatDay(partyDate)} · ` : ''}${selfPickup ? 'Pick-up' : 'Delivery'} ${formatDay(drop.date)}${selfPickup ? ' · ' : ', '}${drop.label}` +
+    ? `${party && partyDate ? `Party ${formatDay(partyDate)} · ` : ''}${firstStopLabel(selfPickup)} ${formatDay(drop.date)}${selfPickup ? ' · ' : ', '}${drop.label}` +
       (pick
         ? selfReturn
           ? party
@@ -1110,8 +1112,7 @@ export function DayChoices({
       {drop ? (
         <p class="dp-collapsed">
           <span>
-            {selfPickup ? 'Pick-up' : 'Delivery'} {formatDay(drop.date)} ·{' '}
-            {drop.label}
+            {firstStopLabel(selfPickup)} {formatDay(drop.date)} · {drop.label}
           </span>
           <button
             type="button"
@@ -1140,7 +1141,7 @@ export function DayChoices({
             <Windows
               day={dropDayOpt.day}
               chosen={drop}
-              verb={selfPickup ? 'Pick-up' : 'Delivery'}
+              verb={firstStopLabel(selfPickup)}
               onChoose={sel.chooseDrop}
             />
           )}
@@ -1333,7 +1334,7 @@ function Appointments({
       <h2>Your schedule</h2>
       <ol role="list">
         <li>
-          <strong>{selfPickup ? 'Pick-up' : 'Delivery'}</strong>
+          <strong>{firstStopLabel(selfPickup)}</strong>
           {drop ? (
             <>
               <time dateTime={drop.date}>{formatLongDay(drop.date)}</time>
