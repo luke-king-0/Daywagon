@@ -6,14 +6,16 @@ import (
 	"slices"
 )
 
-// Party is the product code for party rentals (tables, chairs, coolers).
+// Party is the product code for party rentals.
 const Party = "party"
 
 // Stable SKU keys are persisted in bookings and inventory.
 const (
-	Chairs  = "chairs"
-	Tables6 = "tables6"
-	Coolers = "coolers"
+	Chairs         = "chairs"
+	Tables6        = "tables6"
+	Coolers        = "coolers"
+	FourInARow     = "fourInARow"
+	StackingBlocks = "stackingBlocks"
 )
 
 // PartySKUs returns the catalogue order used by quotes and saved request fingerprints.
@@ -35,6 +37,8 @@ var partyCatalogue = [...]PartyEquipment{
 	{Chairs, "chair", "chairs", PartyItem{"White folding chair", 325, 48}},
 	{Tables6, "6 ft table", "6 ft tables", PartyItem{"6 ft folding table", 1400, 8}},
 	{Coolers, "cooler", "coolers", PartyItem{"Large cooler", 1500, 4}},
+	{FourInARow, "giant four-in-a-row set", "giant four-in-a-row sets", PartyItem{"Giant Four-in-a-Row", 3500, 1}},
+	{StackingBlocks, "giant stacking block set", "giant stacking block sets", PartyItem{"Giant Stacking Blocks", 3500, 1}},
 }
 
 // PartyCatalogue returns a copy so callers cannot change the canonical order.

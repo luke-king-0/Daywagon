@@ -14,7 +14,7 @@ import (
 	"github.com/luke-king-0/Daywagon/api/internal/stock"
 )
 
-var partyItems = map[string]int{"chairs": 24, "tables6": 4, "coolers": 1}
+var partyItems = map[string]int{"chairs": 24, "tables6": 4, "coolers": 1, "fourInARow": 1, "stackingBlocks": 0}
 
 // seedParty is seedOps for a party booking: the hold is a tote hold (the admin code only shortens it), and the booking
 // carries the party's items and no tote add-ons.
@@ -27,7 +27,7 @@ func (e *opsEnv) seedParty(t *testing.T, drop, pick calendar.Date, status string
 	}
 	id := e.seed(hid, status, func(b *bookings.Booking) {
 		b.Trip.DropoffDate, b.Trip.PickupDate = drop, pick
-		b.Product, b.Items = "party", map[string]int{"chairs": 24, "tables6": 4, "coolers": 1}
+		b.Product, b.Items = "party", partyItems
 	})
 	if err := e.stock.ConfirmForBooking(ctx, hid, id); err != nil {
 		t.Fatal(err)
@@ -42,9 +42,9 @@ func TestPartyDeliveredNeedsTheItemCounts(t *testing.T) {
 	for _, bad := range []any{
 		map[string]any{"revision": rev},
 		map[string]any{"revision": rev, "items": map[string]int{"chairs": 24, "tables6": 4}},
-		map[string]any{"revision": rev, "items": map[string]int{"chairs": 24, "tables6": 4, "coolers": -1}},
+		map[string]any{"revision": rev, "items": map[string]int{"chairs": 24, "tables6": 4, "coolers": -1, "fourInARow": 0, "stackingBlocks": 0}},
 		map[string]any{"revision": rev, "items": map[string]int{"bigTotes": 1, "smallTotes": 1, "dollies": 1}},
-		map[string]any{"revision": rev, "items": map[string]int{"chairs": 24, "tables6": 4, "coolers": 1, "extra": 1}},
+		map[string]any{"revision": rev, "items": map[string]int{"chairs": 24, "tables6": 4, "coolers": 1, "fourInARow": 0, "extra": 1}},
 	} {
 		wantStatus(t, e.act(id, "delivered", bad), http.StatusBadRequest, "invalid_counts")
 	}
@@ -52,7 +52,7 @@ func TestPartyDeliveredNeedsTheItemCounts(t *testing.T) {
 		t.Fatalf("a refused delivery changed the booking: %+v", b)
 	}
 
-	w := e.act(id, "delivered", map[string]any{"revision": rev, "items": map[string]int{"chairs": 22, "tables6": 4, "coolers": 1}})
+	w := e.act(id, "delivered", map[string]any{"revision": rev, "items": map[string]int{"chairs": 22, "tables6": 4, "coolers": 1, "fourInARow": 1, "stackingBlocks": 0}})
 	wantStatus(t, w, http.StatusOK, "")
 	if got := decode(t, w); got["shortDelivery"] != true || got["countsOut"].(map[string]any)["chairs"] != float64(22) {
 		t.Errorf("body = %v", got)
@@ -87,7 +87,7 @@ func TestToteDeliveredRefusesItemCounts(t *testing.T) {
 func TestPartyCollectedComparesWithWhatWasLeft(t *testing.T) {
 	e := newOpsEnv(t)
 	id := e.seedParty(t, today().AddDays(-1), today().AddDays(1), bookings.StatusConfirmed)
-	wantStatus(t, e.act(id, "delivered", map[string]any{"revision": e.booking(t, id).Revision, "items": map[string]int{"chairs": 22, "tables6": 4, "coolers": 1}}), http.StatusOK, "")
+	wantStatus(t, e.act(id, "delivered", map[string]any{"revision": e.booking(t, id).Revision, "items": map[string]int{"chairs": 22, "tables6": 4, "coolers": 1, "fourInARow": 1, "stackingBlocks": 0}}), http.StatusOK, "")
 
 	// Tote counts are not a party's counts.
 	wantStatus(t, e.act(id, "collected", map[string]int{"bigTotes": 1, "smallTotes": 1, "dollies": 1}), http.StatusBadRequest, "invalid_counts")
@@ -97,7 +97,7 @@ func TestPartyCollectedComparesWithWhatWasLeft(t *testing.T) {
 	}
 
 	// 22 chairs were left (2 short at delivery), so 22 back is nothing missing.
-	w := e.act(id, "collected", map[string]int{"chairs": 22, "tables6": 4, "coolers": 1})
+	w := e.act(id, "collected", map[string]int{"chairs": 22, "tables6": 4, "coolers": 1, "fourInARow": 1, "stackingBlocks": 0})
 	wantStatus(t, w, http.StatusOK, "")
 	if got := decode(t, w); got["missingItems"] != false || got["countsOut"].(map[string]any)["chairs"] != float64(22) {
 		t.Errorf("body = %v", got)
@@ -112,7 +112,7 @@ func TestPartyCollectedFlagsMissingItems(t *testing.T) {
 	e := newOpsEnv(t)
 	id := e.seedParty(t, today().AddDays(-1), today().AddDays(1), bookings.StatusConfirmed)
 	wantStatus(t, e.act(id, "delivered", map[string]any{"revision": e.booking(t, id).Revision, "items": partyItems}), http.StatusOK, "")
-	w := e.act(id, "collected", map[string]int{"chairs": 24, "tables6": 3, "coolers": 1})
+	w := e.act(id, "collected", map[string]int{"chairs": 24, "tables6": 4, "coolers": 1, "fourInARow": 0, "stackingBlocks": 0})
 	wantStatus(t, w, http.StatusOK, "")
 	if got := decode(t, w); got["missingItems"] != true {
 		t.Errorf("body = %v", got)
@@ -126,7 +126,7 @@ func TestPartyCollectedWithoutDeliveryCountsUsesTheOrder(t *testing.T) {
 	e := newOpsEnv(t)
 	// A booking that went out before counts were taken at delivery: the order is what went out.
 	id := e.seedParty(t, today().AddDays(-1), today().AddDays(1), bookings.StatusDelivered)
-	w := e.act(id, "collected", map[string]int{"chairs": 23, "tables6": 4, "coolers": 1})
+	w := e.act(id, "collected", map[string]int{"chairs": 23, "tables6": 4, "coolers": 1, "fourInARow": 0, "stackingBlocks": 0})
 	wantStatus(t, w, http.StatusOK, "")
 	if got := decode(t, w); got["missingItems"] != true || got["countsOut"].(map[string]any)["chairs"] != float64(24) {
 		t.Errorf("body = %v", got)
@@ -208,7 +208,7 @@ func TestShortPartyDeliveryHoldsBalanceAndExposesCountsOutOnDayStop(t *testing.T
 	}
 	id := e.seed(hid, bookings.StatusConfirmed, func(b *bookings.Booking) {
 		b.Trip.DropoffDate, b.Trip.PickupDate = drop, pick
-		b.Product, b.Items = "party", map[string]int{"chairs": 24, "tables6": 4, "coolers": 1}
+		b.Product, b.Items = "party", map[string]int{"chairs": 24, "tables6": 4, "coolers": 1, "fourInARow": 0, "stackingBlocks": 0}
 		b.StripeCustomerID = "cus_party_short"
 		b.PaymentMethodID = "pm_party_short"
 		b.Quote.TotalCents = 15799
@@ -223,7 +223,7 @@ func TestShortPartyDeliveryHoldsBalanceAndExposesCountsOutOnDayStop(t *testing.T
 
 	w := e.act(id, "delivered", map[string]any{
 		"revision": b.Revision,
-		"items":    map[string]int{"chairs": 20, "tables6": 4, "coolers": 1},
+		"items":    map[string]int{"chairs": 20, "tables6": 4, "coolers": 1, "fourInARow": 0, "stackingBlocks": 0},
 	})
 	wantStatus(t, w, http.StatusOK, "")
 	got := decode(t, w)
@@ -352,7 +352,7 @@ func TestManageShortDeliveryHidesPinnedBalanceAndBlockWarnsOnPartyReturn(t *test
 	b = e.booking(t, id)
 	wantStatus(t, e.act(id, "delivered", map[string]any{
 		"revision": b.Revision,
-		"items":    map[string]int{"chairs": 20, "tables6": 4, "coolers": 0},
+		"items":    map[string]int{"chairs": 20, "tables6": 4, "coolers": 0, "fourInARow": 0, "stackingBlocks": 0},
 	}), http.StatusOK, "")
 
 	viewReq := httptest.NewRequest(http.MethodGet, "/api/manage/"+token, nil)

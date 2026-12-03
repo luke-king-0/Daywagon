@@ -68,6 +68,7 @@ func TestPartyItemsLine(t *testing.T) {
 	}{
 		{map[string]int{"chairs": 1}, "1 chair"},
 		{map[string]int{"chairs": 2, "tables6": 1}, "2 chairs and 1 6 ft table"},
+		{map[string]int{pricing.Chairs: 2, pricing.FourInARow: 1, pricing.StackingBlocks: 1}, "2 chairs, 1 giant four-in-a-row set and 1 giant stacking block set"},
 		{map[string]int{}, "your items"},
 	} {
 		if got := PartyItemsLine(tc.items); got != tc.want {

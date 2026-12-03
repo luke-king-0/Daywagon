@@ -30,11 +30,13 @@ func TestSeedInventoryIncludesPartyProducts(t *testing.T) {
 		product string
 		owned   string
 	}{
-		BigTotes: {"moving-kit", "30"},
-		Dollies:  {"moving-kit", "2"},
-		Chairs:   {pricing.Party, "48"},
-		Tables6:  {pricing.Party, "8"},
-		Coolers:  {pricing.Party, "4"},
+		BigTotes:               {"moving-kit", "30"},
+		Dollies:                {"moving-kit", "2"},
+		Chairs:                 {pricing.Party, "48"},
+		Tables6:                {pricing.Party, "8"},
+		Coolers:                {pricing.Party, "4"},
+		pricing.FourInARow:     {pricing.Party, "1"},
+		pricing.StackingBlocks: {pricing.Party, "1"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("seeded %d rows, want %d", len(got), len(want))

@@ -21,6 +21,7 @@ func TestPartyQuotesMatchDesignTable(t *testing.T) {
 		{"24 guests", map[string]int{"chairs": 24, "tables6": 4}, 16100, 1087, 17187, 2500, 14687},
 		{"40 guests", map[string]int{"chairs": 40, "tables6": 6}, 24100, 1627, 25727, 2500, 23227},
 		{"with cooler", map[string]int{"chairs": 20, "tables6": 2, "coolers": 1}, 13500, 911, 14411, 2500, 11911},
+		{"with both games", map[string]int{Chairs: 16, Tables6: 4, FourInARow: 1, StackingBlocks: 1}, 20500, 1384, 21884, 2500, 19384},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -97,6 +98,8 @@ func TestPartyValidationErrors(t *testing.T) {
 		want error
 	}{
 		{"cooler only", Input{Product: Party, Plan: PartyPlan, Items: map[string]int{"coolers": 2}, SelfPickup: true, SelfReturn: true}, ErrPartyItems},
+		{"games only", Input{Product: Party, Plan: PartyPlan, Items: map[string]int{FourInARow: 1, StackingBlocks: 1}, SelfPickup: true, SelfReturn: true}, ErrPartyItems},
+		{"over max games", Input{Product: Party, Plan: PartyPlan, Items: map[string]int{Chairs: 16, FourInARow: 2}, SelfPickup: true, SelfReturn: true}, ErrPartyItems},
 		{"below pickup minimum", Input{Product: Party, Plan: PartyPlan, Items: map[string]int{"chairs": 10}, SelfPickup: true, SelfReturn: true}, ErrPartyPickupMinimum},
 		{"empty items", Input{Product: Party, Plan: PartyPlan, Items: map[string]int{}, SelfPickup: true, SelfReturn: true}, ErrPartyItems},
 		{"below delivery minimum", Input{Product: Party, Plan: PartyPlan, Items: map[string]int{"chairs": 10}, DropoffMiles: near, PickupMiles: &near}, ErrPartyMinimum},

@@ -28,7 +28,7 @@ export function itemsCents(items: PartyItems, cfg: PartyPricing): number {
   );
 }
 
-// True when the order has something worth a trip: a chair or a table (a cooler alone is not).
+// A party order must include a chair or table. Coolers and games are add-ons.
 export const hasPartyBasics = (items: PartyItems) =>
   (items.chairs ?? 0) > 0 || (items.tables6 ?? 0) > 0;
 
@@ -76,7 +76,14 @@ export function PartyPicker(props: {
               class={matchedPreset === g ? 'guest-pick on' : 'guest-pick'}
               aria-label={`${g} guests, ${partyEquipment(itemsForGuests(g, cfg))}, ${dollars(itemsCents(itemsForGuests(g, cfg), cfg))}`}
               aria-pressed={matchedPreset === g}
-              onClick={() => props.onChange(itemsForGuests(g, cfg))}
+              onClick={() => {
+                const preset = itemsForGuests(g, cfg);
+                props.onChange({
+                  ...items,
+                  chairs: preset.chairs,
+                  tables6: preset.tables6,
+                });
+              }}
             >
               {g} guests
               <span>{partyEquipment(itemsForGuests(g, cfg))}</span>
@@ -108,7 +115,9 @@ export function PartyPicker(props: {
               price={
                 sku === 'coolers'
                   ? `${dollars(item.priceCents)} each · ice not included`
-                  : `${dollars(item.priceCents)} each`
+                  : sku === 'fourInARow' || sku === 'stackingBlocks'
+                    ? `${dollars(item.priceCents)} for the weekend · add-on`
+                    : `${dollars(item.priceCents)} each`
               }
               noun={stepperNoun}
               max={item.max}
@@ -134,10 +143,9 @@ export function PartyPicker(props: {
           ? `${dollars(minimum)} equipment minimum for pick-up and return.`
           : `${dollars(cfg.minOrderCents)} equipment minimum for delivery.`}
       </p>
-      {!hasPartyBasics(items) && (items.coolers ?? 0) > 0 && (
+      {!hasPartyBasics(items) && total > 0 && (
         <p class="party-help" role="status">
-          Add at least one chair or table. We don&apos;t deliver a cooler on its
-          own.
+          Add at least one chair or table to rent party add-ons.
         </p>
       )}
       {short && (

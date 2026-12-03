@@ -122,7 +122,7 @@ func TestPartyAvailabilityHoldBookingAndManageFlow(t *testing.T) {
 
 	// 1. Availability for party SKUs.
 	aw := httptest.NewRecorder()
-	r.ServeHTTP(aw, httptest.NewRequest(http.MethodGet, "/api/availability?from="+fri1.String()+"&to="+mon2.String()+"&product=party&chairs=24&tables6=4", nil))
+	r.ServeHTTP(aw, httptest.NewRequest(http.MethodGet, "/api/availability?from="+fri1.String()+"&to="+mon2.String()+"&product=party&chairs=24&tables6=4&fourInARow=1&stackingBlocks=1", nil))
 	if aw.Code != http.StatusOK {
 		t.Fatalf("availability: %d %s", aw.Code, aw.Body)
 	}
@@ -145,7 +145,7 @@ func TestPartyAvailabilityHoldBookingAndManageFlow(t *testing.T) {
 
 	// 2. Hold requires partyDate.
 	noPartyReq := httptest.NewRequest(http.MethodPost, "/api/holds", strings.NewReader(
-		`{"product":"party","items":{"chairs":24,"tables6":4},"dropoffDate":"`+fri1.String()+`","dropoffWindow":"wkd-1700","pickupDate":"`+sun1.String()+`","pickupWindow":"wke-1400","plan":"party-weekend"}`))
+		`{"product":"party","items":{"chairs":24,"tables6":4,"fourInARow":1,"stackingBlocks":1},"dropoffDate":"`+fri1.String()+`","dropoffWindow":"wkd-1700","pickupDate":"`+sun1.String()+`","pickupWindow":"wke-1400","plan":"party-weekend"}`))
 	noPartyReq.Header.Set("Content-Type", "application/json")
 	noPartyHold := httptest.NewRecorder()
 	r.ServeHTTP(noPartyHold, noPartyReq)
@@ -155,7 +155,7 @@ func TestPartyAvailabilityHoldBookingAndManageFlow(t *testing.T) {
 
 	// Valid party hold.
 	holdReq := httptest.NewRequest(http.MethodPost, "/api/holds", strings.NewReader(
-		`{"product":"party","items":{"chairs":24,"tables6":4},"partyDate":"`+sat1.String()+`","dropoffDate":"`+fri1.String()+`","dropoffWindow":"wkd-1700","pickupDate":"`+sun1.String()+`","pickupWindow":"wke-1400","plan":"party-weekend"}`))
+		`{"product":"party","items":{"chairs":24,"tables6":4,"fourInARow":1,"stackingBlocks":1},"partyDate":"`+sat1.String()+`","dropoffDate":"`+fri1.String()+`","dropoffWindow":"wkd-1700","pickupDate":"`+sun1.String()+`","pickupWindow":"wke-1400","plan":"party-weekend"}`))
 	holdReq.Header.Set("Content-Type", "application/json")
 	hw := httptest.NewRecorder()
 	r.ServeHTTP(hw, holdReq)
@@ -173,7 +173,7 @@ func TestPartyAvailabilityHoldBookingAndManageFlow(t *testing.T) {
 	bw := httptest.NewRecorder()
 	partyBody := `{
 		"product":"party",
-		"items":{"chairs":24,"tables6":4,"coolers":0},
+		"items":{"chairs":24,"tables6":4,"coolers":0,"fourInARow":1,"stackingBlocks":1},
 		"submissionId":"11111111-1111-4111-8111-111111111111",
 		"holdId":"` + holdResp.HoldID + `",
 		"plan":"party-weekend",
@@ -232,7 +232,7 @@ func TestPartyAvailabilityHoldBookingAndManageFlow(t *testing.T) {
 	if err := json.Unmarshal(sw.Body.Bytes(), &status); err != nil {
 		t.Fatalf("decode status: %v", err)
 	}
-	if status.Product != pricing.Party || status.PartyDate != sat1.String() || status.Items["chairs"] != 24 || status.Items["coolers"] != 0 {
+	if status.Product != pricing.Party || status.PartyDate != sat1.String() || status.Items["chairs"] != 24 || status.Items["coolers"] != 0 || status.Items[pricing.FourInARow] != 1 || status.Items[pricing.StackingBlocks] != 1 {
 		t.Errorf("unexpected status: %+v", status)
 	}
 	wantDeadline := dateAtNY(t, fri1.AddDays(-2), 17)
@@ -250,13 +250,13 @@ func TestPartyAvailabilityHoldBookingAndManageFlow(t *testing.T) {
 	if err := json.Unmarshal(mw.Body.Bytes(), &mv); err != nil {
 		t.Fatalf("decode manage view: %v", err)
 	}
-	if mv.Product != pricing.Party || mv.PartyDate != sat1.String() || mv.CancelFreeHours != 48 || mv.Items["chairs"] != 24 || mv.Items["tables6"] != 4 {
+	if mv.Product != pricing.Party || mv.PartyDate != sat1.String() || mv.CancelFreeHours != 48 || mv.Items["chairs"] != 24 || mv.Items["tables6"] != 4 || mv.Items[pricing.FourInARow] != 1 || mv.Items[pricing.StackingBlocks] != 1 {
 		t.Errorf("unexpected manage view: %+v", mv)
 	}
 
 	// 6. Manage availability works for party bookings and excludes own hold.
 	maw := httptest.NewRecorder()
-	r.ServeHTTP(maw, httptest.NewRequest(http.MethodGet, "/api/manage/"+token+"/availability?from="+fri1.String()+"&to="+mon2.String()+"&product=party&chairs=24&tables6=4", nil))
+	r.ServeHTTP(maw, httptest.NewRequest(http.MethodGet, "/api/manage/"+token+"/availability?from="+fri1.String()+"&to="+mon2.String()+"&product=party&chairs=24&tables6=4&fourInARow=1&stackingBlocks=1", nil))
 	if maw.Code != http.StatusOK {
 		t.Fatalf("manage availability: %d %s", maw.Code, maw.Body)
 	}
