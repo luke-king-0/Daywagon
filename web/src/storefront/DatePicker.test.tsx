@@ -109,7 +109,7 @@ function Harness(props: {
   });
   return (
     <>
-      <DatePicker sel={sel} />
+      <DatePicker sel={sel} outboundLocation="Confirmed delivery address" />
       <button
         type="button"
         disabled={!sel.canHold}
@@ -438,10 +438,15 @@ describe('date picker', () => {
     expect(screen.getByText('Delivery Sat Dec 5 · 8–11 AM')).toBeTruthy();
     pickSat12();
     expect(
-      screen.getByText(
-        'Delivery Sat Dec 5, 8–11 AM · Collection Sat Dec 12, 1–4 PM',
+      within(screen.getByRole('region', { name: 'Your schedule' })).getByText(
+        '1–4 PM',
       ),
     ).toBeTruthy();
+    const schedule = within(
+      screen.getByRole('region', { name: 'Your schedule' }),
+    );
+    expect(schedule.getByText('Confirmed delivery address')).toBeTruthy();
+    expect(schedule.getAllByRole('listitem')).toHaveLength(2);
     fireEvent.click(hold);
     const status = await screen.findByRole('status');
     await waitFor(() =>
@@ -756,7 +761,9 @@ describe('date picker', () => {
     fireEvent.click(sat12);
     expect(sat12.getAttribute('aria-pressed')).toBe('true');
     expect(
-      screen.getByText('Delivery Sat Dec 5, 8–11 AM · Return by Sat Dec 12'),
+      within(screen.getByRole('region', { name: 'Your schedule' })).getByText(
+        'Return by',
+      ),
     ).toBeTruthy();
     expect(screen.getByText('Scheduled rental: 7 days.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));

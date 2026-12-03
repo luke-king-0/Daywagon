@@ -1237,16 +1237,18 @@ export function QuotePage() {
                         </dt>
                         <dd>{equipment}</dd>
                       </div>
-                      {handoffAddresses.map(({ label, address }) => (
-                        <div key={label}>
-                          <dt>{label}</dt>
-                          <dd>{address}</dd>
-                        </div>
-                      ))}
                     </dl>
                   </section>
                   <DatePicker
                     sel={selection}
+                    outboundLocation={selfPickup ? handoff : dropoff?.label}
+                    returnLocation={
+                      selfReturn
+                        ? handoff
+                        : party
+                          ? dropoff?.label
+                          : pickup?.label
+                    }
                     adjustParty={(limits) => {
                       setPartyItems((cur) => ({ ...cur, ...limits }));
                       show('quote', 'replace');

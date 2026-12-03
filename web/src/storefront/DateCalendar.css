@@ -110,3 +110,38 @@
 .dc-choices {
   display: contents;
 }
+
+.dp-appointments {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-10);
+  padding: var(--space-12);
+  overflow-wrap: anywhere;
+}
+
+.dp-appointments h2,
+.dp-appointments p {
+  margin: 0;
+}
+
+.dp-appointments ol {
+  display: grid;
+  gap: var(--space-8);
+  list-style: none;
+  margin: var(--space-8) 0;
+  padding: 0;
+}
+
+.dp-appointments li {
+  display: grid;
+  border-inline-start: 3px solid var(--green);
+  background: var(--green-tint);
+  border-radius: var(--radius-10);
+  padding: var(--space-8) var(--space-12);
+}
+
+.dp-appointments li.dp-event {
+  border-inline-start-style: dashed;
+  border-inline-start-color: var(--muted);
+  background: var(--hairline);
+}
