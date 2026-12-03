@@ -38,11 +38,10 @@ func dateAtNY(t *testing.T, d calendar.Date, hour int) time.Time {
 func TestPartyQuotePricingAndDemand(t *testing.T) {
 	rec := &fakeRecorder{}
 	r := fixtureRouter(RouterDeps{
-		Config:       config.Config{Hub: testHub, Stage: "dev", SelfPickupEnabled: true},
-		Routes:       newFakeRoutes(),
-		Demand:       rec,
-		Payments:     &payments.Fake{},
-		TaxRehearsal: &TaxRehearsal{},
+		Config:   config.Config{Hub: testHub, Stage: "dev", SelfPickupEnabled: true},
+		Routes:   newFakeRoutes(),
+		Demand:   rec,
+		Payments: &payments.Fake{},
 	})
 
 	// GET /api/pricing exposes party catalogue.
@@ -113,14 +112,13 @@ func TestPartyAvailabilityHoldBookingAndManageFlow(t *testing.T) {
 	cfg := config.Config{Stage: "local", Hub: testHub, PublicBaseURL: "https://rent.example.test"}
 	fc := funnel.NewMemory()
 	r := fixtureRouter(RouterDeps{
-		Config:       cfg,
-		Places:       pl,
-		Routes:       newFakeRoutes(),
-		Stock:        st,
-		Payments:     pay,
-		Bookings:     bs,
-		Funnel:       fc,
-		TaxRehearsal: &TaxRehearsal{},
+		Config:   cfg,
+		Places:   pl,
+		Routes:   newFakeRoutes(),
+		Stock:    st,
+		Payments: pay,
+		Bookings: bs,
+		Funnel:   fc,
 	})
 
 	// 1. Availability for party SKUs.

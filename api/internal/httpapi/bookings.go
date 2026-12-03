@@ -446,7 +446,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			return
 		}
 
-		if rehearsal != nil && req.Product != pricing.Party {
+		if rehearsal != nil {
 			if !req.SelfPickup && dropPlace.PlaceID != req.Dropoff.PlaceID {
 				writeQuoteError(r.Context(), w, pricing.ErrTaxUnresolved)
 				return

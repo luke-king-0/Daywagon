@@ -54,9 +54,11 @@ func TestTaxRehearsalCheckout(t *testing.T) {
 	for _, tc := range []struct {
 		state      string
 		selfPickup bool
-	}{{"OH", false}, {"KY", false}, {"OH", true}, {"KY", true}} {
+		party      bool
+	}{{"OH", false, false}, {"KY", false, false}, {"OH", true, false}, {"KY", true, false},
+		{"OH", false, true}, {"KY", false, true}, {"OH", true, true}, {"KY", true, true}} {
 		state := tc.state
-		t.Run(fmt.Sprintf("%s/selfPickup=%t", state, tc.selfPickup), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s/party=%t/selfPickup=%t", state, tc.party, tc.selfPickup), func(t *testing.T) {
 			e := newWebhookEnv()
 			e.cfg.Stage = "local"
 			confirmedCalendar(t)
@@ -75,6 +77,9 @@ func TestTaxRehearsalCheckout(t *testing.T) {
 			fixture := &TaxRehearsal{Date: "2026-12-03", OhioFixture: ohio, Handoff: address, Delivery: map[string]pricing.TaxAddress{
 				"near": address, "collection": {Street: "2 Other St", City: "Other City", State: other, ZIP: "41071"},
 			}}
+			if tc.selfPickup {
+				fixture.Delivery["near"] = fixture.Delivery["collection"]
+			}
 			h := fixtureRouter(RouterDeps{Config: e.cfg, Places: taxFixturePlaces{e.places}, Routes: e.routes, Stock: e.stock, Bookings: e.bookings, Payments: e.pay, TaxRehearsal: fixture})
 			call := func(method, path, body string) *httptest.ResponseRecorder {
 				w := httptest.NewRecorder()
@@ -83,22 +88,61 @@ func TestTaxRehearsalCheckout(t *testing.T) {
 				h.ServeHTTP(w, r)
 				return w
 			}
-			q := call(http.MethodPost, "/api/quote", fmt.Sprintf(`{"pricingModel":"visit-zones","selfPickup":%t,"dropoffPlaceId":"near","dropoff":{"lat":0,"lng":0},"pickup":{"lat":39.036,"lng":-84.23}}`, tc.selfPickup))
+			quoteBody := fmt.Sprintf(`{"pricingModel":"visit-zones","selfPickup":%t,"dropoffPlaceId":"near","dropoff":{"lat":0,"lng":0},"pickup":{"lat":39.036,"lng":-84.23}}`, tc.selfPickup)
+			const partySelection = `"product":"party","plan":"party-weekend","items":{"chairs":24,"tables6":4,"fourInARow":1}`
+			if tc.party {
+				quoteBody = fmt.Sprintf(`{"pricingModel":"visit-zones",%s,"selfPickup":%t,"selfReturn":%t,"dropoffPlaceId":"near"}`, partySelection, tc.selfPickup, tc.selfPickup)
+			}
+			q := call(http.MethodPost, "/api/quote", quoteBody)
 			wantStatus(t, q, http.StatusOK, "")
 			var estimate pricing.Result
 			if err := json.Unmarshal(q.Body.Bytes(), &estimate); err != nil {
 				t.Fatal(err)
 			}
 			rate := int64(600)
+			jurisdiction := "KY"
 			if state == "OH" {
 				rate = 700
+				jurisdiction = "39025"
 			}
-			if estimate.Tax == nil || estimate.Tax.RateBasisPoints != rate || estimate.Tax.Date != fixture.Date ||
+			if estimate.Tax == nil || estimate.Tax.RateBasisPoints != rate || estimate.Tax.Date != fixture.Date || estimate.Tax.Jurisdiction != jurisdiction ||
 				estimate.Tax.TaxableCents != estimate.SubtotalCents || estimate.TaxCents != (estimate.SubtotalCents*rate+5000)/10000 {
 				t.Fatalf("wrong possession tax: %+v", estimate)
 			}
-			hold := e.holdWith(t, "wke-0800", tc.selfPickup, 0)
+			var hold string
+			var partyTrip string
+			if tc.party {
+				sat := nextSaturday(10)
+				dropWin, pickWin := "wkd-1700", "wke-1400"
+				if tc.selfPickup {
+					pickWin = "wke-0800"
+				}
+				partyTrip = fmt.Sprintf(`%s,"partyDate":%q,"dropoffDate":%q,"pickupDate":%q,"dropoffWindow":%q,"pickupWindow":%q,"selfPickup":%t,"selfReturn":%t`, partySelection, sat, sat.AddDays(-1), sat.AddDays(1), dropWin, pickWin, tc.selfPickup, tc.selfPickup)
+				w := call(http.MethodPost, "/api/holds", "{"+partyTrip+"}")
+				wantStatus(t, w, http.StatusCreated, "")
+				hold = decode(t, w)["holdId"].(string)
+				var lineTotal int64
+				var hasGame bool
+				for _, line := range estimate.Lines {
+					lineTotal += line.AmountCents
+					if line.Code == pricing.FourInARow && line.AmountCents > 0 {
+						hasGame = true
+					}
+				}
+				if !hasGame || lineTotal != estimate.Tax.TaxableCents {
+					t.Fatalf("fixture taxable subtotal must include the rented game: %+v", estimate)
+				}
+			} else {
+				hold = e.holdWith(t, "wke-0800", tc.selfPickup, 0)
+			}
 			book := func(total int64) string {
+				if tc.party {
+					dropoff := ""
+					if !tc.selfPickup {
+						dropoff = `,"dropoff":{"placeId":"near"}`
+					}
+					return fmt.Sprintf(`{%s%s,"holdId":%q,"submissionId":%q,"contact":%s,"agreedTerms":true,"termsVersion":%q,"acceptedTotalCents":%d}`, partyTrip, dropoff, hold, testSubmissionID, goodContact, pricing.DefaultConfig().TermsVersion, total)
+				}
 				if tc.selfPickup {
 					request := strings.Replace(pickupBookBody(hold, true, false, ""), `"placeId":"near"`, `"placeId":"collection"`, 1)
 					return strings.TrimSuffix(request, "}") + fmt.Sprintf(`,"acceptedTotalCents":%d}`, total)
@@ -140,12 +184,17 @@ func TestTaxRehearsalCheckout(t *testing.T) {
 			e.pay.LoseCreateReply = false
 			retry := call(http.MethodPost, "/api/bookings", body)
 			wantStatus(t, retry, http.StatusOK, "")
-			if decodeBookingResp(t, retry).BookingID != id || e.pay.SessionsCreated() != 1 || ohio.calls != calls {
+			replayed := decodeBookingResp(t, retry)
+			if replayed.BookingID != id || e.pay.SessionsCreated() != 1 || ohio.calls != calls {
 				t.Fatal("replay repriced or opened a duplicate payment")
 			}
 			saved := e.booking(t, id)
 			if saved.Quote.TotalCents != accepted.TotalCents || saved.Quote.Tax == nil || *saved.Quote.Tax != *accepted.Tax {
 				t.Fatalf("booking tax changed: %+v", saved.Quote)
+			}
+			session, err := e.pay.RetrieveSession(context.Background(), saved.SessionID)
+			if err != nil || replayed.CheckoutURL != session.URL {
+				t.Fatalf("replay did not return the saved checkout session: %+v %v", session, err)
 			}
 			e.event("evt_tax", payments.EventCompleted, id)
 			e.pay.ParseEvent.SessionID = saved.SessionID
@@ -219,12 +268,17 @@ func TestTaxRehearsalDisabledOutsideFakeEnvironments(t *testing.T) {
 	}{
 		{"production with fake payments", "prod", &payments.Fake{}},
 		{"local with real processor", "local", &payments.Stripe{}},
+		{"default dev", "dev", &payments.Fake{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newWebhookEnv()
 			e.cfg.Stage = tc.stage
-			h := fixtureRouter(RouterDeps{Config: e.cfg, Routes: e.routes, Payments: tc.pay, TaxRehearsal: &TaxRehearsal{}})
-			req := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(`{"pricingModel":"visit-zones","dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":39.036,"lng":-84.23}}`))
+			fixture := &TaxRehearsal{}
+			if tc.stage == "dev" {
+				fixture = nil
+			}
+			h := fixtureRouter(RouterDeps{Config: e.cfg, Routes: e.routes, Payments: tc.pay, TaxRehearsal: fixture})
+			req := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(quoteBody(`{"product":"party","items":{"chairs":24,"tables6":4},"dropoff":{"lat":39.036,"lng":-84.23}}`)))
 			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, req)
@@ -233,7 +287,7 @@ func TestTaxRehearsalDisabledOutsideFakeEnvironments(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &q); err != nil {
 				t.Fatal(err)
 			}
-			if q.Tax != nil {
+			if q.Tax != nil || q.TotalCents != 17187 || q.TaxCents != 1087 {
 				t.Fatalf("unexpected rehearsal tax in legacy quote: %+v", q)
 			}
 		})

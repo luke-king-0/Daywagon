@@ -94,7 +94,7 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder, provider 
 		}
 		// A drop-off sent with selfPickup is ignored, so it is never routed or logged.
 		var dropoff *pricing.Point
-		if rehearsal != nil && req.Product != pricing.Party && !req.SelfPickup {
+		if rehearsal != nil && !req.SelfPickup {
 			if provider == nil || req.DropoffPlaceID == "" || len(req.DropoffPlaceID) > maxPlaceIDLen {
 				writeQuoteError(r.Context(), w, pricing.ErrTaxUnresolved)
 				return
@@ -140,7 +140,9 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder, provider 
 		}
 		// A pickup sent with selfReturn is ignored, so it is never routed or logged.
 		var pickup *pricing.Point
-		if !req.SelfReturn {
+		if !req.SelfReturn && rehearsal != nil && req.Product == pricing.Party {
+			pickup = dropoff // Party delivery and collection use the same verified location.
+		} else if !req.SelfReturn {
 			if req.Product == pricing.Party {
 				req.Pickup = req.Dropoff
 			}
@@ -170,7 +172,7 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder, provider 
 			writePriceError(r.Context(), w, err)
 			return
 		}
-		if rehearsal != nil && req.Product != pricing.Party {
+		if rehearsal != nil {
 			pr.res, err = rehearsal.apply(r.Context(), pr, req.DropoffPlaceID)
 			if err != nil {
 				writeQuoteError(r.Context(), w, err)

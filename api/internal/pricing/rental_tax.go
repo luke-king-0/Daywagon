@@ -28,7 +28,7 @@ type TaxSnapshot struct {
 func QuoteWithRentalTax(cfg Config, in Input, tax TaxSnapshot) (Result, error) {
 	_, err := time.Parse(time.DateOnly, tax.Date)
 	if err != nil || strings.TrimSpace(tax.Source) == "" || strings.TrimSpace(tax.Jurisdiction) == "" ||
-		tax.RateBasisPoints <= 0 || tax.RateBasisPoints > 10000 || tax.TaxableCents < 0 || in.Product == Party {
+		tax.RateBasisPoints <= 0 || tax.RateBasisPoints > 10000 || tax.TaxableCents < 0 {
 		return Result{}, ErrTaxUnresolved
 	}
 	return quote(cfg, in, &tax)

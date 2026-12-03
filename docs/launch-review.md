@@ -72,7 +72,7 @@ Founder and adviser decisions remain open on registrations, which date sets the 
 
 ### Offline HTTP rehearsal
 
-Run `cd api && go test ./internal/httpapi -run TestTaxRehearsalCheckout -count=1`. The harness injects structured addresses keyed by fixture place IDs and a configured handoff address, then uses fake payments. Deployment startup does not inject this configuration. The fixtures use December 3, 2026 and the whole pre-tax subtotal, including rental, add-ons and visits. These are test assumptions, not approved tax rules. The final stop never sets tax. Unknown addresses and empty Ohio rates block payment. The tests simulate a revised total, a dropped checkout reply, deposit confirmation and a balance charge at the saved amount. The default storefront still uses the legacy estimate.
+Run `cd api && go test ./internal/httpapi -run TestTaxRehearsalCheckout -count=1`. The harness covers Moving and Party for both delivery and self-pickup in Ohio and Kentucky. It injects structured addresses keyed by fixture place IDs and a configured handoff address, then uses fake payments. Deployment startup does not inject this configuration. The fixtures use December 3, 2026 and the whole pre-tax subtotal, including rental, rented extras such as Party games, and visits. These are test assumptions, not approved tax rules. The final stop never sets tax. Unknown addresses and empty Ohio rates block payment. The tests simulate a revised total, a dropped checkout reply, deposit confirmation and a balance charge at the saved amount. The default storefront still uses the legacy estimate.
 
 ## Referral pilot shortlist
 
