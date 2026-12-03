@@ -89,6 +89,11 @@ function Trip({ b }: { b: Booking }) {
           </span>
         </p>
       )}
+      {b.product === 'party' && b.partyDate && (
+        <p>
+          <strong>Party date:</strong> {formatDay(b.partyDate)}
+        </p>
+      )}
       <ul class="rp-trip route-rail" aria-label="Booking stops">
         <li
           class="route-stop"
@@ -429,11 +434,12 @@ export function ReturnPage(props: {
       <Shell title="Payment not completed">
         <p>Payment wasn't completed. Your dates are held for now.</p>
         <p>
-          Enter the phone number on your booking at{' '}
+          Open{' '}
           <a class="rp-link" href="/?page=reservation">
-            Sign in to pay the deposit
-          </a>
-          .
+            Manage reservation
+          </a>{' '}
+          and verify the phone number on your booking. Open the matching
+          reservation from the list, then choose Pay the deposit.
         </p>
         <Home />
       </Shell>

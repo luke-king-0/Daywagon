@@ -734,7 +734,7 @@ describe('booking detail', () => {
       screen.getByText('Deposit').nextElementSibling?.textContent,
     ).toContain('$25.00');
     expect(screen.getByText(/Booked Nov 28, 2026/)).toBeTruthy();
-    expect(screen.getByText('Sat Dec 5, Sat 8–11 AM')).toBeTruthy();
+    expect(screen.getByText('Sat Dec 5, 8–11 AM')).toBeTruthy();
   });
 });
 
@@ -1279,6 +1279,7 @@ describe('more booking and day paths', () => {
     const b = {
       ...BOOKING,
       selfPickup: true,
+      selfReturn: true,
       dropoff: undefined,
       pickup: undefined,
       handoff: {
@@ -1291,8 +1292,30 @@ describe('more booking and day paths', () => {
     open('#/admin/booking/abc');
     expect(await screen.findByText('Amelia, OH')).toBeTruthy();
     expect(screen.getByText('Text on arrival')).toBeTruthy();
-    expect(screen.getByText(/customer picks up/)).toBeTruthy();
+    expect(
+      screen.getByText('Customer pick-up', { selector: 'dt' }),
+    ).toBeTruthy();
+    expect(
+      screen.getByText('Customer return', { selector: 'dt' }),
+    ).toBeTruthy();
+    expect(screen.getByText('Sat Dec 5, 8–11 AM')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Directions' })).toBeNull();
+  });
+
+  it('pairs customer pickup and doorstep collection with their own appointments', async () => {
+    const b = { ...BOOKING, selfPickup: true, dropoff: undefined };
+    stub(signedIn({ 'GET /api/admin/bookings/abc': json(b) }));
+    open('#/admin/booking/abc');
+    const dates = (
+      await screen.findByRole('heading', { name: 'Rental dates' })
+    ).closest('section')!;
+    expect(
+      within(dates).getByText('Customer pick-up').nextElementSibling
+        ?.textContent,
+    ).toBe('Sat Dec 5, 8–11 AM');
+    expect(
+      within(dates).getByText('Collection').nextElementSibling?.textContent,
+    ).toBe('Sat Dec 12, 1–4 PM');
   });
 
   it('a 500 on the day shows an error and Try again loads it', async () => {

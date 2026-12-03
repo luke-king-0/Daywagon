@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/preact';
 import { App } from '../App';
 import { resetSource } from '../source';
@@ -210,7 +211,7 @@ describe('return page', () => {
     expect(screen.getByText(/No payment was taken/)).toBeTruthy();
   });
 
-  it('names a party rental and cross-sells totes, without any tote wording about the order', async () => {
+  it('shows the party date separately from handoff dates and cross-sells totes', async () => {
     vi.useFakeTimers();
     visit('?booking=b1&status=success', [
       () =>
@@ -218,6 +219,10 @@ describe('return page', () => {
           booking({
             product: 'party',
             items: { chairs: 24, tables6: 4, coolers: 1 },
+            partyDate: '2026-12-12',
+            dropoffDate: '2026-12-11',
+            dropoffWindowLabel: 'Fri 5–7 PM',
+            pickupDate: '2026-12-13',
             totalCents: 15799,
             balanceCents: 13299,
           }),
@@ -228,6 +233,13 @@ describe('return page', () => {
       screen.getByRole('heading', { name: 'Your party rental' }),
     ).toBeTruthy();
     expect(screen.getByText('24 chairs, 4 6 ft tables, 1 cooler')).toBeTruthy();
+    expect(screen.getByText('Party date:').parentElement?.textContent).toBe(
+      'Party date: Sat Dec 12',
+    );
+    const stops = within(screen.getByRole('list', { name: 'Booking stops' }));
+    expect(stops.getByText('Delivery: Fri Dec 11, 5–7 PM')).toBeTruthy();
+    expect(stops.getByText('Collection: Sun Dec 13, 1–4 PM')).toBeTruthy();
+    expect(stops.queryByText('Party date:')).toBeNull();
     expect(screen.getByText(/stacked at a ground-level spot/)).toBeTruthy();
     expect(screen.getByText(/at least 48 hours before delivery/)).toBeTruthy();
     expect(
@@ -236,6 +248,14 @@ describe('return page', () => {
         .getAttribute('href'),
     ).toBe('/?rent=moving');
     expect(screen.queryByText(/Hosting a housewarming/)).toBeNull();
+  });
+
+  it('does not guess a party date when the receipt has no party date', async () => {
+    visit('?booking=b1&status=success', [
+      () => json(booking({ product: 'party' })),
+    ]);
+    await screen.findByRole('heading', { name: 'Booking confirmed' });
+    expect(screen.queryByText('Party date:')).toBeNull();
   });
 
   it('cross-sells party rentals on a tote confirmation and shows no party card', async () => {
@@ -625,11 +645,13 @@ describe('return page', () => {
         "Payment wasn't completed. Your dates are held for now.",
       ),
     ).toBeTruthy();
-    expect(
-      screen
-        .getByRole('link', { name: 'Sign in to pay the deposit' })
-        .getAttribute('href'),
-    ).toBe('/?page=reservation');
+    const link = within(screen.getByRole('main')).getByRole('link', {
+      name: 'Manage reservation',
+    });
+    expect(link.getAttribute('href')).toBe('/?page=reservation');
+    expect(link.parentElement?.textContent).toBe(
+      'Open Manage reservation and verify the phone number on your booking. Open the matching reservation from the list, then choose Pay the deposit.',
+    );
     expect(document.querySelector('a[href*="manage="]')).toBeNull();
     expect(screen.queryByText(/manage=sample/)).toBeNull();
   });
@@ -638,9 +660,10 @@ describe('return page', () => {
     visit('?booking=b1&status=cancel', [
       () => json(booking({ status: 'awaiting_payment' })),
     ]);
+    const receipt = within(await screen.findByRole('main'));
     expect(
       (
-        await screen.findByRole('link', { name: 'Sign in to pay the deposit' })
+        await receipt.findByRole('link', { name: 'Manage reservation' })
       ).getAttribute('href'),
     ).toBe('/?page=reservation');
   });
@@ -657,7 +680,9 @@ describe('return page', () => {
       ),
     ).toBeTruthy();
     expect(
-      screen.queryByRole('link', { name: 'Sign in to pay the deposit' }),
+      within(screen.getByRole('main')).queryByRole('link', {
+        name: 'Manage reservation',
+      }),
     ).toBeNull();
   });
 });

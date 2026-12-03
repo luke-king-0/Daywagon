@@ -368,7 +368,7 @@ describe('self-pickup dates and booking', () => {
     await screen.findByRole('switch', PICKUP_SWITCH);
     fireEvent.click(screen.getByRole('switch', RETURN_SWITCH));
     await pick(PICK, 'pick rd');
-    fireEvent.click(await readyQuoteAction());
+    fireEvent.click(await readyQuoteAction('Pick your dates'));
     await screen.findByRole('button', { name: /Saturday, December 5$/ });
     return s;
   }
@@ -463,14 +463,12 @@ describe('self-pickup changed after dates were chosen', () => {
       expect(
         (
           screen.getByRole('button', {
-            name: 'Pick delivery dates',
+            name: 'Pick your dates',
           }) as HTMLButtonElement
         ).disabled,
       ).toBe(false),
     );
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Pick delivery dates' }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: 'Pick your dates' }));
     await screen.findByRole('heading', { name: '1. Pick-up' });
     expect(screen.queryByText(/Delivery Sat Dec 5/)).toBeNull();
     expect(
