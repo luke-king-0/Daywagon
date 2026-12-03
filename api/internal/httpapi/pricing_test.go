@@ -47,10 +47,6 @@ func TestPricingSelfPickupAvailable(t *testing.T) {
 		}
 		return got
 	}
-	// Placeholders remain, so the env var alone leaves it off.
-	if r := get(config.Config{SelfPickupEnabled: true}); r.SelfPickupAvailable || r.HandoffLabel != "" {
-		t.Errorf("available with placeholders: %+v", r)
-	}
 	confirmedCalendar(t)
 	if r := get(config.Config{}); r.SelfPickupAvailable || r.HandoffLabel != "" {
 		t.Errorf("available without the env var: %+v", r)

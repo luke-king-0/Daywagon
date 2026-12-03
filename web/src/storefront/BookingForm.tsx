@@ -734,10 +734,8 @@ export function BookingForm(props: Props) {
           ) : (
             <>
               <p class="bf-verify-note">
-                Verify your mobile number before{' '}
-                {quote.needsReview ? 'saving your card' : 'paying your deposit'}
-                . Enter a 10-digit US mobile number to get a one-time code by
-                text.
+                We’ll text you a code to verify the number you’ll use to manage
+                this reservation.
               </p>
               <div class="verify-actions">
                 <button

@@ -202,8 +202,12 @@ describe('quote page', () => {
       'street-address',
     );
     expect(
-      screen.getByRole('button', { name: 'Pick delivery dates' }),
-    ).toHaveProperty('disabled', true);
+      screen.getByRole('button', { name: 'Enter delivery address' }),
+    ).toHaveProperty('disabled', false);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Enter delivery address' }),
+    );
+    expect(document.activeElement?.id).toBe('dropoff');
   });
 
   it('suggests, resolves a picked address and quotes with the right body', async () => {
@@ -760,7 +764,9 @@ describe('pricing from the API', () => {
     expect(
       await screen.findByRole('radio', { name: '2 weeks $179' }),
     ).toBeTruthy();
-    expect(screen.getByText('10 per pack · $30 per pack')).toBeTruthy();
+    expect(
+      screen.getByText('10 per pack · $30 per pack · 25 big totes total'),
+    ).toBeTruthy();
     expect(screen.queryByText('Small tote packs')).toBeNull();
     expect(
       screen.getByRole('button', { name: 'Add 10 big totes' }),
@@ -797,6 +803,8 @@ describe('pricing from the API', () => {
     ).toBeTruthy();
     await fillAndReveal();
     expect(screen.getByRole('radio', { name: '2 weeks $179' })).toBeTruthy();
-    expect(screen.getByText('5 per pack · $20 per pack')).toBeTruthy();
+    expect(
+      screen.getByText('5 per pack · $20 per pack · 25 big totes total'),
+    ).toBeTruthy();
   });
 });

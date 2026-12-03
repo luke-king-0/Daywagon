@@ -48,14 +48,9 @@ func sweepExpired(ctx context.Context, s stock.Store, now time.Time) {
 // defaultCalendar is the calendar the handlers start from. Tests replace it to supply a confirmed handoff.
 var defaultCalendar = calendar.DefaultConfig
 
-// calendarFor is the one way handlers get the calendar. The dev stage uses a fake fixture handoff; every other stage
-// uses the configured one. The handoff is switched on only when SELF_PICKUP_ENABLED is true and its text has no
-// placeholders left, so unconfirmed values are never shown to customers.
+// calendarFor applies the pickup feature flag to the configured handoff.
 func calendarFor(cfg config.Config) calendar.Config {
 	cal := defaultCalendar()
-	if cfg.Stage == "dev" {
-		cal.Handoff = calendar.DevHandoff(cal.Handoff.Windows)
-	}
 	cal.Handoff.Enabled = cfg.SelfPickupEnabled && !cal.Handoff.HasPlaceholders()
 	return cal
 }

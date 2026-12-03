@@ -21,7 +21,7 @@ if (
 const origin = previewURL?.origin ?? 'http://daywagon.test';
 const dist = fileURLToPath(new URL('../dist', import.meta.url));
 const output = resolve(process.argv[2] ?? join(tmpdir(), 'daywagon-mobile'));
-const hub = { lat: 39.028, lng: -84.218 };
+const hub = { lat: 39.072735, lng: -84.338062 };
 const drop = {
   placeId: 'drop',
   label: '10 Drop St, Batavia',

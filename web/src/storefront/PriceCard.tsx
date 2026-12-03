@@ -52,6 +52,7 @@ export function isRetryableQuoteError(code: string | null): boolean {
 
 // The quote-stage action. It is enabled only for a settled price for the current inputs.
 export function Cta(props: {
+  addressAction?: string;
   equipment?: string;
   needsReview: boolean;
   // Both stops are self-service, so nothing is delivered.
@@ -71,15 +72,16 @@ export function Cta(props: {
       aria-describedby={props.disabled ? props.describedBy : undefined}
       onClick={props.onClick}
     >
-      {props.needsReview
-        ? "Pick dates (we'll confirm)"
-        : props.party
-          ? props.equipment
-            ? 'Check dates for ' + props.equipment
-            : 'Pick your party date'
-          : props.bothSelf
-            ? 'Pick your dates'
-            : 'Pick delivery dates'}
+      {props.addressAction ??
+        (props.needsReview
+          ? "Pick dates (we'll confirm)"
+          : props.party
+            ? props.equipment
+              ? 'Check dates for ' + props.equipment
+              : 'Pick your party date'
+            : props.bothSelf
+              ? 'Pick your dates'
+              : 'Pick delivery dates')}
     </button>
   );
 }

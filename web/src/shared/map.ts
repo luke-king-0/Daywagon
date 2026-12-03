@@ -281,7 +281,7 @@ export function createMap(
     // Hub marker and its label.
     addMarker(hubElement(color('--green')), t.hub, 'center');
     addMarker(
-      el('div', 'map-label map-label--hub', 'Amelia · we start here'),
+      el('div', 'map-label map-label--hub', 'Beechmont Ave · we start here'),
       t.hub,
       'top',
       [0, 14],

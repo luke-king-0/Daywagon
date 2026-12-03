@@ -11,10 +11,10 @@ import (
 	"github.com/luke-king-0/Daywagon/api/internal/pricing"
 )
 
-// Default hub is Amelia, OH, a placeholder until the real hub is chosen.
+// Default hub is 7890 Beechmont Ave, Cincinnati, OH.
 const (
-	defaultHubLat = 39.028
-	defaultHubLng = -84.218
+	defaultHubLat = 39.072735
+	defaultHubLng = -84.338062
 )
 
 // Config is read once at startup and passed down explicitly.

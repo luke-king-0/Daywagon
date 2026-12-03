@@ -739,6 +739,16 @@ export function QuotePage() {
       : needDrop && !dropoff
         ? 'your delivery address'
         : 'your collection address';
+  const addressTarget =
+    !supplyHint && partyOk && editing === null && !ready
+      ? needDrop && !dropoff
+        ? party
+          ? 'party-address'
+          : 'dropoff'
+        : needPickup && !pickup
+          ? 'pickup'
+          : null
+      : null;
   const datesHelp =
     supplyHint ||
     (party && !pricingSettled
@@ -1143,8 +1153,21 @@ export function QuotePage() {
                       needsReview={Boolean(displayResult?.needsReview)}
                       bothSelf={selfPickup && selfReturn}
                       party={party}
-                      onClick={openDates}
-                      disabled={!canPickDates}
+                      addressAction={
+                        addressTarget === 'party-address'
+                          ? 'Enter party address'
+                          : addressTarget === 'dropoff'
+                            ? 'Enter delivery address'
+                            : addressTarget === 'pickup'
+                              ? 'Enter collection address'
+                              : undefined
+                      }
+                      onClick={() =>
+                        addressTarget
+                          ? document.getElementById(addressTarget)?.focus()
+                          : openDates()
+                      }
+                      disabled={!addressTarget && !canPickDates}
                       describedBy="dates-help"
                     />
                     {!canPickDates && (

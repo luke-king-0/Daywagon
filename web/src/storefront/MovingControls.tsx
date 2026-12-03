@@ -107,8 +107,7 @@ export function MovingControls({
       <div class="group">
         <h3 class="group-label">Adjust your kit</h3>
         <p class="storefront-hint">
-          Totals include the basic kit. Add totes in packs or add an extra
-          dolly.
+          Your kit includes 25 large totes and a dolly.
         </p>
         <div class="addons">
           {ADD_ONS.map((a) => {
@@ -117,12 +116,12 @@ export function MovingControls({
             return (
               <Stepper
                 key={a.key}
-                label={`${movingEquipmentCount(a.key, addOns, pricing)} ${a.key === 'dollies' && movingEquipmentCount(a.key, addOns, pricing) === 1 ? 'dolly' : a.label}`}
+                label={a.key === 'dollies' ? 'Extra dollies' : 'Extra totes'}
                 countLabel={`${a.extra} count`}
                 price={
                   a.key === 'dollies'
-                    ? `${dollars(pack.priceCents)} per extra dolly`
-                    : `${pack.qty} per pack · ${dollars(pack.priceCents)} per pack`
+                    ? `${dollars(pack.priceCents)} per extra dolly · ${movingEquipmentCount(a.key, addOns, pricing)} total`
+                    : `${pack.qty} per pack · ${dollars(pack.priceCents)} per pack · ${movingEquipmentCount(a.key, addOns, pricing)} big totes total`
                 }
                 noun={a.noun(pack.qty)}
                 max={pack.max}

@@ -387,7 +387,9 @@ func TestFourCombinationsEndToEnd(t *testing.T) {
 }
 
 func TestSelfPickupPlaceholderGuard(t *testing.T) {
-	// Placeholders remain in the default config, so the env var alone does not enable self-pickup.
+	original := defaultCalendar
+	t.Cleanup(func() { defaultCalendar = original })
+	defaultCalendar = func() calendar.Config { c := original(); c.Handoff.Label = "[FOUNDER TO CONFIRM]"; return c }
 	e := newBookingEnv()
 	e.cfg.SelfPickupEnabled = true
 	sat := nextSaturday(3)
@@ -423,6 +425,9 @@ func TestSelfPickupPlaceholderGuard(t *testing.T) {
 }
 
 func TestWarnSelfPickupPlaceholders(t *testing.T) {
+	original := defaultCalendar
+	t.Cleanup(func() { defaultCalendar = original })
+	defaultCalendar = func() calendar.Config { c := original(); c.Handoff.Label = "[FOUNDER TO CONFIRM]"; return c }
 	var buf bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
@@ -444,34 +449,12 @@ func TestWarnSelfPickupPlaceholders(t *testing.T) {
 	}
 }
 
-func TestSelfPickupStageFixtures(t *testing.T) {
-	// Dev uses the fake fixture handoff, which has no placeholder marker, so the env var enables it.
-	dev := calendarFor(config.Config{Stage: "dev", SelfPickupEnabled: true}).Handoff
-	if !dev.Enabled || dev.Label != "DEV TEST handoff spot (not real)" || dev.Address != "123 Test Rd, Amelia, OH (dev only)" ||
-		dev.Instructions != "Dev test only. Not a real pickup location." || len(dev.Windows) != 20 {
-		t.Errorf("dev handoff = %+v", dev)
-	}
-	if calendarFor(config.Config{Stage: "dev"}).Handoff.Enabled {
-		t.Error("dev enabled without the env var")
-	}
-	// Prod and other stages keep the placeholders, so the env var leaves it off.
-	for _, stage := range []string{"prod", "", "local"} {
-		if calendarFor(config.Config{Stage: stage, SelfPickupEnabled: true}).Handoff.Enabled {
-			t.Errorf("stage %q enabled with placeholders", stage)
+func TestBeechmontHandoff(t *testing.T) {
+	for _, stage := range []string{"dev", "prod"} {
+		handoff := calendarFor(config.Config{Stage: stage, SelfPickupEnabled: true}).Handoff
+		if !handoff.Enabled || handoff.Address != "7890 Beechmont Ave, Cincinnati, OH 45255" || len(handoff.Windows) != 20 {
+			t.Errorf("%s handoff = %+v", stage, handoff)
 		}
-	}
-	// The dev warning does not fire.
-	var buf bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	WarnSelfPickupPlaceholders(config.Config{Stage: "dev", SelfPickupEnabled: true})
-	if buf.Len() != 0 {
-		t.Errorf("dev warned: %s", buf.String())
-	}
-	WarnSelfPickupPlaceholders(config.Config{Stage: "prod", SelfPickupEnabled: true})
-	if !strings.Contains(buf.String(), "kind=self_pickup_placeholders") {
-		t.Errorf("prod log = %q", buf.String())
 	}
 }
 
@@ -481,7 +464,7 @@ func TestQuoteSelfPickupUnavailableWhenOff(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(`{"selfPickup":true,"selfReturn":true}`))
 	r.Header.Set("Content-Type", "application/json")
 	NewRouter(RouterDeps{
-		Config: config.Config{Hub: testHub, Stage: "prod", SelfPickupEnabled: true},
+		Config: config.Config{Hub: testHub, Stage: "prod", SelfPickupEnabled: false},
 		Routes: newFakeRoutes(),
 		Demand: rec,
 	}).ServeHTTP(w, r)

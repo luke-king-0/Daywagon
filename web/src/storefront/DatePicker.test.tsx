@@ -941,9 +941,9 @@ describe('quote page dates', () => {
     render(<App />);
     expect(
       screen
-        .getByRole('button', { name: 'Pick delivery dates' })
+        .getByRole('button', { name: 'Enter delivery address' })
         .hasAttribute('disabled'),
-    ).toBe(true);
+    ).toBe(false);
     await quoted();
     expect(card().textContent).not.toContain('Booking opens soon');
     const cta = within(card()).getByRole('button', {

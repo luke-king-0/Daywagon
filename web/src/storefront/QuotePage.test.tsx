@@ -162,8 +162,12 @@ describe('quote screen, empty state', () => {
     expect(screen.getByRole('button', { name: /3 bedrooms/ })).toBeTruthy();
     expect(screen.getByText('Rental estimate')).toBeTruthy();
     expect(
-      screen.getByRole('button', { name: 'Pick delivery dates' }),
-    ).toHaveProperty('disabled', true);
+      screen.getByRole('button', { name: 'Enter delivery address' }),
+    ).toHaveProperty('disabled', false);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Enter delivery address' }),
+    );
+    expect(document.activeElement?.id).toBe('dropoff');
     expect(document.querySelector('.map-box')).toBeNull();
     expect(screen.queryByText('Equipment photo coming soon')).toBeNull();
     expect(
@@ -219,7 +223,7 @@ describe('quote screen, pricing and revealed', () => {
       name: /3 bedrooms/,
     });
     const checkout = screen.getByRole('button', {
-      name: 'Pick delivery dates',
+      name: 'Enter delivery address',
     });
     await pick(DROP, 'drop st');
     await pick(PICK, 'pick rd');
