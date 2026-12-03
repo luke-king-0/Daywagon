@@ -130,6 +130,20 @@ function stub(pricing: unknown = PARTY_PRICING) {
   return { bodies, urls };
 }
 
+function expectPartyCounts(chairs: number, tables: number, coolers: number) {
+  expect(
+    (screen.getByLabelText('White folding chair count') as HTMLInputElement)
+      .value,
+  ).toBe(String(chairs));
+  expect(
+    (screen.getByLabelText('6 ft folding table count') as HTMLInputElement)
+      .value,
+  ).toBe(String(tables));
+  expect(
+    (screen.getByLabelText('Add a cooler count') as HTMLInputElement).value,
+  ).toBe(String(coolers));
+}
+
 beforeEach(() => {
   resetTracking();
   resetSource();
@@ -212,7 +226,15 @@ describe('party rentals', () => {
       partyEquipment.compareDocumentPosition(partyAddress) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(screen.getByText('No chairs or tables selected.')).toBeTruthy();
+    expect(
+      screen
+        .getByRole('button', { name: /^16 guests/ })
+        .getAttribute('aria-pressed'),
+    ).toBe('true');
+    expect(
+      within(partyEquipment).getByText('Equipment subtotal').parentElement
+        ?.textContent,
+    ).toBe('Equipment subtotal $108');
     expect(screen.queryByText('$40.00')).toBeNull();
     expect(
       screen.getByText(/Party dates run Friday through Sunday/),
@@ -232,6 +254,17 @@ describe('party rentals', () => {
     window.history.replaceState(null, '', '/?rent=party');
     render(<App />);
     expect(await screen.findAllByText('$35 for the weekend')).toHaveLength(2);
+    for (const name of [
+      'White folding chair count',
+      '6 ft folding table count',
+    ]) {
+      fireEvent.input(screen.getByLabelText(name), { target: { value: '0' } });
+    }
+    fireEvent.click(screen.getByRole('radio', { name: /Moving totes/i }));
+    fireEvent.click(
+      screen.getByRole('radio', { name: /Party tables & chairs/i }),
+    );
+    expect(screen.getByText('No chairs or tables selected.')).toBeTruthy();
     fireEvent.click(
       screen.getByRole('button', { name: 'Add a giant four-in-a-row set' }),
     );
@@ -343,6 +376,9 @@ describe('party rentals', () => {
     const equipment = screen.getByRole('region', {
       name: 'Choose your equipment',
     });
+    fireEvent.input(screen.getByLabelText('White folding chair count'), {
+      target: { value: '0' },
+    });
     fireEvent.input(
       within(equipment).getByRole('spinbutton', {
         name: '6 ft folding table count',
@@ -368,12 +404,83 @@ describe('party rentals', () => {
     expect(screen.queryByText('View route map')).toBeNull();
   });
 
+  it('defaults to the capped preset from pricing with no extras', async () => {
+    stub({
+      ...PARTY_PRICING,
+      party: {
+        ...PARTY_PRICING.party,
+        items: {
+          ...PARTY_PRICING.party.items,
+          chairs: { ...PARTY_PRICING.party.items.chairs, max: 10 },
+          tables6: { ...PARTY_PRICING.party.items.tables6, max: 2 },
+        },
+      },
+    });
+    window.history.replaceState(null, '', '/?rent=party');
+    render(<App />);
+    expect(
+      (await screen.findByRole('button', { name: /^16 guests/ })).getAttribute(
+        'aria-pressed',
+      ),
+    ).toBe('true');
+    expectPartyCounts(10, 2, 0);
+    for (const name of [
+      'Giant Four-in-a-Row count',
+      'Giant Stacking Blocks count',
+    ]) {
+      expect((screen.getByLabelText(name) as HTMLInputElement).value).toBe('0');
+    }
+  });
+
+  it('restores a custom party from dates and keeps edits across rental switches', async () => {
+    const { bodies } = stub();
+    window.history.replaceState(null, '', '/?rent=party');
+    const view = render(<App />);
+    fireEvent.input(await screen.findByLabelText('White folding chair count'), {
+      target: { value: '12' },
+    });
+    fireEvent.input(screen.getByLabelText('6 ft folding table count'), {
+      target: { value: '2' },
+    });
+    fireEvent.input(screen.getByLabelText('Add a cooler count'), {
+      target: { value: '1' },
+    });
+    fireEvent.input(screen.getByLabelText('Party address'), {
+      target: { value: '10 Drop' },
+    });
+    fireEvent.click(await screen.findByRole('option'));
+    await waitFor(() => expect(bodies['/api/quote']).toBeTruthy());
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Check dates for/ }),
+    );
+    await screen.findByText('1. Party day');
+    view.unmount();
+
+    window.history.replaceState(null, '', '/?step=dates');
+    const restored = stub();
+    render(<App />);
+    await screen.findByText('1. Party day');
+    expect(restored.bodies['/api/quote']).toBeUndefined();
+    fireEvent.click(screen.getByRole('button', { name: /Back/ }));
+    await screen.findByLabelText('White folding chair count');
+    expectPartyCounts(12, 2, 1);
+    fireEvent.click(screen.getByRole('radio', { name: /Moving totes/i }));
+    fireEvent.click(
+      screen.getByRole('radio', { name: /Party tables & chairs/i }),
+    );
+    expectPartyCounts(12, 2, 1);
+  });
+
   it('asks for more items below the delivery minimum', async () => {
     stub();
     window.history.replaceState(null, '', '/?rent=party');
     render(<App />);
-    const add = await screen.findByRole('button', { name: 'Add a chair' });
-    fireEvent.click(add);
+    fireEvent.input(await screen.findByLabelText('White folding chair count'), {
+      target: { value: '1' },
+    });
+    fireEvent.input(screen.getByLabelText('6 ft folding table count'), {
+      target: { value: '0' },
+    });
     expect((await screen.findAllByText(/more for delivery/))[0]).toBeTruthy();
   });
 

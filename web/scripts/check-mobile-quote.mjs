@@ -537,14 +537,15 @@ async function inspect(browser, width) {
       name: /party tables & chairs.*chairs \$3\.25/i,
     });
     await party.click();
-    await page.getByText('No chairs or tables selected.').waitFor();
+    await page
+      .getByRole('button', { name: /^16 guests, /, pressed: true })
+      .waitFor();
     await page.getByText(/Party dates run Friday through Sunday/).waitFor();
     const partyHub = page.getByRole('switch', { name: /pick up and return/i });
     assert.equal(await partyHub.getAttribute('aria-checked'), 'true');
     await page
       .getByText('$35 equipment minimum for pick-up and return.')
       .waitFor();
-    await page.getByRole('button', { name: /^16 guests, / }).click();
     await page.getByText('$115.29', { exact: true }).first().waitFor();
     await partyHub.click();
     await page.getByText('$50 equipment minimum for delivery.').waitFor();
