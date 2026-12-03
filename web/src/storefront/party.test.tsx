@@ -45,6 +45,12 @@ const PARTY_PRICING = {
       chairs: { label: 'White folding chair', priceCents: 325, max: 48 },
       tables6: { label: '6 ft folding table', priceCents: 1400, max: 8 },
       coolers: { label: 'Large cooler', priceCents: 1500, max: 4 },
+      fourInARow: { label: 'Giant Four-in-a-Row', priceCents: 3500, max: 1 },
+      stackingBlocks: {
+        label: 'Giant Stacking Blocks',
+        priceCents: 3500,
+        max: 1,
+      },
     },
     minOrderCents: 5000,
     pickupMinimumCents: 3500,
@@ -169,6 +175,8 @@ describe('party date rules', () => {
       chairs: 16,
       tables6: 4,
       coolers: 0,
+      fourInARow: 0,
+      stackingBlocks: 0,
     });
     expect(itemsForGuests(80, PARTY_PRICING.party).chairs).toBe(48);
   });
@@ -219,11 +227,23 @@ describe('party rentals', () => {
     expect(window.location.search).toContain('rent=moving');
   });
 
-  it('quotes, holds and sends the party fields end to end', async () => {
+  it('prices party games as add-ons and carries them through the hold', async () => {
     const { bodies, urls } = stub();
     window.history.replaceState(null, '', '/?rent=party');
     render(<App />);
+    expect(await screen.findAllByText('$35 for the weekend')).toHaveLength(2);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Add a giant four-in-a-row set' }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Add a giant stacking block set' }),
+    );
+    expect(
+      screen.getByText('Choose at least one chair or table to continue.'),
+    ).toBeTruthy();
+    expect(bodies['/api/quote']).toBeUndefined();
     fireEvent.click(await screen.findByRole('button', { name: /^16 guests/ }));
+    expect(screen.getByText('$178')).toBeTruthy();
     fireEvent.input(screen.getByLabelText('Party address'), {
       target: { value: '10 Drop' },
     });
@@ -232,7 +252,7 @@ describe('party rentals', () => {
     await waitFor(() => expect(bodies['/api/quote']).toBeTruthy());
     expect(bodies['/api/quote'][0]).toMatchObject({
       product: 'party',
-      items: { chairs: 16, tables6: 4 },
+      items: { chairs: 16, tables6: 4, fourInARow: 1, stackingBlocks: 1 },
       plan: 'party-weekend',
       selfReturn: false,
       dropoff: { lat: 39.07, lng: -84.17 },
@@ -246,13 +266,19 @@ describe('party rentals', () => {
     );
     await screen.findByText('1. Party day');
     const order = screen.getByRole('region', { name: 'Your rental' });
-    expect(within(order).getByText('16 chairs, 4 6 ft tables')).toBeTruthy();
+    expect(
+      within(order).getByText(
+        '16 chairs, 4 6 ft tables, 1 giant four-in-a-row set, 1 giant stacking block set',
+      ),
+    ).toBeTruthy();
     expect(within(order).getByText('10 Drop St, Batavia')).toBeTruthy();
     expect(within(order).getByText(/Fri–Sun party dates/)).toBeTruthy();
     const avail = urls.find((u) => u.startsWith('/api/availability'))!;
     expect(avail).toContain('product=party');
     expect(avail).toContain('chairs=16');
     expect(avail).toContain('tables6=4');
+    expect(avail).toContain('fourInARow=1');
+    expect(avail).toContain('stackingBlocks=1');
     expect(avail).not.toContain('bigTotes');
 
     fireEvent.click(
@@ -272,7 +298,7 @@ describe('party rentals', () => {
     await waitFor(() => expect(bodies['/api/holds']).toBeTruthy());
     expect(bodies['/api/holds'][0]).toMatchObject({
       product: 'party',
-      items: { chairs: 16, tables6: 4 },
+      items: { chairs: 16, tables6: 4, fourInARow: 1, stackingBlocks: 1 },
       partyDate: '2026-12-12',
       plan: 'party-weekend',
       dropoffDate: '2026-12-11',

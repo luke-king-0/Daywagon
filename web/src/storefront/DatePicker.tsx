@@ -678,6 +678,7 @@ export function useTripChoices(
   return {
     ...draft,
     pick,
+    planDays,
     dropOptions,
     pickOptions,
     anyPickup: pickOptions.some((o) => o.enabled),
@@ -1023,6 +1024,7 @@ export type DayChoicesSel = Pick<
   DateSelection,
   | 'drop'
   | 'pick'
+  | 'planDays'
   | 'summary'
   | 'selfReturn'
   | 'selfPickup'
@@ -1061,6 +1063,26 @@ export function DayChoices({ sel }: { sel: DayChoicesSel }) {
   const dropDayOpt = sel.dropOptions.find((o) => o.day.date === dropDay);
   const pickDayOpt = sel.pickOptions.find((o) => o.day.date === pickDay);
   const suggested = sel.pickOptions.filter((o) => o.enabled).at(-1)?.day.date;
+  let rentalNote = '';
+  if (drop && suggested) {
+    const selected = pickDayOpt?.enabled ? pickDayOpt.day.date : undefined;
+    // The plan counts calendar days between handoffs, not hours between time windows.
+    const days =
+      (Date.parse(selected ?? suggested) - Date.parse(drop.date)) / 86_400_000;
+    const duration = `${days} ${days === 1 ? 'day' : 'days'}`;
+    const shorter = days < sel.planDays;
+    if (selected) {
+      rentalNote = `Scheduled rental: ${duration}.`;
+      if (shorter)
+        rentalNote += ` Your plan covers up to ${sel.planDays} days. The plan price stays the same.`;
+    } else {
+      const stop = selfReturn ? 'return-by date' : 'collection';
+      rentalNote = `Suggested ${stop}: ${formatDay(suggested)}. `;
+      rentalNote += shorter
+        ? `The longest stay available on this start date is ${duration}. Your plan covers up to ${sel.planDays} days. Try a different start date for the full length.`
+        : `This gives you the full ${duration}.`;
+    }
+  }
 
   return (
     <>
@@ -1118,11 +1140,9 @@ export function DayChoices({ sel }: { sel: DayChoicesSel }) {
           </h2>
           {sel.anyPickup ? (
             <>
-              {suggested && (
-                <p class="dp-note">
-                  Suggested {selfReturn ? 'return-by date' : 'collection'}:{' '}
-                  {formatDay(suggested)}. This gives you the most time with your
-                  rental.
+              {rentalNote && (
+                <p class="dp-note" aria-live="polite">
+                  {rentalNote}
                 </p>
               )}
               <DayCalendar

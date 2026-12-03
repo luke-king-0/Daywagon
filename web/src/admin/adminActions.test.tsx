@@ -1794,7 +1794,14 @@ describe('party rentals in the admin', () => {
 
   it('Delivered asks for the count left at the door and sends it', async () => {
     const calls = openDay(
-      [{ ...PARTY_STOP, kind: 'dropoff', status: 'confirmed' }],
+      [
+        {
+          ...PARTY_STOP,
+          kind: 'dropoff',
+          status: 'confirmed',
+          items: { ...PARTY_STOP.items, fourInARow: 1 },
+        },
+      ],
       {
         'POST /api/admin/bookings/abc/delivered': json({
           id: 'abc',
@@ -1816,7 +1823,13 @@ describe('party rentals in the admin', () => {
     ).toBeTruthy();
     expect(post(calls, 'delivered')?.body).toEqual({
       revision: 12,
-      items: { chairs: 23, tables6: 4, coolers: 1 },
+      items: {
+        chairs: 23,
+        tables6: 4,
+        coolers: 1,
+        fourInARow: 1,
+        stackingBlocks: 0,
+      },
     });
   });
 
@@ -1843,6 +1856,8 @@ describe('party rentals in the admin', () => {
       chairs: 24,
       tables6: 3,
       coolers: 1,
+      fourInARow: 0,
+      stackingBlocks: 0,
     });
   });
 
@@ -1872,6 +1887,8 @@ describe('party rentals in the admin', () => {
       chairs: 20,
       tables6: 4,
       coolers: 1,
+      fourInARow: 0,
+      stackingBlocks: 0,
     });
   });
 
@@ -1920,7 +1937,13 @@ describe('party rentals in the admin', () => {
     await waitFor(() => expect(post(calls, 'delivered')).toBeTruthy());
     expect(post(calls, 'delivered')?.body).toEqual({
       revision: 12,
-      items: { chairs: 8, tables6: 1, coolers: 0 },
+      items: {
+        chairs: 8,
+        tables6: 1,
+        coolers: 0,
+        fourInARow: 0,
+        stackingBlocks: 0,
+      },
     });
   });
 

@@ -325,8 +325,8 @@ export function RefundLine(props: {
   if (refund.kept)
     return (
       <p class="mp-refund">
-        Your {formatMoney(props.deposit)} deposit was kept, because the booking
-        was cancelled inside the free-cancellation window.
+        Your {formatMoney(props.deposit)} deposit was kept because the booking
+        was cancelled after the free-cancellation deadline.
       </p>
     );
   if (refund.failed)
@@ -383,15 +383,6 @@ function Money({
   }, [b.balanceStatus]);
   const needsYou =
     b.balanceStatus === 'failed' || b.balanceStatus === 'action_required';
-  // A confirmed booking is waiting for the outbound handoff.
-  const collecting =
-    b.status === 'confirmed' &&
-    b.dueLaterCents > 0 &&
-    b.balanceStatus !== 'paid' &&
-    b.balanceStatus !== 'none' &&
-    b.balanceStatus !== 'held' &&
-    !needsYou &&
-    !b.canPayBalance;
   const total = b.totalCents ?? b.depositCents + b.dueLaterCents;
   const paid =
     b.paidCents ??
@@ -404,6 +395,16 @@ function Money({
     b.balanceStatus === 'paid'
       ? 0
       : Math.max(0, total - paid));
+  // A confirmed booking is waiting for the outbound handoff.
+  const collecting =
+    b.status === 'confirmed' &&
+    b.depositPaid &&
+    remaining > 0 &&
+    b.balanceStatus !== 'paid' &&
+    b.balanceStatus !== 'none' &&
+    b.balanceStatus !== 'held' &&
+    !needsYou &&
+    !b.canPayBalance;
   return (
     <section class="mp-card" aria-labelledby="mp-pay">
       <h2 id="mp-pay">Payment</h2>
@@ -431,8 +432,8 @@ function Money({
       )}
       {collecting && (
         <p>
-          {balanceChargeText(b.dueLaterCents, b.selfPickup)} using the card you
-          paid the deposit with. You don't need to do anything right now.
+          {balanceChargeText(remaining, b.selfPickup)} using the card you paid
+          the deposit with. You don't need to do anything right now.
         </p>
       )}
       {needsYou && (
@@ -1110,7 +1111,7 @@ export function ManagePage({ token }: { token: string }) {
                     (until <strong>{deadline}</strong>)
                   </>
                 )}
-                . Your deposit moves with you.
+                .{b.depositPaid && ' Your deposit moves with you.'}
               </p>
               <button
                 type="button"
@@ -1127,12 +1128,18 @@ export function ManagePage({ token }: { token: string }) {
           {b.canCancel && (
             <>
               <p class="mp-policy">
-                {b.cancelPolicyText}
-                {deadline && (
+                {b.depositPaid ? (
                   <>
-                    {' '}
-                    Free cancellation ends <strong>{deadline}</strong>.
+                    {b.cancelPolicyText}
+                    {deadline && (
+                      <>
+                        {' '}
+                        Free cancellation ends <strong>{deadline}</strong>.
+                      </>
+                    )}
                   </>
+                ) : (
+                  'Nothing has been charged.'
                 )}
               </p>
               <button

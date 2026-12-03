@@ -1,5 +1,4 @@
-// What the owner counts at the door: the three tote items on a moving booking, chairs, 6 ft tables and coolers on a
-// party booking. The keys are the stock SKUs and the API's count keys (Go: bookings.Counts).
+// What the owner counts at the door. The keys are the stock SKUs and the API's count keys (Go: bookings.Counts).
 
 export type ItemCountMap = Record<string, number>;
 
@@ -52,6 +51,22 @@ export const PARTY_ROWS = [
     noun: 'coolers',
     one: 'cooler',
     many: 'coolers',
+  },
+  {
+    key: 'fourInARow',
+    stepperNoun: 'a giant four-in-a-row set',
+    label: 'Giant Four-in-a-Row',
+    noun: 'giant four-in-a-row sets',
+    one: 'giant four-in-a-row set',
+    many: 'giant four-in-a-row sets',
+  },
+  {
+    key: 'stackingBlocks',
+    stepperNoun: 'a giant stacking block set',
+    label: 'Giant Stacking Blocks',
+    noun: 'giant stacking block sets',
+    one: 'giant stacking block set',
+    many: 'giant stacking block sets',
   },
 ];
 

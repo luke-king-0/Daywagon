@@ -264,6 +264,10 @@ describe('manage page', () => {
     expect(payment.textContent).toContain(
       'Total$160.19Paid$25.00Remaining$135.19',
     );
+    expect(
+      within(payment).getByText(/We normally charge \$135\.19 /),
+    ).toBeTruthy();
+    expect(within(payment).queryByText(/\$132\.00/)).toBeNull();
     expect(calendar.download).toBe('DW-1234567890.ics');
     expect(decodeURIComponent(calendar.href)).toContain(
       'DTSTART:20261219T180000Z',
@@ -281,6 +285,19 @@ describe('manage page', () => {
     expect(screen.getByText('Paid in full.')).toBeTruthy();
     expect(screen.getByText('$0.00')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Pay balance/ })).toBeNull();
+    expect(screen.queryByText(/We normally charge/)).toBeNull();
+  });
+
+  it('does not announce a charge when the server reports no remaining balance', async () => {
+    stub({
+      [`GET ${MANAGE}`]: json(
+        view({ totalCents: 2500, paidCents: 2500, remainingCents: 0 }),
+      ),
+    });
+    open();
+    await screen.findByText('Hi Dana');
+    expect(screen.getByText('$0.00')).toBeTruthy();
+    expect(screen.queryByText(/We normally charge/)).toBeNull();
   });
 
   it('opens the Stripe Payment Element lazily and confirms the pinned intent', async () => {
@@ -667,7 +684,7 @@ describe('money, refund and wording', () => {
     expect(screen.queryByText(/is charged to your card/)).toBeNull();
   });
 
-  it('says a kept deposit was kept, and a failed refund needs us', async () => {
+  it('explains that a late cancellation kept the deposit, and a failed refund needs us', async () => {
     const gone = {
       status: 'cancelled' as const,
       canCancel: false,
@@ -679,7 +696,11 @@ describe('money, refund and wording', () => {
       ),
     });
     open();
-    expect(await screen.findByText(/deposit was kept/)).toBeTruthy();
+    expect(
+      await screen.findByText(
+        'Your $25.00 deposit was kept because the booking was cancelled after the free-cancellation deadline.',
+      ),
+    ).toBeTruthy();
     cleanup();
     stub({
       [`GET ${MANAGE}`]: json(
@@ -1253,22 +1274,44 @@ describe('cancel', () => {
     ).toBeNull();
   });
 
-  it('previews nothing charged for a review booking', async () => {
-    stub({
-      [`GET ${MANAGE}`]: json(
-        view({
-          status: 'pending_review',
-          depositPaid: false,
-          cancelRefundCents: 0,
-          canReschedule: false,
-        }),
-      ),
-    });
-    open();
-    await screen.findByText('Hi Dana');
-    click('Cancel booking');
-    expect(await screen.findByText('Nothing has been charged.')).toBeTruthy();
-  });
+  it.each(['pending_review', 'awaiting_payment'] as const)(
+    'says nothing was charged before and during cancellation for %s',
+    async (status) => {
+      stub({
+        [`GET ${MANAGE}`]: json(
+          view({
+            status,
+            depositPaid: false,
+            paidCents: 0,
+            balanceStatus: '',
+            cancelRefundCents: 0,
+            cancelDeadline: '2026-12-09T09:00:00-05:00',
+            canReschedule: status === 'awaiting_payment',
+          }),
+        ),
+      });
+      open();
+      await screen.findByText('Hi Dana');
+      const actions = screen.getByRole('region', {
+        name: 'Need to change something?',
+      });
+      expect(
+        within(actions).getByText('Nothing has been charged.'),
+      ).toBeTruthy();
+      expect(
+        within(actions).queryByText(
+          /refund|deposit is kept|your deposit moves/i,
+        ),
+      ).toBeNull();
+      expect(within(actions).queryByText(/Free cancellation ends/)).toBeNull();
+      if (status === 'awaiting_payment')
+        expect(
+          within(actions).getByRole('button', { name: 'Change dates' }),
+        ).toBeTruthy();
+      click('Cancel booking');
+      expect(await screen.findByText('Nothing has been charged.')).toBeTruthy();
+    },
+  );
 
   it('keeps the booking when the customer backs out, and shows a payments error', async () => {
     stub({
@@ -1547,6 +1590,8 @@ describe('party rentals', () => {
           balanceCents: 0,
           dueLaterCents: 0,
           canPayBalance: false,
+          canReschedule: false,
+          canCancel: false,
         }),
       ),
     });
@@ -1554,12 +1599,12 @@ describe('party rentals', () => {
     await screen.findByText('Your party rental');
     expect(screen.getByText('On hold pending review')).toBeTruthy();
     expect(screen.getByText(/remaining balance is on hold/)).toBeTruthy();
-    expect(screen.queryByText(/Balance after handoff/)).toBeNull();
+    expect(screen.queryByText(/We normally charge/)).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByRole('button', { name: /Pay balance/ })).toBeNull();
   });
 
-  it('shows Nothing due when a short-delivery party balance has been settled', async () => {
+  it('shows Nothing due and no booking actions after a short-delivery party balance has been settled', async () => {
     stub({
       [`GET ${MANAGE}`]: json(
         partyView({
@@ -1567,12 +1612,16 @@ describe('party rentals', () => {
           balanceStatus: 'none',
           balanceCents: 0,
           dueLaterCents: 0,
+          canReschedule: false,
+          canCancel: false,
         }),
       ),
     });
     open();
     await screen.findByText('Your party rental');
     expect(screen.getByText('Nothing due.')).toBeTruthy();
-    expect(screen.queryByText(/Balance after handoff/)).toBeNull();
+    expect(screen.queryByText(/We normally charge/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Change dates' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cancel booking' })).toBeNull();
   });
 });
