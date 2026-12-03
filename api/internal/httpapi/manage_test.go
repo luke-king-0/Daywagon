@@ -411,7 +411,7 @@ func TestDevFakePaymentsCreateManageTokens(t *testing.T) {
 			})
 			sat := nextSaturday(3)
 			w := httptest.NewRecorder()
-			r := httptest.NewRequest(http.MethodPost, "/api/holds", strings.NewReader(holdBody(sat, sat.AddDays(1), "")))
+			r := httptest.NewRequest(http.MethodPost, "/api/holds", strings.NewReader(holdBody(sat, sat.AddDays(1), false, "")))
 			r.Header.Set("Content-Type", "application/json")
 			h.ServeHTTP(w, r)
 			var hold struct{ HoldID string }

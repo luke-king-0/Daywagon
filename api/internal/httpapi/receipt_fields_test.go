@@ -23,7 +23,9 @@ func checkoutReceipt(t *testing.T, b bookings.Booking) (*bookings.Memory, string
 	b.CheckoutReturnKey = strings.Repeat("e", 64)
 	b.CheckoutExpiresAt = time.Now().Add(time.Hour).Format(time.RFC3339)
 	b.Quote = pricing.Result{TotalCents: 9900, DepositCents: 2500}
-	b.Trip = stock.Trip{DropoffDate: "2026-12-05", DropoffWindow: "wke-0800", PickupDate: "2026-12-06", PickupWindow: "wke-1400"}
+	if b.Trip.DropoffDate == "" {
+		b.Trip = stock.Trip{DropoffDate: "2026-12-05", DropoffWindow: "wke-0800", PickupDate: "2026-12-06", PickupWindow: "wke-1400"}
+	}
 	id, err := store.Create(context.Background(), b, "")
 	if err != nil {
 		t.Fatal(err)
@@ -154,5 +156,23 @@ func TestCancelledReceiptDistinguishesUnconfirmedAndPartialRefunds(t *testing.T)
 	_, _, read = checkoutReceipt(t, b)
 	if got := read(); got["refunded"] != true || got["balanceRefundCents"] != float64(7400) || got["refund"].(map[string]any)["cents"] != float64(cents) {
 		t.Fatalf("partial refund receipt: %v", got)
+	}
+}
+
+func TestFixedMovingReturnReceiptAndManage(t *testing.T) {
+	b := bookings.Booking{
+		Status: bookings.StatusConfirmed, SelfReturn: true,
+		Trip: stock.Trip{DropoffDate: "2026-12-05", DropoffWindow: "wke-0800", PickupDate: "2026-12-12", PickupWindow: "return-1000", SelfReturn: true},
+	}
+	_, _, read := checkoutReceipt(t, b)
+	if got := read(); got["pickupWindowLabel"] != "10–10:30 am" || got["collectionSlot"] == nil {
+		t.Fatalf("receipt = %+v", got)
+	}
+	for _, status := range []string{bookings.StatusConfirmed, bookings.StatusPendingReview, bookings.StatusAwaitingPayment} {
+		b.Status = status
+		got := buildManageView(config.Config{}, b, time.Now())
+		if got.PickupWindowLabel != "10–10:30 am" || (got.CollectionSlot != nil) != (status == bookings.StatusConfirmed) {
+			t.Fatalf("manage %s = %+v", status, got)
+		}
 	}
 }

@@ -142,7 +142,7 @@ function Row(props: { label: string; children: ComponentChildren }) {
 function Trip({ b }: { b: ManageBooking }) {
   const isParty = b.product === 'party';
   const last = b.selfReturn
-    ? isParty
+    ? isParty || b.pickupWindowLabel
       ? [
           'Return',
           `${formatDay(b.pickupDate)}, ${shortLabel(b.pickupWindowLabel)}`,
@@ -591,9 +591,7 @@ function tripText(
   return [
     `${firstStopLabel(b.selfPickup)} ${formatDay(drop.date)}, ${drop.label}`,
     b.selfReturn
-      ? b.product === 'party'
-        ? `Return ${formatDay(pick.date)}, ${pick.label}`
-        : `Return by ${formatDay(pick.date)}`
+      ? `Return ${formatDay(pick.date)}, ${pick.label}`
       : `Collection ${formatDay(pick.date)}, ${pick.label}`,
   ];
 }

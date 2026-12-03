@@ -12,6 +12,7 @@ import (
 
 	"github.com/luke-king-0/Daywagon/api/internal/balance"
 	"github.com/luke-king-0/Daywagon/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/calendar"
 	"github.com/luke-king-0/Daywagon/api/internal/payments"
 	"github.com/luke-king-0/Daywagon/api/internal/places"
 	"github.com/luke-king-0/Daywagon/api/internal/pricing"
@@ -115,7 +116,7 @@ func TestTaxRehearsalCheckout(t *testing.T) {
 				sat := nextSaturday(10)
 				dropWin, pickWin := "wkd-1700", "wke-1400"
 				if tc.selfPickup {
-					pickWin = "wke-0800"
+					pickWin = calendar.ReturnWindow(sat.AddDays(1)).ID
 				}
 				partyTrip = fmt.Sprintf(`%s,"partyDate":%q,"dropoffDate":%q,"pickupDate":%q,"dropoffWindow":%q,"pickupWindow":%q,"selfPickup":%t,"selfReturn":%t`, partySelection, sat, sat.AddDays(-1), sat.AddDays(1), dropWin, pickWin, tc.selfPickup, tc.selfPickup)
 				w := call(http.MethodPost, "/api/holds", "{"+partyTrip+"}")

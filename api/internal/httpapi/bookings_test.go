@@ -117,7 +117,7 @@ func (e *bookingEnv) do(method, target, body string, hdr ...string) *httptest.Re
 func (e *bookingEnv) hold(t *testing.T) (string, calendar.Date) {
 	t.Helper()
 	sat := nextSaturday(3)
-	w := e.do(http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), ""))
+	w := e.do(http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), false, ""))
 	if w.Code != http.StatusCreated {
 		t.Fatalf("hold status = %d, body %s", w.Code, w.Body)
 	}
@@ -261,7 +261,7 @@ func TestBookingSetupModeForReview(t *testing.T) {
 func TestBookingSelfReturnIgnoresPickup(t *testing.T) {
 	e := newBookingEnv()
 	sat := nextSaturday(3)
-	hw := e.do(http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), `,"selfReturn":true`))
+	hw := e.do(http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), true, ""))
 	if hw.Code != http.StatusCreated {
 		t.Fatalf("hold status = %d, body %s", hw.Code, hw.Body)
 	}
@@ -280,14 +280,14 @@ func TestBookingSelfReturnIgnoresPickup(t *testing.T) {
 	}
 	var out bookingResp
 	_ = json.Unmarshal(w.Body.Bytes(), &out)
-	if b, _ := e.bookings.Get(context.Background(), out.BookingID); b.Pickup != nil || !b.SelfReturn {
+	if b, _ := e.bookings.Get(context.Background(), out.BookingID); b.Pickup != nil || !b.SelfReturn || b.Trip.PickupWindow != "return-1000" {
 		t.Errorf("booking = %+v", b)
 	}
 	// GET says so, and a doorstep booking omits the field.
 	var got map[string]any
 	_ = json.Unmarshal(e.do(http.MethodGet, "/api/bookings/"+out.BookingID, "").Body.Bytes(), &got)
-	if got["selfReturn"] != true {
-		t.Errorf("GET selfReturn = %v", got["selfReturn"])
+	if got["selfReturn"] != true || got["pickupWindowLabel"] != "10–10:30 am" {
+		t.Errorf("GET return details = %v, %v", got["selfReturn"], got["pickupWindowLabel"])
 	}
 	e2 := newBookingEnv()
 	h2, _ := e2.hold(t)
@@ -1184,7 +1184,7 @@ func TestDevFakeBookingEndToEnd(t *testing.T) {
 		t.Helper()
 		sat := nextSaturday(3)
 		w := httptest.NewRecorder()
-		r := httptest.NewRequest(http.MethodPost, "/api/holds", strings.NewReader(holdBody(sat, sat.AddDays(1), "")))
+		r := httptest.NewRequest(http.MethodPost, "/api/holds", strings.NewReader(holdBody(sat, sat.AddDays(1), false, "")))
 		r.Header.Set("Content-Type", "application/json")
 		h.ServeHTTP(w, r)
 		if w.Code != http.StatusCreated {

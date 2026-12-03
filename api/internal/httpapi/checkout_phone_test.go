@@ -54,7 +54,7 @@ func TestCheckoutPhoneGatesBothBookingModesAndReplay(t *testing.T) {
 			e := newBookingEnv()
 			id, day := e.hold(t)
 			otherDay := day.AddDays(7)
-			otherResponse := e.do("POST", "/api/holds", holdBody(otherDay, otherDay.AddDays(1), ""))
+			otherResponse := e.do("POST", "/api/holds", holdBody(otherDay, otherDay.AddDays(1), false, ""))
 			wantStatus(t, otherResponse, http.StatusCreated, "")
 			other, _ := decode(t, otherResponse)["holdId"].(string)
 			clock := time.Now()

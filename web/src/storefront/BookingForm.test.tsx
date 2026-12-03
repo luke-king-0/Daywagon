@@ -55,6 +55,9 @@ const DAYS = Array.from({ length: 25 }, (_, i) => {
     available: sat,
     fits: true,
     pickupFits: true,
+    returnWindows: [
+      { id: 'return-1000', label: '10–10:30 am', available: true },
+    ],
   };
 });
 

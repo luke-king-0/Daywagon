@@ -122,8 +122,8 @@ type Trip struct {
 	// SelfPickup means DropoffWindow is a handoff appointment and the customer collects the kit. Holds made
 	// before the field existed read as false.
 	SelfPickup bool
-	// SelfReturn means the customer returns the kit themselves, so PickupWindow needs no owner trip and claims
-	// no crew slot. Holds made before the field existed read as false.
+	// SelfReturn means the customer returns the kit themselves. PickupWindow
+	// holds the fixed Beechmont appointment for new bookings.
 	SelfReturn bool
 }
 
