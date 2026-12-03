@@ -95,13 +95,17 @@ const booking = {
   dropoffDate: '2026-12-05',
   dropoffWindowLabel: 'Sat 8–11 AM',
   pickupDate: '2026-12-12',
-  pickupWindowLabel: 'Placeholder return time',
+  pickupWindowLabel: '10–10:30 am',
   selfPickup: false,
   selfReturn: true,
   packs: { bigTotes: 25, dollies: 1 },
   depositCents: 2500,
   dueLaterCents: 6016,
   balanceCents: 6016,
+  collectionSlot: {
+    start: '2026-12-12T15:00:00Z',
+    end: '2026-12-12T15:30:00Z',
+  },
   deliverySlot: {
     start: '2026-12-05T13:00:00Z',
     end: '2026-12-05T16:00:00Z',
@@ -399,8 +403,10 @@ async function inspect(browser, width) {
             'none',
           );
         }
-        assert.match(await stops.innerText(), /Return by/i);
-        assert.doesNotMatch(await stops.innerText(), /Placeholder return time/);
+        assert.match(
+          await stops.innerText(),
+          /Return:?\s+Sat Dec 12, 10–10:30 am/i,
+        );
         assert.equal(
           await stops.evaluate(
             (el) => getComputedStyle(el).gridTemplateColumns.split(' ').length,

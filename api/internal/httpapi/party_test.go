@@ -121,6 +121,13 @@ func TestPartyAvailabilityHoldBookingAndManageFlow(t *testing.T) {
 		Funnel:   fc,
 	})
 
+	qw := httptest.NewRecorder()
+	qr := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(quoteBody(
+		`{"product":"party","items":{"chairs":24,"tables6":4,"fourInARow":1,"stackingBlocks":1},"dropoff":{"lat":39.036,"lng":-84.23},"plan":"party-weekend"}`)))
+	qr.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(qw, qr)
+	quote := quoteRes(t, qw)
+
 	// 1. Availability for party SKUs.
 	aw := httptest.NewRecorder()
 	r.ServeHTTP(aw, httptest.NewRequest(http.MethodGet, "/api/availability?from="+fri1.String()+"&to="+mon2.String()+"&product=party&chairs=24&tables6=4&fourInARow=1&stackingBlocks=1", nil))
@@ -210,6 +217,9 @@ func TestPartyAvailabilityHoldBookingAndManageFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if saved.Quote.TotalCents != quote.TotalCents || saved.Quote.DepositCents != quote.DepositCents {
+		t.Fatalf("checkout quote differs from storefront: %+v vs %+v", saved.Quote, quote.Result)
+	}
 	if saved.Quote.Tax != nil || saved.Quote.DepositCents != 2500 || saved.Quote.TotalCents != 24659 ||
 		saved.Quote.TaxCents != 1559 || saved.Quote.DueLaterCents != 22159 {
 		t.Fatalf("unexpected saved party quote: %+v", saved.Quote)
@@ -219,18 +229,16 @@ func TestPartyAvailabilityHoldBookingAndManageFlow(t *testing.T) {
 		t.Fatal("party checkout did not charge the saved deposit")
 	}
 
-	// Confirm hold and booking, issuing a manage token.
+	// Complete the same checkout through the webhook, then capture its confirmation.
 	ctx := context.Background()
-	if err := st.ConfirmForBooking(ctx, holdResp.HoldID, bResp.BookingID); err != nil {
-		t.Fatalf("confirm hold: %v", err)
+	pay.ParseEvent = payments.Event{
+		ID: "evt_party_rehearsal", Type: payments.EventCompleted, BookingID: bResp.BookingID,
+		SessionID: saved.SessionID, PaymentStatus: "paid", PaymentIntentID: "pi_party_1",
 	}
-	if err := bs.Apply(ctx, bResp.BookingID, bookings.Transition{
-		From:    bookings.StatusPendingPayment,
-		To:      bookings.StatusConfirmed,
-		Payment: &bookings.PaymentFields{DepositPaymentIntentID: "pi_party_1"},
-	}); err != nil {
-		t.Fatalf("confirm booking: %v", err)
-	}
+	hook := httptest.NewRecorder()
+	r.ServeHTTP(hook, httptest.NewRequest(http.MethodPost, "/api/stripe/webhook", strings.NewReader("{}")))
+	wantStatus(t, hook, http.StatusOK, "")
+	expectConfirmationCapture(t, bs, bResp.BookingID, 1)
 	token, _, err := bs.ManageToken(ctx, bResp.BookingID)
 	if err != nil {
 		t.Fatalf("ManageToken: %v", err)
@@ -245,6 +253,9 @@ func TestPartyAvailabilityHoldBookingAndManageFlow(t *testing.T) {
 	var status bookingStatusJSON
 	if err := json.Unmarshal(sw.Body.Bytes(), &status); err != nil {
 		t.Fatalf("decode status: %v", err)
+	}
+	if status.Status != bookings.StatusConfirmed || status.DepositCents != 2500 || status.BalanceCents != 22159 {
+		t.Fatalf("receipt payment state: %+v", status)
 	}
 	if status.Product != pricing.Party || status.PartyDate != sat1.String() || status.Items["chairs"] != 24 || status.Items["coolers"] != 0 || status.Items[pricing.FourInARow] != 1 || status.Items[pricing.StackingBlocks] != 1 {
 		t.Errorf("unexpected status: %+v", status)
