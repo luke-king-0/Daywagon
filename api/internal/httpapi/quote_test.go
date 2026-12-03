@@ -156,7 +156,7 @@ func TestQuoteResponseHasPaths(t *testing.T) {
 	if d.RoadMiles != 5 || d.BilledMiles != 5 || d.BillableMiles != 0 || len(d.FreePath) != 3 || len(d.PaidPath) != 0 {
 		t.Fatalf("dropoff = %+v", d)
 	}
-	if p.RoadMiles != 20.4 || p.BilledMiles != 21 || p.BillableMiles != 9 || p.FeeCents != 2250 || len(p.FreePath) < 2 || len(p.PaidPath) < 2 {
+	if p.RoadMiles != 20.4 || p.BilledMiles != 21 || p.BillableMiles != 9 || p.FeeCents != 1800 || len(p.FreePath) < 2 || len(p.PaidPath) < 2 {
 		t.Fatalf("pickup = %+v", p)
 	}
 	if p.FreePath[len(p.FreePath)-1] != p.PaidPath[0] || p.FreePath[0] != [2]float64{testHub.Lng, testHub.Lat} {
@@ -446,8 +446,8 @@ func TestQuoteIndependentChoices(t *testing.T) {
 		trips      []string
 		calls      int
 	}{
-		{"both doorstep", `{` + drop + `,` + pick + `}`, 13900 + 2250, []string{"base", "pickup_distance"}, []string{"dropoff", "pickup"}, 2},
-		{"self-pickup", `{"selfPickup":true,` + pick + `}`, 12900 + 2250, []string{"base", "pickup_distance", "self_pickup"}, []string{"pickup"}, 1},
+		{"both doorstep", `{` + drop + `,` + pick + `}`, 13900 + 1800, []string{"base", "pickup_distance"}, []string{"dropoff", "pickup"}, 2},
+		{"self-pickup", `{"selfPickup":true,` + pick + `}`, 12900 + 1800, []string{"base", "pickup_distance", "self_pickup"}, []string{"pickup"}, 1},
 		{"self-return", `{` + drop + `,"selfReturn":true}`, 11900, []string{"base", "self_return"}, []string{"dropoff"}, 1},
 		{"both self-service", `{"selfPickup":true,"selfReturn":true}`, 10900, []string{"base", "self_pickup", "self_return"}, []string{}, 0},
 	}
@@ -519,9 +519,9 @@ func TestQuoteRetainedLegKeepsReviewAndOutOfArea(t *testing.T) {
 }
 
 func TestQuoteOldShapePricesAsBefore(t *testing.T) {
-	// Pinned: pre-selfPickup requests. 13900 + 2250 distance, tax 6.75%.
+	// Pinned: pre-selfPickup requests. 13900 + 1800 distance, tax 6.75%.
 	res := quoteRes(t, postQuote(nil, `{"dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":39.077,"lng":-84.177},"plan":"1w"}`))
-	if res.SubtotalCents != 16150 || res.TaxCents != 1090 || res.TotalCents != 17240 || res.DueLaterCents != 14740 {
+	if res.SubtotalCents != 15700 || res.TaxCents != 1060 || res.TotalCents != 16760 || res.DueLaterCents != 14260 {
 		t.Fatalf("res = %+v", res.Result)
 	}
 	res = quoteRes(t, postQuote(nil, selfReturnBody))

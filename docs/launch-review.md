@@ -15,7 +15,6 @@ This combines the strategy review, the walkthrough feedback and the founder’s 
 
 - [ ] Support nearby Kentucky and Ohio by road distance. Do not introduce a county allowlist. Confirm tax registration and address-based tax sourcing for both states before charging real customers. Test mixed trips, pickup, quote, hold, and checkout. The current fixed 6.75% remains a launch issue.
 - [ ] Agree on moving prices for 4 days, 1 week, 2 weeks, and extra packs. Show pickup first, then show delivery and collection charges separately. Verify saved quotes, deposit, receipts, map labels, and public prices together.
-- [x] Set the shared overage to $2.50 per additional road mile per visit. The current included distance is 12 miles.
 - [ ] Decide on a shared trip fee for both products, the included distance, long-trip price and maximum distance. Keep party merchandise rates and the $35 pickup minimum. Time an actual EV trip including loading, waiting and both drives home.
 - [ ] Check the reported keyboard overlap on a real phone. Verify code delivery and returning from Messages once AWS is ready. Exercise payment, refund, receipt email and Manage reservation.
 - [ ] Record the approved extension and replacement charges, availability rule and contact channel. Publish them in the FAQ and terms. Decide when the balance must clear and how to handle a failed charge.
