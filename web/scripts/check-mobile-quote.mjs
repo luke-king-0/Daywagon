@@ -390,6 +390,15 @@ async function inspect(browser, width) {
         await page.getByText(handoff.address, { exact: true }).waitFor();
         await page.getByRole('link', { name: /add to calendar/i }).waitFor();
         const stops = page.locator('.handoff-pass-stops');
+        if (width >= 700 && path.includes('booking=')) {
+          assert.equal(
+            await stops
+              .locator('.route-stop')
+              .first()
+              .evaluate((el) => getComputedStyle(el, '::after').content),
+            'none',
+          );
+        }
         assert.match(await stops.innerText(), /Return by/i);
         assert.doesNotMatch(await stops.innerText(), /Placeholder return time/);
         assert.equal(
@@ -605,10 +614,10 @@ async function inspect(browser, width) {
     assert.ok(await hold.isDisabled());
     if (width < 850) await assertDocked(hold, 'hold dates CTA');
     if (!preview) {
+      let reviewQuote;
       await context.route('**/api/quote', (route) => {
-        return route.fulfill({
-          json: smokeQuote(route.request().postDataJSON(), true),
-        });
+        reviewQuote = smokeQuote(route.request().postDataJSON(), true);
+        return route.fulfill({ json: reviewQuote });
       });
       await page.evaluate(() => {
         sessionStorage.clear();
@@ -620,7 +629,19 @@ async function inspect(browser, width) {
       await entry.fill('dropoff test');
       await page.getByRole('option', { name: drop.label }).click();
       await page.getByText('Estimated total, including tax').waitFor();
-      await page.getByText(/Nothing is charged until we confirm/).waitFor();
+      const disclosure = page.getByText(/Nothing is charged until we confirm/);
+      await disclosure.waitFor();
+      assert.notEqual(reviewQuote.depositCents, reviewQuote.dueLaterCents);
+      assert.ok(
+        (await disclosure.innerText()).includes(
+          'If confirmed, $' +
+            (reviewQuote.depositCents / 100).toFixed(2).replace(/\.00$/, '') +
+            ' deposit and $' +
+            (reviewQuote.dueLaterCents / 100).toFixed(2).replace(/\.00$/, '') +
+            ' balance.',
+        ),
+      );
+      assert.equal(await page.getByText(/deposit today/i).count(), 0);
       await page.getByText('Tax', { exact: true }).waitFor();
       const reviewAction = page.getByRole('button', {
         name: /Pick dates.*confirm/,

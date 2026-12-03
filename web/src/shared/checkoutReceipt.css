@@ -130,35 +130,3 @@
   outline: 2px solid var(--green);
   outline-offset: 3px;
 }
-
-.handoff-pass-stops {
-  display: grid;
-  gap: var(--space-12);
-}
-
-.handoff-pass-stops > * {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.handoff-pass-stops .receipt-address {
-  display: block;
-}
-
-@media (min-width: 700px) {
-  .handoff-pass-stops {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .handoff-pass-stops > .route-stop::after {
-    content: none;
-  }
-
-  .handoff-pass-stops > .mp-kv {
-    display: block;
-  }
-
-  .handoff-pass-stops .mp-kv dd {
-    text-align: start;
-  }
-}

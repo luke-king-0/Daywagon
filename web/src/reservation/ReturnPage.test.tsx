@@ -248,6 +248,8 @@ describe('return page', () => {
         json(
           booking({
             product: 'party',
+            dropAddress: '125 Main St',
+            collectionAddress: '125 Main St',
             items: { chairs: 24, tables6: 4, coolers: 1 },
             partyDate: '2026-12-12',
             dropoffDate: '2026-12-11',
@@ -269,6 +271,9 @@ describe('return page', () => {
     const stops = within(screen.getByRole('list', { name: 'Booking stops' }));
     expect(stops.getByText('Delivery: Fri Dec 11, 5–7 PM')).toBeTruthy();
     expect(stops.getByText('Collection: Sun Dec 13, 1–4 PM')).toBeTruthy();
+    for (const stop of stops.getAllByRole('listitem')) {
+      expect(within(stop).getByText('125 Main St')).toBeTruthy();
+    }
     expect(stops.queryByText('Party date:')).toBeNull();
     expect(screen.getByText(/stacked at a ground-level spot/)).toBeTruthy();
     expect(screen.getByText(/at least 48 hours before delivery/)).toBeTruthy();
