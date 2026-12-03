@@ -500,4 +500,51 @@ describe('party rentals', () => {
     expect(ret).toHaveLength(1);
     expect(ret[0].windows.map((w) => w.id)).toEqual(['handoff-sun']);
   });
+  it('offers only the fixed return appointment and preserves its full state', () => {
+    const [sunday, monday] = ['2026-12-13', '2026-12-14'].map((date) => ({
+      date,
+      windows: [{ id: 'staffed', label: 'Staffed', available: true }],
+      available: true,
+      fits: true,
+      pickupFits: true,
+      blocked: false,
+    }));
+    expect(partyCollectionDays([sunday, monday], '2026-12-12', true)).toEqual(
+      [],
+    );
+    const ret = partyCollectionDays(
+      [
+        {
+          ...sunday,
+          returnWindows: [
+            {
+              id: 'return-1000',
+              label: '10–10:30 am',
+              available: false,
+              reason: 'full',
+            },
+          ],
+        },
+        {
+          ...monday,
+          returnWindows: [
+            { id: 'return-1800', label: '6–6:30 pm', available: true },
+          ],
+        },
+      ],
+      '2026-12-12',
+      true,
+    );
+    expect(ret.map((d) => d.windows)).toEqual([
+      [
+        {
+          id: 'return-1000',
+          label: '10–10:30 am',
+          available: false,
+          reason: 'full',
+        },
+      ],
+      [{ id: 'return-1800', label: '6–6:30 pm', available: true }],
+    ]);
+  });
 });

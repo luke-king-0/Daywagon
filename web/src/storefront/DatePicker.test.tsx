@@ -760,12 +760,8 @@ describe('date picker', () => {
       ((await btn('Delivery Wed Dec 9, 5–7 pm — Closed')) as HTMLButtonElement)
         .disabled,
     ).toBe(true);
-    for (const selfReturn of [false, true]) {
-      const picks = pickupOptions(days, '2026-12-07', 4, selfReturn);
-      expect(picks.find((p) => p.day.date === '2026-12-08')?.enabled).toBe(
-        selfReturn,
-      );
-    }
+    const picks = pickupOptions(days, '2026-12-07', 4);
+    expect(picks.find((p) => p.day.date === '2026-12-08')?.enabled).toBe(false);
   });
 
   it('shows try-again on 503 and on a network failure, keeping the selection', async () => {
@@ -797,11 +793,33 @@ describe('date picker', () => {
     );
   });
 
-  it('with self-return asks for a return-by day', async () => {
-    const f = stub({});
+  it('does not offer moving return dates when availability lacks return windows', async () => {
+    stub({});
+    picker({ selfReturn: true });
+    const day = await btn(/Saturday, December 5.*unavailable/i);
+    expect((day as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('heading', { name: '2. Return day' })).toBeNull();
+  });
+
+  it('displays the fixed return appointment and submits its window', async () => {
+    const window = { id: 'return-1000', label: '10–10:30 am', available: true };
+    const f = stub({
+      days: () =>
+        makeDays({
+          '2026-12-12': { returnWindows: [window] },
+          '2026-12-06': { returnWindows: [{ ...window, available: false }] },
+        }),
+    });
     picker({ selfReturn: true });
     await pickDropSat5();
-    // the chip is the choice: self-return needs only the day
+    expect(
+      (
+        screen.getByRole('button', {
+          name: /Sunday, December 6/,
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    // Selecting the day selects the fixed appointment.
     const sat12 = screen.getByRole('button', {
       name: /Saturday, December 12$/,
     });
@@ -809,20 +827,24 @@ describe('date picker', () => {
     expect(sat12.getAttribute('aria-pressed')).toBe('true');
     expect(
       within(screen.getByRole('region', { name: 'Your schedule' })).getByText(
-        'Return by',
+        'Return',
       ),
     ).toBeTruthy();
     expect(
-      screen.getByText('Return by').closest('li')?.querySelector('time')
-        ?.dateTime,
+      screen.getByText('Return').closest('li')?.querySelector('time')?.dateTime,
     ).toBe('2026-12-12');
+    expect(
+      within(screen.getByRole('region', { name: 'Your schedule' })).getByText(
+        /10–10:30 am/,
+      ),
+    ).toBeTruthy();
     expect(screen.getByText('Scheduled rental: 7 days.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
     await waitFor(() => expect(holdBodies(f)).toHaveLength(1));
     expect(holdBodies(f)[0]).toMatchObject({
       selfReturn: true,
       pickupDate: '2026-12-12',
-      pickupWindow: 'sat-am',
+      pickupWindow: 'return-1000',
     });
   });
 
@@ -1022,7 +1044,17 @@ describe('quote page dates', () => {
       if (url === '/api/quote')
         return Promise.resolve(json(quote(needsReview)));
       if (url.startsWith('/api/availability'))
-        return Promise.resolve(json({ days: makeDays() }));
+        return Promise.resolve(
+          json({
+            days: makeDays({
+              '2026-12-12': {
+                returnWindows: [
+                  { id: 'return-1000', label: '10–10:30 am', available: true },
+                ],
+              },
+            }),
+          }),
+        );
       return Promise.reject(new Error(`unexpected ${url}`));
     });
     vi.stubGlobal('fetch', f);
@@ -1118,7 +1150,7 @@ describe('quote page dates', () => {
       screen.getByRole('button', { name: 'Pick delivery dates' }),
     );
     await pickDropSat5();
-    expect(screen.getByText('Delivery Sat Dec 5 · 8–11 AM')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '2. Return day' })).toBeTruthy();
     // packs are changed on the quote step, so go back to it and forward again
     fireEvent.click(screen.getByRole('button', { name: /Back/ }));
     fireEvent.click(
@@ -1144,7 +1176,7 @@ describe('quote page dates', () => {
     expect(
       (await btn(/Saturday, December 5$/)).getAttribute('aria-pressed'),
     ).toBe('false');
-    expect(screen.queryByRole('heading', { name: '2. Return by' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: '2. Return day' })).toBeNull();
   });
 });
 

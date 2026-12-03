@@ -236,3 +236,14 @@ func TestScheduleFollowsEmptyFilteredPages(t *testing.T) {
 		t.Errorf("queries = %d, want 5 pages of 1", len(f.qrys))
 	}
 }
+
+func TestStopsFixedMovingReturn(t *testing.T) {
+	b := confirmed()
+	b.SelfReturn = true
+	b.Trip.PickupWindow = "return-1000"
+	_, puts := writes(StopWrites("sched", nil, ScheduleItems(b)))
+	r := puts["2026-12-12#10:00#self_return#bk1"]
+	if strAttr(r, "startsAt") != "2026-12-12T10:00" || strAttr(r, "endsAt") != "2026-12-12T10:30" {
+		t.Fatalf("fixed return row = %v", r)
+	}
+}

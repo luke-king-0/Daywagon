@@ -96,6 +96,7 @@ type availabilityDay struct {
 	// DeliveryWindows is only set with selfPickup=true (and only when the day has some): the normal delivery
 	// schedule, which the collection day uses, while Windows then holds the handoff appointment windows. Fits and
 	// PickupFits are the same either way, so with this one response the client needs no second plain call.
+	ReturnWindows   []windowJSON `json:"returnWindows"`
 	DeliveryWindows []windowJSON `json:"deliveryWindows,omitempty"`
 	Available       bool         `json:"available"`
 	Fits            bool         `json:"fits"`
@@ -120,15 +121,24 @@ func blockedIndex(ctx context.Context, blk blocks.Store, from, to calendar.Date)
 }
 
 // tripBlocked reports whether either stop of a trip falls on a whole-day block or a single-window block. Moving
-// self-return has no window stop, so only a whole-day block stops it; party self-return uses an attended return window.
+// untimed moving return only checks whole-day blocks. Fixed returns also check overlapping staffed-window blocks.
 func tripBlocked(ix blocks.Index, drop calendar.Date, dropWin string, pick calendar.Date, pickWin string, selfReturn bool, plan string) bool {
 	if ix.WindowBlocked(drop, dropWin) {
 		return true
 	}
-	if !stock.ReturnNeedsWindow(plan, selfReturn) {
+	if !stock.ReturnNeedsWindow(plan, selfReturn) && !calendar.IsReturnWindow(pickWin) {
 		return ix.DayBlocked(pick)
 	}
-	return ix.WindowBlocked(pick, pickWin)
+	return pickupBlocked(ix, pick, pickWin)
+}
+
+func pickupBlocked(ix blocks.Index, date calendar.Date, window string) bool {
+	for _, id := range calendar.ReturnBlockWindows(date, window) {
+		if ix.WindowBlocked(date, id) {
+			return true
+		}
+	}
+	return false
 }
 
 // availability reports per-day stock for a pack set. A nil store answers 503.
@@ -293,9 +303,9 @@ func serveAvailability(w http.ResponseWriter, r *http.Request, cfg config.Config
 		for _, win := range list {
 			window := windowJSON{ID: win.ID, Label: win.Label, EndMinute: win.EndMinute}
 			switch {
-			case blocked.WindowBlocked(d, win.ID):
+			case pickupBlocked(blocked, d, win.ID):
 				window.Reason = "blocked"
-			case slotUsage[stock.Slot{Date: d, WindowID: win.ID}] >= capPerWindow:
+			case stock.WindowFull(slotUsage, stock.Slot{Date: d, WindowID: win.ID}, capPerWindow):
 				window.Reason = "full"
 			default:
 				window.Available = true
@@ -382,6 +392,7 @@ func serveAvailability(w http.ResponseWriter, r *http.Request, cfg config.Config
 			Date:            d.String(),
 			Windows:         ws,
 			DeliveryWindows: dws,
+			ReturnWindows:   buildWindows(d, []calendar.Window{calendar.ReturnWindow(d)}),
 			Available:       open && !dayBlocked && fits[d] && canStart(d),
 			Fits:            fits[d],
 			PickupFits:      !blocked.DayBlocked(d) && pickupFits(d),
@@ -465,7 +476,7 @@ func holds(cfg config.Config, store stock.Store, blk blocks.Store) http.HandlerF
 		var partyDate calendar.Date
 		if req.Product == pricing.Party {
 			partyDate = calendar.Date(req.PartyDate)
-			if err := calendar.ValidatePartyTrip(cal, now, req.SelfPickup, partyDate, drop, req.DropoffWindow, pick, req.PickupWindow, req.Plan); err != nil {
+			if err := calendar.ValidatePartyTrip(cal, now, req.SelfPickup, partyDate, drop, req.DropoffWindow, pick, req.PickupWindow, req.Plan, req.SelfReturn); err != nil {
 				writeHoldError(r.Context(), w, err)
 				return
 			}
@@ -474,7 +485,7 @@ func holds(cfg config.Config, store stock.Store, blk blocks.Store) http.HandlerF
 				writeHoldError(r.Context(), w, calendar.ErrInvalidDate)
 				return
 			}
-			if err := calendar.ValidateTrip(cal, now, req.SelfPickup, drop, req.DropoffWindow, pick, req.PickupWindow, req.Plan); err != nil {
+			if err := calendar.ValidateTrip(cal, now, req.SelfPickup, drop, req.DropoffWindow, pick, req.PickupWindow, req.Plan, req.SelfReturn); err != nil {
 				writeHoldError(r.Context(), w, err)
 				return
 			}

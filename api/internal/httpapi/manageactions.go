@@ -95,7 +95,7 @@ func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.S
 			return
 		}
 		if b.Product == pricing.Party {
-			if err := calendar.ValidatePartyTrip(cal, now, b.SelfPickup, to.PartyDate, to.DropoffDate, to.DropoffWindow, to.PickupDate, to.PickupWindow, b.Trip.Plan); err != nil {
+			if err := calendar.ValidatePartyTrip(cal, now, b.SelfPickup, to.PartyDate, to.DropoffDate, to.DropoffWindow, to.PickupDate, to.PickupWindow, b.Trip.Plan, b.SelfReturn); err != nil {
 				writeHoldError(ctx, w, err)
 				return
 			}
@@ -104,7 +104,7 @@ func manageReschedule(cfg config.Config, store bookings.Store, holdStore stock.S
 				writeHoldError(ctx, w, calendar.ErrInvalidDate)
 				return
 			}
-			if err := calendar.ValidateTrip(cal, now, b.SelfPickup, to.DropoffDate, to.DropoffWindow, to.PickupDate, to.PickupWindow, b.Trip.Plan); err != nil {
+			if err := calendar.ValidateTrip(cal, now, b.SelfPickup, to.DropoffDate, to.DropoffWindow, to.PickupDate, to.PickupWindow, b.Trip.Plan, b.SelfReturn); err != nil {
 				writeHoldError(ctx, w, err)
 				return
 			}

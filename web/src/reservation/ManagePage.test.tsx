@@ -91,6 +91,9 @@ function days(): AvailabilityDay[] {
       available: ok,
       fits: true,
       pickupFits: true,
+      returnWindows: [
+        { id: 'return-1000', label: '10–10:30 am', available: true },
+      ],
     };
   });
 }
@@ -549,6 +552,7 @@ describe('manage page', () => {
       [`GET ${MANAGE}`]: json(
         view({
           selfReturn: true,
+          pickupWindowLabel: '',
           pickupLabel: undefined,
           handoff: {
             label: 'Return hub',
@@ -565,6 +569,29 @@ describe('manage page', () => {
     expect(screen.getByText('10 Drop St, Batavia')).toBeTruthy();
     expect(screen.getByText('Return by')).toBeTruthy();
   });
+
+  it.each(['pending_review', 'awaiting_payment'] as const)(
+    'shows the moving return appointment without a calendar slot when %s',
+    async (status) => {
+      stub({
+        [`GET ${MANAGE}`]: json(
+          view({
+            status,
+            selfReturn: true,
+            pickupWindow: 'return-1000',
+            pickupWindowLabel: '10–10:30 am',
+            collectionSlot: undefined,
+          }),
+        ),
+      });
+      open();
+      expect(
+        await screen.findByText('Return', { selector: 'dt' }),
+      ).toBeTruthy();
+      expect(screen.getByText(/10–10:30 am/, { selector: 'dd' })).toBeTruthy();
+      expect(screen.queryByText('Return by')).toBeNull();
+    },
+  );
 
   it('returns keyboard focus to the action after closing a booking change', async () => {
     stub({ [`GET ${MANAGE}`]: json(view()) });
@@ -1433,7 +1460,7 @@ describe('failed actions keep the page usable', () => {
       dropoffDate: '2026-12-05',
       dropoffWindow: 'sat-am',
       pickupDate: '2026-12-12',
-      pickupWindow: 'sat-am',
+      pickupWindow: 'return-1000',
     });
   });
 });
@@ -1507,6 +1534,9 @@ describe('party rentals', () => {
     },
     {
       date: '2026-12-21',
+      returnWindows: [
+        { id: 'return-1800', label: '6–6:30 pm', available: true },
+      ],
       windows: [{ id: 'wkd-1700', label: '5–7 pm', available: true }],
       available: true,
       fits: true,
@@ -1601,11 +1631,11 @@ describe('party rentals', () => {
       screen.getByRole('button', { name: 'Pick-up Fri Dec 18, 5–7 pm' }),
     );
     fireEvent.click(
-      screen.getByRole('button', { name: 'Return Mon Dec 21, 5–7 pm' }),
+      screen.getByRole('button', { name: 'Return Mon Dec 21, 6–6:30 pm' }),
     );
     expect(
       screen.getByText(
-        /Pick-up Fri Dec 18, 5–7 pm · Return Mon Dec 21, 5–7 pm/,
+        /Pick-up Fri Dec 18, 5–7 pm · Return Mon Dec 21, 6–6:30 pm/,
       ),
     ).toBeTruthy();
     expect(screen.queryByText(/Return by Mon Dec 21/)).toBeNull();
