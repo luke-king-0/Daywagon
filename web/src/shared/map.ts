@@ -43,13 +43,13 @@ export interface MapHandle {
 // Colours come from the CSS tokens in styles.css; the fallbacks are the same hex values.
 export const COLOR_FALLBACKS = {
   '--surface': '#ffffff',
-  '--green': '#1e5b3e',
-  '--pickup': '#c2410c',
-  '--drop': '#1e5b3e',
+  '--green': '#143d2e',
+  '--pickup': '#b94714',
+  '--drop': '#143d2e',
   '--muted-pin': '#697874',
-  '--map-drop': '#1e5b3e',
-  '--map-drop-line': '#24754b',
-  '--map-collection-line': '#ae461c',
+  '--map-drop': '#143d2e',
+  '--map-drop-line': '#143d2e',
+  '--map-collection-line': '#b94714',
   '--map-casing': '#ffffff',
 } as const;
 
@@ -327,7 +327,7 @@ export function createMap(
       layout: round,
       paint: {
         'line-color': color('--map-casing'),
-        'line-width': 7,
+        'line-width': 9,
         'line-opacity': 0.95,
       },
     });
@@ -345,7 +345,11 @@ export function createMap(
       source: 'trips',
       filter: ['==', ['get', 'part'], 'pickup'],
       layout: round,
-      paint: { 'line-color': pickupColor, 'line-width': 4 },
+      paint: {
+        'line-color': pickupColor,
+        'line-width': 4,
+        'line-dasharray': [2, 1.5],
+      },
     });
     loaded = true;
     if (pending) {

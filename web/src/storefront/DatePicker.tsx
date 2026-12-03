@@ -288,6 +288,14 @@ export function DayCalendar(props: {
   const month =
     view < firstMonth ? firstMonth : view > lastMonth ? lastMonth : view;
   const end = nextMonth(month);
+  const start = props.previousHandoff?.date;
+  const finish =
+    selected &&
+    options.some((option) => option.enabled && option.day.date === selected)
+      ? selected
+      : suggested;
+  const showRange =
+    start && finish && start >= month && start < finish && finish < end;
   const title = MONTH_FORMAT.format(new Date(month + 'T12:00:00Z'));
   const optionsByDate = new Map(
     options.map((option) => [option.day.date, option]),
@@ -403,10 +411,16 @@ export function DayCalendar(props: {
           if (date < month || date >= end)
             return <span key={date} aria-hidden="true" />;
           const option = optionsByDate.get(date);
+          let range: 'start' | 'middle' | 'end' | undefined;
+          if (showRange && date >= start && date <= finish) {
+            if (date === start) range = 'start';
+            else if (date === finish) range = 'end';
+            else range = 'middle';
+          }
           const number = Number(date.slice(-2));
           if (!option)
             return (
-              <span key={date} class="dc-day dc-off">
+              <span key={date} class="dc-day dc-off" data-range={range}>
                 <span aria-hidden="true">{number}</span>
                 {props.previousHandoff?.date === date && (
                   <small class="dc-reason">{props.previousHandoff.label}</small>
@@ -421,6 +435,7 @@ export function DayCalendar(props: {
               type="button"
               key={date}
               data-date={date}
+              data-range={range}
               data-suggested={suggested === date || undefined}
               class="dc-day"
               disabled={

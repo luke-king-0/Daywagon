@@ -29,11 +29,12 @@
   color: var(--subtle);
   line-height: 1.5;
 }
+.rp-btn--primary,
 .reservation-access button[type='submit'],
 .bf-verify .verify-actions button:first-child {
-  background: var(--green);
-  color: white;
-  border-color: var(--green);
+  background: var(--primary);
+  color: var(--white);
+  border-color: var(--primary);
 }
 .reservation-access button:disabled,
 .bf-verify .verify-actions button:disabled {
@@ -46,7 +47,7 @@ button:enabled {
   cursor: pointer;
 }
 :where(a, button, input, textarea, select):focus-visible {
-  outline: 3px solid var(--green);
+  outline: 3px solid var(--focus);
   outline-offset: 2px;
 }
 @media (max-width: 520px) {

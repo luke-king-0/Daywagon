@@ -33,7 +33,7 @@
   color-scheme: light;
 
   /* Colour: surfaces and text */
-  --bg: #faf6ee;
+  --bg: #f7f6f2;
   --surface: #ffffff;
   --white: #ffffff;
   --fg: #1b2420;
@@ -49,11 +49,12 @@
   --gray-700: #39453e;
 
   /* Colour: brand and status */
-  --green: #1e5b3e;
+  --green: #143d2e;
   --green-tint: #e5efe7;
+  --primary: #b94714;
   --orange-text: #a3360b;
-  --focus: #1e5b3e;
-  --sun: #f4c65a;
+  --focus: #143d2e;
+  --sun: #e8a21a;
   --sun-tint: #fdf1d3;
   --field-border: #8f8371;
 
@@ -65,14 +66,14 @@
   /* Colour: map */
   --map-bg: #e8eee6;
   --map-border: #d5ddd3;
-  --drop: #1e5b3e;
-  --pickup: #c2410c;
+  --drop: #143d2e;
+  --pickup: #b94714;
   --muted-pin: #697874;
   --quote-map-bg: #e8eee6;
   --quote-map-border: #d5ddd3;
-  --map-drop: #1e5b3e;
-  --map-drop-line: #24754b;
-  --map-collection-line: #ae461c;
+  --map-drop: #143d2e;
+  --map-drop-line: #143d2e;
+  --map-collection-line: #b94714;
   --map-casing: #ffffff;
   --scrim: rgba(20, 33, 43, 0.5);
 
@@ -226,8 +227,9 @@ html {
 
 /* Header */
 .site-header {
-  background: var(--surface);
-  border-bottom: 1px solid var(--gray-200);
+  --focus: var(--sun);
+  background: var(--green);
+  border-bottom: 1px solid var(--green);
 }
 
 .header-inner {
@@ -247,7 +249,7 @@ html {
 }
 
 .header-nav a {
-  color: var(--fg);
+  color: var(--bg);
   font-size: var(--fs-15);
   font-weight: 500;
   text-decoration: none;
@@ -284,7 +286,7 @@ html {
 }
 
 .site-header a.brand {
-  color: var(--fg);
+  color: var(--bg);
   text-decoration: none;
 }
 
@@ -309,6 +311,23 @@ html {
   max-width: 1100px;
   margin: 0 auto;
   padding: 0 var(--space-16) var(--space-24);
+}
+
+.customer-shell .sticky-bar.checkout-bar {
+  --focus: var(--sun);
+  background: var(--green);
+  border-color: var(--green);
+}
+
+.customer-shell .sticky-bar.checkout-bar .cta:enabled {
+  background: var(--sun);
+  color: var(--fg);
+}
+
+.customer-shell
+  .sticky-bar.checkout-bar
+  :is(.bar-help, .bar-total, .bar-total strong) {
+  color: var(--bg);
 }
 
 .page.has-bar,
@@ -544,10 +563,6 @@ label,
   border-color: var(--quote-map-border);
 }
 
-.quote-flow .route-map .map-failed {
-  color: var(--white);
-}
-
 .map-box--expanded {
   aspect-ratio: 4 / 5;
 }
@@ -626,6 +641,8 @@ label,
 }
 
 .map-label--hub {
+  color: var(--fg);
+  background: var(--sun);
   padding: var(--space-2) var(--space-8);
   border-radius: var(--radius-pill);
 }
@@ -1134,6 +1151,10 @@ label,
   color: var(--white);
   font-weight: 700;
   font-size: var(--fs-16);
+}
+
+.customer-shell .cta:enabled {
+  background: var(--primary);
 }
 
 .cta:disabled {
