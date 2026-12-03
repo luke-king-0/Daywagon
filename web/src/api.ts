@@ -525,7 +525,7 @@ export interface ManageBooking {
   cancelDeadline?: string;
   // Cancelled bookings with a paid deposit: how the deposit ended. cents were refunded (or are being refunded), kept
   // is true when the late-cancel policy kept it, failed when the automatic refund didn't go through.
-  refund?: { cents: number; kept: boolean; failed: boolean };
+  refund?: { cents: number; kept: boolean; failed: boolean; pending?: boolean };
   // The balance (total minus deposit) and where it stands: none, due, charging, paid, failed or action_required. The
   // status is empty until the booking is confirmed. canPayBalance is true when the customer may pay it now.
   balanceCents: number;
@@ -548,6 +548,7 @@ export interface ManageCancelled {
   refundCents: number;
   message: string;
   refundFailed?: boolean;
+  refundPending?: boolean;
 }
 
 // The full manage link the customer saves or the owner texts: this site's origin plus the server's relative path.

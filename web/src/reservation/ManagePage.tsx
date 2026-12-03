@@ -322,6 +322,7 @@ export function RefundLine(props: {
   deposit: number;
 }) {
   const { refund } = props;
+  if (refund.pending) return <p>Your deposit refund is pending.</p>;
   if (refund.kept)
     return (
       <p class="mp-refund">

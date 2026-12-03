@@ -477,6 +477,27 @@ describe('cancel', () => {
     expect(post(calls, 'refund')?.body).toEqual({});
   });
 
+  it('checks a pending deposit refund without claiming it was sent', async () => {
+    openBooking(
+      { ...BOOKING, status: 'cancelled', refundPending: true },
+      {
+        'POST /api/admin/bookings/abc/refund': json({
+          id: 'abc',
+          status: 'cancelled',
+          refunded: false,
+          refundPending: true,
+        }),
+      },
+    );
+    expect(
+      await screen.findByText('Refund pending', { selector: '.badge' }),
+    ).toBeTruthy();
+    click('Check deposit refund');
+    click('Check refund');
+    expect(await screen.findByText('Deposit refund pending.')).toBeTruthy();
+    expect(screen.queryByText('Refund sent.')).toBeNull();
+  });
+
   it('reports when a retry refund fails again', async () => {
     const failed = { ...BOOKING, status: 'cancelled', refundFailed: true };
     openBooking(failed, {
@@ -984,7 +1005,7 @@ describe('history and payment fields', () => {
       .map((li) => li.textContent as string)
       .filter((t) => /Approved|Cancelled|Refund sent/.test(t));
     expect(items[0]).toContain('Refund sent · $25');
-    expect(items[1]).toContain('Cancelled · deposit refunded');
+    expect(items[1]).toContain('Cancelled · deposit refund requested');
     expect(items[1]).toContain('“sick”');
     expect(items[2]).toContain('Approved and charged · $25');
     expect(screen.getByText('Deposit paid')).toBeTruthy();
@@ -1730,7 +1751,7 @@ describe('customer manage link', () => {
         at: 'x',
         details: { refundCents: 2500 },
       }),
-    ).toBe('Customer cancelled · $25 refunded');
+    ).toBe('Customer cancelled · $25 refund requested');
     expect(
       historyText({
         action: 'cancelled_by_customer',

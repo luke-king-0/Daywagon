@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -715,7 +716,7 @@ func (f *failApply) Apply(ctx context.Context, id string, t bookings.Transition)
 	if f.fail {
 		return errors.New("write failed")
 	}
-	if f.twin {
+	if f.twin && t.Entry.Action != "refund_pending" {
 		f.twin = false
 		if err := f.Store.Apply(ctx, id, t); err != nil {
 			return err
@@ -1125,37 +1126,109 @@ func TestApprovePayLinkStalePlanGetsANewKey(t *testing.T) {
 
 type pendingDepositRefund struct {
 	payments.Checkout
-	status  string
-	creates int
+	status       string
+	lookupErr    error
+	createStatus string
+	inputs       []payments.RefundInput
 }
 
-func (p *pendingDepositRefund) Refund(context.Context, payments.RefundInput) (payments.RefundResult, error) {
-	p.creates++
-	return payments.RefundResult{RefundID: "re_pending", Status: payments.RefundPending, AmountCents: 1200}, nil
+func (p *pendingDepositRefund) Refund(_ context.Context, in payments.RefundInput) (payments.RefundResult, error) {
+	p.inputs = append(p.inputs, in)
+	return payments.RefundResult{RefundID: "re_attempt", Status: p.createStatus, AmountCents: in.AmountCents}, nil
 }
 
 func (p *pendingDepositRefund) ListRefunds(context.Context, string) ([]payments.RefundResult, error) {
-	return []payments.RefundResult{{RefundID: "re_pending", Status: p.status, AmountCents: 1200}}, nil
+	if p.status == "" {
+		return nil, p.lookupErr
+	}
+	return []payments.RefundResult{{RefundID: "re_attempt", Status: p.status, AmountCents: 1200}}, p.lookupErr
 }
 
 func TestDepositRefundOnlyRecordsConfirmedAmount(t *testing.T) {
-	e := newMoneyEnv(t, true)
-	id, _ := e.seedPaid(t)
-	wantStatus(t, e.act(id, "cancel", map[string]any{"refund": false}), http.StatusOK, "")
-	ctx := context.Background()
-	pay := &pendingDepositRefund{status: payments.RefundPending}
-	if refunded, ok := refundDeposit(ctx, httptest.NewRecorder(), e.store, pay, e.booking(t, id), 0); refunded || !ok {
-		t.Fatalf("pending deposit reported refunded: %v, %v", refunded, ok)
+	for _, outcome := range []string{payments.RefundSucceeded, payments.RefundFailed, "canceled", "create_failed", "create_canceled"} {
+		t.Run(outcome, func(t *testing.T) {
+			e := newMoneyEnv(t, true)
+			id, _ := e.seedPaid(t)
+			wantStatus(t, e.act(id, "cancel", map[string]any{"refund": false}), http.StatusOK, "")
+			ctx := context.Background()
+			pay := &pendingDepositRefund{createStatus: payments.RefundPending}
+			createTerminal := strings.HasPrefix(outcome, "create_")
+			if createTerminal {
+				pay.createStatus = strings.TrimPrefix(outcome, "create_")
+			}
+			run := func(amount int64, want bool) {
+				t.Helper()
+				if refunded, ok := refundDeposit(ctx, httptest.NewRecorder(), e.store, pay, e.booking(t, id), amount); refunded != want || !ok {
+					t.Fatalf("refunded, ok = %v, %v, want %v, true", refunded, ok, want)
+				}
+			}
+			run(1200, false)
+			if !createTerminal {
+				for _, status := range []string{"", payments.RefundPending, payments.RefundSucceeded} {
+					pay.status = status
+					if status == payments.RefundSucceeded {
+						pay.lookupErr = errors.New("provider unavailable")
+					}
+					run(2500, false)
+				}
+				b := e.booking(t, id)
+				if got := refundOutcome(b); b.DepositRefundAttempt != "" || len(pay.inputs) != 1 || got == nil || !got.Pending || got.Failed || got.Cents != 1200 {
+					t.Fatalf("inconclusive lookup changed state: attempt %q, inputs %v, outcome %+v", b.DepositRefundAttempt, pay.inputs, got)
+				}
+				pay.lookupErr, pay.status = nil, outcome
+				run(2500, outcome == payments.RefundSucceeded)
+			}
+			wantCreates := 1
+			if outcome != payments.RefundSucceeded {
+				b := e.booking(t, id)
+				if got := refundOutcome(b); b.DepositRefundAttempt != "1" || len(pay.inputs) != 1 || got == nil || got.Pending || !got.Failed || got.Cents != 1200 {
+					t.Fatalf("terminal refund state: attempt %q, inputs %v, outcome %+v", b.DepositRefundAttempt, pay.inputs, got)
+				}
+				pay.createStatus = payments.RefundSucceeded
+				run(2500, true)
+				run(2500, true)
+				wantCreates = 2
+			}
+			if got := refundOutcome(e.booking(t, id)); got == nil || got.Failed || got.Pending || got.Cents != 1200 || len(pay.inputs) != wantCreates {
+				t.Fatalf("actual refund: %+v, inputs %+v", got, pay.inputs)
+			}
+			for i, in := range pay.inputs {
+				if in.AmountCents != 1200 || in.IdempotencyKey != fmt.Sprintf("refund:%s:%d", id, i) {
+					t.Fatalf("attempt %d: %+v", i, in)
+				}
+			}
+		})
 	}
-	b := e.booking(t, id)
-	if b.DepositRefundID != "" || !b.DepositRefundFailed || b.DepositRefundAttempt != "" {
-		t.Fatalf("pending refund recorded as complete or advanced the retry key: %+v", refundOutcome(b))
-	}
-	pay.status = payments.RefundSucceeded
-	if refunded, ok := refundDeposit(ctx, httptest.NewRecorder(), e.store, pay, b, 0); !refunded || !ok {
-		t.Fatalf("confirmed deposit reported unconfirmed: %v, %v", refunded, ok)
-	}
-	if got := refundOutcome(e.booking(t, id)); got == nil || got.Failed || got.Cents != 1200 || pay.creates != 1 {
-		t.Fatalf("actual refund: %+v", got)
+}
+
+func TestLateAndApproveRaceRefundWritersWaitForConfirmation(t *testing.T) {
+	for _, writer := range []string{"late", "approve-race"} {
+		t.Run(writer, func(t *testing.T) {
+			e := newMoneyEnv(t, true)
+			id, _ := e.seedReview(t, true)
+			wantStatus(t, e.act(id, "cancel", map[string]any{"refund": false}), http.StatusOK, "")
+			ctx := context.Background()
+			pay := &pendingDepositRefund{createStatus: payments.RefundPending}
+			b := e.booking(t, id)
+			if writer == "late" {
+				if err := refundLatePayment(ctx, payments.Event{PaymentIntentID: "pi_late"}, b, pay, e.store); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				refundApproveRace(ctx, e.store, pay, b, "pi_late", time.Now().UTC().Format(time.RFC3339))
+			}
+			b = e.booking(t, id)
+			if got := refundOutcome(b); b.DepositRefundID != "" || b.DepositRefundedAt != "" || got == nil || !got.Pending || got.Failed {
+				t.Fatalf("pending refund reported as confirmed or failed: %+v", got)
+			}
+			pay.status = "canceled"
+			if refunded, ok := refundDeposit(ctx, httptest.NewRecorder(), e.store, pay, b, 0); refunded || !ok {
+				t.Fatalf("terminal refund reported as confirmed: %v, %v", refunded, ok)
+			}
+			b = e.booking(t, id)
+			if got := refundOutcome(b); b.DepositRefundID != "" || b.DepositRefundAttempt != "1" || got == nil || got.Pending || !got.Failed || len(pay.inputs) != 1 {
+				t.Fatalf("terminal refund state: %+v, inputs %+v", got, pay.inputs)
+			}
+		})
 	}
 }

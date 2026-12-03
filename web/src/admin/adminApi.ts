@@ -163,6 +163,7 @@ export interface BookingDetail {
   refunded: boolean;
   refundedAt?: string;
   refundFailed: boolean;
+  refundPending?: boolean;
   // The customer's manage link (/?manage=<token>), relative to the site.
   managePath?: string;
   balance: BalanceInfo;
@@ -245,6 +246,7 @@ export interface ActionResult {
   payLink?: string;
   refunded?: boolean;
   refundFailed?: boolean;
+  refundPending?: boolean;
   balanceRefundFailed?: boolean;
   balanceRefundStatus?: string;
   missingItems?: boolean;

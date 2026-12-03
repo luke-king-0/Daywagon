@@ -543,7 +543,9 @@ function BookingView({ b, bookingId }: { b: Booking; bookingId: string }) {
       return (
         <Shell title="Booking cancelled">
           <p>This booking was cancelled.</p>
-          {b.refund?.failed ? (
+          {b.refund?.pending ? (
+            <p>Your deposit refund is pending.</p>
+          ) : b.refund?.failed ? (
             <p>
               We couldn't confirm your {formatMoney(b.refund.cents)} deposit
               refund.

@@ -510,7 +510,8 @@ export function BookingActions(props: {
       );
       break;
     case 'cancelled':
-      if (b.refundFailed) buttons = btn('refund', 'Retry deposit refund');
+      if (b.refundPending) buttons = btn('refund', 'Check deposit refund');
+      else if (b.refundFailed) buttons = btn('refund', 'Retry deposit refund');
       break;
   }
   if (b.status === 'awaiting_payment' && b.payLink && b.managePath)
@@ -619,13 +620,15 @@ export function BookingActions(props: {
             (r) =>
               r.balanceRefundFailed
                 ? 'Cancelled, but the balance refund failed. Retry it in the Balance card.'
-                : r.refundFailed
-                  ? 'Cancelled, but the refund failed. Retry below.'
-                  : r.refunded
-                    ? 'Cancelled. Refund sent.'
-                    : b.depositPaid
-                      ? 'Cancelled. Deposit kept.'
-                      : 'Cancelled. Nothing was charged.',
+                : r.refundPending
+                  ? 'Cancelled. Deposit refund pending.'
+                  : r.refundFailed
+                    ? 'Cancelled, but the refund failed. Retry below.'
+                    : r.refunded
+                      ? 'Cancelled. Refund sent.'
+                      : b.depositPaid
+                        ? 'Cancelled. Deposit kept.'
+                        : 'Cancelled. Nothing was charged.',
           )
         }
       />
@@ -633,16 +636,22 @@ export function BookingActions(props: {
   else if (mode === 'refund')
     panel = (
       <Confirm
-        question={`Retry the ${dep} refund?`}
-        yes="Yes, retry the refund"
+        question={
+          b.refundPending
+            ? 'Check the deposit refund?'
+            : 'Retry the deposit refund?'
+        }
+        yes={b.refundPending ? 'Check refund' : 'Yes, retry the refund'}
         busy={busy}
         onYes={() =>
           run(
             () => adminApi.refund(b.id),
             (r) =>
-              r.refundFailed
-                ? 'The refund failed again. Try again later.'
-                : 'Refund sent.',
+              r.refundPending
+                ? 'Deposit refund pending.'
+                : r.refunded
+                  ? 'Refund sent.'
+                  : 'The refund failed again. Try again later.',
           )
         }
         onNo={back}

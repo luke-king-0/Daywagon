@@ -416,6 +416,7 @@ type bookingDetailJSON struct {
 	Refunded      bool   `json:"refunded"`
 	RefundedAt    string `json:"refundedAt,omitempty"`
 	RefundFailed  bool   `json:"refundFailed"`
+	RefundPending bool   `json:"refundPending,omitempty"`
 	// ManagePath is the customer's manage link (/?manage=<token>), for the owner to copy or text. Always returned
 	// once the booking has one; the public status only shows it for a short while.
 	ManagePath string `json:"managePath,omitempty"`
@@ -512,6 +513,8 @@ func adminBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 		}
 		out.DepositPaid, out.DepositPaidAt = b.DepositPaymentIntentID != "", b.DepositPaidAt
 		out.Refunded, out.RefundedAt, out.RefundFailed = b.DepositRefundID != "", b.DepositRefundedAt, b.DepositRefundFailed
+		_, pending := depositRefundRequest(b)
+		out.RefundPending = pending && !out.Refunded
 		if b.Status == bookings.StatusAwaitingPayment {
 			out.PayLink = b.CheckoutURL
 		}

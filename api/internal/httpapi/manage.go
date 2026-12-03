@@ -95,9 +95,10 @@ type manageViewJSON struct {
 // customer's own late cancel kept it under the policy, Failed when the automatic refund did not go through and the
 // owner finishes it by hand.
 type manageRefundJSON struct {
-	Cents  int64 `json:"cents"`
-	Kept   bool  `json:"kept"`
-	Failed bool  `json:"failed"`
+	Cents   int64 `json:"cents"`
+	Kept    bool  `json:"kept"`
+	Failed  bool  `json:"failed"`
+	Pending bool  `json:"pending,omitempty"`
 }
 
 // refundOutcome reads how a cancelled booking's deposit ended from its record.
@@ -108,7 +109,7 @@ func refundOutcome(b bookings.Booking) *manageRefundJSON {
 	cents := customerRefundCents(b)
 	if b.DepositRefundID != "" {
 		for i := len(b.History) - 1; i >= 0; i-- {
-			if h := b.History[i]; h.Action == "refunded" && h.Details.Refunded != nil {
+			if h := b.History[i]; (h.Action == "refunded" || h.Action == "refunded_late") && h.Details.Refunded != nil {
 				return &manageRefundJSON{Cents: *h.Details.Refunded}
 			}
 		}
@@ -117,8 +118,14 @@ func refundOutcome(b bookings.Booking) *manageRefundJSON {
 		}
 		return &manageRefundJSON{Cents: cents}
 	}
-	if b.DepositRefundFailed && cents == 0 && !keptByPolicy(b) {
-		cents = b.Quote.DepositCents
+	request, pending := depositRefundRequest(b)
+	if pending || b.DepositRefundFailed {
+		if request.RefundCents != nil {
+			cents = *request.RefundCents
+		} else if cents == 0 {
+			cents = b.Quote.DepositCents
+		}
+		return &manageRefundJSON{Cents: cents, Pending: pending, Failed: b.DepositRefundFailed}
 	}
 	if cents == 0 && !keptByPolicy(b) {
 		return nil

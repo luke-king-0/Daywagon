@@ -531,6 +531,7 @@ const HISTORY_LABEL: Record<string, string> = {
   cancelled: 'Cancelled',
   refunded: 'Refund sent',
   refund_failed: 'Refund failed',
+  refund_pending: 'Refund pending',
   rescheduled_by_customer: 'Customer changed dates',
   cancelled_by_customer: 'Customer cancelled',
   paid: 'Deposit paid',
@@ -565,7 +566,7 @@ export function historyText(h: HistoryEntry): string {
   if (d.refundCents !== undefined)
     parts.push(
       d.refundCents > 0
-        ? `${dollars(d.refundCents)} refunded`
+        ? `${dollars(d.refundCents)} refund requested`
         : d.reason === 'no_deposit_paid'
           ? 'no deposit paid'
           : 'deposit kept',
@@ -577,7 +578,7 @@ export function historyText(h: HistoryEntry): string {
       `${countsText(d.counts, PARTY_SKUS.some((key) => Object.hasOwn(d.counts!, key)) ? 'party' : undefined)} ${h.action === 'delivered' ? 'left' : 'back'}`,
     );
   if (d.refund !== undefined)
-    parts.push(d.refund ? 'deposit refunded' : 'deposit kept');
+    parts.push(d.refund ? 'deposit refund requested' : 'deposit kept');
   return parts.join(' · ');
 }
 
@@ -675,6 +676,7 @@ function Detail(props: {
         {q.needsReview && <span class="badge">Price needs review</span>}
         {b.shortDelivery && <span class="badge">Short delivery</span>}
         {b.missingItems && <span class="badge">Items missing</span>}
+        {b.refundPending && <span class="badge">Refund pending</span>}
         {b.refundFailed && <span class="badge">Refund failed</span>}
       </p>
       {b.shortDelivery && (
@@ -737,6 +739,7 @@ function Detail(props: {
                 {b.refunded ? formatWhen(b.refundedAt) : 'No'}
               </Row>
             )}
+            {b.refundPending && <Row label="Refund pending">Yes</Row>}
             {b.refundFailed && <Row label="Refund failed">Yes</Row>}
           </dl>
         </details>

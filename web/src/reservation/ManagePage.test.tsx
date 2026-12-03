@@ -689,6 +689,27 @@ describe('money, refund and wording', () => {
     expect(screen.queryByText(/is charged to your card/)).toBeNull();
   });
 
+  it.each([
+    ['pending', /Your balance refund is pending/],
+    ['owed', /Your balance refund is pending/],
+    ['failed', /couldn't confirm your balance refund/],
+  ])('does not claim a %s balance refund was sent', async (status, message) => {
+    stub({
+      [`GET ${MANAGE}`]: json(
+        view({
+          status: 'cancelled',
+          refund: { cents: 1200, kept: false, failed: false, pending: true },
+          balanceCents: 7400,
+          balanceRefundStatus: status,
+        }),
+      ),
+    });
+    open();
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.getByText('Your deposit refund is pending.')).toBeTruthy();
+    expect(screen.queryByText(/refunded to your original card/)).toBeNull();
+  });
+
   it('explains that a late cancellation kept the deposit, and a failed refund needs us', async () => {
     const gone = {
       status: 'cancelled' as const,
