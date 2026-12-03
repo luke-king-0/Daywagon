@@ -116,7 +116,7 @@ export function PartyPicker(props: {
                 sku === 'coolers'
                   ? `${dollars(item.priceCents)} each · ice not included`
                   : sku === 'fourInARow' || sku === 'stackingBlocks'
-                    ? `${dollars(item.priceCents)} for the weekend · add-on`
+                    ? `${dollars(item.priceCents)} for the weekend`
                     : `${dollars(item.priceCents)} each`
               }
               noun={stepperNoun}
@@ -145,7 +145,7 @@ export function PartyPicker(props: {
       </p>
       {!hasPartyBasics(items) && total > 0 && (
         <p class="party-help" role="status">
-          Add at least one chair or table to rent party add-ons.
+          Choose at least one chair or table to continue.
         </p>
       )}
       {short && (

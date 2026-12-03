@@ -231,9 +231,7 @@ describe('party rentals', () => {
     const { bodies, urls } = stub();
     window.history.replaceState(null, '', '/?rent=party');
     render(<App />);
-    expect(
-      await screen.findAllByText('$35 for the weekend · add-on'),
-    ).toHaveLength(2);
+    expect(await screen.findAllByText('$35 for the weekend')).toHaveLength(2);
     fireEvent.click(
       screen.getByRole('button', { name: 'Add a giant four-in-a-row set' }),
     );
@@ -241,9 +239,7 @@ describe('party rentals', () => {
       screen.getByRole('button', { name: 'Add a giant stacking block set' }),
     );
     expect(
-      screen.getByText(
-        'Add at least one chair or table to rent party add-ons.',
-      ),
+      screen.getByText('Choose at least one chair or table to continue.'),
     ).toBeTruthy();
     expect(bodies['/api/quote']).toBeUndefined();
     fireEvent.click(await screen.findByRole('button', { name: /^16 guests/ }));
