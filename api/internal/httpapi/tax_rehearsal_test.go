@@ -179,3 +179,63 @@ func TestTaxRehearsalCheckout(t *testing.T) {
 		})
 	}
 }
+
+func TestTaxRehearsalRejectsUnverifiedDelivery(t *testing.T) {
+	for _, mismatch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mismatch=%t", mismatch), func(t *testing.T) {
+			e := newWebhookEnv()
+			e.cfg.Stage = "local"
+			confirmedCalendar(t)
+			fixture := &TaxRehearsal{Date: "2026-12-03"}
+			if mismatch {
+				address := pricing.TaxAddress{Street: "1 Near St", City: "Fixture City", State: "KY", ZIP: "41071"}
+				fixture.Delivery = map[string]pricing.TaxAddress{"near": address, "other": address}
+				place := e.places.known["near"]
+				place.PlaceID = "other"
+				e.places.known["near"] = place
+			}
+			h := fixtureRouter(RouterDeps{Config: e.cfg, Places: taxFixturePlaces{e.places}, Routes: e.routes, Stock: e.stock, Bookings: e.bookings, Payments: e.pay, TaxRehearsal: fixture})
+			quote := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(`{"pricingModel":"visit-zones","dropoffPlaceId":"near","dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":39.036,"lng":-84.23}}`))
+			quote.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, quote)
+			wantStatus(t, w, http.StatusUnprocessableEntity, "tax_unresolved")
+
+			hold := e.holdWith(t, "wke-0800", false, 0)
+			w = httptest.NewRecorder()
+			h.ServeHTTP(w, postBooking(bookBody(hold, "near", "near", goodContact, "")))
+			wantStatus(t, w, http.StatusUnprocessableEntity, "tax_unresolved")
+			if len(e.pay.Inputs()) != 0 {
+				t.Fatal("payment began with unresolved tax")
+			}
+		})
+	}
+}
+
+func TestTaxRehearsalDisabledOutsideFakeEnvironments(t *testing.T) {
+	for _, tc := range []struct {
+		name, stage string
+		pay         payments.Checkout
+	}{
+		{"production with fake payments", "prod", &payments.Fake{}},
+		{"local with real processor", "local", &payments.Stripe{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newWebhookEnv()
+			e.cfg.Stage = tc.stage
+			h := fixtureRouter(RouterDeps{Config: e.cfg, Routes: e.routes, Payments: tc.pay, TaxRehearsal: &TaxRehearsal{}})
+			req := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(`{"pricingModel":"visit-zones","dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":39.036,"lng":-84.23}}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			wantStatus(t, w, http.StatusOK, "")
+			var q pricing.Result
+			if err := json.Unmarshal(w.Body.Bytes(), &q); err != nil {
+				t.Fatal(err)
+			}
+			if q.Tax != nil {
+				t.Fatalf("unexpected rehearsal tax in legacy quote: %+v", q)
+			}
+		})
+	}
+}

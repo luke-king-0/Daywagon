@@ -38,9 +38,11 @@ func dateAtNY(t *testing.T, d calendar.Date, hour int) time.Time {
 func TestPartyQuotePricingAndDemand(t *testing.T) {
 	rec := &fakeRecorder{}
 	r := fixtureRouter(RouterDeps{
-		Config: config.Config{Hub: testHub, Stage: "dev", SelfPickupEnabled: true},
-		Routes: newFakeRoutes(),
-		Demand: rec,
+		Config:       config.Config{Hub: testHub, Stage: "dev", SelfPickupEnabled: true},
+		Routes:       newFakeRoutes(),
+		Demand:       rec,
+		Payments:     &payments.Fake{},
+		TaxRehearsal: &TaxRehearsal{},
 	})
 
 	// GET /api/pricing exposes party catalogue.
@@ -72,8 +74,8 @@ func TestPartyQuotePricingAndDemand(t *testing.T) {
 	if err := json.Unmarshal(qw.Body.Bytes(), &q); err != nil {
 		t.Fatalf("decode quote: %v", err)
 	}
-	if q.TotalCents != 17187 || q.DepositCents != 2500 {
-		t.Errorf("quote total=%d dep=%d, want 17187 2500", q.TotalCents, q.DepositCents)
+	if q.TotalCents != 17187 || q.DepositCents != 2500 || q.TaxCents != 1087 || q.Tax != nil {
+		t.Errorf("unexpected party quote: %+v", q)
 	}
 	if len(rec.got) != 1 || rec.got[0].Product != pricing.Party || rec.got[0].Items["chairs"] != 24 {
 		t.Errorf("demand entry = %+v", rec.got)
@@ -108,16 +110,17 @@ func TestPartyAvailabilityHoldBookingAndManageFlow(t *testing.T) {
 	bs := bookings.NewMemoryWithStock(st)
 	pay := &payments.Fake{}
 	pl := newFakePlaces()
-	cfg := config.Config{Hub: testHub, PublicBaseURL: "https://rent.example.test"}
+	cfg := config.Config{Stage: "local", Hub: testHub, PublicBaseURL: "https://rent.example.test"}
 	fc := funnel.NewMemory()
 	r := fixtureRouter(RouterDeps{
-		Config:   cfg,
-		Places:   pl,
-		Routes:   newFakeRoutes(),
-		Stock:    st,
-		Payments: pay,
-		Bookings: bs,
-		Funnel:   fc,
+		Config:       cfg,
+		Places:       pl,
+		Routes:       newFakeRoutes(),
+		Stock:        st,
+		Payments:     pay,
+		Bookings:     bs,
+		Funnel:       fc,
+		TaxRehearsal: &TaxRehearsal{},
 	})
 
 	// 1. Availability for party SKUs.
@@ -203,6 +206,19 @@ func TestPartyAvailabilityHoldBookingAndManageFlow(t *testing.T) {
 	}
 	if err := json.Unmarshal(bw.Body.Bytes(), &bResp); err != nil {
 		t.Fatalf("decode booking: %v", err)
+	}
+
+	saved, err := bs.Get(context.Background(), bResp.BookingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Quote.Tax != nil || saved.Quote.DepositCents != 2500 || saved.Quote.TotalCents != 24659 ||
+		saved.Quote.TaxCents != 1559 || saved.Quote.DueLaterCents != 22159 {
+		t.Fatalf("unexpected saved party quote: %+v", saved.Quote)
+	}
+
+	if inputs := pay.Inputs(); len(inputs) != 1 || inputs[0].AmountCents != saved.Quote.DepositCents {
+		t.Fatal("party checkout did not charge the saved deposit")
 	}
 
 	// Confirm hold and booking, issuing a manage token.
