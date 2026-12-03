@@ -1296,8 +1296,9 @@ describe('more booking and day paths', () => {
       screen.getByText('Customer pick-up', { selector: 'dt' }),
     ).toBeTruthy();
     expect(
-      screen.getByText('Customer return', { selector: 'dt' }),
-    ).toBeTruthy();
+      screen.getByText('Customer return by', { selector: 'dt' })
+        .nextElementSibling?.textContent,
+    ).toBe('Sat Dec 12');
     expect(screen.getByText('Sat Dec 5, 8–11 AM')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Directions' })).toBeNull();
   });

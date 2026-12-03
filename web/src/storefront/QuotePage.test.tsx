@@ -254,9 +254,8 @@ describe('quote screen, pricing and revealed', () => {
     expect(
       screen.getByText('View route map').closest('details'),
     ).toHaveProperty('open', false);
-    expect(
-      screen.getByText('Price breakdown').closest('details'),
-    ).toHaveProperty('open', false);
+    expect(screen.getByText('Tax').closest('details')).toBeNull();
+    expect(screen.getByText('Starter kit').closest('.price-card')).toBeTruthy();
     expect(document.querySelector('.map-box')).toBeNull();
     expect(follows(options, heading)).toBe(true);
     expect(follows(checkout, document.querySelector('.landing')!)).toBe(true);
@@ -498,7 +497,10 @@ describe('quote screen, step action and edit focus', () => {
     expect(window.location.search).toBe('');
     hold!(json(QUOTE));
     await waitFor(() => expect(dates().hasAttribute('disabled')).toBe(false));
-    expect(dates().hasAttribute('aria-describedby')).toBe(false);
+    expect(
+      document.getElementById(dates().getAttribute('aria-describedby')!)
+        ?.textContent,
+    ).toBe('$115.00');
 
     // editing an address
     fireEvent.click(

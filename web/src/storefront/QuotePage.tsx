@@ -1080,6 +1080,7 @@ export function QuotePage() {
                   ) : (
                     <p class="storefront-hint">No chairs or tables selected.</p>
                   )}
+                  {displayResult && <PriceLines quote={displayResult} />}
                   <div class="storefront-action">
                     <div
                       class="bar-total storefront-mobile-total"
@@ -1095,6 +1096,7 @@ export function QuotePage() {
                             : 'Your quote'}
                       </span>
                       <strong
+                        aria-hidden="true"
                         data-price={
                           displayResult
                             ? formatMoney(displayResult.totalCents)
@@ -1128,7 +1130,9 @@ export function QuotePage() {
                           : openDates()
                       }
                       disabled={!addressTarget && !canPickDates}
-                      describedBy="dates-help"
+                      describedBy={
+                        canPickDates ? 'quote-ticket-total' : 'dates-help'
+                      }
                     />
                     {!canPickDates && (
                       <p class="storefront-hint" id="dates-help" role="status">
@@ -1142,12 +1146,6 @@ export function QuotePage() {
                       errorStatus={errorStatus}
                       onRetry={() => setQuoteAttempt((n) => n + 1)}
                     />
-                  )}
-                  {displayResult && (
-                    <details class="storefront-breakdown">
-                      <summary>Price breakdown</summary>
-                      <PriceLines quote={displayResult} />
-                    </details>
                   )}
                 </section>
               </aside>

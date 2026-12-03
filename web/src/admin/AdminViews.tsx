@@ -775,9 +775,13 @@ function Detail(props: {
           <Row label={b.selfPickup ? 'Customer pick-up' : 'Delivery'}>
             {formatDay(b.dropoffDate)}, {shortLabel(b.dropoffWindowLabel)}
           </Row>
-          <Row label={b.selfReturn ? 'Customer return' : 'Collection'}>
-            {formatDay(b.pickupDate)}, {shortLabel(b.pickupWindowLabel)}
-          </Row>
+          {b.selfReturn && !isParty(b.product) ? (
+            <Row label="Customer return by">{formatDay(b.pickupDate)}</Row>
+          ) : (
+            <Row label={b.selfReturn ? 'Customer return' : 'Collection'}>
+              {formatDay(b.pickupDate)}, {shortLabel(b.pickupWindowLabel)}
+            </Row>
+          )}
           <Row label="Scheduled days">
             {scheduledDays} {scheduledDays === 1 ? 'day' : 'days'} including
             both handoffs

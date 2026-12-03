@@ -83,6 +83,31 @@ const pricing = {
   termsVersion: '2026-12-02.preview.2',
 };
 
+const handoff = {
+  label: 'Beechmont handoff',
+  address: '7890 Beechmont Ave',
+  instructions: 'Text when you arrive.',
+};
+const booking = {
+  status: 'confirmed',
+  firstName: 'Dana',
+  reference: 'DW-TEST',
+  dropoffDate: '2026-12-05',
+  dropoffWindowLabel: 'Sat 8–11 AM',
+  pickupDate: '2026-12-12',
+  pickupWindowLabel: 'Placeholder return time',
+  selfPickup: false,
+  selfReturn: true,
+  packs: { bigTotes: 25, dollies: 1 },
+  depositCents: 2500,
+  dueLaterCents: 6016,
+  balanceCents: 6016,
+  deliverySlot: {
+    start: '2026-12-05T13:00:00Z',
+    end: '2026-12-05T16:00:00Z',
+  },
+};
+
 const types = {
   '.html': 'text/html',
   '.js': 'text/javascript',
@@ -92,7 +117,7 @@ const types = {
   '.woff2': 'font/woff2',
 };
 
-function smokeQuote(selection) {
+function smokeQuote(selection, longRoute = false) {
   assert.equal(selection.pricingModel, 'visit-zones');
   const party = selection.product === 'party';
   const paired = !selection.selfPickup && !selection.selfReturn;
@@ -128,18 +153,22 @@ function smokeQuote(selection) {
   function visit(kind, label, spot, location) {
     assert.deepEqual(location, { lat: spot.lat, lng: spot.lng });
     const near = spot === drop;
-    const zone = near ? pricing.deliveryZones[0] : pricing.deliveryZones[2];
-    const beyondZone = near ? 0 : 6;
+    const zone =
+      near && !longRoute ? pricing.deliveryZones[0] : pricing.deliveryZones[2];
+    const roadMiles = longRoute ? 35.2 : near ? 5.2 : 25.8;
+    const billedMiles = Math.ceil(roadMiles);
+    const beyondZone = Math.max(0, billedMiles - zone.maxRoadMiles);
+    const needsReview = roadMiles > pricing.reviewRoadMiles;
     const zoneFee = paired ? zone.standardPairCents / 2 : zone.legCents;
     const feeCents = zoneFee + beyondZone * pricing.perMileCents;
     trips.push({
       kind,
-      roadMiles: near ? 5.2 : 25.8,
-      billedMiles: near ? 6 : 26,
+      roadMiles,
+      billedMiles,
       zoneMaxRoadMiles: zone.maxRoadMiles,
       billableMiles: beyondZone,
       feeCents,
-      needsReview: false,
+      needsReview,
       path: [
         [hub.lng, hub.lat],
         [spot.lng, spot.lat],
@@ -149,9 +178,12 @@ function smokeQuote(selection) {
       code: kind + '_distance',
       label: label + (paired ? ' (paired rate)' : ''),
       amountCents: feeCents,
-      why: near
-        ? '6 billed road mi from Beechmont (up to 6 mi zone)'
-        : '26 billed road mi from Beechmont (6 mi beyond the 20 mi zone)',
+      why: beyondZone
+        ? billedMiles +
+          ' billed road mi from Beechmont (' +
+          beyondZone +
+          ' mi beyond the 20 mi zone)'
+        : '6 billed road mi from Beechmont (up to 6 mi zone)',
     });
   }
   if (selection.selfPickup) assert.equal(selection.dropoff, undefined);
@@ -175,7 +207,7 @@ function smokeQuote(selection) {
     totalCents,
     depositCents: pricing.depositCents,
     dueLaterCents: totalCents - pricing.depositCents,
-    needsReview: false,
+    needsReview: trips.some((trip) => trip.needsReview),
     pricingVersion: pricing.version,
     pricingModel: 'visit-zones',
   };
@@ -190,6 +222,19 @@ async function mock(route) {
   switch (url.pathname) {
     case '/api/events':
       return route.fulfill({ status: 204 });
+    case '/api/bookings/fixture':
+      return route.fulfill({
+        json: {
+          ...booking,
+          handoffLabel: handoff.label,
+          handoffAddress: handoff.address,
+          handoffInstructions: handoff.instructions,
+        },
+      });
+    case '/api/manage/tok_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG':
+      return route.fulfill({
+        json: { ...booking, handoff, dropoffLabel: drop.label },
+      });
     case '/api/pricing':
       return route.fulfill({ json: pricing });
     case '/api/quote':
@@ -335,6 +380,35 @@ async function inspect(browser, width) {
         await route.abort();
       }
     });
+    if (!preview) {
+      for (const path of [
+        '/?booking=fixture&status=success',
+        '/?manage=tok_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG',
+      ]) {
+        await page.goto(origin + path);
+        await page.getByText(booking.reference, { exact: true }).waitFor();
+        await page.getByText(handoff.address, { exact: true }).waitFor();
+        await page.getByRole('link', { name: /add to calendar/i }).waitFor();
+        const stops = page.locator('.handoff-pass-stops');
+        assert.match(await stops.innerText(), /Return by/i);
+        assert.doesNotMatch(await stops.innerText(), /Placeholder return time/);
+        assert.equal(
+          await stops.evaluate(
+            (el) => getComputedStyle(el).gridTemplateColumns.split(' ').length,
+          ),
+          width >= 700 ? 2 : 1,
+        );
+        assert.equal(
+          await page.getByText(drop.label, { exact: true }).count(),
+          path.includes('manage') ? 1 : 0,
+        );
+        assert.ok(
+          await page.evaluate(
+            () => document.documentElement.scrollWidth <= innerWidth,
+          ),
+        );
+      }
+    }
     await page.goto(origin);
     await page.evaluate(() => document.fonts.ready);
     const entry = page.getByRole('combobox', { name: /delivery address/i });
@@ -498,7 +572,7 @@ async function inspect(browser, width) {
       .waitFor();
     if (width < 850) await page.setViewportSize({ width, height });
     await page.getByText('$224.18', { exact: true }).first().waitFor();
-    await page.getByText('Price breakdown').click();
+    await page.getByText('Tax', { exact: true }).waitFor();
     for (const stop of ['Delivery', 'Collection']) {
       const line = page
         .locator('.line')
@@ -522,10 +596,37 @@ async function inspect(browser, width) {
       .click();
     const order = page.getByRole('region', { name: 'Your rental' });
     await order.getByText('16 chairs, 4 6 ft tables').waitFor();
-    await order.getByText(pick.label).waitFor();
+    await page
+      .getByRole('region', { name: 'Your schedule' })
+      .getByText(pick.label)
+      .first()
+      .waitFor();
     const hold = page.getByRole('button', { name: 'Hold these dates' });
     assert.ok(await hold.isDisabled());
     if (width < 850) await assertDocked(hold, 'hold dates CTA');
+    if (!preview) {
+      await context.route('**/api/quote', (route) => {
+        return route.fulfill({
+          json: smokeQuote(route.request().postDataJSON(), true),
+        });
+      });
+      await page.evaluate(() => {
+        sessionStorage.clear();
+        localStorage.clear();
+      });
+      await page.goto(origin);
+      await page.getByText('$69.39', { exact: true }).first().waitFor();
+      await hubPickup.click();
+      await entry.fill('dropoff test');
+      await page.getByRole('option', { name: drop.label }).click();
+      await page.getByText('Estimated total, including tax').waitFor();
+      await page.getByText(/Nothing is charged until we confirm/).waitFor();
+      await page.getByText('Tax', { exact: true }).waitFor();
+      const reviewAction = page.getByRole('button', {
+        name: /Pick dates.*confirm/,
+      });
+      if (width < 850) await assertDocked(reviewAction, 'review CTA');
+    }
     assert.deepEqual(errors, []);
     console.log(
       `${width}px OK (${Math.round(expanded.height)}px optional map)`,
@@ -555,7 +656,7 @@ async function inspect(browser, width) {
     ],
   });
   try {
-    for (const width of [360, 390, 430, 1280]) {
+    for (const width of [320, 390, 768, 1280]) {
       console.log(`Checking ${width}px`);
       await inspect(browser, width);
     }
