@@ -41,7 +41,7 @@ function partyFaqs(p: Pricing): { q: string; a: string }[] {
     },
     {
       q: 'What if it rains?',
-      a: 'The regular cancellation rule applies. Cancel at least 48 hours before delivery or pickup starts for a full refund of the deposit you paid, or check available dates to reschedule.',
+      a: 'The regular cancellation rule applies. Cancel at least 48 hours before the scheduled start of your delivery window or pickup appointment for a full refund of the deposit you paid, or use Manage reservation to see whether your booking can change dates.',
     },
     {
       q: 'What if something is damaged?',
@@ -91,7 +91,7 @@ function faqs(p: Pricing): { q: string; a: string }[] {
     },
     {
       q: 'Can I cancel?',
-      a: 'Cancel at least 72 hours before delivery or pickup starts for a full refund of the deposit you paid. Inside 72 hours the deposit is kept.',
+      a: 'Cancel at least 72 hours before the scheduled start of your delivery window or pickup appointment for a full refund of the deposit you paid. Inside 72 hours the deposit is kept.',
     },
 
     {

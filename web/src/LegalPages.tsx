@@ -71,10 +71,11 @@ function PilotPoliciesDraft() {
           Verify your booking phone before checkout. Your quote shows the total,
           deposit and remaining balance. For a booking that needs review, we
           save your payment method and do not charge the deposit unless the
-          booking is approved. The remaining rental balance is charged to your
-          saved payment method after we record delivery or customer pickup. If
-          the charge needs your attention, check Manage reservation for payment
-          options.
+          booking is approved. After approval, you may need to follow a link to
+          pay the deposit. We normally attempt to charge the balance after we
+          record delivery or customer pickup. An incomplete party handoff can
+          pause collection. If a charge fails, check Manage reservation for
+          available payment options.
         </p>
       </Section>
       <Section title="Pickup, delivery, return and collection">
@@ -94,17 +95,20 @@ function PilotPoliciesDraft() {
       </Section>
       <Section title="Cancel or change dates">
         <p>
-          Cancel at least 72 hours before the start of delivery or pickup for
-          moving rentals, or at least 48 hours for party rentals, for a full
-          refund of the deposit you paid. Inside the cutoff the deposit is kept.
-          If we did not charge a deposit, there is nothing to refund. If
-          Daywagon cannot serve your booking, we refund any deposit you paid.
-          Refunds go back to the original payment method.
+          Count back from the scheduled start of your delivery window or pickup
+          appointment. Cancel at least 72 hours ahead for moving rentals or at
+          least 48 hours for party rentals for a full refund of the deposit you
+          paid. Inside the cutoff the deposit is kept. If we did not charge a
+          deposit, there is nothing to refund. If Daywagon cannot serve your
+          booking, we will initiate a refund of any paid deposit. Refunds go
+          back to the original payment method.
         </p>
         <p>
-          Before the same cutoff, you can change dates up to twice, subject to
-          availability. The cutoff is based on the current booking. Use Manage
-          reservation to see the options for your booking.
+          At or before the same cutoff, eligible bookings can change dates up to
+          twice, subject to availability. While your booking is awaiting review,
+          you cannot change its dates in Manage reservation. The cutoff is based
+          on the current booking. Use Manage reservation to see the options for
+          your booking.
         </p>
       </Section>
       <Section title="Replacement prices">
@@ -145,9 +149,9 @@ function PilotPoliciesDraft() {
         </p>
         <p>
           We use browser session storage for booking and referral information,
-          and session cookies for verified reservation access. Quote and booking
-          records can include campaign labels and the referring site’s host. We
-          also count steps in the booking flow.
+          and short-lived cookies for verified reservation access. Quote and
+          booking records can include campaign labels and the referring site’s
+          host. We also count steps in the booking flow.
         </p>
       </Section>
       <Section title="Reservation help">
