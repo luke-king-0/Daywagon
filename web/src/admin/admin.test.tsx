@@ -734,7 +734,7 @@ describe('booking detail', () => {
       screen.getByText('Deposit').nextElementSibling?.textContent,
     ).toContain('$25.00');
     expect(screen.getByText(/Booked Nov 28, 2026/)).toBeTruthy();
-    expect(screen.getByText('Sat Dec 5, Sat 8–11 AM')).toBeTruthy();
+    expect(screen.getByText('Sat Dec 5, 8–11 AM')).toBeTruthy();
   });
 });
 
@@ -1279,6 +1279,7 @@ describe('more booking and day paths', () => {
     const b = {
       ...BOOKING,
       selfPickup: true,
+      selfReturn: true,
       dropoff: undefined,
       pickup: undefined,
       handoff: {
@@ -1291,7 +1292,13 @@ describe('more booking and day paths', () => {
     open('#/admin/booking/abc');
     expect(await screen.findByText('Amelia, OH')).toBeTruthy();
     expect(screen.getByText('Text on arrival')).toBeTruthy();
-    expect(screen.getByText(/customer picks up/)).toBeTruthy();
+    expect(
+      screen.getByText('Customer pick-up', { selector: 'dt' }),
+    ).toBeTruthy();
+    expect(
+      screen.getByText('Customer return', { selector: 'dt' }),
+    ).toBeTruthy();
+    expect(screen.getByText('Sat Dec 5, 8–11 AM')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Directions' })).toBeNull();
   });
 

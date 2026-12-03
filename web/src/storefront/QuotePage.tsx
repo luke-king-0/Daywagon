@@ -1111,7 +1111,7 @@ export function QuotePage() {
                           : undefined
                       }
                       needsReview={Boolean(displayResult?.needsReview)}
-                      bothSelf={selfPickup && selfReturn}
+                      selfPickup={selfPickup}
                       party={party}
                       addressAction={
                         addressTarget === 'party-address'

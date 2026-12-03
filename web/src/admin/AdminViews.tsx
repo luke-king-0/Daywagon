@@ -33,7 +33,7 @@ import { BalanceCard, balanceLabel } from './AdminBalance';
 import { LoadState, Title, formatWhen, useAdminData } from './AdminParts';
 import { AdminMap } from './AdminMap';
 import { absoluteManageUrl } from '../api';
-import { addDays, formatDay, formatLongDay } from '../shared/dates';
+import { addDays, formatDay, formatLongDay, shortLabel } from '../shared/dates';
 import { formatMoney } from '../shared/money';
 import { dollars } from '../storefront/pricing';
 import type { StopPin } from '../shared/map';
@@ -769,13 +769,11 @@ function Detail(props: {
       <section class="admin-card">
         <h2 class="admin-window">Rental dates</h2>
         <dl>
-          <Row label="Delivery">
-            {formatDay(b.dropoffDate)}, {b.dropoffWindowLabel}
-            {b.selfPickup ? ' (customer picks up)' : ''}
+          <Row label={b.selfPickup ? 'Customer pick-up' : 'Delivery'}>
+            {formatDay(b.dropoffDate)}, {shortLabel(b.dropoffWindowLabel)}
           </Row>
-          <Row label="Collection">
-            {formatDay(b.pickupDate)}, {b.pickupWindowLabel}
-            {b.selfReturn ? ' (customer returns)' : ''}
+          <Row label={b.selfReturn ? 'Customer return' : 'Collection'}>
+            {formatDay(b.pickupDate)}, {shortLabel(b.pickupWindowLabel)}
           </Row>
           <Row label="Scheduled days">
             {scheduledDays} {scheduledDays === 1 ? 'day' : 'days'} including

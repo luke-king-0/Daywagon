@@ -59,8 +59,7 @@ export function Cta(props: {
   addressAction?: string;
   equipment?: string;
   needsReview: boolean;
-  // Both stops are self-service, so nothing is delivered.
-  bothSelf?: boolean;
+  selfPickup?: boolean;
   // A party rental: the next step is the party date.
   party?: boolean;
   onClick: () => void;
@@ -83,7 +82,7 @@ export function Cta(props: {
             ? props.equipment
               ? 'Check dates for ' + props.equipment
               : 'Pick your party date'
-            : props.bothSelf
+            : props.selfPickup
               ? 'Pick your dates'
               : 'Pick delivery dates')}
     </button>
