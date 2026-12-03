@@ -929,7 +929,6 @@
   display: inline-flex;
   align-items: center;
   min-height: 44px;
-  color: var(--green);
   font-weight: 700;
 }
 @media (max-width: 520px) {

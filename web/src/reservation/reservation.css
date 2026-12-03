@@ -186,8 +186,8 @@
 }
 
 .rp-btn--primary {
-  background: var(--green);
-  border-color: var(--green);
+  background: var(--primary);
+  border-color: var(--primary);
   color: var(--white);
 }
 

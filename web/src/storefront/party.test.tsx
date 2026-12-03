@@ -90,7 +90,10 @@ const DAYS = [
   day('2026-12-14', [['mon-pm', 'Mon 5–8 PM', 1200]]),
 ];
 
-function stub(pricing: unknown = PARTY_PRICING) {
+function stub(
+  pricing: unknown = PARTY_PRICING,
+  days: ((typeof DAYS)[number] & { shortages?: { tables6: number } })[] = DAYS,
+) {
   const bodies: Record<string, unknown[]> = {};
   const urls: string[] = [];
   const f = vi.fn((url: string, init?: RequestInit) => {
@@ -98,7 +101,10 @@ function stub(pricing: unknown = PARTY_PRICING) {
     if (init?.body) (bodies[url] ??= []).push(JSON.parse(String(init.body)));
     if (url === '/api/events')
       return Promise.resolve(new Response(null, { status: 204 }));
-    if (url === '/api/pricing') return Promise.resolve(json(pricing));
+    if (url === '/api/pricing')
+      return Promise.resolve(
+        typeof pricing === 'function' ? pricing() : json(pricing),
+      );
     if (url === '/api/map-config') return Promise.resolve(json({}, 503));
     if (url.startsWith('/api/places/suggest'))
       return Promise.resolve(
@@ -117,7 +123,7 @@ function stub(pricing: unknown = PARTY_PRICING) {
       );
     if (url === '/api/quote') return Promise.resolve(json(QUOTE));
     if (url.startsWith('/api/availability'))
-      return Promise.resolve(json({ days: DAYS }));
+      return Promise.resolve(json({ days }));
     if (url === '/api/holds')
       return Promise.resolve(
         json({ holdId: 'h1', expiresAt: '2099-01-01T00:00:00Z' }, 201),
@@ -247,6 +253,66 @@ describe('party rentals', () => {
       await screen.findByRole('heading', { name: 'Build your moving kit' }),
     ).toBeTruthy();
     expect(window.location.search).toContain('rent=moving');
+  });
+
+  it('keeps a settled moving quote when party pricing recovers', async () => {
+    let pricingFails = true;
+    const { bodies } = stub(() =>
+      pricingFails ? json({}, 503) : json(PARTY_PRICING),
+    );
+    render(<App />);
+    await screen.findByText(/couldn't load live pricing/);
+    fireEvent.click(screen.getByRole('switch', { name: /return it myself/ }));
+    fireEvent.input(
+      screen.getByRole('combobox', { name: /Delivery address/ }),
+      {
+        target: { value: '10 Drop' },
+      },
+    );
+    fireEvent.click(await screen.findByRole('option'));
+    await screen.findByText('Your total, all in');
+
+    pricingFails = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await screen.findByRole('radio', { name: /Party tables & chairs/ });
+    expect(
+      screen.getByRole('button', { name: /Pick delivery dates/ }),
+    ).toHaveProperty('disabled', false);
+    expect(screen.queryByText('Updating your price…')).toBeNull();
+    expect(bodies['/api/quote']).toHaveLength(1);
+  });
+
+  it('adjusts only the short item in the untouched party preset', async () => {
+    const { bodies } = stub(PARTY_PRICING, [
+      { ...DAYS[1], fits: false, available: false, shortages: { tables6: 2 } },
+      DAYS[2],
+    ]);
+    window.history.replaceState(null, '', '/?rent=party');
+    render(<App />);
+    fireEvent.input(await screen.findByLabelText('Party address'), {
+      target: { value: '10 Drop' },
+    });
+    fireEvent.click(await screen.findByRole('option'));
+    await screen.findByText('Your total, all in');
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Check dates for/ }),
+    );
+    await screen.findByText('1. Party day');
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: /Saturday, December 12 Sold out/,
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Use 2 6 ft tables' }));
+
+    expectPartyCounts(16, 2, 0);
+    await waitFor(() => expect(bodies['/api/quote']).toHaveLength(2));
+    expect(
+      bodies['/api/quote'].map((body) => (body as { items: unknown }).items),
+    ).toEqual([
+      { chairs: 16, tables6: 4 },
+      { chairs: 16, tables6: 2 },
+    ]);
   });
 
   it('prices party games as add-ons and carries them through the hold', async () => {

@@ -29,7 +29,6 @@
   color: var(--subtle);
   line-height: 1.5;
 }
-.rp-btn--primary,
 .reservation-access button[type='submit'],
 .bf-verify .verify-actions button:first-child {
   background: var(--primary);

@@ -94,6 +94,12 @@
   font-weight: 700;
 }
 
+.admin-header {
+  --focus: var(--green);
+  background: var(--surface);
+  border-color: var(--gray-200);
+}
+
 .admin-header .brand-name {
   color: var(--fg);
   text-decoration: none;

@@ -285,7 +285,8 @@ html {
   gap: var(--space-8);
 }
 
-.site-header a.brand {
+.site-header a.brand,
+.site-header:not(.admin-header) a.brand-name {
   color: var(--bg);
   text-decoration: none;
 }
@@ -311,23 +312,6 @@ html {
   max-width: 1100px;
   margin: 0 auto;
   padding: 0 var(--space-16) var(--space-24);
-}
-
-.customer-shell .sticky-bar.checkout-bar {
-  --focus: var(--sun);
-  background: var(--green);
-  border-color: var(--green);
-}
-
-.customer-shell .sticky-bar.checkout-bar .cta:enabled {
-  background: var(--sun);
-  color: var(--fg);
-}
-
-.customer-shell
-  .sticky-bar.checkout-bar
-  :is(.bar-help, .bar-total, .bar-total strong) {
-  color: var(--bg);
 }
 
 .page.has-bar,

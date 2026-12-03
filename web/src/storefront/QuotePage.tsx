@@ -360,7 +360,7 @@ export function QuotePage() {
   // While an address is being edited, the previous quote stays until the new address is confirmed.
   const editingRef = useRef(editing);
   editingRef.current = editing;
-  const partyKey = JSON.stringify(partyItems);
+  const partyKey = party ? JSON.stringify(partyItems) : '';
   const inputKey = quoteInputKey({
     dropoff,
     pickup,
