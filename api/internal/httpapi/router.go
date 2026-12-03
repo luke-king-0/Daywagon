@@ -46,12 +46,22 @@ type RouterDeps struct {
 	Blocks         blocks.Store
 	SMS            *sms.Service
 	PrivateFakeSMS bool
+	TaxRehearsal   *TaxRehearsal
 	OriginGuard    func(http.Handler) http.Handler
 	BalanceJob     func(context.Context) (balance.Summary, error)
 }
 
 // NewRouter builds the router shared by the local server and API Gateway.
 func NewRouter(d RouterDeps) http.Handler {
+	rehearsal := d.TaxRehearsal
+	switch d.Payments.(type) {
+	case *payments.Fake, *payments.DevFake:
+	default:
+		rehearsal = nil
+	}
+	if d.Config.Stage != "dev" && d.Config.Stage != "local" {
+		rehearsal = nil
+	}
 	var devSMS *sms.Service
 	if d.PrivateFakeSMS {
 		devSMS = d.SMS
@@ -66,13 +76,13 @@ func NewRouter(d RouterDeps) http.Handler {
 		r.Get("/places/suggest", suggest(d.Places))
 		r.Get("/places/{placeId}", resolve(d.Places))
 		r.Get("/pricing", pricingConfig(d.Config, d.Stock))
-		r.Post("/quote", quote(d.Config, d.Routes, d.Demand))
+		r.Post("/quote", quote(d.Config, d.Routes, d.Demand, d.Places, rehearsal))
 		r.Get("/availability", availability(d.Config, d.Stock, d.Blocks))
 		r.Post("/holds", holds(d.Config, d.Stock, d.Blocks))
 		r.Delete("/holds/{id}", releaseHold(d.Stock))
 		checkoutPhone := reservationAPI{cfg: d.Config, sms: d.SMS, holds: d.Stock, simulated: devSMS != nil}
 		checkoutPhoneRoutes(r, checkoutPhone)
-		r.With(checkoutPhone.noStore).Post("/bookings", createBooking(d.Config, d.Places, d.Routes, d.Stock, d.Payments, d.Bookings, d.Blocks, d.SMS))
+		r.With(checkoutPhone.noStore).Post("/bookings", createBooking(d.Config, d.Places, d.Routes, d.Stock, d.Payments, d.Bookings, d.Blocks, d.SMS, rehearsal))
 		r.Get("/bookings/{id}", getBooking(d.Config, d.Bookings, d.SMS))
 		manageCfg := d.Config
 		fake, fakeActive := d.Payments.(*payments.DevFake)

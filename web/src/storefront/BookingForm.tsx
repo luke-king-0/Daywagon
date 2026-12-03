@@ -30,6 +30,8 @@ const DEFINITE = new Set([
   'hold_in_use',
   'date_blocked',
   'terms_changed',
+  'total_changed',
+  'tax_unresolved',
   'terms_not_accepted',
   'invalid_contact',
   'invalid_hold',
@@ -177,6 +179,7 @@ interface Props {
   handoffAddresses?: { label: string; address: string }[];
   holdExpiresAt?: number;
   quote: Quote;
+  onRevisedQuote?: (quote: Quote) => void;
   // The deposit shown on the button, from the price list.
   depositCents: number;
   // Called just before the browser leaves for checkout, so the hold is kept for the booking.
@@ -258,7 +261,14 @@ interface VerifyChallenge {
 }
 
 export function BookingForm(props: Props) {
-  const { quote } = props;
+  const [revision, setRevision] = useState<{
+    original: Quote;
+    revised: Quote;
+  }>();
+  const quote =
+    revision && revision.original === props.quote
+      ? revision.revised
+      : props.quote;
   const partyDelivery = props.party && !props.request.selfPickup;
   const { contact: c, agreedVersion, verifiedPhone } = props.draft;
   const setC = (f: (cur: Contact) => Contact) =>
@@ -530,6 +540,7 @@ export function BookingForm(props: Props) {
     const notes = c.notes.trim();
     const body = {
       ...props.request,
+      ...(quote.tax ? { acceptedTotalCents: quote.totalCents } : {}),
       contact: {
         name: c.name.trim(),
         phone: c.phone.trim(),
@@ -597,6 +608,26 @@ export function BookingForm(props: Props) {
         setVerifyError(VERIFY_EXPIRED);
         focusSendCode.current = true;
         setVerifiedPhone(null);
+      } else if (
+        err instanceof RequestError &&
+        errCode === 'total_changed' &&
+        err.revisedPrice
+      ) {
+        const revised = {
+          ...props.quote,
+          ...err.revisedPrice,
+          trips: props.quote.trips,
+        };
+        if (props.onRevisedQuote) props.onRevisedQuote(revised);
+        else setRevision({ original: props.quote, revised });
+        setAgreedVersion(null);
+        setFailure(
+          'Your total changed. Review the new total and agree before continuing.',
+        );
+      } else if (errCode === 'tax_unresolved') {
+        setFailure(
+          'We could not verify tax for this address. Checkout has not started.',
+        );
       } else if (errCode === 'terms_changed') {
         setAgreedVersion(null);
         setTermsRejected(true);

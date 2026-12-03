@@ -393,6 +393,7 @@ export function QuotePage() {
     if (selfPickup && !party) req.selfPickup = true;
     if (!selfPickup && dropoff) {
       req.dropoff = { lat: dropoff.lat, lng: dropoff.lng };
+      if (!party) req.dropoffPlaceId = dropoff.placeId;
     }
     if (!party && !selfReturn && pickup) {
       req.pickup = { lat: pickup.lat, lng: pickup.lng };
@@ -1207,6 +1208,7 @@ export function QuotePage() {
                     handoffAddresses={handoffAddresses}
                     equipment={equipment}
                     quote={result}
+                    onRevisedQuote={setResult}
                     depositCents={pricing.depositCents}
                     termsVersion={pricing.termsVersion}
                     onRedirect={() => {

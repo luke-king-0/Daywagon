@@ -468,6 +468,51 @@ describe('booking form', () => {
     expect(assign).not.toHaveBeenCalled();
   });
 
+  it('shows the revised tax total and requires fresh consent before checkout', async () => {
+    stubLocation();
+    const quote = { ...QUOTE, tax: { source: 'fixture' } };
+    const revised = {
+      ...quote,
+      totalCents: quote.totalCents + 123,
+      dueLaterCents: quote.dueLaterCents + 123,
+    };
+    let attempt = 0;
+    const f = stub(() => {
+      attempt++;
+      return attempt === 1
+        ? json({ error: 'total_changed', quote: revised }, 409)
+        : json({ bookingId: 'b1', checkoutUrl: 'https://pay.example/s' }, 201);
+    });
+    await openForm({ quote });
+    await fillAndVerify();
+    pay();
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Your total changed',
+    );
+    expect(bookingBodies(f)[0]).toMatchObject({
+      acceptedTotalCents: quote.totalCents,
+    });
+    expect((screen.getByLabelText(AGREE) as HTMLInputElement).checked).toBe(
+      false,
+    );
+    await waitFor(() =>
+      expect((payButton() as HTMLButtonElement).disabled).toBe(false),
+    );
+    pay();
+    expect(bookingBodies(f)).toHaveLength(1);
+    agree();
+    pay();
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith('https://pay.example/s'),
+    );
+    expect(bookingBodies(f)[1]).toMatchObject({
+      acceptedTotalCents: revised.totalCents,
+    });
+    expect(bookingBodies(f)[1].submissionId).not.toBe(
+      bookingBodies(f)[0].submissionId,
+    );
+  });
+
   it('posts the booking with place ids and dates, then redirects without releasing the hold', async () => {
     stubLocation();
     pinClock();
