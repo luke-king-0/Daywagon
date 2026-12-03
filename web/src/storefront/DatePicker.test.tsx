@@ -124,7 +124,7 @@ function Harness(props: {
 function picker(over: { selfReturn?: boolean; planDays?: number } = {}) {
   return render(
     <Harness
-      plan={over.planDays === 14 ? '2w' : '1w'}
+      plan={over.planDays === 14 ? '2w' : over.planDays === 4 ? '4d' : '1w'}
       planDays={over.planDays ?? 7}
       selfReturn={over.selfReturn ?? false}
     />,
@@ -324,6 +324,7 @@ describe('date picker', () => {
         .map((b) => b.querySelector('.sr-only')?.textContent);
     expect(names()).toEqual(['Sunday, December 6', 'Saturday, December 12']);
     expect(screen.getByText(/Suggested collection: Sat Dec 12/)).toBeTruthy();
+    expect(screen.getByText(/This gives you the full 7 days/)).toBeTruthy();
     expect(
       screen
         .getByRole('button', { name: /Saturday, December 12$/ })
@@ -338,6 +339,44 @@ describe('date picker', () => {
       'Sunday, December 13',
       'Saturday, December 19',
     ]);
+  });
+
+  it.each([4, 7, 14])(
+    'warns when the longest available stay is shorter than the %s-day plan',
+    async (planDays) => {
+      stub({
+        days: () => makeDays({ '2026-12-08': { fits: false } }),
+      });
+      picker({ planDays });
+      await pickDropSat5();
+      expect(
+        screen.getByText(
+          new RegExp(
+            `The longest stay available on this start date is 1 day. Your plan covers up to ${planDays} days`,
+          ),
+        ),
+      ).toBeTruthy();
+    },
+  );
+
+  it('shows the actual duration before holding an earlier collection', async () => {
+    stub({});
+    picker();
+    await pickDropSat5();
+    click(/Sunday, December 6$/);
+    click('Collection Sun Dec 6, 1–4 PM');
+    expect(
+      screen.getByText(
+        /Scheduled rental: 1 day\. Your plan covers up to 7 days/,
+      ),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByRole('button', { name: 'Hold these dates' })
+        .hasAttribute('disabled'),
+    ).toBe(false);
+    pickSat12();
+    expect(screen.getByText('Scheduled rental: 7 days.')).toBeTruthy();
   });
 
   it('makes later pickups infeasible after a day that does not fit', async () => {
@@ -716,6 +755,7 @@ describe('date picker', () => {
     expect(
       screen.getByText('Delivery Sat Dec 5, 8–11 AM · Return by Sat Dec 12'),
     ).toBeTruthy();
+    expect(screen.getByText('Scheduled rental: 7 days.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
     await waitFor(() => expect(holdBodies(f)).toHaveLength(1));
     expect(holdBodies(f)[0]).toMatchObject({
