@@ -74,3 +74,12 @@ When Daywagon handles both ends, each visit costs 90% of its own standard zone f
 | [McSwain — Beechmont showroom](https://www.mcswaincarpets.com/locations/cincinnati-northern-kentucky/beechmont/) | When do customers first hear which belongings they need to clear before installation? |
 
 Prospects identified from their service pages. Outreach and paid pilot results are open.
+
+## Customer palette and booking polish
+
+Warm Chalk is the customer page background and Civic Pine anchors the header
+and fixed booking bar. Primary actions use Signal Terracotta on light surfaces
+and Marigold with charcoal text on Pine. The self-hosted fonts are unchanged.
+The collection calendar connects the first handoff to the selected or suggested
+end when both are visible, without changing availability. The route map keeps
+the Beechmont origin label and distinguishes collection with a dashed line.

@@ -158,6 +158,13 @@ describe('createMap', () => {
   it('draws one line for each staffed visit', () => {
     const map = createMap(document.createElement('div'), 'style', HUB, vi.fn());
     fire('load');
+    const layers = gl.state.addLayer.mock.calls.map(([layer]) => layer);
+    expect(
+      layers.find((layer) => layer.id === 'trips-drop')?.paint,
+    ).not.toHaveProperty('line-dasharray');
+    expect(
+      layers.find((layer) => layer.id === 'trips-pickup')?.paint,
+    ).toHaveProperty('line-dasharray', [2, 1.5]);
     map.setTrips(draw({ pickup: trip() }));
     const features = gl.state.setData.mock.calls.at(-1)![0].features;
     expect(

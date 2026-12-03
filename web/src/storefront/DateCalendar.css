@@ -80,6 +80,33 @@
   border-color: transparent;
 }
 
+/* Join the range across the column gap, but never across a week break. */
+.dc-day[data-range] {
+  position: relative;
+  background: var(--green-tint);
+}
+
+.dc-day[data-range='start'] {
+  border-color: var(--green);
+  color: var(--green);
+}
+
+.dc-day:is([data-range='start'], [data-range='middle']):not(
+    :nth-child(7n)
+  )::after {
+  content: '';
+  position: absolute;
+  inset-block: 25%;
+  inset-inline-start: calc(100% + 1px);
+  width: var(--space-4);
+  background: var(--green-tint);
+  pointer-events: none;
+}
+
+.dc-day:focus-visible {
+  z-index: 1;
+}
+
 .dc-reason {
   font-size: 0.625rem;
   font-weight: 500;

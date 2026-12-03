@@ -28,8 +28,14 @@ function luminance(hex: string): number {
   return rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
 }
 
-describe('Porch Light contrast', () => {
+describe('Customer palette contrast', () => {
   it.each([
+    ['--white', '--primary', 4.5],
+    ['--bg', '--green', 4.5],
+    ['--fg', '--sun', 4.5],
+    ['--sun', '--green', 3],
+    ['--focus', '--bg', 3],
+    ['--muted', '--bg', 4.5],
     ['--white', '--drop', 4.5],
     ['--white', '--pickup', 4.5],
     ['--map-drop', '--map-casing', 3],

@@ -37,6 +37,8 @@ import {
 } from './HomeSizeHelper';
 import {
   EMPTY_PARTY,
+  GUEST_PICKS,
+  itemsForGuests,
   hasPartyBasics,
   itemsCents,
   PartyPicker,
@@ -230,8 +232,8 @@ export function QuotePage() {
   const [rent, setRent] = useState<Rent>(() =>
     saved ? (saved.party ? 'party' : 'moving') : initialRent(),
   );
-  const [partyItems, setPartyItems] = useState<PartyItems>(
-    saved?.party?.items ?? EMPTY_PARTY,
+  const [chosenPartyItems, setPartyItems] = useState<PartyItems | undefined>(
+    saved?.party?.items,
   );
   // Party: one switch, "I'll pick up and return", sets both self flags together.
   const [partySelf, setPartySelf] = useState(saved?.party?.self ?? true);
@@ -326,6 +328,9 @@ export function QuotePage() {
   // Self-pickup exists only where the API says it can be booked. Otherwise the choice stays off and hidden.
   const pickupAvailable = pricing.selfPickupAvailable === true;
   const partyCfg = pricing.party;
+  const partyItems =
+    chosenPartyItems ??
+    (partyCfg ? itemsForGuests(GUEST_PICKS[0], partyCfg) : EMPTY_PARTY);
   // Party rentals are offered only when the price list has them (the API's flag). Until it answers, a party link waits.
   const party = rent === 'party' && (partyCfg !== undefined || !pricingSettled);
   const partyOffered = partyCfg !== undefined;
@@ -355,7 +360,7 @@ export function QuotePage() {
   // While an address is being edited, the previous quote stays until the new address is confirmed.
   const editingRef = useRef(editing);
   editingRef.current = editing;
-  const partyKey = JSON.stringify(partyItems);
+  const partyKey = party ? JSON.stringify(partyItems) : '';
   const inputKey = quoteInputKey({
     dropoff,
     pickup,
@@ -1248,7 +1253,7 @@ export function QuotePage() {
                           : pickup?.label
                     }
                     adjustParty={(limits) => {
-                      setPartyItems((cur) => ({ ...cur, ...limits }));
+                      setPartyItems({ ...partyItems, ...limits });
                       show('quote', 'replace');
                     }}
                   />

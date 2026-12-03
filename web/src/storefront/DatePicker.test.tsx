@@ -317,6 +317,47 @@ describe('date picker', () => {
     ).toBe(false);
   });
 
+  it.each([
+    ['2026-12-07', '2026-12-07'],
+    [null, '2026-12-12'],
+    ['2026-12-08', '2026-12-12'],
+    ['2027-01-02', null],
+  ])('draws the visible rental range for selection %s', (selected, finish) => {
+    const options = [
+      '2026-12-07',
+      '2026-12-08',
+      '2026-12-12',
+      '2027-01-02',
+    ].map((date) => ({
+      enabled: date !== '2026-12-08',
+      day: { date, windows: [], available: true, fits: true, pickupFits: true },
+    }));
+    const { container } = render(
+      <DayCalendar
+        label="Collection day"
+        selected={selected}
+        suggested="2026-12-12"
+        previousHandoff={{ date: '2026-12-05', label: 'Delivery' }}
+        options={options}
+        onSelect={vi.fn()}
+      />,
+    );
+    if (!finish) {
+      expect(container.querySelector('[data-range]')).toBeNull();
+      click('Previous month for collection day');
+      expect(container.querySelector('[data-range]')).toBeNull();
+      return;
+    }
+    expect(
+      container.querySelector('[data-range="start"]')?.textContent,
+    ).toContain('Delivery');
+    const end = container.querySelector('[data-range="end"]');
+    expect(end?.textContent).toContain('December ' + Number(finish.slice(-2)));
+    expect(container.querySelectorAll('[data-range="middle"]')).toHaveLength(
+      Number(finish.slice(-2)) - 6,
+    );
+  });
+
   it('limits pickup days to the plan length and suggests the longest available stay', async () => {
     stub({});
     const { unmount } = picker();
