@@ -3,41 +3,20 @@ import { SeatingWaitlist } from './SeatingWaitlist';
 import { dollars } from './pricing';
 import { SITE_CONTENT } from '../shared/siteContent';
 
-function partySteps(): { title: string; text: string }[] {
-  return [
-    {
-      title: 'Pick your items',
-      text: 'Choose a guest count or set quantities for chairs, tables and a cooler.',
-    },
-    {
-      title: 'Pick your party date',
-      text: 'Choose your party date and handoff appointments.',
-    },
-    {
-      title: 'Get your equipment',
-      text: 'Pick up at our handoff spot when offered, or book delivery to a ground-level spot at your event. You set up.',
-    },
-    {
-      title: 'Wipe, stack, done',
-      text: 'Wipe off food, stack the chairs and fold the tables. We collect them, or you can choose free pickup and return.',
-    },
-  ];
-}
-
 function partyFaqs(p: Pricing): { q: string; a: string }[] {
   const min = dollars(p.party?.minOrderCents ?? 0);
+  const outbound = p.selfPickupAvailable ? 'pickup or delivery' : 'delivery';
+  const inbound = p.selfPickupAvailable ? 'Return or collection' : 'Collection';
   return [
     {
       q: 'How long do I have the items?',
-      a: 'Your reservation shows your pickup or delivery and your return or collection appointments.',
+      a: `For Friday–Sunday parties, choose an available ${outbound} slot the day before or the morning of your party. ${inbound} slots depend on availability the next day, or on Monday for Saturday parties.`,
     },
     {
       q: 'Is there a minimum order?',
-      a: `Delivery needs at least ${min} of items. Pickup needs at least ${dollars(p.party?.pickupMinimumCents ?? 0)} of items.`,
-    },
-    {
-      q: 'Do you set up the tables and chairs?',
-      a: 'No. Setup and takedown are not included.',
+      a: p.selfPickupAvailable
+        ? `Delivery needs at least ${min} of items. Pickup needs at least ${dollars(p.party?.pickupMinimumCents ?? 0)} of items.`
+        : `Delivery needs at least ${min} of items.`,
     },
     {
       q: 'What if it rains?',
@@ -52,27 +31,6 @@ function partyFaqs(p: Pricing): { q: string; a: string }[] {
     {
       q: 'Can I add totes to the same booking?',
       a: 'Not in the same booking. Switch to Moving totes and book again.',
-    },
-  ];
-}
-
-function steps(): { title: string; text: string }[] {
-  return [
-    {
-      title: 'Get your price',
-      text: 'Choose your kit, then select delivery or pickup to see your total.',
-    },
-    {
-      title: 'Pick your dates',
-      text: 'Choose dates for your handoffs.',
-    },
-    {
-      title: 'Get your moving kit',
-      text: 'The base kit has 25 large 27-gallon totes with lids, and a dolly.',
-    },
-    {
-      title: 'Return the totes',
-      text: 'Stack the empty totes with their lids. Return them yourself for free, or book collection from your new address.',
     },
   ];
 }
@@ -95,10 +53,6 @@ function faqs(p: Pricing): { q: string; a: string }[] {
     },
 
     {
-      q: 'How many totes do I need?',
-      a: 'Most 1–2 bedroom moves fit the starter kit (25 large totes and a dolly). Pick your home size to pre-fill extras or add packs of 5 anytime.',
-    },
-    {
       q: `What if I'm more than ${p.reviewRoadMiles} road miles away?`,
       a: 'You’ll still see a price. If the booking needs review, we save your payment method but do not charge a deposit unless we approve the booking.',
     },
@@ -117,24 +71,63 @@ export function Landing({
   const { owner } = SITE_CONTENT;
   const visitFaq = {
     q: 'How much are delivery and collection?',
-    a: `Customer pickup and return have no visit fee. A staffed visit costs ${pricing.deliveryZones.map((zone) => `${dollars(zone.legCents)} up to ${zone.maxRoadMiles} road miles`).join(', ')}. Book both visits for 10% off each base visit fee, even when the addresses are in different zones. Each started mile beyond ${pricing.deliveryZones.at(-1)?.maxRoadMiles} adds ${dollars(pricing.perMileCents)} to that visit.`,
+    a: `${pricing.selfPickupAvailable ? 'Customer pickup and return have no visit fee. ' : ''}A staffed visit costs ${pricing.deliveryZones.map((zone) => `${dollars(zone.legCents)} up to ${zone.maxRoadMiles} road miles`).join(', ')}. Book both visits for 10% off each base visit fee, even when the addresses are in different zones. Each started mile beyond ${pricing.deliveryZones.at(-1)?.maxRoadMiles} adds ${dollars(pricing.perMileCents)} to that visit.`,
   };
   return (
     <div class="landing">
       <section class="land-section" id="how-it-works" aria-labelledby="how-h">
-        <h2 id="how-h">How it works</h2>
+        <h2 id="how-h">
+          {party ? 'Plan your party rental' : 'Plan your moving rental'}
+        </h2>
         <ol class="steps" role="list">
-          {(party ? partySteps() : steps()).map((s, i) => (
-            <li key={s.title} class="step">
-              <span class="step-num" aria-hidden="true">
-                {i + 1}
-              </span>
-              <div>
-                <h3>{s.title}</h3>
-                <p>{s.text}</p>
-              </div>
-            </li>
-          ))}
+          <li class="step">
+            <span class="step-num" aria-hidden="true">
+              1
+            </span>
+            <div>
+              <h3>{party ? 'Plan your layout' : 'Pack and move yourself'}</h3>
+              <p>
+                {party
+                  ? 'Use the guest preset as a starting point. Adjust chairs for your guest list and allow room for a separate food or drinks table. Add a cooler or a giant game if you need one.'
+                  : 'The totes come with lids. You pack and move your belongings. If you’re picking up the kit, check how much cargo space you have for the stacked totes, lids and dolly before booking.'}
+              </p>
+            </div>
+          </li>
+          <li class="step">
+            <span class="step-num" aria-hidden="true">
+              2
+            </span>
+            <div>
+              <h3>Plan both handoffs</h3>
+              <p>
+                {party
+                  ? 'For delivery, clear a ground-level spot within about 50 feet of our vehicle, such as a driveway, garage or gate. We drop off the equipment there. You set it up.'
+                  : 'Set the starting address for delivery and the destination address for collection. They can be different. Daywagon moves the rental equipment only.'}
+              </p>
+              {pricing.selfPickupAvailable && (
+                <p>
+                  {party
+                    ? 'You can also pick up and return the equipment yourself.'
+                    : 'Choose customer pickup, customer return, or both.'}{' '}
+                  For your scheduled appointment, meet Daywagon at your car at{' '}
+                  {pricing.handoffLabel ?? 'the pickup location'}.
+                </p>
+              )}
+            </div>
+          </li>
+          <li class="step">
+            <span class="step-num" aria-hidden="true">
+              3
+            </span>
+            <div>
+              <h3>Get ready for return</h3>
+              <p>
+                {party
+                  ? 'Wipe off any food, stack the chairs, fold the tables and gather any game pieces before handoff.'
+                  : 'Empty and stack the totes, gather the lids and have the dolly ready for your return appointment or collection window.'}
+              </p>
+            </div>
+          </li>
         </ol>
       </section>
 

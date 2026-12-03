@@ -531,7 +531,7 @@ describe('landing and home-size helper', () => {
   it('renders the landing sections and published content without placeholders', () => {
     stubFetch();
     render(<App />);
-    for (const name of ['How it works', 'FAQ']) {
+    for (const name of ['Plan your moving rental', 'FAQ']) {
       expect(screen.getByRole('heading', { name })).toBeTruthy();
     }
     expect(

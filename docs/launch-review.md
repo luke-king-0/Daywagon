@@ -37,9 +37,13 @@ When Daywagon handles both ends, each visit costs 90% of its own standard zone f
 - [ ] Verify the keyboard fix on a physical phone. Verify code delivery and returning from Messages once AWS is ready. Exercise payment, refund, receipt email and Manage reservation.
 - [x] Explain in the extension FAQ that Daywagon checks availability and confirms the price before the customer decides.
 - [ ] Resolve the remaining extension, replacement-charge procedure, contact and balance decisions in Pilot policy and support sign-off before publishing approved terms.
-- [ ] Get genuine equipment photos and measured cargo dimensions, including loose lids and dolly. Until a kit is physically verified, avoid vehicle-fit guarantees. Confirm stock under Daywagon’s control before promising an instant booking.
-- [ ] For public launch, verify branded domain, mobile payment methods, monitored support, product landing pages, actual cleaning steps, pickup directions, and return buffer. Do not claim pest-free equipment.
+- [ ] The founder supplies publishable photos of the actual moving kit (full stack, separate lids and dolly), and of each rentable party item (folded and set up where applicable, with all game pieces). The founder confirms permission to publish each image. The storefront currently has illustrations, not verified equipment photos.
+- [ ] The operator measures the packed 25-tote kit, including separate lids and dolly, and each folded party item or packed game. Record length, width and height in the transport configuration. Confirm on-hand stock by item and the actual cooler capacity and game contents before publishing specifics. Avoid vehicle-fit guarantees.
+- [ ] The operator supplies approved arrival directions, including which entrance to use, where to park and how to meet the operator. Verify those directions on site.
+- [ ] The operator documents the actual cleaning, inspection and turnaround steps for each equipment type and confirm the scheduling buffer. Do not claim pest-free equipment. The operator verifies the branded domain, mobile payments and monitored support before launch.
 - [ ] Test the offer with movers and flooring installers. For the first 5–10 paid jobs, record trips, hours, contribution, how the customer found us, and whether lost bookings were due to price, stock, fit or location.
+
+Optional owner introduction: the founder may supply an approved public name and bio. A portrait is optional and requires permission to publish.
 
 ## Decisions to retain or defer
 
