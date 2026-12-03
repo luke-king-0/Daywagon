@@ -9,7 +9,8 @@ This combines the strategy review, the walkthrough feedback and the founder’s 
 - [x] Label the moving steppers “Extra totes” and “Extra dollies.” Show the pack price and selected equipment totals. Zero refers to extras.
 - [x] When an address is the next missing input, let the dates button name and focus that field. Continue to require a current quote before opening dates.
 - [x] Explain why checkout verifies the phone customers will use to manage the reservation. Keep prepayment verification, code autofill and the consent disclosure.
-- [ ] Review, merge, deploy to dev, and verify the map, customer handoff and mobile checkout on the deployed revision.
+- [x] Independent review and CI passed. PR #59 merged and deployed as `3062f43`. Verified the dev health revision, storefront assets, all three pickup prices, and the one-week near-zone quotes of $80 for delivery and $92 for delivery plus collection before tax.
+- [ ] Walk the deployed map, handoff instructions and checkout on a physical phone, including delivery followed by customer return. Check the saved return location on the receipt and in Manage reservation.
 
 ## Fulfillment wording and zone pricing
 
