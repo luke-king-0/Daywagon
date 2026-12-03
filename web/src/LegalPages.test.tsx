@@ -26,6 +26,16 @@ afterEach(() => {
   window.history.replaceState(null, '', '/');
 });
 
+it.each(['terms', 'privacy'])(
+  'links home from %s without resetting the quote',
+  (page) => {
+    visit(`?page=${page}`);
+    expect(
+      screen.getByRole('link', { name: 'Daywagon home' }).getAttribute('href'),
+    ).toBe('/');
+  },
+);
+
 describe('terms page', () => {
   it('shows confirmed policies and identifies outstanding launch details', () => {
     visit(`?page=terms&version=${TERMS_VERSION}`);

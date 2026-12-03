@@ -88,27 +88,32 @@ const handoff = {
   address: '7890 Beechmont Ave',
   instructions: 'Text when you arrive.',
 };
-const booking = {
+const legacyBooking = {
   status: 'confirmed',
   firstName: 'Dana',
   reference: 'DW-TEST',
   dropoffDate: '2026-12-05',
   dropoffWindowLabel: 'Sat 8–11 AM',
   pickupDate: '2026-12-12',
-  pickupWindowLabel: '10–10:30 am',
+  pickupWindowLabel: '',
   selfPickup: false,
   selfReturn: true,
   packs: { bigTotes: 25, dollies: 1 },
   depositCents: 2500,
   dueLaterCents: 6016,
   balanceCents: 6016,
-  collectionSlot: {
-    start: '2026-12-12T15:00:00Z',
-    end: '2026-12-12T15:30:00Z',
-  },
   deliverySlot: {
     start: '2026-12-05T13:00:00Z',
     end: '2026-12-05T16:00:00Z',
+  },
+};
+
+const appointmentBooking = {
+  ...legacyBooking,
+  pickupWindowLabel: '10–10:30 am',
+  collectionSlot: {
+    start: '2026-12-12T15:00:00Z',
+    end: '2026-12-12T15:30:00Z',
   },
 };
 
@@ -217,7 +222,7 @@ function smokeQuote(selection, longRoute = false) {
   };
 }
 
-async function mock(route) {
+async function mock(route, booking) {
   const request = route.request();
   const url = new URL(request.url());
   if (url.origin !== origin) {
@@ -376,52 +381,59 @@ async function inspect(browser, width) {
     page.on('console', (message) => {
       if (message.type() === 'error') errors.push(message.text());
     });
+    let booking = legacyBooking;
     await context.route('**/*', async (route) => {
       try {
-        await mock(route);
+        await mock(route, booking);
       } catch (error) {
         errors.push(error.message);
         await route.abort();
       }
     });
     if (!preview) {
-      for (const path of [
-        '/?booking=fixture&status=success',
-        '/?manage=tok_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG',
-      ]) {
-        await page.goto(origin + path);
-        await page.getByText(booking.reference, { exact: true }).waitFor();
-        await page.getByText(handoff.address, { exact: true }).waitFor();
-        await page.getByRole('link', { name: /add to calendar/i }).waitFor();
-        const stops = page.locator('.handoff-pass-stops');
-        if (width >= 700 && path.includes('booking=')) {
+      for (booking of [legacyBooking, appointmentBooking]) {
+        for (const path of [
+          '/?booking=fixture&status=success',
+          '/?manage=tok_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG',
+        ]) {
+          await page.goto(origin + path);
+          await page.getByText(booking.reference, { exact: true }).waitFor();
+          await page.getByText(handoff.address, { exact: true }).waitFor();
+          await page.getByRole('link', { name: /add to calendar/i }).waitFor();
+          const stops = page.locator('.handoff-pass-stops');
+          if (width >= 700 && path.includes('booking=')) {
+            assert.equal(
+              await stops
+                .locator('.route-stop')
+                .first()
+                .evaluate((el) => getComputedStyle(el, '::after').content),
+              'none',
+            );
+          }
+          const stopText = await stops.innerText();
+          if (booking === appointmentBooking) {
+            assert.match(stopText, /Return(?:: |\n)Sat Dec 12, 10–10:30 am/i);
+            assert.doesNotMatch(stopText, /Return by/i);
+          } else {
+            assert.match(stopText, /Return by(?:: |\n)Sat Dec 12$/i);
+          }
           assert.equal(
-            await stops
-              .locator('.route-stop')
-              .first()
-              .evaluate((el) => getComputedStyle(el, '::after').content),
-            'none',
+            await stops.evaluate(
+              (el) =>
+                getComputedStyle(el).gridTemplateColumns.split(' ').length,
+            ),
+            width >= 700 ? 2 : 1,
+          );
+          assert.equal(
+            await page.getByText(drop.label, { exact: true }).count(),
+            path.includes('manage') ? 1 : 0,
+          );
+          assert.ok(
+            await page.evaluate(
+              () => document.documentElement.scrollWidth <= innerWidth,
+            ),
           );
         }
-        assert.match(
-          await stops.innerText(),
-          /Return:?\s+Sat Dec 12, 10–10:30 am/i,
-        );
-        assert.equal(
-          await stops.evaluate(
-            (el) => getComputedStyle(el).gridTemplateColumns.split(' ').length,
-          ),
-          width >= 700 ? 2 : 1,
-        );
-        assert.equal(
-          await page.getByText(drop.label, { exact: true }).count(),
-          path.includes('manage') ? 1 : 0,
-        );
-        assert.ok(
-          await page.evaluate(
-            () => document.documentElement.scrollWidth <= innerWidth,
-          ),
-        );
       }
     }
     await page.goto(origin);
