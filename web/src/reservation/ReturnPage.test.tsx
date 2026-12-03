@@ -437,6 +437,26 @@ describe('return page', () => {
     expect(screen.getByText('Delivery: Sat Dec 5, 8–11 AM')).toBeTruthy();
   });
 
+  it('shows the fixed moving return appointment', async () => {
+    vi.useFakeTimers();
+    visit('?booking=b1&status=success', [
+      () =>
+        json(
+          booking({
+            selfReturn: true,
+            pickupWindowLabel: '10–10:30 am',
+            collectionSlot: {
+              start: '2026-12-12T15:00:00Z',
+              end: '2026-12-12T15:30:00Z',
+            },
+          }),
+        ),
+    ]);
+    await flush();
+    expect(screen.getByText('Return: Sat Dec 12, 10–10:30 am')).toBeTruthy();
+    expect(screen.queryByText(/^Return by:/)).toBeNull();
+  });
+
   it('does not count a confirmed view for a booking in review', async () => {
     vi.useFakeTimers();
     visit('?booking=b1&status=success', [

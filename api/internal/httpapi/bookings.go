@@ -385,7 +385,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "terms_changed"})
 			return
 		}
-		if hold.LegacyCheckout() {
+		if hold.LegacyCheckout() || (req.SelfReturn && hold.Trip.PickupWindow != calendar.ReturnWindow(hold.Trip.PickupDate).ID) {
 			// Replay above can return the original Checkout or resume its exact
 			// inputs. A new attempt must select windows backed by a fresh hold.
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_expired"})

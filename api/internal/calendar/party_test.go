@@ -85,3 +85,28 @@ func TestValidatePartySelfPickupUsesHandoffReturnWindows(t *testing.T) {
 		t.Fatalf("ValidateTrip delivery-only return = %v, want ErrInvalidWindow", err)
 	}
 }
+
+func TestFixedReturnWindowsForMovingAndParty(t *testing.T) {
+	cfg := DefaultConfig()
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, cfg.Location)
+	for _, tc := range []struct {
+		date                    Date
+		valid, swapped, staffed string
+	}{
+		{"2026-12-13", "return-1000", "return-1800", "wke-1000"},
+		{"2026-12-14", "return-1800", "return-1000", "wkd-1700"},
+	} {
+		for _, window := range []string{tc.valid, tc.swapped, tc.staffed, "pickup-sun-am"} {
+			var want error
+			if window != tc.valid {
+				want = ErrInvalidWindow
+			}
+			if err := ValidateTrip(cfg, now, false, "2026-12-11", "wkd-1900", tc.date, window, "1w", true); !errors.Is(err, want) {
+				t.Errorf("moving %s %s: got %v, want %v", tc.date, window, err, want)
+			}
+			if err := ValidatePartyTrip(cfg, now, false, "2026-12-12", "2026-12-11", "wkd-1900", tc.date, window, "party-weekend", true); !errors.Is(err, want) {
+				t.Errorf("party %s %s: got %v, want %v", tc.date, window, err, want)
+			}
+		}
+	}
+}

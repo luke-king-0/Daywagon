@@ -3,12 +3,16 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/luke-king-0/Daywagon/api/internal/bookings"
+	"github.com/luke-king-0/Daywagon/api/internal/calendar"
 	"github.com/luke-king-0/Daywagon/api/internal/payments"
+	"github.com/luke-king-0/Daywagon/api/internal/pricing"
 	"github.com/luke-king-0/Daywagon/api/internal/stock"
 )
 
@@ -17,6 +21,7 @@ type preCutoverHold struct{ stock.Store }
 func (s preCutoverHold) Get(ctx context.Context, id string) (stock.Info, error) {
 	h, err := s.Store.Get(ctx, id)
 	h.HasSlotKeys, h.Slots, h.Trip.SelfReturn = false, nil, false
+	h.Trip.PickupWindow = "wke-1400"
 	return h, err
 }
 
@@ -25,7 +30,7 @@ func TestLegacySelfReturnCheckoutReplay(t *testing.T) {
 		e := newBookingEnv()
 		e.pay.LoseCreateReply = lostReply
 		d := nextSaturday(3)
-		hb := holdBody(d, d.AddDays(1), `,"selfReturn":true`)
+		hb := holdBody(d, d.AddDays(1), true, "")
 		w := e.do(http.MethodPost, "/api/holds", hb)
 		wantStatus(t, w, http.StatusCreated, "")
 		var h struct{ HoldID string }
@@ -104,5 +109,23 @@ func TestCutoverRefundRequiresProviderSuccess(t *testing.T) {
 		if e.booking(t, id).Status != bookings.StatusFailed {
 			t.Fatal("settled refund did not close booking")
 		}
+	}
+}
+
+func TestUnclaimedUntimedReturnRequiresDateReselection(t *testing.T) {
+	e := newBookingEnv()
+	d := nextSaturday(3)
+	h, err := e.stock.Hold(context.Background(), stock.HoldReq{
+		Days: calendar.HeldDays(d, d.AddDays(1), 1), Need: stock.SelectionNeed(stock.DefaultConfig(), pricing.DefaultConfig(), pricing.Input{Plan: "1w"}),
+		ExpiresAt: time.Now().Add(time.Hour),
+		Trip:      stock.Trip{DropoffDate: d, DropoffWindow: "wke-0800", PickupDate: d.AddDays(1), PickupWindow: "wke-1400", Plan: "1w", SelfReturn: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Replace(bookBody(h, "near", "ignored", goodContact, ""), `"selfReturn":false`, `"selfReturn":true`, 1)
+	wantStatus(t, e.do(http.MethodPost, "/api/bookings", body), http.StatusConflict, "hold_expired")
+	if owner, err := e.bookings.HoldOwner(context.Background(), h); owner != "" || !errors.Is(err, bookings.ErrNotFound) || len(e.pay.Inputs()) != 0 {
+		t.Fatalf("stale hold was claimed: owner %q, error %v", owner, err)
 	}
 }

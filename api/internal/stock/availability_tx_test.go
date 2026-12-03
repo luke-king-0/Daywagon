@@ -31,17 +31,18 @@ func writeBlock(m *Memory, d calendar.Date, window string) {
 
 func TestHoldBlocksWrittenAfterAvailabilityRead(t *testing.T) {
 	for _, tc := range []struct {
-		name, win           string
+		name, win, pickup   string
 		selfReturn, blocked bool
 	}{
-		{"whole day including self-return", "", true, true},
-		{"owner pickup window", "wkd-1700", false, true},
-		{"self-return ignores pickup window block", "wkd-1700", true, false},
-		{"different window", "wkd-1900", false, false},
+		{"whole day including self-return", "", "wkd-1700", true, true},
+		{"owner pickup window", "wkd-1700", "wkd-1700", false, true},
+		{"self-return ignores pickup window block", "wkd-1700", "wkd-1700", true, false},
+		{"fixed return overlaps staffed block", "wkd-1700", "return-1800", true, true},
+		{"different window", "wkd-1900", "wkd-1700", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := testStock(Need{Dollies: 10})
-			tr := Trip{DropoffDate: "2026-12-05", DropoffWindow: "wke-0800", PickupDate: "2026-12-08", PickupWindow: "wkd-1700", SelfReturn: tc.selfReturn}
+			tr := Trip{DropoffDate: "2026-12-05", DropoffWindow: "wke-0800", PickupDate: "2026-12-08", PickupWindow: tc.pickup, SelfReturn: tc.selfReturn}
 			sends := 0
 			m.c = intercept{client: m.db, write: func(c context.Context, in *dynamodb.TransactWriteItemsInput, o ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
 				sends++

@@ -565,3 +565,50 @@ func TestBeechmontReturnSharesCapacityAndReleasesIt(t *testing.T) {
 	staffed.DropoffDate, staffed.DropoffWindow = "2026-12-07", "wkd-1700"
 	full(staffed)
 }
+
+func TestConcurrentBeechmontReturnAndStaffedCollection(t *testing.T) {
+	m := testStock(Need{Dollies: 1, BigTotes: 1})
+	drop, pick := calendar.Date("2026-12-04"), calendar.Date("2026-12-06")
+	start := make(chan struct{})
+	type result struct {
+		sku string
+		id  string
+		err error
+	}
+	results := make(chan result, 2)
+	for _, tc := range []struct {
+		sku, dropWindow, pickupWindow string
+		selfReturn                    bool
+	}{
+		{Dollies, "wkd-1700", "return-1000", true},
+		{BigTotes, "wkd-1900", "wke-1000", false},
+	} {
+		go func() {
+			<-start
+			id, err := m.Hold(ctx, HoldReq{Trip: Trip{DropoffDate: drop, DropoffWindow: tc.dropWindow, PickupDate: pick, PickupWindow: tc.pickupWindow, SelfReturn: tc.selfReturn, Plan: "1w"}, Days: calendar.HeldDays(drop, pick, 1), Need: Need{tc.sku: 1}, ExpiresAt: clockBase.Add(time.Hour)})
+			results <- result{tc.sku, id, err}
+		}()
+	}
+	close(start)
+	winner := ""
+	for range 2 {
+		got := <-results
+		switch {
+		case got.err == nil && got.id != "" && winner == "":
+			winner = got.sku
+		case errors.Is(got.err, ErrWindowFull) && got.id == "":
+		default:
+			t.Fatalf("unexpected result: %+v (winner %q)", got, winner)
+		}
+	}
+	if winner == "" {
+		t.Fatal("no hold won")
+	}
+	used, err := m.Used(ctx, drop, pick)
+	must(t, err)
+	for d := drop; d <= pick; d = d.AddDays(1) {
+		if used[d][winner] != 1 || used[d][Dollies]+used[d][BigTotes] != 1 {
+			t.Fatalf("inventory on %s = %v, want only %s", d, used[d], winner)
+		}
+	}
+}

@@ -117,7 +117,7 @@ func (e *bookingEnv) do(method, target, body string, hdr ...string) *httptest.Re
 func (e *bookingEnv) hold(t *testing.T) (string, calendar.Date) {
 	t.Helper()
 	sat := nextSaturday(3)
-	w := e.do(http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), ""))
+	w := e.do(http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), false, ""))
 	if w.Code != http.StatusCreated {
 		t.Fatalf("hold status = %d, body %s", w.Code, w.Body)
 	}
@@ -261,7 +261,7 @@ func TestBookingSetupModeForReview(t *testing.T) {
 func TestBookingSelfReturnIgnoresPickup(t *testing.T) {
 	e := newBookingEnv()
 	sat := nextSaturday(3)
-	hw := e.do(http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), `,"selfReturn":true`))
+	hw := e.do(http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), true, ""))
 	if hw.Code != http.StatusCreated {
 		t.Fatalf("hold status = %d, body %s", hw.Code, hw.Body)
 	}
@@ -1184,7 +1184,7 @@ func TestDevFakeBookingEndToEnd(t *testing.T) {
 		t.Helper()
 		sat := nextSaturday(3)
 		w := httptest.NewRecorder()
-		r := httptest.NewRequest(http.MethodPost, "/api/holds", strings.NewReader(holdBody(sat, sat.AddDays(1), "")))
+		r := httptest.NewRequest(http.MethodPost, "/api/holds", strings.NewReader(holdBody(sat, sat.AddDays(1), false, "")))
 		r.Header.Set("Content-Type", "application/json")
 		h.ServeHTTP(w, r)
 		if w.Code != http.StatusCreated {

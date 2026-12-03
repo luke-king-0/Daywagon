@@ -142,7 +142,7 @@ function Row(props: { label: string; children: ComponentChildren }) {
 function Trip({ b }: { b: ManageBooking }) {
   const isParty = b.product === 'party';
   const last = b.selfReturn
-    ? isParty || b.collectionSlot
+    ? isParty || b.pickupWindowLabel
       ? [
           'Return',
           `${formatDay(b.pickupDate)}, ${shortLabel(b.pickupWindowLabel)}`,

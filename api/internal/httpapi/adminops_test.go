@@ -587,7 +587,7 @@ func TestHoldsRefuseBlockedDropoffAndPickupBeforeAnyStockWrite(t *testing.T) {
 	pick := drop.AddDays(14)
 	post := func() *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		body := strings.Replace(holdBody(drop, pick, ""), `"plan":"1w"`, `"plan":"2w"`, 1)
+		body := strings.Replace(holdBody(drop, pick, false, ""), `"plan":"1w"`, `"plan":"2w"`, 1)
 		body = strings.Replace(body, `"wke-1400"`, `"wke-1600"`, 1)
 		r := httptest.NewRequest(http.MethodPost, "/api/holds", strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
@@ -788,7 +788,7 @@ func TestBlocksReadFailureFailsClosed(t *testing.T) {
 	wantStatus(t, w, http.StatusServiceUnavailable, "availability_unavailable")
 
 	w = httptest.NewRecorder()
-	body := strings.Replace(holdBody(sat, sat.AddDays(7), ""), `"wke-1400"`, `"wke-1600"`, 1)
+	body := strings.Replace(holdBody(sat, sat.AddDays(7), false, ""), `"wke-1400"`, `"wke-1600"`, 1)
 	req := httptest.NewRequest(http.MethodPost, "/api/holds", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(w, req)

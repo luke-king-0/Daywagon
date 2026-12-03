@@ -77,6 +77,14 @@ func TestCrewCapFullWindowVsSoldOutInAPI(t *testing.T) {
 		t.Errorf("tuesday windows = %+v", dTue.Windows)
 	}
 
+	wed := getAvail(t, st, "from="+tue.AddDays(1).String()+"&to="+tue.AddDays(1).String()).Days[0]
+	if len(dTue.ReturnWindows) != 1 || dTue.ReturnWindows[0].ID != "return-1800" || dTue.ReturnWindows[0].Available || dTue.ReturnWindows[0].Reason != "full" {
+		t.Fatalf("staffed collection did not fill return: %+v", dTue.ReturnWindows)
+	}
+	if wed.Windows[0].ID != "wkd-1700" || wed.Windows[0].Available || wed.Windows[0].Reason != "full" || wed.Windows[1].ID != "wkd-1900" || !wed.Windows[1].Available {
+		t.Fatalf("return did not fill only the overlapping window: %+v", wed.Windows)
+	}
+
 	// Contrast with stock sold out: with single-kit limits, one hold exhausts stock while wkd-1900 still has a free crew slot.
 	tight := newMem()
 	wantStatus(t, postHold(tight, mon, "wkd-1700", tue, "wkd-1700", ""), http.StatusCreated, "")
@@ -428,7 +436,7 @@ func TestBlockedCollectionBlocksOverlappingReturn(t *testing.T) {
 		router.ServeHTTP(w, r)
 		return w
 	}
-	body := strings.ReplaceAll(strings.ReplaceAll(holdBody(d, p, ""), "wke-0800", "wkd-1700"), "wke-1400", "wkd-1700")
+	body := strings.ReplaceAll(strings.ReplaceAll(holdBody(d, p, false, ""), "wke-0800", "wkd-1700"), "wke-1400", "wkd-1700")
 	wantStatus(t, do("POST", "/api/holds", body), 409, "date_blocked")
 	wantStatus(t, do("POST", "/api/holds", strings.Replace(body, `"pickupWindow":"wkd-1700"`, `"pickupWindow":"wkd-1900"`, 1)), 201, "")
 	body = strings.Replace(body, `"dropoffWindow":"wkd-1700"`, `"dropoffWindow":"wkd-1900"`, 1)
@@ -462,5 +470,85 @@ func TestRescheduleRejectsBlockedCollectionWindow(t *testing.T) {
 	wantStatus(t, e.reschedule(id, d, "wke-0800", pick, "wke-1600"), http.StatusConflict, "date_blocked")
 	if got := e.booking(id); got.Trip.PickupWindow != "wke-1400" {
 		t.Fatalf("changed blocked trip: %+v", got.Trip)
+	}
+}
+
+func TestRescheduleFixedReturnRejectsOverlapAndReleasesOldSlot(t *testing.T) {
+	e := newActEnv(t, false)
+	e.stock = bigStockMem()
+	e.flaky.Store = e.stock
+	e.store = bookings.NewMemoryWithStock(e.stock)
+	e.h = fixtureRouter(RouterDeps{Config: config.Config{}, Stock: e.flaky, Bookings: e.store, Payments: e.pay, Blocks: e.blocks})
+	ctx := context.Background()
+	sat := nextSaturday(10)
+	sun, mon := sat.AddDays(1), sat.AddDays(2)
+	trip := stock.Trip{DropoffDate: sat, DropoffWindow: "wke-0800", PickupDate: sun, PickupWindow: "return-1000", SelfReturn: true, Plan: "1w"}
+	hold := func(tr stock.Trip) string {
+		t.Helper()
+		id, err := e.stock.Hold(ctx, stock.HoldReq{Days: calendar.HeldDays(tr.DropoffDate, tr.PickupDate, 1), Need: opsNeed(), Trip: tr, ExpiresAt: time.Now().Add(time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	hid := hold(trip)
+	id := e.seed(bookings.StatusConfirmed, 30, func(b *bookings.Booking) {
+		b.HoldID, b.Trip, b.SelfReturn, b.AddOns = hid, trip, true, opsAddOns
+	})
+	if err := e.stock.ConfirmForBooking(ctx, hid, id); err != nil {
+		t.Fatal(err)
+	}
+	competing := hold(stock.Trip{DropoffDate: sun, DropoffWindow: "wke-0800", PickupDate: mon, PickupWindow: "wkd-1700", Plan: "1w"})
+	oldSlot := stock.Slot{Date: sun, WindowID: "return-1000"}
+	newSlot := stock.Slot{Date: mon, WindowID: "return-1800"}
+	check := func(date calendar.Date, window string, old, newCount int) {
+		t.Helper()
+		booking := e.booking(id)
+		h, err := e.stock.Get(ctx, hid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		usage, err := e.stock.WindowUsage(ctx, sat, mon)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if booking.Trip.PickupDate != date || booking.Trip.PickupWindow != window || h.Trip != booking.Trip || usage[oldSlot] != old || usage[newSlot] != newCount {
+			t.Fatalf("booking %+v, hold %+v, usage %v", booking.Trip, h.Trip, usage)
+		}
+	}
+	wantStatus(t, e.reschedule(id, sat, "wke-0800", mon, "return-1800"), http.StatusConflict, "window_full")
+	check(sun, "return-1000", 1, 0)
+	if err := e.stock.Release(ctx, competing); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, e.reschedule(id, sat, "wke-0800", mon, "return-1800"), http.StatusOK, "")
+	check(mon, "return-1800", 0, 1)
+}
+
+func TestBlockWarnsOnlyForOverlappingFixedMovingReturn(t *testing.T) {
+	e := newOpsEnv(t)
+	sat := nextSaturday(10)
+	trip := stock.Trip{DropoffDate: sat.AddDays(-1), DropoffWindow: "wkd-1700", PickupDate: sat, PickupWindow: "return-1000", SelfReturn: true, Plan: "1w"}
+	hid, err := e.stock.Hold(context.Background(), stock.HoldReq{Days: calendar.HeldDays(trip.DropoffDate, sat, 1), Need: opsNeed(), Trip: trip, ExpiresAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := e.seed(hid, bookings.StatusConfirmed, func(b *bookings.Booking) {
+		b.SelfReturn = true
+		b.Trip = trip
+	})
+	for _, tc := range []struct {
+		window string
+		count  int
+	}{{"wke-0800", 0}, {"wke-1000", 1}} {
+		response := e.do(adminReq{method: http.MethodPost, path: "/blocks", cookie: e.cookie, body: map[string]string{"date": sat.String(), "windowId": tc.window, "reason": "Owner unavailable"}})
+		wantStatus(t, response, http.StatusCreated, "")
+		var warning struct{ ExistingStops []stopJSON }
+		if err := json.Unmarshal(response.Body.Bytes(), &warning); err != nil {
+			t.Fatal(err)
+		}
+		if len(warning.ExistingStops) != tc.count || (tc.count == 1 && warning.ExistingStops[0].BookingID != id) {
+			t.Fatalf("%s reported %+v", tc.window, warning.ExistingStops)
+		}
 	}
 }
