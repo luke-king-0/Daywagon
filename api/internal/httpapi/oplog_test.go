@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stripe/stripe-go/v87"
+
 	"github.com/luke-king-0/Daywagon/api/internal/bookings"
 	"github.com/luke-king-0/Daywagon/api/internal/config"
 	"github.com/luke-king-0/Daywagon/api/internal/payments"
@@ -538,9 +540,9 @@ func TestWebhookLatePaymentOperationLogs(t *testing.T) {
 		}
 	})
 
-	t.Run("refund failed fails the delivery with an ERROR log", func(t *testing.T) {
+	t.Run("refund refusal is acknowledged with an ERROR log", func(t *testing.T) {
 		e := seedCancelledAwaiting(t)
-		e.pay.RefundErr = errors.New("stripe down")
+		e.pay.RefundErr = &stripe.Error{HTTPStatusCode: 400}
 		buf := requestLogBuffer(t)
 
 		w := e.hook("{}")

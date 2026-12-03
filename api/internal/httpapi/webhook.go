@@ -155,7 +155,8 @@ func hasAction(b bookings.Booking, action string) bool {
 // recorded or failed yet.
 func lateRefundDue(ev payments.Event, b bookings.Booking) bool {
 	return b.Status == bookings.StatusCancelled && ev.Mode == string(payments.ModePayment) && ev.PaymentStatus == "paid" &&
-		ev.PaymentIntentID != "" && b.DepositRefundID == "" && !b.DepositRefundFailed && hasAction(b, "approved_pay_link") && !hasAction(b, "paid")
+		ev.PaymentIntentID != "" && (b.DepositPaymentIntentID == "" || b.DepositPaymentIntentID == ev.PaymentIntentID) &&
+		b.DepositRefundID == "" && !b.DepositRefundFailed && hasAction(b, "approved_pay_link") && !hasAction(b, "paid")
 }
 
 // duplicatePayment is true for a paid payment-mode session whose PaymentIntent is not the one that paid this
@@ -181,7 +182,10 @@ func duplicatePayment(ev payments.Event, b bookings.Booking) bool {
 // is for the alarm: the customer has paid twice and is not yet refunded.
 func refundDuplicatePayment(ctx context.Context, ev payments.Event, b bookings.Booking, pay payments.Checkout, store bookings.Store) error {
 	RequestLogger(ctx).WarnContext(ctx, "webhook duplicate payment", "event", "payment.webhook", "operation", "refund", "outcome", "duplicate_payment")
-	_, err := pay.Refund(ctx, payments.RefundInput{PaymentIntentID: ev.PaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":dup:" + ev.PaymentIntentID})
+	res, err := pay.Refund(ctx, payments.RefundInput{PaymentIntentID: ev.PaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":dup:" + ev.PaymentIntentID})
+	if err == nil && (res.Status != payments.RefundSucceeded || res.RefundID == "") {
+		err = errors.New("duplicate payment refund not confirmed")
+	}
 	if err != nil {
 		logOperationError(ctx, "payment.webhook", "refund", "duplicate payment refund failed", err)
 		return err
@@ -301,37 +305,9 @@ func refundUnavailableCheckout(ctx context.Context, ev payments.Event, b booking
 // acknowledged.
 func refundLatePayment(ctx context.Context, ev payments.Event, b bookings.Booking, pay payments.Checkout, store bookings.Store) error {
 	RequestLogger(ctx).WarnContext(ctx, "webhook paid after cancel", "event", "payment.webhook", "operation", "refund", "outcome", "paid_after_cancel")
-	if err := store.SetPayment(ctx, b.ID, bookings.PaymentFields{
+	return refundUnattachedDeposit(ctx, store, pay, b.ID, bookings.PaymentFields{
 		DepositPaymentIntentID: ev.PaymentIntentID, StripeCustomerID: ev.CustomerID, DepositPaidAt: time.Now().UTC().Format(time.RFC3339),
-	}); err != nil {
-		return err
-	}
-	yes, no := true, false
-	res, err := pay.Refund(ctx, payments.RefundInput{PaymentIntentID: ev.PaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":late"})
-	if err != nil {
-		logOperationError(ctx, "payment.webhook", "refund", "late payment refund failed", err)
-		// A refund recorded meanwhile outranks this failure flag.
-		err = applyWebhookTransition(ctx, store, b.ID, bookings.Transition{
-			From: bookings.StatusCancelled, To: bookings.StatusCancelled, OnlyIfNoRefund: true,
-			Entry: nowEntry("refund_failed", bookings.HistoryDetails{}), Payment: &bookings.PaymentFields{DepositRefundFailed: &yes},
-		})
-		if errors.Is(err, bookings.ErrRefundRecorded) {
-			return nil
-		}
-		return err
-	}
-	amount := b.Quote.DepositCents
-	err = applyWebhookTransition(ctx, store, b.ID, bookings.Transition{
-		From: bookings.StatusCancelled, To: bookings.StatusCancelled, OnlyIfNoRefund: true,
-		Entry: nowEntry("refunded_late", bookings.HistoryDetails{Refunded: &amount}),
-		Payment: &bookings.PaymentFields{
-			DepositRefundID: res.RefundID, DepositRefundedAt: time.Now().UTC().Format(time.RFC3339), DepositRefundFailed: &no,
-		},
-	})
-	if errors.Is(err, bookings.ErrRefundRecorded) {
-		return nil
-	}
-	return err
+	}, "late", "refunded_late")
 }
 
 func applyWebhookTransition(ctx context.Context, store bookings.Store, id string, t bookings.Transition) error {

@@ -271,7 +271,6 @@ describe('party rentals', () => {
         '16 chairs, 4 6 ft tables, 1 giant four-in-a-row set, 1 giant stacking block set',
       ),
     ).toBeTruthy();
-    expect(within(order).getByText('10 Drop St, Batavia')).toBeTruthy();
     expect(within(order).getByText(/Fri–Sun party dates/)).toBeTruthy();
     const avail = urls.find((u) => u.startsWith('/api/availability'))!;
     expect(avail).toContain('product=party');
@@ -294,6 +293,14 @@ describe('party rentals', () => {
         name: 'Collection Sun Dec 13, 1–4 PM',
       }),
     );
+    const schedule = within(
+      screen.getByRole('region', { name: 'Your schedule' }),
+    );
+    const [delivery, event, collection] = schedule.getAllByRole('listitem');
+    expect(within(delivery).getByText('10 Drop St, Batavia')).toBeTruthy();
+    expect(within(event).getByText('Party day · event')).toBeTruthy();
+    expect(within(event).getByText('Saturday, December 12')).toBeTruthy();
+    expect(within(collection).getByText('10 Drop St, Batavia')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Hold these dates' }));
     await waitFor(() => expect(bodies['/api/holds']).toBeTruthy());
     expect(bodies['/api/holds'][0]).toMatchObject({

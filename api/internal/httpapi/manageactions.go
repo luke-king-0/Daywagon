@@ -198,9 +198,11 @@ func keptByPolicy(b bookings.Booking) bool {
 
 // cancelMessage is the sentence the customer sees after a cancel. kept is true when the customer's own cancel kept the
 // paid deposit under the policy; an owner cancel that kept it says only that the booking is cancelled.
-func cancelMessage(policy bookings.CancelPolicy, b bookings.Booking, refundCents int64, refundFailed, kept bool) string {
+func cancelMessage(policy bookings.CancelPolicy, b bookings.Booking, refundCents int64, refundFailed, pending, kept bool) string {
 	deposit := bookings.Dollars(b.Quote.DepositCents)
 	switch {
+	case pending:
+		return "Your booking is cancelled. Your deposit refund is pending."
 	case refundFailed:
 		return "Your booking is cancelled. We couldn't send your refund automatically, so we will finish it by hand and be in touch."
 	case refundCents >= b.Quote.DepositCents && refundCents > 0:
@@ -282,9 +284,6 @@ func manageCancel(cfg config.Config, store bookings.Store, holdStore stock.Store
 		if repeat {
 			kept = keptByPolicy(b)
 			refundCents = customerRefundCents(b)
-			if refundCents == 0 && b.DepositRefundID != "" {
-				refundCents = b.Quote.DepositCents // an admin cancel that refunded the whole deposit
-			}
 		}
 		refundNeeded := refundCents > 0 && b.DepositPaymentIntentID != "" && b.DepositRefundID == ""
 		if refundNeeded && pay == nil {
@@ -295,12 +294,18 @@ func manageCancel(cfg config.Config, store bookings.Store, holdStore stock.Store
 		if !ok {
 			return
 		}
+		if outcome := refundOutcome(res.booking); outcome != nil {
+			refundCents, kept = outcome.Cents, outcome.Kept
+		}
 		out := map[string]any{
 			"status": bookings.StatusCancelled, "refundCents": refundCents,
-			"message": cancelMessage(policy, b, refundCents, res.refundFailed, kept),
+			"message": cancelMessage(policy, res.booking, refundCents, res.refundFailed, res.refundPending, kept),
 		}
 		if res.refundFailed {
 			out["refundFailed"] = true
+		}
+		if res.refundPending {
+			out["refundPending"] = true
 		}
 		if res.balanceRefundFailed {
 			out["balanceRefundFailed"] = true

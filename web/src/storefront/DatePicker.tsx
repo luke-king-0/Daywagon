@@ -785,7 +785,8 @@ export function useDateSelection({
   }, [resetKey, plan, planDays]);
 
   useEffect(() => {
-    if (!active) return;
+    // Public availability excludes this customer's held stock. Keep the held choices until release.
+    if (!active || hold) return;
     // Fresh data on every entry (and retry): never show the last list or error as live while this loads.
     setDays(null);
     setLoadFailed(false);
@@ -816,6 +817,7 @@ export function useDateSelection({
     return () => ctrl.abort();
   }, [
     active,
+    hold,
     selfPickup,
     selfReturn,
     planDays,
@@ -933,7 +935,7 @@ export function useDateSelection({
 
   // The doorstep stops are Delivery and Collection; with self-pickup the first stop is a Pick-up at our spot.
   const summary = drop
-    ? `${party && partyDate ? `Party ${formatDay(partyDate)} · ` : ''}${selfPickup ? 'Pick-up' : 'Delivery'} ${formatDay(drop.date)}${selfPickup ? ' · ' : ', '}${drop.label}` +
+    ? `${party && partyDate ? `Party ${formatDay(partyDate)} · ` : ''}${firstStopLabel(selfPickup)} ${formatDay(drop.date)}${selfPickup ? ' · ' : ', '}${drop.label}` +
       (pick
         ? selfReturn
           ? party
@@ -1006,7 +1008,6 @@ export function HeldSummary({ sel }: { sel: DateSelection }) {
   const left = sel.hold.expiresAt - sel.now;
   return (
     <>
-      <p class="dp-summary">{sel.summary}</p>
       {left <= COUNTDOWN_MS ? (
         <p class="dp-countdown dp-urgent" role="timer">
           {formatCountdown(left)} left
@@ -1025,10 +1026,10 @@ export type DayChoicesSel = Pick<
   | 'drop'
   | 'pick'
   | 'planDays'
-  | 'summary'
   | 'selfReturn'
   | 'selfPickup'
   | 'handoffLabel'
+  | 'summary'
   | 'dropOptions'
   | 'pickOptions'
   | 'anyPickup'
@@ -1041,7 +1042,23 @@ export type DayChoicesSel = Pick<
   | 'changeDrop'
 >;
 
-export function DayChoices({ sel }: { sel: DayChoicesSel }) {
+function scheduledRental(start: string, end: string, planDays: number) {
+  const days = (Date.parse(end) - Date.parse(start)) / 86_400_000;
+  const duration = `${days} ${days === 1 ? 'day' : 'days'}`;
+  const warning =
+    days < planDays
+      ? ` Your plan covers up to ${planDays} days. The plan price stays the same.`
+      : '';
+  return `Scheduled rental: ${duration}.${warning}`;
+}
+
+export function DayChoices({
+  sel,
+  showSummary = true,
+}: {
+  sel: DayChoicesSel;
+  showSummary?: boolean;
+}) {
   const { drop, dropDay, pick, pickDay, selfReturn, selfPickup } = sel;
   const pickHeadRef = useRef<HTMLHeadingElement>(null);
   const dropHeadRef = useRef<HTMLHeadingElement>(null);
@@ -1072,9 +1089,7 @@ export function DayChoices({ sel }: { sel: DayChoicesSel }) {
     const duration = `${days} ${days === 1 ? 'day' : 'days'}`;
     const shorter = days < sel.planDays;
     if (selected) {
-      rentalNote = `Scheduled rental: ${duration}.`;
-      if (shorter)
-        rentalNote += ` Your plan covers up to ${sel.planDays} days. The plan price stays the same.`;
+      rentalNote = scheduledRental(drop.date, selected, sel.planDays);
     } else {
       const stop = selfReturn ? 'return-by date' : 'collection';
       rentalNote = `Suggested ${stop}: ${formatDay(suggested)}. `;
@@ -1097,8 +1112,7 @@ export function DayChoices({ sel }: { sel: DayChoicesSel }) {
       {drop ? (
         <p class="dp-collapsed">
           <span>
-            {selfPickup ? 'Pick-up' : 'Delivery'} {formatDay(drop.date)} ·{' '}
-            {drop.label}
+            {firstStopLabel(selfPickup)} {formatDay(drop.date)} · {drop.label}
           </span>
           <button
             type="button"
@@ -1127,7 +1141,7 @@ export function DayChoices({ sel }: { sel: DayChoicesSel }) {
             <Windows
               day={dropDayOpt.day}
               chosen={drop}
-              verb={selfPickup ? 'Pick-up' : 'Delivery'}
+              verb={firstStopLabel(selfPickup)}
               onChoose={sel.chooseDrop}
             />
           )}
@@ -1182,7 +1196,7 @@ export function DayChoices({ sel }: { sel: DayChoicesSel }) {
           ) : (
             <p class="dp-note">{noPickups(selfPickup)}</p>
           )}
-          {pick && <p class="dp-summary">{sel.summary}</p>}
+          {pick && showSummary && <p class="dp-summary">{sel.summary}</p>}
         </div>
       )}
     </>
@@ -1210,9 +1224,11 @@ export type PartyDayChoicesSel = Pick<
 export function PartyDayChoices({
   sel,
   adjustParty,
+  showSummary = true,
 }: {
   sel: PartyDayChoicesSel;
   adjustParty?: AdjustParty;
+  showSummary?: boolean;
 }) {
   const { partyDate, drop, pick, selfPickup, selfReturn } = sel;
   const stop = selfPickup ? 'Pick-up' : 'Delivery';
@@ -1295,7 +1311,7 @@ export function PartyDayChoices({
                 </div>
               ))
           )}
-          {pick && <p class="dp-summary">{sel.summary}</p>}
+          {pick && showSummary && <p class="dp-summary">{sel.summary}</p>}
         </div>
       )}
     </>
@@ -1303,12 +1319,70 @@ export function PartyDayChoices({
 }
 
 // Step 2: customer calendars or the held trip. The hold itself is made by the step's action in the sticky bar.
+function Appointments({
+  sel,
+  outboundLocation,
+  returnLocation,
+}: {
+  sel: DateSelection;
+  outboundLocation?: string;
+  returnLocation?: string;
+}) {
+  const { drop, pick, partyDate, isParty, selfPickup, selfReturn, hold } = sel;
+  return (
+    <section class="dp-appointments" aria-label="Your schedule">
+      <h2>Your schedule</h2>
+      <ol role="list">
+        <li>
+          <strong>{firstStopLabel(selfPickup)}</strong>
+          {drop ? (
+            <>
+              <time dateTime={drop.date}>{formatLongDay(drop.date)}</time>
+              <span>{drop.label}</span>
+            </>
+          ) : (
+            <span>Not selected yet</span>
+          )}
+          {outboundLocation && <span>{outboundLocation}</span>}
+        </li>
+        {partyDate && (
+          <li class="dp-event">
+            <strong>Party day · event</strong>
+            <time dateTime={partyDate}>{formatLongDay(partyDate)}</time>
+          </li>
+        )}
+        <li>
+          <strong>
+            {selfReturn ? (isParty ? 'Return' : 'Return by') : 'Collection'}
+          </strong>
+          {pick ? (
+            <>
+              <time dateTime={pick.date}>{formatLongDay(pick.date)}</time>
+              {(!selfReturn || isParty) && <span>{pick.label}</span>}
+            </>
+          ) : (
+            <span>Not selected yet</span>
+          )}
+          {returnLocation && <span>{returnLocation}</span>}
+        </li>
+      </ol>
+      {hold && drop && pick && !isParty && (
+        <p>{scheduledRental(drop.date, pick.date, sel.planDays)}</p>
+      )}
+    </section>
+  );
+}
+
 export function DatePicker({
   sel,
   adjustParty,
+  outboundLocation,
+  returnLocation,
 }: {
   sel: DateSelection;
   adjustParty?: AdjustParty;
+  outboundLocation?: string;
+  returnLocation?: string;
 }) {
   const { days, hold, status, loadFailed } = sel;
   return (
@@ -1337,12 +1411,27 @@ export function DatePicker({
           </button>
         </>
       )}
+      {(days !== null || hold) && (
+        <Appointments
+          sel={sel}
+          outboundLocation={
+            outboundLocation ?? (sel.selfPickup ? sel.handoffLabel : undefined)
+          }
+          returnLocation={
+            returnLocation ?? (sel.selfReturn ? sel.handoffLabel : undefined)
+          }
+        />
+      )}
       {days !== null && !hold && (
         <div class="dc-choices" inert={sel.holding}>
           {sel.isParty ? (
-            <PartyDayChoices sel={sel} adjustParty={adjustParty} />
+            <PartyDayChoices
+              sel={sel}
+              adjustParty={adjustParty}
+              showSummary={false}
+            />
           ) : (
-            <DayChoices sel={sel} />
+            <DayChoices sel={sel} showSummary={false} />
           )}
         </div>
       )}

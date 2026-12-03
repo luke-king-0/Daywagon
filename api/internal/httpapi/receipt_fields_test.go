@@ -131,3 +131,28 @@ func TestReceiptPaidAndRemainingAmounts(t *testing.T) {
 		})
 	}
 }
+
+func TestCancelledReceiptDistinguishesUnconfirmedAndPartialRefunds(t *testing.T) {
+	cents := int64(1200)
+	b := bookings.Booking{
+		Status: bookings.StatusCancelled, DepositPaymentIntentID: "pi_deposit",
+		DepositRefundFailed: true, BalanceRefundStatus: bookings.BalanceRefundPending,
+	}
+	_, _, read := checkoutReceipt(t, b)
+	if got := read(); got["refunded"] != nil || got["balanceRefundStatus"] != "pending" || got["balanceRefundCents"] != nil ||
+		got["refund"].(map[string]any)["failed"] != true {
+		t.Fatalf("unconfirmed receipt: %v", got)
+	}
+	b.DepositRefundFailed, b.DepositRefundID = false, "re_partial"
+	b.BalanceRefundStatus = bookings.BalanceRefundDone
+	b.History = []bookings.HistoryEntry{nowEntry("refunded_late", bookings.HistoryDetails{Refunded: &cents})}
+	_, _, read = checkoutReceipt(t, b)
+	if got := read(); got["refunded"] != nil || got["refund"].(map[string]any)["pending"] != true {
+		t.Fatalf("unknown refund ID was reported as confirmed: %v", got)
+	}
+	b.History[0].Details.RefundConfirmed = true
+	_, _, read = checkoutReceipt(t, b)
+	if got := read(); got["refunded"] != true || got["balanceRefundCents"] != float64(7400) || got["refund"].(map[string]any)["cents"] != float64(cents) {
+		t.Fatalf("partial refund receipt: %v", got)
+	}
+}

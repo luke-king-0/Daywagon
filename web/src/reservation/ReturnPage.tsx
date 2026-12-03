@@ -549,7 +549,31 @@ function BookingView({ b, bookingId }: { b: Booking; bookingId: string }) {
       return (
         <Shell title="Booking cancelled">
           <p>This booking was cancelled.</p>
-          {b.refunded && <p>Your deposit is being refunded.</p>}
+          {b.refund?.pending ? (
+            <p>Your deposit refund is pending.</p>
+          ) : b.refund?.failed ? (
+            <p>
+              We couldn't confirm your {formatMoney(b.refund.cents)} deposit
+              refund.
+            </p>
+          ) : b.refund && !b.refund.kept ? (
+            <p>{formatMoney(b.refund.cents)} of your deposit was refunded.</p>
+          ) : (
+            b.refunded && <p>Your deposit is being refunded.</p>
+          )}
+          {b.balanceRefundStatus === 'refunded' && (
+            <p>
+              {formatMoney(b.balanceRefundCents ?? 0)} balance refunded to your
+              original card.
+            </p>
+          )}
+          {b.balanceRefundStatus === 'failed' && (
+            <p>We couldn't confirm your balance refund.</p>
+          )}
+          {(b.balanceRefundStatus === 'pending' ||
+            b.balanceRefundStatus === 'owed') && (
+            <p>Your balance refund is pending.</p>
+          )}
           <Home />
         </Shell>
       );

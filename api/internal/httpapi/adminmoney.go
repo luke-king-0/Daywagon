@@ -182,7 +182,16 @@ func approveLostRace(ctx context.Context, w http.ResponseWriter, store bookings.
 			return
 		}
 	}
-	refundApproveRace(ctx, store, pay, b, paymentIntentID, paidAt)
+	if cur.DepositPaymentIntentID != "" && cur.DepositPaymentIntentID != paymentIntentID {
+		ev := payments.Event{Mode: string(payments.ModePayment), PaymentStatus: "paid", PaymentIntentID: paymentIntentID}
+		if duplicatePayment(ev, cur) {
+			if err := refundDuplicatePayment(ctx, ev, cur, pay, store); err != nil {
+				logOperationError(ctx, "payment.refund", "approve_race", "approve race duplicate refund failed", err)
+			}
+		}
+	} else {
+		refundApproveRace(ctx, store, pay, b, paymentIntentID, paidAt)
+	}
 	wrongStatus(w)
 }
 
@@ -192,17 +201,8 @@ func refundApproveRace(ctx context.Context, store bookings.Store, pay payments.C
 	// One event for the whole incident: started here, then failed on either follow-up error below. Filter event = payment.refund to see every line.
 	RequestLogger(ctx).ErrorContext(ctx, "approve lost a race after the charge", "event", "payment.refund", "operation", "approve_race", "outcome", "started")
 	p := bookings.PaymentFields{DepositPaymentIntentID: paymentIntentID, DepositPaidAt: paidAt}
-	failed := true
-	res, err := pay.Refund(ctx, payments.RefundInput{PaymentIntentID: paymentIntentID, IdempotencyKey: "refund:" + b.ID + ":approve-race"})
-	if err != nil {
+	if err := refundUnattachedDeposit(ctx, store, pay, b.ID, p, "approve-race", "refunded"); err != nil {
 		logOperationError(ctx, "payment.refund", "approve_race", "approve race refund failed", err)
-	} else {
-		failed = false
-		p.DepositRefundID, p.DepositRefundedAt = res.RefundID, time.Now().UTC().Format(time.RFC3339)
-	}
-	p.DepositRefundFailed = &failed
-	if err := store.SetPayment(ctx, b.ID, p); err != nil {
-		logOperationError(ctx, "payment.refund", "approve_race", "approve race save failed", err)
 	}
 }
 
@@ -211,60 +211,172 @@ type cancelRequest struct {
 	Reason string `json:"reason"`
 }
 
-// refundDeposit refunds the booking's deposit PaymentIntent and records the result on the cancelled booking:
-// refundId and refundedAt with a "refunded" entry, or refundFailed with a "refund_failed" entry. The key is
-// "refund:<id>:<attempt>". The attempt moves on only after Stripe definitely refused, so a retry after a timeout
-// replays the same refund. Either write fails with ErrRefundRecorded when a concurrent request recorded the
-// refund first, which counts as refunded. amount is the cents to refund, or 0 for the whole deposit (the admin cancel;
-// a customer cancel may refund less under its policy). It returns refunded, and ok=false only after writing an error
-// response.
+// depositRefundRequest returns the last request and whether it is still pending.
+func depositRefundRequest(b bookings.Booking) (bookings.HistoryDetails, bool) {
+	for i := len(b.History) - 1; i >= 0; i-- {
+		h := b.History[i]
+		switch h.Action {
+		case "refund_pending", "refund_failed":
+			return h.Details, h.Action == "refund_pending"
+		}
+	}
+	return bookings.HistoryDetails{}, false
+}
+
 func refundDeposit(ctx context.Context, w http.ResponseWriter, store bookings.Store, pay payments.Checkout, b bookings.Booking, amount int64) (refunded, ok bool) {
-	attempt, _ := strconv.Atoi(b.DepositRefundAttempt)
-	res, err := pay.Refund(ctx, payments.RefundInput{
-		PaymentIntentID: b.DepositPaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":" + strconv.Itoa(attempt),
-		AmountCents: partialAmount(amount, b.Quote.DepositCents),
-	})
-	yes, no := true, false
+	err := processDepositRefund(ctx, store, pay, b, amount, "", "refunded")
+	if !applyResult(ctx, w, err, "refund") {
+		return false, false
+	}
+	cur, err := store.Get(ctx, b.ID)
 	if err != nil {
-		logErrorKind(ctx, "admin refund failed", err)
-		p := &bookings.PaymentFields{DepositRefundFailed: &yes}
-		if payments.DefiniteFailure(err) {
-			p.DepositRefundAttempt = strconv.Itoa(attempt + 1)
+		storeUnavailable(w, "booking_unavailable")
+		return false, false
+	}
+	return confirmedDepositRefund(cur) != nil, true
+}
+
+func refundUnattachedDeposit(ctx context.Context, store bookings.Store, pay payments.Checkout, id string, payment bookings.PaymentFields, key, action string) error {
+	b, err := store.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if b.Status != bookings.StatusCancelled {
+		return bookings.ErrWrongStatus
+	}
+	if b.DepositPaymentIntentID == "" && b.DepositRefundID == "" && !b.DepositRefundFailed {
+		amount := b.Quote.DepositCents
+		err := store.Apply(ctx, id, bookings.Transition{
+			From: b.Status, To: b.Status, ExpectedRevision: &b.Revision, OnlyIfNoRefund: true, OnlyIfNoDeposit: true,
+			Entry: nowEntry("refund_pending", bookings.HistoryDetails{RefundCents: &amount, RefundKeySuffix: key}), Payment: &payment,
+		})
+		if err != nil && !errors.Is(err, bookings.ErrTripChanged) && !errors.Is(err, bookings.ErrRefundRecorded) && !errors.Is(err, bookings.ErrDepositRecorded) {
+			return err
 		}
-		t := bookings.Transition{
-			From: bookings.StatusCancelled, To: bookings.StatusCancelled, OnlyIfNoRefund: true,
-			Entry: nowEntry("refund_failed", bookings.HistoryDetails{}), Payment: p,
+		b, err = store.Get(ctx, id)
+		if err != nil {
+			return err
 		}
-		// A concurrent request already refunded: the money moved, so don't show "failed".
-		err = store.Apply(ctx, b.ID, t)
-		if errors.Is(err, bookings.ErrRefundRecorded) {
-			return true, true
+	}
+	// Route against the current attachment before checking the primary refund outcome.
+	if b.DepositPaymentIntentID != payment.DepositPaymentIntentID {
+		if b.DepositPaymentIntentID == "" {
+			return bookings.ErrWriteConflict
 		}
-		if !applyResult(ctx, w, err, "refund_failed") {
-			return false, false
+		ev := payments.Event{Mode: string(payments.ModePayment), PaymentStatus: "paid", PaymentIntentID: payment.DepositPaymentIntentID}
+		if duplicatePayment(ev, b) {
+			return refundDuplicatePayment(ctx, ev, b, pay, store)
 		}
-		logTransition(ctx, "refund_failed")
-		return false, true
+		return nil
+	}
+	if b.DepositRefundID != "" || b.DepositRefundFailed {
+		return nil
+	}
+	return processDepositRefund(ctx, store, pay, b, b.Quote.DepositCents, key, action)
+}
+
+func processDepositRefund(ctx context.Context, store bookings.Store, pay payments.Checkout, b bookings.Booking, amount int64, key, successAction string) error {
+	if b.DepositRefundID != "" {
+		return nil
+	}
+	attempt, _ := strconv.Atoi(b.DepositRefundAttempt)
+	request, pending := depositRefundRequest(b)
+	if request.RefundCents != nil {
+		amount = *request.RefundCents
+		key = request.RefundKeySuffix
+	} else if policyAmount := customerRefundCents(b); policyAmount > 0 {
+		amount = policyAmount
 	}
 	if amount <= 0 {
 		amount = b.Quote.DepositCents
 	}
-	t := bookings.Transition{
-		From: bookings.StatusCancelled, To: bookings.StatusCancelled, OnlyIfNoRefund: true,
-		Entry: nowEntry("refunded", bookings.HistoryDetails{Refunded: &amount}),
-		Payment: &bookings.PaymentFields{
-			DepositRefundID: res.RefundID, DepositRefundedAt: time.Now().UTC().Format(time.RFC3339), DepositRefundFailed: &no,
-		},
+	var res payments.RefundResult
+	var err error
+	if pending && request.PendingRefundID != "" {
+		refunds, lookupErr := pay.ListRefunds(ctx, b.DepositPaymentIntentID)
+		if lookupErr != nil {
+			return nil
+		}
+		for _, refund := range refunds {
+			if refund.RefundID == request.PendingRefundID {
+				res = refund
+				break
+			}
+		}
+		if res.Status != payments.RefundSucceeded && res.Status != payments.RefundFailed && res.Status != "canceled" {
+			return nil
+		}
+	} else {
+		suffix := key
+		if suffix == "" {
+			suffix = strconv.Itoa(attempt)
+		}
+		res, err = pay.Refund(ctx, payments.RefundInput{
+			PaymentIntentID: b.DepositPaymentIntentID, IdempotencyKey: "refund:" + b.ID + ":" + suffix,
+			AmountCents: partialAmount(amount, b.Quote.DepositCents),
+		})
 	}
-	err = store.Apply(ctx, b.ID, t)
+	details := bookings.HistoryDetails{RefundCents: &amount, RefundKeySuffix: key}
+	terminal := payments.DefiniteFailure(err) || (err == nil && (res.Status == payments.RefundFailed || res.Status == "canceled"))
+	failed := true
+	fields := bookings.PaymentFields{DepositRefundFailed: &failed}
+	action := "refund_failed"
+	switch {
+	case err == nil && res.Status == payments.RefundSucceeded && res.RefundID != "":
+		failed = false
+		action = successAction
+		confirmed := res.AmountCents
+		if confirmed <= 0 {
+			confirmed = amount
+		}
+		details = bookings.HistoryDetails{Refunded: &confirmed, RefundConfirmed: true}
+		fields.DepositRefundID, fields.DepositRefundedAt = res.RefundID, time.Now().UTC().Format(time.RFC3339)
+	case terminal:
+		fields.DepositRefundAttempt = strconv.Itoa(attempt + 1)
+		details.RefundKeySuffix = ""
+	default:
+		failed = false
+		action = "refund_pending"
+		if err == nil {
+			details.PendingRefundID = res.RefundID
+		}
+	}
+	if err != nil {
+		switch key {
+		case "approve-race":
+			logOperationError(ctx, "payment.refund", "approve_race", "approve race refund failed", err)
+		case "late":
+			logOperationError(ctx, "payment.webhook", "refund", "late payment refund failed", err)
+		default:
+			logErrorKind(ctx, "deposit refund failed", err)
+		}
+	}
+	if pending && action == "refund_pending" && request.PendingRefundID == details.PendingRefundID {
+		return nil
+	}
+	err = store.Apply(ctx, b.ID, bookings.Transition{
+		From: b.Status, To: b.Status, OnlyIfNoRefund: true, ExpectedRevision: &b.Revision,
+		Entry: nowEntry(action, details), Payment: &fields,
+	})
 	if errors.Is(err, bookings.ErrRefundRecorded) {
-		return true, true
+		return nil
 	}
-	if !applyResult(ctx, w, err, "refunded") {
-		return true, false
+	if errors.Is(err, bookings.ErrTripChanged) {
+		cur, readErr := store.Get(ctx, b.ID)
+		if readErr != nil {
+			return readErr
+		}
+		next, nextPending := depositRefundRequest(cur)
+		if cur.DepositRefundID != "" || cur.DepositRefundAttempt != b.DepositRefundAttempt ||
+			next.PendingRefundID != request.PendingRefundID || nextPending != pending {
+			return nil // another request recorded a refund outcome
+		}
+		return bookings.ErrWriteConflict // no outcome was saved; retry the same provider operation
 	}
-	logTransition(ctx, "refunded")
-	return true, true
+	if err == nil {
+		logTransition(ctx, action)
+	}
+	return err
 }
 
 // partialAmount is the Refund AmountCents for refunding amount of a deposit: zero (the whole payment) unless it is
@@ -345,6 +457,9 @@ func adminCancel(store bookings.Store, holdStore stock.Store, pay payments.Check
 		if res.refundFailed {
 			out["refundFailed"] = true
 		}
+		if res.refundPending {
+			out["refundPending"] = true
+		}
 		if res.balanceRefundFailed {
 			out["balanceRefundFailed"] = true
 		}
@@ -352,9 +467,11 @@ func adminCancel(store bookings.Store, holdStore stock.Store, pay payments.Check
 	}
 }
 
-// cancelResult is how the money side of a cancel ended: refunded is true when a refund is recorded (now or before),
-// and refundFailed when one was asked for and Stripe did not take it.
-type cancelResult struct{ refunded, refundFailed, balanceRefundFailed bool }
+// cancelResult carries the recorded deposit and balance outcomes after cancellation.
+type cancelResult struct {
+	refunded, refundFailed, refundPending, balanceRefundFailed bool
+	booking                                                    bookings.Booking
+}
 
 // finishCancel is the part of a cancel that follows the booking's move to cancelled, shared by the admin and the
 // customer cancel: it expires an open pay-now session (first cancel only, so the link is not payable and a late
@@ -377,16 +494,20 @@ func finishCancel(ctx context.Context, w http.ResponseWriter, store bookings.Sto
 	if !releaseBookingStock(ctx, w, holdStore, b.HoldID, b.ID, releaseMsg) {
 		return cancelResult{}, false
 	}
-	res := cancelResult{refunded: b.DepositRefundID != "", balanceRefundFailed: balanceRefundFailed}
-	if refundNeeded {
-		refunded, ok := refundDeposit(ctx, w, store, pay, b, amount)
-		if !ok {
+	if refundNeeded && cur.DepositRefundID == "" {
+		if _, ok := refundDeposit(ctx, w, store, pay, cur, amount); !ok {
 			return cancelResult{}, false
 		}
-		res.refunded, res.refundFailed = refunded, !refunded
-	} else if b.DepositRefundFailed {
-		res.refundFailed = true
+		cur, err = store.Get(ctx, b.ID)
+		if err != nil {
+			storeUnavailable(w, "booking_unavailable")
+			return cancelResult{}, false
+		}
 	}
+	_, pending := depositRefundRequest(cur)
+	refunded := confirmedDepositRefund(cur) != nil
+	res := cancelResult{refunded: refunded, refundFailed: cur.DepositRefundFailed,
+		refundPending: !refunded && (pending || cur.DepositRefundID != ""), balanceRefundFailed: balanceRefundFailed, booking: cur}
 	return res, true
 }
 
@@ -433,7 +554,8 @@ func adminRefund(store bookings.Store, pay payments.Checkout) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if b.Status != bookings.StatusCancelled || !b.DepositRefundFailed || b.DepositPaymentIntentID == "" || b.DepositRefundID != "" {
+		_, pending := depositRefundRequest(b)
+		if b.Status != bookings.StatusCancelled || (!b.DepositRefundFailed && !pending) || b.DepositPaymentIntentID == "" || b.DepositRefundID != "" {
 			wrongStatus(w)
 			return
 		}
@@ -447,7 +569,19 @@ func adminRefund(store bookings.Store, pay payments.Checkout) http.HandlerFunc {
 		}
 		out := map[string]any{"id": b.ID, "status": bookings.StatusCancelled, "refunded": refunded}
 		if !refunded {
-			out["refundFailed"] = true
+			cur, err := store.Get(ctx, b.ID)
+			if err != nil {
+				storeUnavailable(w, "booking_unavailable")
+				return
+			}
+			_, pending := depositRefundRequest(cur)
+			out["refunded"] = confirmedDepositRefund(cur) != nil
+			if pending && cur.DepositRefundID == "" {
+				out["refundPending"] = true
+			}
+			if cur.DepositRefundFailed {
+				out["refundFailed"] = true
+			}
 		}
 		writeJSON(w, http.StatusOK, out)
 	}

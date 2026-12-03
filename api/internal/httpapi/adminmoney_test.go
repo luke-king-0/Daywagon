@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -448,37 +449,37 @@ func TestCancelWithRefundNeedsPaymentsBeforeAnyChange(t *testing.T) {
 	wantStatus(t, e.act(id, "cancel", map[string]any{"refund": false}), http.StatusOK, "")
 }
 
-func TestRefundFailureThenRetry(t *testing.T) {
+func TestUncertainRefundThenRetry(t *testing.T) {
 	e := newMoneyEnv(t, true)
-	e.pay.RefundErr = errors.New("stripe is down")
+	e.pay.RefundErr = &stripe.Error{HTTPStatusCode: 503}
 	id, _ := e.seedPaid(t)
 
 	w := e.act(id, "cancel", map[string]any{"refund": true})
 	wantStatus(t, w, http.StatusOK, "")
-	if got := decode(t, w); got["status"] != "cancelled" || got["refundFailed"] != true || got["refunded"] != false {
+	if got := decode(t, w); got["status"] != "cancelled" || got["refundPending"] != true || got["refunded"] != false {
 		t.Errorf("body = %v", got)
 	}
 	b := e.booking(t, id)
-	if b.Status != bookings.StatusCancelled || !b.DepositRefundFailed || b.DepositRefundID != "" || !sameStrings(actions(b), []string{"cancelled", "refund_failed"}) {
+	if b.Status != bookings.StatusCancelled || b.DepositRefundFailed || b.DepositRefundID != "" || !sameStrings(actions(b), []string{"cancelled", "refund_pending"}) {
 		t.Fatalf("booking = %+v", b)
 	}
 	if !e.stockFree(t) || len(scheduleFor(t, e.store, id)) != 0 {
 		t.Error("the cancel did not complete around the failed refund")
 	}
-	if d, _ := e.detail(t, id); d["refundFailed"] != true || d["refunded"] != false {
+	if d, _ := e.detail(t, id); d["refundPending"] != true || d["refunded"] != false {
 		t.Errorf("detail = %v", d)
 	}
-	// GET /api/bookings/{id} reports refunded: true even while the retry is pending.
+	// The receipt must not call an unconfirmed deposit refund refunded.
 	gw := httptest.NewRecorder()
 	e.h.ServeHTTP(gw, httptest.NewRequest(http.MethodGet, "/api/bookings/"+id, nil))
-	if gw.Code != http.StatusOK || decode(t, gw)["status"] != "cancelled" || decode(t, gw)["refunded"] != true {
+	if gw.Code != http.StatusOK || decode(t, gw)["status"] != "cancelled" || decode(t, gw)["refunded"] != nil {
 		t.Errorf("public booking = %d %s", gw.Code, gw.Body)
 	}
 
-	// Still failing: the flag stays.
+	// Still failing: the request stays pending.
 	w = e.act(id, "refund", nil)
 	wantStatus(t, w, http.StatusOK, "")
-	if got := decode(t, w); got["refundFailed"] != true || got["refunded"] != false {
+	if got := decode(t, w); got["refundPending"] != true || got["refunded"] != false {
 		t.Errorf("body = %v", got)
 	}
 	// Stripe is back.
@@ -492,10 +493,10 @@ func TestRefundFailureThenRetry(t *testing.T) {
 	if b.DepositRefundFailed || b.DepositRefundID == "" || b.DepositRefundedAt == "" || b.Status != bookings.StatusCancelled {
 		t.Errorf("booking = %+v", b)
 	}
-	if !sameStrings(actions(b), []string{"cancelled", "refund_failed", "refund_failed", "refunded"}) {
+	if !sameStrings(actions(b), []string{"cancelled", "refund_pending", "refunded"}) {
 		t.Errorf("history = %v", actions(b))
 	}
-	// The failures were ambiguous (not a Stripe 4xx), so every retry replays the same key.
+	// The 503 outcomes were ambiguous, so every retry replays the same key.
 	for i, r := range e.pay.Refunds() {
 		if r.IdempotencyKey != "refund:"+id+":0" || r.PaymentIntentID != "pi_secret" {
 			t.Errorf("refund %d = %+v", i, r)
@@ -530,8 +531,8 @@ func TestRefundRetryRefusals(t *testing.T) {
 		Blocks:   e2.blocks,
 	})
 	wantStatus(t, e2.act(id, "refund", nil), http.StatusServiceUnavailable, "payments_unavailable")
-	if !e2.booking(t, id).DepositRefundFailed {
-		t.Error("the flag was cleared without a refund")
+	if _, pending := depositRefundRequest(e2.booking(t, id)); !pending {
+		t.Error("the request was cleared without a refund")
 	}
 }
 
@@ -715,7 +716,7 @@ func (f *failApply) Apply(ctx context.Context, id string, t bookings.Transition)
 	if f.fail {
 		return errors.New("write failed")
 	}
-	if f.twin {
+	if f.twin && t.Entry.Action != "refund_pending" {
 		f.twin = false
 		if err := f.Store.Apply(ctx, id, t); err != nil {
 			return err
@@ -796,7 +797,7 @@ func TestApproveRaceRefundsTheCharge(t *testing.T) {
 		e2 := newMoneyEnv(t, true)
 		id2, _ := e2.seedReview(t, true)
 		fb2 := &failApply{Store: e2.store, race: true}
-		e2.pay.RefundErr = errors.New("stripe down")
+		e2.pay.RefundErr = &stripe.Error{HTTPStatusCode: 400}
 		e2.h = fixtureRouter(RouterDeps{
 			Config:   config.Config{PublicBaseURL: "https://rb.test"},
 			Stock:    e2.flaky,
@@ -1032,9 +1033,10 @@ type recordRefundFirst struct{ bookings.Store }
 func (f recordRefundFirst) Apply(ctx context.Context, id string, t bookings.Transition) error {
 	if t.Entry.Action == "refund_failed" {
 		no := false
+		amount := int64(2500)
 		if err := f.Store.Apply(ctx, id, bookings.Transition{
 			From: bookings.StatusCancelled, To: bookings.StatusCancelled, OnlyIfNoRefund: true,
-			Entry:   bookings.HistoryEntry{Action: "refunded"},
+			Entry:   nowEntry("refunded", bookings.HistoryDetails{RefundConfirmed: true, Refunded: &amount}),
 			Payment: &bookings.PaymentFields{DepositRefundID: "re_twin", DepositRefundedAt: "2026-11-01T10:00:00Z", DepositRefundFailed: &no},
 		}); err != nil {
 			return err
@@ -1120,5 +1122,136 @@ func TestApprovePayLinkStalePlanGetsANewKey(t *testing.T) {
 	bk.PayLinkExpiresAt = now.Add(2 * time.Hour).UTC().Format(time.RFC3339)
 	if s, exp := payLinkPlan(bk, now); s != "0-r2" || exp.Format(time.RFC3339) != bk.PayLinkExpiresAt {
 		t.Errorf("plan = %q %v", s, exp)
+	}
+}
+
+type pendingDepositRefund struct {
+	payments.Checkout
+	status       string
+	lookupErr    error
+	createStatus string
+	inputs       []payments.RefundInput
+}
+
+func (p *pendingDepositRefund) Refund(_ context.Context, in payments.RefundInput) (payments.RefundResult, error) {
+	p.inputs = append(p.inputs, in)
+	return payments.RefundResult{RefundID: "re_attempt", Status: p.createStatus, AmountCents: in.AmountCents}, nil
+}
+
+func (p *pendingDepositRefund) ListRefunds(context.Context, string) ([]payments.RefundResult, error) {
+	if p.status == "" {
+		return nil, p.lookupErr
+	}
+	return []payments.RefundResult{{RefundID: "re_attempt", Status: p.status, AmountCents: 1200}}, p.lookupErr
+}
+
+func TestDepositRefundOnlyRecordsConfirmedAmount(t *testing.T) {
+	for _, outcome := range []string{payments.RefundSucceeded, payments.RefundFailed, "canceled", "create_failed", "create_canceled"} {
+		t.Run(outcome, func(t *testing.T) {
+			e := newMoneyEnv(t, true)
+			id, _ := e.seedPaid(t)
+			wantStatus(t, e.act(id, "cancel", map[string]any{"refund": false}), http.StatusOK, "")
+			ctx := context.Background()
+			pay := &pendingDepositRefund{createStatus: payments.RefundPending}
+			createTerminal := strings.HasPrefix(outcome, "create_")
+			if createTerminal {
+				pay.createStatus = strings.TrimPrefix(outcome, "create_")
+			}
+			run := func(amount int64, want bool) {
+				t.Helper()
+				if refunded, ok := refundDeposit(ctx, httptest.NewRecorder(), e.store, pay, e.booking(t, id), amount); refunded != want || !ok {
+					t.Fatalf("refunded, ok = %v, %v, want %v, true", refunded, ok, want)
+				}
+			}
+			run(1200, false)
+			if !createTerminal {
+				for _, status := range []string{"", payments.RefundPending, payments.RefundSucceeded} {
+					pay.status = status
+					if status == payments.RefundSucceeded {
+						pay.lookupErr = errors.New("provider unavailable")
+					}
+					run(2500, false)
+				}
+				b := e.booking(t, id)
+				if got := refundOutcome(b); b.DepositRefundAttempt != "" || len(pay.inputs) != 1 || got == nil || !got.Pending || got.Failed || got.Cents != 1200 {
+					t.Fatalf("inconclusive lookup changed state: attempt %q, inputs %v, outcome %+v", b.DepositRefundAttempt, pay.inputs, got)
+				}
+				pay.lookupErr, pay.status = nil, outcome
+				run(2500, outcome == payments.RefundSucceeded)
+			}
+			wantCreates := 1
+			if outcome != payments.RefundSucceeded {
+				b := e.booking(t, id)
+				if got := refundOutcome(b); b.DepositRefundAttempt != "1" || len(pay.inputs) != 1 || got == nil || got.Pending || !got.Failed || got.Cents != 1200 {
+					t.Fatalf("terminal refund state: attempt %q, inputs %v, outcome %+v", b.DepositRefundAttempt, pay.inputs, got)
+				}
+				pay.createStatus = payments.RefundSucceeded
+				run(2500, true)
+				run(2500, true)
+				wantCreates = 2
+			}
+			if got := refundOutcome(e.booking(t, id)); got == nil || got.Failed || got.Pending || got.Cents != 1200 || len(pay.inputs) != wantCreates {
+				t.Fatalf("actual refund: %+v, inputs %+v", got, pay.inputs)
+			}
+			for i, in := range pay.inputs {
+				if in.AmountCents != 1200 || in.IdempotencyKey != fmt.Sprintf("refund:%s:%d", id, i) {
+					t.Fatalf("attempt %d: %+v", i, in)
+				}
+			}
+		})
+	}
+}
+
+func TestLateAndApproveRaceRefundWritersWaitForConfirmation(t *testing.T) {
+	for _, writer := range []string{"late", "approve-race"} {
+		t.Run(writer, func(t *testing.T) {
+			e := newMoneyEnv(t, true)
+			id, _ := e.seedReview(t, true)
+			wantStatus(t, e.act(id, "cancel", map[string]any{"refund": false}), http.StatusOK, "")
+			ctx := context.Background()
+			pay := &pendingDepositRefund{createStatus: payments.RefundPending}
+			b := e.booking(t, id)
+			if writer == "late" {
+				if err := refundLatePayment(ctx, payments.Event{PaymentIntentID: "pi_late"}, b, pay, e.store); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				refundApproveRace(ctx, e.store, pay, b, "pi_late", time.Now().UTC().Format(time.RFC3339))
+			}
+			b = e.booking(t, id)
+			if got := refundOutcome(b); b.DepositRefundID != "" || b.DepositRefundedAt != "" || got == nil || !got.Pending || got.Failed {
+				t.Fatalf("pending refund reported as confirmed or failed: %+v", got)
+			}
+			pay.status = "canceled"
+			if refunded, ok := refundDeposit(ctx, httptest.NewRecorder(), e.store, pay, b, 0); refunded || !ok {
+				t.Fatalf("terminal refund reported as confirmed: %v, %v", refunded, ok)
+			}
+			b = e.booking(t, id)
+			if got := refundOutcome(b); b.DepositRefundID != "" || b.DepositRefundAttempt != "1" || got == nil || got.Pending || !got.Failed || len(pay.inputs) != 1 {
+				t.Fatalf("terminal refund state: %+v, inputs %+v", got, pay.inputs)
+			}
+		})
+	}
+}
+
+func TestUnconfirmedDepositRefundIDDoesNotShowAdminSuccess(t *testing.T) {
+	e := newMoneyEnv(t, true)
+	id, _ := e.seedPaid(t)
+	amount := int64(2500)
+	if err := e.store.Apply(context.Background(), id, bookings.Transition{
+		From: bookings.StatusConfirmed, To: bookings.StatusCancelled,
+		Entry:   nowEntry("refunded_late", bookings.HistoryDetails{Refunded: &amount}),
+		Payment: &bookings.PaymentFields{DepositRefundID: "re_unknown", DepositRefundedAt: "2026-11-01T10:00:00Z"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	detail, _ := e.detail(t, id)
+	if detail["refunded"] != false || detail["refundedAt"] != nil {
+		t.Fatalf("detail reported success: %v", detail)
+	}
+	response := e.act(id, "cancel", map[string]any{"refund": true})
+	wantStatus(t, response, http.StatusOK, "")
+	if got := decode(t, response); got["refunded"] != false || len(e.pay.Refunds()) != 0 {
+		t.Fatalf("cancel reported success or issued another refund: %v", got)
 	}
 }

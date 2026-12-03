@@ -87,16 +87,31 @@ type manageViewJSON struct {
 	// the drop-off is unknown.
 	CancelDeadline string `json:"cancelDeadline,omitempty"`
 	// Refund is how a cancelled booking's deposit ended. Present only on a cancelled booking whose deposit was paid.
-	Refund *manageRefundJSON `json:"refund,omitempty"`
+	Refund              *manageRefundJSON `json:"refund,omitempty"`
+	BalanceRefundStatus string            `json:"balanceRefundStatus,omitempty"`
 }
 
 // manageRefundJSON is the outcome of a cancelled booking's deposit: Cents refunded (or being refunded), Kept when the
 // customer's own late cancel kept it under the policy, Failed when the automatic refund did not go through and the
 // owner finishes it by hand.
 type manageRefundJSON struct {
-	Cents  int64 `json:"cents"`
-	Kept   bool  `json:"kept"`
-	Failed bool  `json:"failed"`
+	Cents   int64 `json:"cents"`
+	Kept    bool  `json:"kept"`
+	Failed  bool  `json:"failed"`
+	Pending bool  `json:"pending,omitempty"`
+}
+
+// confirmedDepositRefund requires the provider-confirmed history entry written with the refund ID.
+func confirmedDepositRefund(b bookings.Booking) *int64 {
+	if b.DepositRefundID != "" {
+		for i := len(b.History) - 1; i >= 0; i-- {
+			h := b.History[i]
+			if (h.Action == "refunded" || h.Action == "refunded_late") && h.Details.RefundConfirmed {
+				return h.Details.Refunded
+			}
+		}
+	}
+	return nil
 }
 
 // refundOutcome reads how a cancelled booking's deposit ended from its record.
@@ -105,10 +120,23 @@ func refundOutcome(b bookings.Booking) *manageRefundJSON {
 		return nil
 	}
 	cents := customerRefundCents(b)
-	if cents == 0 && b.DepositRefundID != "" {
-		cents = b.Quote.DepositCents // an admin cancel that refunded the whole deposit
+	if confirmed := confirmedDepositRefund(b); confirmed != nil {
+		return &manageRefundJSON{Cents: *confirmed}
 	}
-	return &manageRefundJSON{Cents: cents, Kept: keptByPolicy(b), Failed: b.DepositRefundFailed && b.DepositRefundID == ""}
+	request, pending := depositRefundRequest(b)
+	pending = pending || b.DepositRefundID != ""
+	if pending || b.DepositRefundFailed {
+		if request.RefundCents != nil {
+			cents = *request.RefundCents
+		} else if cents == 0 {
+			cents = b.Quote.DepositCents
+		}
+		return &manageRefundJSON{Cents: cents, Pending: pending, Failed: !pending && b.DepositRefundFailed}
+	}
+	if cents == 0 && !keptByPolicy(b) {
+		return nil
+	}
+	return &manageRefundJSON{Cents: cents, Kept: keptByPolicy(b), Failed: !keptByPolicy(b)}
 }
 
 // firstName is the first word of a name.
@@ -222,6 +250,7 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 	}
 	paid, state := customerPayment(b)
 	out.PaidCents = paid
+	out.BalanceRefundStatus = b.BalanceRefundStatus
 	out.BalanceCents = bookings.BalanceCents(b.Quote)
 	if bookings.BalanceChargeable(b.Status) {
 		out.BalanceStatus = state

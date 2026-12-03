@@ -674,6 +674,8 @@ describe('money, refund and wording', () => {
           canCancel: false,
           canReschedule: false,
           refund: { cents: 2500, kept: false, failed: false },
+          balanceCents: 7400,
+          balanceRefundStatus: 'refunded',
         }),
       ),
     });
@@ -681,7 +683,31 @@ describe('money, refund and wording', () => {
     expect(
       await screen.findByText(/\$25\.00 refunded to your original card/),
     ).toBeTruthy();
+    expect(
+      screen.getByText('$74.00 balance refunded to your original card.'),
+    ).toBeTruthy();
     expect(screen.queryByText(/is charged to your card/)).toBeNull();
+  });
+
+  it.each([
+    ['pending', /Your balance refund is pending/],
+    ['owed', /Your balance refund is pending/],
+    ['failed', /couldn't confirm your balance refund/],
+  ])('does not claim a %s balance refund was sent', async (status, message) => {
+    stub({
+      [`GET ${MANAGE}`]: json(
+        view({
+          status: 'cancelled',
+          refund: { cents: 1200, kept: false, failed: false, pending: true },
+          balanceCents: 7400,
+          balanceRefundStatus: status,
+        }),
+      ),
+    });
+    open();
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.getByText('Your deposit refund is pending.')).toBeTruthy();
+    expect(screen.queryByText(/refunded to your original card/)).toBeNull();
   });
 
   it('explains that a late cancellation kept the deposit, and a failed refund needs us', async () => {
@@ -709,7 +735,7 @@ describe('money, refund and wording', () => {
     });
     open();
     expect(
-      await screen.findByText(/couldn't refund your \$25\.00 automatically/),
+      await screen.findByText(/couldn't confirm your \$25\.00 deposit refund/),
     ).toBeTruthy();
   });
 

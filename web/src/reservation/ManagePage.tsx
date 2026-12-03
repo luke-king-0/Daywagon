@@ -322,6 +322,7 @@ export function RefundLine(props: {
   deposit: number;
 }) {
   const { refund } = props;
+  if (refund.pending) return <p>Your deposit refund is pending.</p>;
   if (refund.kept)
     return (
       <p class="mp-refund">
@@ -332,7 +333,7 @@ export function RefundLine(props: {
   if (refund.failed)
     return (
       <p class="error-box" role="alert">
-        We couldn't refund your {formatMoney(refund.cents)} automatically.{' '}
+        We couldn't confirm your {formatMoney(refund.cents)} deposit refund.{' '}
         {TEXT_US}
       </p>
     );
@@ -424,6 +425,18 @@ function Money({
       {b.balanceStatus === 'paid' && <p>Paid in full.</p>}
       {b.balanceStatus === 'none' && <p>Nothing due.</p>}
       {b.refund && <RefundLine refund={b.refund} deposit={b.depositCents} />}
+      {b.balanceRefundStatus === 'refunded' && (
+        <p>
+          {formatMoney(b.balanceCents)} balance refunded to your original card.
+        </p>
+      )}
+      {b.balanceRefundStatus === 'failed' && (
+        <p>We couldn't confirm your balance refund. {TEXT_US}</p>
+      )}
+      {(b.balanceRefundStatus === 'pending' ||
+        b.balanceRefundStatus === 'owed') && (
+        <p>Your balance refund is pending.</p>
+      )}
       {b.balanceStatus === 'held' && (
         <p>
           Fewer items were delivered than ordered, so your remaining balance is

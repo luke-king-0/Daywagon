@@ -252,8 +252,11 @@ type HistoryDetails struct {
 	Refund *bool   `json:"refund,omitempty"`
 	Reason string  `json:"reason,omitempty"`
 	// Charged is the deposit charged to the saved card at approval, and Refunded the amount refunded, both in cents.
-	Charged  *int64 `json:"charged,omitempty"`
-	Refunded *int64 `json:"refunded,omitempty"`
+	Charged         *int64 `json:"charged,omitempty"`
+	RefundConfirmed bool   `json:"refundConfirmed,omitempty"`
+	Refunded        *int64 `json:"refunded,omitempty"`
+	RefundKeySuffix string `json:"refundKeySuffix,omitempty"`
+	PendingRefundID string `json:"pendingRefundId,omitempty"`
 	// RefundCents is what a customer cancel refunds (zero when the deposit is kept or none was paid); Reason then
 	// holds why (full_refund, late_cancel or no_deposit_paid).
 	RefundCents *int64 `json:"refundCents,omitempty"`

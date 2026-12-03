@@ -165,6 +165,36 @@ describe('return page', () => {
     expect(screen.queryByText('Your deposit is being refunded.')).toBeNull();
   });
 
+  it.each([
+    ['refunded', '$74.00 balance refunded to your original card.'],
+    ['pending', 'Your balance refund is pending.'],
+    ['owed', 'Your balance refund is pending.'],
+    ['failed', "We couldn't confirm your balance refund."],
+  ])(
+    'shows a confirmed partial deposit and a %s balance refund',
+    async (status, message) => {
+      vi.useFakeTimers();
+      visit('?booking=b1&status=success', [
+        () =>
+          json(
+            booking({
+              status: 'cancelled',
+              refund: { cents: 1200, kept: false, failed: false },
+              balanceRefundStatus: status,
+              balanceRefundCents: status === 'refunded' ? 7400 : undefined,
+            }),
+          ),
+      ]);
+      await flush();
+      expect(
+        screen.getByText('$12.00 of your deposit was refunded.'),
+      ).toBeTruthy();
+      expect(screen.getByText(message)).toBeTruthy();
+      if (status !== 'refunded')
+        expect(screen.queryByText(/balance refunded to your/)).toBeNull();
+    },
+  );
+
   it('does not claim payment receipt before the pay-link booking confirms', async () => {
     vi.useFakeTimers();
     visit('?booking=b1&status=success', [

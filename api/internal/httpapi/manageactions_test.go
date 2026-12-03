@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -770,20 +769,25 @@ func TestCancelWorksWithDevFakePayments(t *testing.T) {
 	}
 }
 
-func TestCancelRefundFailureSetsTheFlagAndAdminRetryRefundsThePolicyAmount(t *testing.T) {
+func TestCustomerCancelLostRefundResponseStaysPending(t *testing.T) {
+	originalPolicy := cancelPolicyFor
+	cancelPolicyFor = func(bookings.Booking) bookings.CancelPolicy {
+		return bookings.CancelPolicy{FullRefundHours: 10000, LateRefundCents: 1000}
+	}
+	t.Cleanup(func() { cancelPolicyFor = originalPolicy })
 	e := newActEnv(t, true)
-	e.pay.RefundErr = errors.New("pi_secret cus_secret down")
+	e.pay.LoseNextRefundResponse()
 	s := nextSaturday(10)
 	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "wke-0800", true)
 	tok := e.token(id)
 	w := e.post(tok, "cancel", map[string]bool{"confirm": true})
 	wantStatus(t, w, http.StatusOK, "")
 	got := decode(t, w)
-	if got["refundFailed"] != true || got["status"] != "cancelled" || got["refundCents"] != float64(2500) ||
-		!strings.Contains(got["message"].(string), "couldn't send your refund automatically") {
+	if got["refundPending"] != true || got["refundFailed"] != nil || got["status"] != "cancelled" || got["refundCents"] != float64(1000) ||
+		!strings.Contains(got["message"].(string), "Your deposit refund is pending.") {
 		t.Errorf("response = %v", got)
 	}
-	if b := e.booking(id); !b.DepositRefundFailed || b.DepositRefundID != "" || b.Status != bookings.StatusCancelled {
+	if b := e.booking(id); b.DepositRefundFailed || b.DepositRefundID != "" || b.Status != bookings.StatusCancelled {
 		t.Errorf("booking = %+v", b)
 	}
 	for _, leak := range []string{"pi_secret", "cus_secret", tok, "pat@example.com", "Pat Doe"} {
@@ -791,11 +795,10 @@ func TestCancelRefundFailureSetsTheFlagAndAdminRetryRefundsThePolicyAmount(t *te
 			t.Errorf("leaks %q", leak)
 		}
 	}
-	// The stock is back even though the refund failed, and a repeat once Stripe works finishes the refund once.
+	// The stock is back even though confirmation was lost, and a repeat once Stripe works finishes the refund once.
 	e.expectHeld(s.AddDays(-1), s.AddDays(30))
-	e.pay.RefundErr = nil
 	again := decode(t, e.post(tok, "cancel", map[string]bool{"confirm": true}))
-	if again["refundFailed"] == true || again["message"] != "Your $25 deposit is being refunded to your card (5–10 business days)." {
+	if again["refundFailed"] == true || again["message"] != "Your booking is cancelled. $10 of your $25 deposit is being refunded to your card (5–10 business days)." {
 		t.Errorf("repeat = %v", again)
 	}
 	if b := e.booking(id); b.DepositRefundID == "" || b.DepositRefundFailed {
@@ -803,6 +806,10 @@ func TestCancelRefundFailureSetsTheFlagAndAdminRetryRefundsThePolicyAmount(t *te
 	}
 	if e.pay.CreatedRefunds() != 1 {
 		t.Errorf("refunds = %d", e.pay.CreatedRefunds())
+	}
+	refunds := e.pay.Refunds()
+	if len(refunds) != 2 || refunds[0] != refunds[1] || refunds[0].AmountCents != 1000 {
+		t.Fatalf("retry did not replay the same refund: %v", refunds)
 	}
 }
 
@@ -834,7 +841,7 @@ func TestCancelOfAnAdminCancelledBookingRepeatsItsOutcome(t *testing.T) {
 	}
 	w := e.post(e.token(id), "cancel", map[string]bool{"confirm": true})
 	wantStatus(t, w, http.StatusOK, "")
-	if got := decode(t, w); got["refundCents"] != float64(2500) || len(e.pay.Refunds()) != 0 {
+	if got := decode(t, w); got["refundCents"] != float64(2500) || got["refundPending"] != true || len(e.pay.Refunds()) != 0 {
 		t.Errorf("response = %v, refunds %v", got, e.pay.Refunds())
 	}
 }
@@ -966,13 +973,21 @@ func TestRepeatCancelMessages(t *testing.T) {
 	if got := cancel(e, id); got["message"] != "Your booking is cancelled." || got["refundCents"] != float64(0) {
 		t.Errorf("owner kept = %v", got)
 	}
-	// An owner cancel that refunded.
+	// An owner partial refund is reported with the same confirmed amount on GET and repeat POST.
 	id2, _ := e.seedTrip(bookings.StatusConfirmed, s.AddDays(14), s.AddDays(21), "wke-0800", true)
-	if err := e.store.Apply(context.Background(), id2, bookings.Transition{From: bookings.StatusConfirmed, To: bookings.StatusCancelled, Payment: &bookings.PaymentFields{DepositRefundID: "re_1"}}); err != nil {
+	cents := int64(1200)
+	if err := e.store.Apply(context.Background(), id2, bookings.Transition{
+		From: bookings.StatusConfirmed, To: bookings.StatusCancelled,
+		Entry:   nowEntry("refunded", bookings.HistoryDetails{Refunded: &cents, RefundConfirmed: true}),
+		Payment: &bookings.PaymentFields{DepositRefundID: "re_1"},
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if got := cancel(e, id2); got["message"] != "Your $25 deposit is being refunded to your card (5–10 business days)." {
+	if got := cancel(e, id2); got["refundCents"] != float64(cents) || got["message"] != "Your booking is cancelled. $12 of your $25 deposit is being refunded to your card (5–10 business days)." {
 		t.Errorf("owner refunded = %v", got)
+	}
+	if got := e.view(id2)["refund"].(map[string]any)["cents"]; got != float64(cents) {
+		t.Errorf("owner refunded GET cents = %v", got)
 	}
 	// An owner cancel whose refund failed: the failed wording.
 	id3, _ := e.seedTrip(bookings.StatusConfirmed, s.AddDays(28), s.AddDays(35), "wke-0800", true)
@@ -982,6 +997,35 @@ func TestRepeatCancelMessages(t *testing.T) {
 	}
 	if got := cancel(e, id3); got["refundFailed"] != true || !strings.Contains(got["message"].(string), "couldn't send your refund") {
 		t.Errorf("owner failed = %v", got)
+	}
+}
+
+func TestRepeatCancelReportsPendingDepositAfterLatePolicyOverride(t *testing.T) {
+	e := newActEnv(t, true)
+	s := nextSaturday(10)
+	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "wke-0800", true)
+	ctx := context.Background()
+	zero, amount := int64(0), int64(2500)
+	if err := e.store.Apply(ctx, id, bookings.Transition{
+		From: bookings.StatusConfirmed, To: bookings.StatusCancelled,
+		Entry: nowEntry(actionCancelledByCustomer, bookings.HistoryDetails{RefundCents: &zero}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.Apply(ctx, id, bookings.Transition{
+		From: bookings.StatusCancelled, To: bookings.StatusCancelled,
+		Entry: nowEntry("refund_pending", bookings.HistoryDetails{RefundCents: &amount, PendingRefundID: "re_pending"}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := decode(t, e.post(e.token(id), "cancel", map[string]bool{"confirm": true}))
+	if got["refundPending"] != true || got["refundFailed"] != nil || got["refundCents"] != float64(amount) ||
+		got["message"] != "Your booking is cancelled. Your deposit refund is pending." {
+		t.Fatalf("repeat cancellation = %v", got)
+	}
+	refund := e.view(id)["refund"].(map[string]any)
+	if refund["pending"] != true || refund["kept"] != false || refund["failed"] != false {
+		t.Fatalf("manage refund = %v", refund)
 	}
 }
 
