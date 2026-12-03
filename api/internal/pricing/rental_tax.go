@@ -12,6 +12,7 @@ import (
 	"time"
 )
 
+// ErrTaxUnresolved means an explicit rental tax quote cannot be calculated.
 var ErrTaxUnresolved = errors.New("rental tax unresolved")
 
 // TaxSnapshot records a resolved rate and the caller's explicit tax inputs.
@@ -42,6 +43,7 @@ type TaxAddress struct {
 	ZIP    string `json:"zipCode"`
 }
 
+// PossessionAddress picks the verified place where the customer receives the rental.
 func PossessionAddress(selfPickup bool, delivery, handoff TaxAddress) (TaxAddress, error) {
 	a := delivery
 	if selfPickup {
@@ -84,7 +86,7 @@ func LookupOhioTax(ctx context.Context, transport http.RoundTripper, endpoint st
 	if err != nil {
 		return TaxSnapshot{}, ErrTaxUnresolved
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK {
 		return TaxSnapshot{}, ErrTaxUnresolved
 	}

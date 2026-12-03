@@ -44,7 +44,7 @@ func TestFinderRejectsUnresolved(t *testing.T) {
 		{"gateway timeout", valid, 504},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			transport := finderFixture(func(r *http.Request) (*http.Response, error) {
+			transport := finderFixture(func(_ *http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
 			})
 			tax, err := pricing.LookupOhioTax(t.Context(), transport, fixtureEndpoint, a, fixtureDate, 5000)
