@@ -233,7 +233,7 @@ func refundDeposit(ctx context.Context, w http.ResponseWriter, store bookings.St
 		storeUnavailable(w, "booking_unavailable")
 		return false, false
 	}
-	return cur.DepositRefundID != "", true
+	return confirmedDepositRefund(cur) != nil, true
 }
 
 func refundUnattachedDeposit(ctx context.Context, store bookings.Store, pay payments.Checkout, id string, payment bookings.PaymentFields, key, action string) error {
@@ -244,31 +244,33 @@ func refundUnattachedDeposit(ctx context.Context, store bookings.Store, pay paym
 	if b.Status != bookings.StatusCancelled {
 		return bookings.ErrWrongStatus
 	}
-	if b.DepositRefundID != "" || b.DepositRefundFailed {
-		return nil
-	}
-	if _, pending := depositRefundRequest(b); !pending {
+	if b.DepositPaymentIntentID == "" && b.DepositRefundID == "" && !b.DepositRefundFailed {
 		amount := b.Quote.DepositCents
 		err := store.Apply(ctx, id, bookings.Transition{
 			From: b.Status, To: b.Status, ExpectedRevision: &b.Revision, OnlyIfNoRefund: true, OnlyIfNoDeposit: true,
 			Entry: nowEntry("refund_pending", bookings.HistoryDetails{RefundCents: &amount, RefundKeySuffix: key}), Payment: &payment,
 		})
-		if errors.Is(err, bookings.ErrRefundRecorded) {
-			return nil
-		}
-		if err != nil && !errors.Is(err, bookings.ErrTripChanged) {
+		if err != nil && !errors.Is(err, bookings.ErrTripChanged) && !errors.Is(err, bookings.ErrRefundRecorded) && !errors.Is(err, bookings.ErrDepositRecorded) {
 			return err
 		}
 		b, err = store.Get(ctx, id)
 		if err != nil {
 			return err
 		}
-		if b.DepositPaymentIntentID != payment.DepositPaymentIntentID {
+	}
+	// Route against the current attachment before checking the primary refund outcome.
+	if b.DepositPaymentIntentID != payment.DepositPaymentIntentID {
+		if b.DepositPaymentIntentID == "" {
 			return bookings.ErrWriteConflict
 		}
-		if b.DepositRefundFailed {
-			return nil
+		ev := payments.Event{Mode: string(payments.ModePayment), PaymentStatus: "paid", PaymentIntentID: payment.DepositPaymentIntentID}
+		if duplicatePayment(ev, b) {
+			return refundDuplicatePayment(ctx, ev, b, pay, store)
 		}
+		return nil
+	}
+	if b.DepositRefundID != "" || b.DepositRefundFailed {
+		return nil
 	}
 	return processDepositRefund(ctx, store, pay, b, b.Quote.DepositCents, key, action)
 }
@@ -315,7 +317,7 @@ func processDepositRefund(ctx context.Context, store bookings.Store, pay payment
 		})
 	}
 	details := bookings.HistoryDetails{RefundCents: &amount, RefundKeySuffix: key}
-	terminal := payments.DefiniteFailure(err) || res.Status == payments.RefundFailed || res.Status == "canceled"
+	terminal := payments.DefiniteFailure(err) || (err == nil && (res.Status == payments.RefundFailed || res.Status == "canceled"))
 	failed := true
 	fields := bookings.PaymentFields{DepositRefundFailed: &failed}
 	action := "refund_failed"
@@ -327,15 +329,17 @@ func processDepositRefund(ctx context.Context, store bookings.Store, pay payment
 		if confirmed <= 0 {
 			confirmed = amount
 		}
-		details = bookings.HistoryDetails{Refunded: &confirmed}
+		details = bookings.HistoryDetails{Refunded: &confirmed, RefundConfirmed: true}
 		fields.DepositRefundID, fields.DepositRefundedAt = res.RefundID, time.Now().UTC().Format(time.RFC3339)
 	case terminal:
 		fields.DepositRefundAttempt = strconv.Itoa(attempt + 1)
 		details.RefundKeySuffix = ""
-	case err == nil:
+	default:
 		failed = false
 		action = "refund_pending"
-		details.PendingRefundID = res.RefundID
+		if err == nil {
+			details.PendingRefundID = res.RefundID
+		}
 	}
 	if err != nil {
 		switch key {
@@ -501,8 +505,9 @@ func finishCancel(ctx context.Context, w http.ResponseWriter, store bookings.Sto
 		}
 	}
 	_, pending := depositRefundRequest(cur)
-	res := cancelResult{refunded: cur.DepositRefundID != "", refundFailed: cur.DepositRefundFailed,
-		refundPending: pending && cur.DepositRefundID == "", balanceRefundFailed: balanceRefundFailed, booking: cur}
+	refunded := confirmedDepositRefund(cur) != nil
+	res := cancelResult{refunded: refunded, refundFailed: cur.DepositRefundFailed,
+		refundPending: !refunded && (pending || cur.DepositRefundID != ""), balanceRefundFailed: balanceRefundFailed, booking: cur}
 	return res, true
 }
 
@@ -570,7 +575,7 @@ func adminRefund(store bookings.Store, pay payments.Checkout) http.HandlerFunc {
 				return
 			}
 			_, pending := depositRefundRequest(cur)
-			out["refunded"] = cur.DepositRefundID != ""
+			out["refunded"] = confirmedDepositRefund(cur) != nil
 			if pending && cur.DepositRefundID == "" {
 				out["refundPending"] = true
 			}

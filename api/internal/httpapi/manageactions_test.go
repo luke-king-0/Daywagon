@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -770,20 +769,25 @@ func TestCancelWorksWithDevFakePayments(t *testing.T) {
 	}
 }
 
-func TestCancelRefundFailureSetsTheFlagAndAdminRetryRefundsThePolicyAmount(t *testing.T) {
+func TestCustomerCancelLostRefundResponseStaysPending(t *testing.T) {
+	originalPolicy := cancelPolicyFor
+	cancelPolicyFor = func(bookings.Booking) bookings.CancelPolicy {
+		return bookings.CancelPolicy{FullRefundHours: 10000, LateRefundCents: 1000}
+	}
+	t.Cleanup(func() { cancelPolicyFor = originalPolicy })
 	e := newActEnv(t, true)
-	e.pay.RefundErr = errors.New("pi_secret cus_secret down")
+	e.pay.LoseNextRefundResponse()
 	s := nextSaturday(10)
 	id, _ := e.seedTrip(bookings.StatusConfirmed, s, s.AddDays(7), "wke-0800", true)
 	tok := e.token(id)
 	w := e.post(tok, "cancel", map[string]bool{"confirm": true})
 	wantStatus(t, w, http.StatusOK, "")
 	got := decode(t, w)
-	if got["refundFailed"] != true || got["status"] != "cancelled" || got["refundCents"] != float64(2500) ||
-		!strings.Contains(got["message"].(string), "couldn't send your refund automatically") {
+	if got["refundPending"] != true || got["refundFailed"] != nil || got["status"] != "cancelled" || got["refundCents"] != float64(1000) ||
+		!strings.Contains(got["message"].(string), "Your deposit refund is pending.") {
 		t.Errorf("response = %v", got)
 	}
-	if b := e.booking(id); !b.DepositRefundFailed || b.DepositRefundID != "" || b.Status != bookings.StatusCancelled {
+	if b := e.booking(id); b.DepositRefundFailed || b.DepositRefundID != "" || b.Status != bookings.StatusCancelled {
 		t.Errorf("booking = %+v", b)
 	}
 	for _, leak := range []string{"pi_secret", "cus_secret", tok, "pat@example.com", "Pat Doe"} {
@@ -791,11 +795,10 @@ func TestCancelRefundFailureSetsTheFlagAndAdminRetryRefundsThePolicyAmount(t *te
 			t.Errorf("leaks %q", leak)
 		}
 	}
-	// The stock is back even though the refund failed, and a repeat once Stripe works finishes the refund once.
+	// The stock is back even though confirmation was lost, and a repeat once Stripe works finishes the refund once.
 	e.expectHeld(s.AddDays(-1), s.AddDays(30))
-	e.pay.RefundErr = nil
 	again := decode(t, e.post(tok, "cancel", map[string]bool{"confirm": true}))
-	if again["refundFailed"] == true || again["message"] != "Your $25 deposit is being refunded to your card (5–10 business days)." {
+	if again["refundFailed"] == true || again["message"] != "Your booking is cancelled. $10 of your $25 deposit is being refunded to your card (5–10 business days)." {
 		t.Errorf("repeat = %v", again)
 	}
 	if b := e.booking(id); b.DepositRefundID == "" || b.DepositRefundFailed {
@@ -803,6 +806,10 @@ func TestCancelRefundFailureSetsTheFlagAndAdminRetryRefundsThePolicyAmount(t *te
 	}
 	if e.pay.CreatedRefunds() != 1 {
 		t.Errorf("refunds = %d", e.pay.CreatedRefunds())
+	}
+	refunds := e.pay.Refunds()
+	if len(refunds) != 2 || refunds[0] != refunds[1] || refunds[0].AmountCents != 1000 {
+		t.Fatalf("retry did not replay the same refund: %v", refunds)
 	}
 }
 
@@ -834,7 +841,7 @@ func TestCancelOfAnAdminCancelledBookingRepeatsItsOutcome(t *testing.T) {
 	}
 	w := e.post(e.token(id), "cancel", map[string]bool{"confirm": true})
 	wantStatus(t, w, http.StatusOK, "")
-	if got := decode(t, w); got["refundCents"] != float64(2500) || len(e.pay.Refunds()) != 0 {
+	if got := decode(t, w); got["refundCents"] != float64(2500) || got["refundPending"] != true || len(e.pay.Refunds()) != 0 {
 		t.Errorf("response = %v, refunds %v", got, e.pay.Refunds())
 	}
 }
@@ -971,7 +978,7 @@ func TestRepeatCancelMessages(t *testing.T) {
 	cents := int64(1200)
 	if err := e.store.Apply(context.Background(), id2, bookings.Transition{
 		From: bookings.StatusConfirmed, To: bookings.StatusCancelled,
-		Entry:   nowEntry("refunded", bookings.HistoryDetails{Refunded: &cents}),
+		Entry:   nowEntry("refunded", bookings.HistoryDetails{Refunded: &cents, RefundConfirmed: true}),
 		Payment: &bookings.PaymentFields{DepositRefundID: "re_1"},
 	}); err != nil {
 		t.Fatal(err)

@@ -1195,7 +1195,7 @@ func getBooking(cfg config.Config, store bookings.Store, sessions *sms.Service) 
 				out.CancelDeadline = at.Format(time.RFC3339)
 			}
 		}
-		out.Refunded = b.Status == bookings.StatusCancelled && b.DepositRefundID != ""
+		out.Refunded = b.Status == bookings.StatusCancelled && confirmedDepositRefund(b) != nil
 		out.Refund = refundOutcome(b)
 		out.BalanceRefundStatus = b.BalanceRefundStatus
 		if b.BalanceRefundStatus == bookings.BalanceRefundDone {

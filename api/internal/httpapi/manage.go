@@ -101,31 +101,37 @@ type manageRefundJSON struct {
 	Pending bool  `json:"pending,omitempty"`
 }
 
+// confirmedDepositRefund requires the provider-confirmed history entry written with the refund ID.
+func confirmedDepositRefund(b bookings.Booking) *int64 {
+	if b.DepositRefundID != "" {
+		for i := len(b.History) - 1; i >= 0; i-- {
+			h := b.History[i]
+			if (h.Action == "refunded" || h.Action == "refunded_late") && h.Details.RefundConfirmed {
+				return h.Details.Refunded
+			}
+		}
+	}
+	return nil
+}
+
 // refundOutcome reads how a cancelled booking's deposit ended from its record.
 func refundOutcome(b bookings.Booking) *manageRefundJSON {
 	if b.Status != bookings.StatusCancelled || b.DepositPaymentIntentID == "" {
 		return nil
 	}
 	cents := customerRefundCents(b)
-	if b.DepositRefundID != "" {
-		for i := len(b.History) - 1; i >= 0; i-- {
-			if h := b.History[i]; (h.Action == "refunded" || h.Action == "refunded_late") && h.Details.Refunded != nil {
-				return &manageRefundJSON{Cents: *h.Details.Refunded}
-			}
-		}
-		if cents == 0 {
-			cents = b.Quote.DepositCents
-		}
-		return &manageRefundJSON{Cents: cents}
+	if confirmed := confirmedDepositRefund(b); confirmed != nil {
+		return &manageRefundJSON{Cents: *confirmed}
 	}
 	request, pending := depositRefundRequest(b)
+	pending = pending || b.DepositRefundID != ""
 	if pending || b.DepositRefundFailed {
 		if request.RefundCents != nil {
 			cents = *request.RefundCents
 		} else if cents == 0 {
 			cents = b.Quote.DepositCents
 		}
-		return &manageRefundJSON{Cents: cents, Pending: pending, Failed: b.DepositRefundFailed}
+		return &manageRefundJSON{Cents: cents, Pending: pending, Failed: !pending && b.DepositRefundFailed}
 	}
 	if cents == 0 && !keptByPolicy(b) {
 		return nil

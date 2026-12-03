@@ -253,6 +253,7 @@ type HistoryDetails struct {
 	Reason string  `json:"reason,omitempty"`
 	// Charged is the deposit charged to the saved card at approval, and Refunded the amount refunded, both in cents.
 	Charged         *int64 `json:"charged,omitempty"`
+	RefundConfirmed bool   `json:"refundConfirmed,omitempty"`
 	Refunded        *int64 `json:"refunded,omitempty"`
 	RefundKeySuffix string `json:"refundKeySuffix,omitempty"`
 	PendingRefundID string `json:"pendingRefundId,omitempty"`

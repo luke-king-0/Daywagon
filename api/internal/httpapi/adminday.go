@@ -512,15 +512,24 @@ func adminBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			out.Product, out.Items = productParty, partyItemsOf(b)
 		}
 		out.DepositPaid, out.DepositPaidAt = b.DepositPaymentIntentID != "", b.DepositPaidAt
-		out.Refunded, out.RefundedAt, out.RefundFailed = b.DepositRefundID != "", b.DepositRefundedAt, b.DepositRefundFailed
+		out.Refunded, out.RefundFailed = confirmedDepositRefund(b) != nil, b.DepositRefundFailed
+		if out.Refunded {
+			out.RefundedAt = b.DepositRefundedAt
+		}
 		_, pending := depositRefundRequest(b)
-		out.RefundPending = pending && !out.Refunded
+		out.RefundPending = pending && b.DepositRefundID == ""
 		if b.Status == bookings.StatusAwaitingPayment {
 			out.PayLink = b.CheckoutURL
 		}
 		out.ManagePath = bookingManagePath(ctx, store, b.ID)
 		out.Balance, out.Extras = balanceView(b), extrasView(b)
 		out.History = append([]bookings.HistoryEntry{}, b.History...)
+		for i, h := range out.History {
+			if (h.Action == "refunded" || h.Action == "refunded_late") && !h.Details.RefundConfirmed {
+				out.History[i].Action = "refund_pending"
+				out.History[i].Details.Refunded = nil
+			}
+		}
 		if out.Quote.Lines == nil {
 			out.Quote.Lines = []pricing.Line{}
 		}

@@ -155,7 +155,8 @@ func hasAction(b bookings.Booking, action string) bool {
 // recorded or failed yet.
 func lateRefundDue(ev payments.Event, b bookings.Booking) bool {
 	return b.Status == bookings.StatusCancelled && ev.Mode == string(payments.ModePayment) && ev.PaymentStatus == "paid" &&
-		ev.PaymentIntentID != "" && b.DepositRefundID == "" && !b.DepositRefundFailed && hasAction(b, "approved_pay_link") && !hasAction(b, "paid")
+		ev.PaymentIntentID != "" && (b.DepositPaymentIntentID == "" || b.DepositPaymentIntentID == ev.PaymentIntentID) &&
+		b.DepositRefundID == "" && !b.DepositRefundFailed && hasAction(b, "approved_pay_link") && !hasAction(b, "paid")
 }
 
 // duplicatePayment is true for a paid payment-mode session whose PaymentIntent is not the one that paid this

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stripe/stripe-go/v87"
+
 	"github.com/luke-king-0/Daywagon/api/internal/bookings"
 	"github.com/luke-king-0/Daywagon/api/internal/payments"
 	"github.com/luke-king-0/Daywagon/api/internal/stock"
@@ -882,7 +884,7 @@ func TestWebhookPaymentAfterCancelIsRefunded(t *testing.T) {
 	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = "payment", "pi_late"
 
 	// The refund fails: flagged, so POST /refund can retry; the delivery is acknowledged.
-	e.pay.RefundErr = errors.New("down")
+	e.pay.RefundErr = &stripe.Error{HTTPStatusCode: 400}
 	if w := e.hook("{}"); w.Code != http.StatusOK {
 		t.Fatalf("status = %d", w.Code)
 	}
@@ -1129,7 +1131,7 @@ func TestWebhookLateRefundFailureAfterConcurrentRefund(t *testing.T) {
 	}
 	e.event("evt_paid", payments.EventCompleted, id)
 	e.pay.ParseEvent.Mode, e.pay.ParseEvent.PaymentIntentID = "payment", "pi_late"
-	e.pay.RefundErr = errors.New("down")
+	e.pay.RefundErr = &stripe.Error{HTTPStatusCode: 400}
 	inner := e.bookings
 	e.bookings = recordRefundFirst{inner}
 	if w := e.hook("{}"); w.Code != http.StatusOK {
@@ -1138,5 +1140,66 @@ func TestWebhookLateRefundFailureAfterConcurrentRefund(t *testing.T) {
 	b := e.booking(t, id)
 	if b.DepositRefundFailed || b.DepositRefundID != "re_twin" || countAction(b, "refund_failed") != 0 {
 		t.Errorf("booking = %+v, history %v", b, actions(b))
+	}
+}
+
+type attachLateDepositFirst struct {
+	bookings.Store
+	win func() error
+}
+
+func (s attachLateDepositFirst) Apply(ctx context.Context, id string, tr bookings.Transition) error {
+	if tr.OnlyIfNoDeposit {
+		if err := s.win(); err != nil {
+			return err
+		}
+	}
+	return s.Store.Apply(ctx, id, tr)
+}
+
+func TestSecondLatePaidLinkIsRefundedWhilePrimaryIsPending(t *testing.T) {
+	for _, scenario := range []string{"already attached", "wins before helper read", "wins during attach", "confirms during attach"} {
+		t.Run(scenario, func(t *testing.T) {
+			e := newWebhookEnv()
+			ctx := context.Background()
+			id := e.awaitingBooking(t)
+			if err := e.bookings.Apply(ctx, id, bookings.Transition{
+				From: bookings.StatusAwaitingPayment, To: bookings.StatusCancelled, Entry: nowEntry("cancelled", bookings.HistoryDetails{}),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			stale := e.booking(t, id)
+			primary := payments.Event{Mode: "payment", PaymentStatus: "paid", PaymentIntentID: "pi_primary"}
+			second := payments.Event{Mode: "payment", PaymentStatus: "paid", PaymentIntentID: "pi_second"}
+			pay := &pendingDepositRefund{createStatus: payments.RefundPending}
+			if scenario == "confirms during attach" {
+				pay.createStatus = payments.RefundSucceeded
+			}
+			win := func() error { return completed(ctx, primary, stale, pay, e.bookings, nil) }
+			var store bookings.Store = e.bookings
+			if scenario == "wins during attach" || scenario == "confirms during attach" {
+				store = attachLateDepositFirst{Store: store, win: win}
+			} else if err := win(); err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "already attached" {
+				stale = e.booking(t, id)
+			}
+			if err := completed(ctx, second, stale, e.pay, store, nil); err != nil {
+				t.Fatal(err)
+			}
+			current := e.booking(t, id)
+			if err := completed(ctx, second, current, e.pay, store, nil); err != nil {
+				t.Fatal(err)
+			}
+			got := e.pay.Refunds()
+			if len(got) != 1 || got[0].PaymentIntentID != "pi_second" || got[0].IdempotencyKey != "refund:"+id+":dup:pi_second" ||
+				current.DepositPaymentIntentID != "pi_primary" || countAction(current, "refunded_duplicate") != 1 || len(pay.inputs) != 1 {
+				t.Fatalf("primary calls %v, second calls %v, history %v", pay.inputs, got, actions(current))
+			}
+			if outcome := refundOutcome(current); outcome == nil || outcome.Pending != (scenario != "confirms during attach") {
+				t.Fatalf("primary outcome: %+v", outcome)
+			}
+		})
 	}
 }
