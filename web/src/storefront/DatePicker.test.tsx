@@ -122,9 +122,12 @@ function Harness(props: {
 }
 
 function picker(over: { selfReturn?: boolean; planDays?: number } = {}) {
+  let plan: QuoteRequest['plan'] = '1w';
+  if (over.planDays === 14) plan = '2w';
+  if (over.planDays === 4) plan = '4d';
   return render(
     <Harness
-      plan={over.planDays === 14 ? '2w' : over.planDays === 4 ? '4d' : '1w'}
+      plan={plan}
       planDays={over.planDays ?? 7}
       selfReturn={over.selfReturn ?? false}
     />,

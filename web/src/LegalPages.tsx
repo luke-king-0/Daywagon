@@ -244,7 +244,7 @@ export function TermsPage({ version }: { version: string | null }) {
           )}
         </p>
       </Section>
-      <Section title="Party rentals (tables, chairs and coolers)">
+      <Section title="Party rentals (tables, chairs, coolers and games)">
         <p class="legal-note">
           Draft party terms. The wording is not final and every amount below
           needs the founder&apos;s sign-off: {TBC}
@@ -282,8 +282,9 @@ export function TermsPage({ version }: { version: string | null }) {
           <li>
             Damage or loss: there is no damage-waiver fee. A lost or broken item
             is charged at its replacement cost to the card you saved, after we
-            send you photos: chair $30, table $75, cooler $80. Normal wear is
-            free. {TBC}
+            send you photos: chair $15, table $50, cooler $75. Replacement
+            amounts for Giant Four-in-a-Row and Giant Stacking Blocks are
+            pending. Normal wear is free. {TBC}
           </li>
           <li>Coolers are rented empty. Ice is not included.</li>
         </ul>

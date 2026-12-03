@@ -432,3 +432,48 @@ func TestPartyStockLimitAndDatedShortage(t *testing.T) {
 		t.Fatalf("days = %+v", result.Days)
 	}
 }
+
+func TestPartyAvailabilityDistinguishesHeldGames(t *testing.T) {
+	day := nextWeekday(calendar.DefaultConfig().Today(time.Now()).AddDays(10), time.Friday)
+	games := []string{pricing.FourInARow, pricing.StackingBlocks}
+	for _, held := range games {
+		st := stock.NewMemory(stock.DefaultConfig().Limits)
+		_, err := st.Hold(context.Background(), stock.HoldReq{Days: []calendar.Date{day}, Need: stock.Need{held: 1}, ExpiresAt: time.Now().Add(time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := fixtureRouter(RouterDeps{Stock: st})
+		for _, requested := range games {
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/availability?from="+day.String()+"&to="+day.String()+"&product=party&chairs=12&"+requested+"=1", nil))
+			var result struct{ Days []availabilityDay }
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Days) != 1 {
+				t.Fatalf("availability: %d %s", w.Code, w.Body)
+			}
+			got := result.Days[0]
+			remaining, short := got.Shortages[requested]
+			if got.Fits != (held != requested) || short != (held == requested) || remaining != 0 {
+				t.Errorf("held %s, requested %s: %+v", held, requested, got)
+			}
+		}
+	}
+}
+
+func TestPartyBookingFingerprintDistinguishesGames(t *testing.T) {
+	r := bookingRequest{Product: pricing.Party, Items: map[string]int{"chairs": 12}}
+	fingerprint := func() string { return r.fingerprint(bookings.Contact{}, pricing.PartyPlan) }
+	without := fingerprint()
+	r.Items[pricing.FourInARow] = 0
+	r.Items[pricing.StackingBlocks] = 0
+	if fingerprint() != without {
+		t.Fatal("explicit zero games changed the fingerprint")
+	}
+	r.Items[pricing.FourInARow] = 1
+	four := fingerprint()
+	r.Items[pricing.FourInARow] = 0
+	r.Items[pricing.StackingBlocks] = 1
+	blocks := fingerprint()
+	if four == blocks || four == without || blocks == without {
+		t.Fatal("distinct game selections share a booking fingerprint")
+	}
+}
