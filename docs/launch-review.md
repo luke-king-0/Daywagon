@@ -37,11 +37,13 @@ When Daywagon handles both ends, each visit costs 90% of its own standard zone f
 - [ ] Verify the keyboard fix on a physical phone. Verify code delivery and returning from Messages once AWS is ready. Exercise payment, refund, receipt email and Manage reservation.
 - [x] Explain in the extension FAQ that Daywagon checks availability and confirms the price before the customer decides.
 - [ ] Resolve the remaining extension, replacement-charge procedure, contact and balance decisions in Pilot policy and support sign-off before publishing approved terms.
-- [ ] Supply publishable photos of the actual moving kit (full stack, separate lids and dolly), and of each rentable party item (folded and set up where applicable, with all game pieces). Confirm permission to use the images. The storefront currently has illustrations, not verified equipment photos.
-- [ ] Measure the packed 25-tote kit, including separate lids and dolly, and each folded party item or packed game. Record length, width and height in the transport configuration. Confirm on-hand stock by item and the actual cooler capacity and game contents before publishing specifics. Avoid vehicle-fit guarantees.
-- [ ] Supply approved arrival directions, including which entrance to use, where to park and how to meet the operator. Verify those directions on site. If publishing an owner introduction, provide approved public name, bio and an optional genuine portrait cleared for use.
-- [ ] Document the actual cleaning, inspection and turnaround steps for each equipment type and confirm the scheduling buffer. Do not claim pest-free equipment. Verify branded domain, mobile payments and monitored support before launch.
+- [ ] The founder supplies publishable photos of the actual moving kit (full stack, separate lids and dolly), and of each rentable party item (folded and set up where applicable, with all game pieces). Confirm permission to use the images. The storefront currently has illustrations, not verified equipment photos.
+- [ ] The operator measures the packed 25-tote kit, including separate lids and dolly, and each folded party item or packed game. Record length, width and height in the transport configuration. Confirm on-hand stock by item and the actual cooler capacity and game contents before publishing specifics. Avoid vehicle-fit guarantees.
+- [ ] The operator supplies approved arrival directions, including which entrance to use, where to park and how to meet the operator. Verify those directions on site.
+- [ ] The operator documents the actual cleaning, inspection and turnaround steps for each equipment type and confirm the scheduling buffer. Do not claim pest-free equipment. Verify branded domain, mobile payments and monitored support before launch.
 - [ ] Test the offer with movers and flooring installers. For the first 5–10 paid jobs, record trips, hours, contribution, how the customer found us, and whether lost bookings were due to price, stock, fit or location.
+
+Optional owner introduction: the founder may supply an approved public name, bio and genuine portrait with permission to publish.
 
 ## Decisions to retain or defer
 

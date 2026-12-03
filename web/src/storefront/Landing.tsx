@@ -5,14 +5,18 @@ import { SITE_CONTENT } from '../shared/siteContent';
 
 function partyFaqs(p: Pricing): { q: string; a: string }[] {
   const min = dollars(p.party?.minOrderCents ?? 0);
+  const outbound = p.selfPickupAvailable ? 'pickup or delivery' : 'delivery';
+  const inbound = p.selfPickupAvailable ? 'Return or collection' : 'Collection';
   return [
     {
       q: 'How long do I have the items?',
-      a: 'Choose an available pickup or delivery slot the day before or the morning of your party. Return or collection is the next day, with Monday also an option for Saturday parties.',
+      a: `For Friday–Sunday parties, choose an available ${outbound} slot the day before or the morning of your party. ${inbound} is the next day, with Monday also an option for Saturday parties.`,
     },
     {
       q: 'Is there a minimum order?',
-      a: `Delivery needs at least ${min} of items. Pickup needs at least ${dollars(p.party?.pickupMinimumCents ?? 0)} of items.`,
+      a: p.selfPickupAvailable
+        ? `Delivery needs at least ${min} of items. Pickup needs at least ${dollars(p.party?.pickupMinimumCents ?? 0)} of items.`
+        : `Delivery needs at least ${min} of items.`,
     },
     {
       q: 'What if it rains?',
