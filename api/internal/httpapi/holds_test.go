@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -60,11 +61,12 @@ type availResp struct {
 			Available bool   `json:"available"`
 			Reason    string `json:"reason"`
 		} `json:"windows"`
-		Available  bool `json:"available"`
-		Fits       bool `json:"fits"`
-		PickupFits bool `json:"pickupFits"`
-		Blocked    bool `json:"blocked"`
-		Full       bool `json:"full"`
+		ReturnWindows []windowJSON `json:"returnWindows"`
+		Available     bool         `json:"available"`
+		Fits          bool         `json:"fits"`
+		PickupFits    bool         `json:"pickupFits"`
+		Blocked       bool         `json:"blocked"`
+		Full          bool         `json:"full"`
 	} `json:"days"`
 }
 
@@ -215,16 +217,20 @@ func TestAvailabilityNilStore(t *testing.T) {
 	}
 }
 
-func holdBody(drop, pick calendar.Date, extra string) string {
+func holdBody(drop, pick calendar.Date, selfReturn bool, extra string) string {
+	pickWindow := "wke-1400"
+	if selfReturn {
+		pickWindow = calendar.ReturnWindow(pick).ID
+	}
 	return `{"dropoffDate":"` + drop.String() + `","dropoffWindow":"wke-0800","pickupDate":"` + pick.String() +
-		`","pickupWindow":"wke-1400","plan":"1w","selfReturn":false,"addOns":{"bigTotes":0,"smallTotes":0,"dollies":0}` + extra + `}`
+		`","pickupWindow":"` + pickWindow + `","plan":"1w","selfReturn":` + strconv.FormatBool(selfReturn) + `,"addOns":{"bigTotes":0,"smallTotes":0,"dollies":0}` + extra + `}`
 }
 
 func TestHoldCreated(t *testing.T) {
 	sat := nextSaturday(3)
 	mem := newMem()
 	before := time.Now()
-	w := serve(mem, http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), ""))
+	w := serve(mem, http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), false, ""))
 	if w.Code != http.StatusCreated {
 		t.Fatalf("status = %d, body %s", w.Code, w.Body)
 	}
@@ -256,7 +262,7 @@ func TestHoldCreated(t *testing.T) {
 func TestHoldAddOnsRaiseCounters(t *testing.T) {
 	sat := nextSaturday(3)
 	mem := newMem()
-	body := strings.Replace(holdBody(sat, sat.AddDays(1), ""), `"bigTotes":0`, `"bigTotes":1`, 1)
+	body := strings.Replace(holdBody(sat, sat.AddDays(1), false, ""), `"bigTotes":0`, `"bigTotes":1`, 1)
 	if w := serve(mem, http.MethodPost, "/api/holds", body); w.Code != http.StatusCreated {
 		t.Fatalf("status = %d, body %s", w.Code, w.Body)
 	}
@@ -269,18 +275,18 @@ func TestHoldAddOnsRaiseCounters(t *testing.T) {
 func TestHoldBadRequests(t *testing.T) {
 	sat := nextSaturday(3)
 	sun := sat.AddDays(1)
-	rep := func(from, to string) string { return strings.Replace(holdBody(sat, sun, ""), from, to, 1) }
+	rep := func(from, to string) string { return strings.Replace(holdBody(sat, sun, false, ""), from, to, 1) }
 	farSat := nextSaturday(61)
 	cases := []struct{ name, body, code string }{
 		{"bad json", `{`, "invalid_json"},
-		{"unknown field", holdBody(sat, sun, `,"x":1`), "invalid_json"},
-		{"trailing json", holdBody(sat, sun, "") + `{}`, "invalid_json"},
+		{"unknown field", holdBody(sat, sun, false, `,"x":1`), "invalid_json"},
+		{"trailing json", holdBody(sat, sun, false, "") + `{}`, "invalid_json"},
 		{"bad date", rep(sat.String(), "2026-02-30"), "invalid_date"},
 		{"bad window", rep("wke-0800", "wkd-1700"), "invalid_window"},
-		{"too far", holdBody(farSat, farSat.AddDays(1), ""), "too_far"},
-		{"same-day pickup", strings.Replace(holdBody(sat, sat, ""), `"wke-1400"`, `"wke-1200"`, 1), "invalid_range"},
-		{"pickup before drop", strings.Replace(strings.Replace(holdBody(sun, sat, ""), `"wke-1400"`, `"wke-1200"`, 1), `"wke-0800"`, `"wke-1400"`, 1), "invalid_range"},
-		{"over plan", holdBody(sat, sat.AddDays(8), ""), "invalid_range"},
+		{"too far", holdBody(farSat, farSat.AddDays(1), false, ""), "too_far"},
+		{"same-day pickup", strings.Replace(holdBody(sat, sat, false, ""), `"wke-1400"`, `"wke-1200"`, 1), "invalid_range"},
+		{"pickup before drop", strings.Replace(strings.Replace(holdBody(sun, sat, false, ""), `"wke-1400"`, `"wke-1200"`, 1), `"wke-0800"`, `"wke-1400"`, 1), "invalid_range"},
+		{"over plan", holdBody(sat, sat.AddDays(8), false, ""), "invalid_range"},
 		{"bad plan", rep(`"1w"`, `"3w"`), "invalid_plan"},
 		{"bad add-ons", rep(`"dollies":0`, `"dollies":11`), "invalid_add_ons"},
 		{"negative add-ons", rep(`"smallTotes":0`, `"smallTotes":-1`), "invalid_add_ons"},
@@ -305,7 +311,7 @@ func TestHoldTooSoon(t *testing.T) {
 func TestHoldSoldOut(t *testing.T) {
 	sat := nextSaturday(3)
 	mem := newMem()
-	body := holdBody(sat, sat.AddDays(1), "")
+	body := holdBody(sat, sat.AddDays(1), false, "")
 	// Two kits need 40 of 30 big totes, so the second hold (on different windows) is sold out.
 	if w := serve(mem, http.MethodPost, "/api/holds", body); w.Code != http.StatusCreated {
 		t.Fatalf("first hold: %d %s", w.Code, w.Body)
@@ -323,7 +329,7 @@ func TestHoldSoldOut(t *testing.T) {
 
 func TestHoldNilStore(t *testing.T) {
 	sat := nextSaturday(3)
-	w := serve(nil, http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), ""))
+	w := serve(nil, http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), false, ""))
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "hold_unavailable" {
 		t.Errorf("status %d body %s", w.Code, w.Body)
 	}
@@ -339,7 +345,7 @@ func TestExpiredHoldIsSweptOnNextRequest(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	body := holdBody(sat, sat.AddDays(1), "")
+	body := holdBody(sat, sat.AddDays(1), false, "")
 	if w := serve(mem, http.MethodPost, "/api/holds", body); w.Code != http.StatusCreated {
 		t.Fatalf("hold after expiry: %d %s, want 201 (swept)", w.Code, w.Body)
 	}
@@ -368,7 +374,7 @@ func (conflictStore) Hold(context.Context, stock.HoldReq) (string, error) {
 
 func TestHoldBusyOnConflict(t *testing.T) {
 	sat := nextSaturday(3)
-	w := serve(conflictStore{newMem()}, http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), ""))
+	w := serve(conflictStore{newMem()}, http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), false, ""))
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "hold_busy" {
 		t.Errorf("status %d body %s", w.Code, w.Body)
 	}
@@ -446,7 +452,7 @@ var errBoom = errors.New("boom")
 
 func TestHoldGenericStoreError(t *testing.T) {
 	sat := nextSaturday(3)
-	w := serve(failStore{Store: newMem(), holdErr: errBoom}, http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), ""))
+	w := serve(failStore{Store: newMem(), holdErr: errBoom}, http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), false, ""))
 	if w.Code != http.StatusServiceUnavailable || errCode(t, w) != "hold_unavailable" {
 		t.Errorf("status %d body %s", w.Code, w.Body)
 	}
@@ -472,7 +478,7 @@ func TestAvailabilitySlotReadFailure(t *testing.T) {
 func TestSweepErrorIsNotFatal(t *testing.T) {
 	sat := nextSaturday(3)
 	store := failStore{Store: newMem(), sweepErr: errBoom}
-	if w := serve(store, http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), "")); w.Code != http.StatusCreated {
+	if w := serve(store, http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), false, "")); w.Code != http.StatusCreated {
 		t.Errorf("hold status %d body %s, want 201", w.Code, w.Body)
 	}
 	if out := getAvail(t, store, "from="+sat.String()+"&to="+sat.String()); len(out.Days) != 1 {
@@ -483,7 +489,7 @@ func TestSweepErrorIsNotFatal(t *testing.T) {
 func TestHoldTwoWeekPlan(t *testing.T) {
 	sat := nextSaturday(3)
 	pick := sat.AddDays(14)
-	body := strings.Replace(holdBody(sat, pick, ""), `"plan":"1w"`, `"plan":"2w"`, 1)
+	body := strings.Replace(holdBody(sat, pick, false, ""), `"plan":"1w"`, `"plan":"2w"`, 1)
 	body = strings.Replace(body, `"wke-1400"`, `"wke-1200"`, 1)
 	mem := newMem()
 	if w := serve(mem, http.MethodPost, "/api/holds", body); w.Code != http.StatusCreated {
@@ -502,7 +508,7 @@ func TestHoldTwoWeekPlan(t *testing.T) {
 
 func TestHoldPlanOmitted(t *testing.T) {
 	sat := nextSaturday(3)
-	body := strings.Replace(holdBody(sat, sat.AddDays(1), ""), `"plan":"1w",`, "", 1)
+	body := strings.Replace(holdBody(sat, sat.AddDays(1), false, ""), `"plan":"1w",`, "", 1)
 	if w := serve(newMem(), http.MethodPost, "/api/holds", body); w.Code != http.StatusCreated {
 		t.Errorf("status = %d, body %s, want 201", w.Code, w.Body)
 	}
@@ -528,7 +534,7 @@ const unknownID = "0123456789abcdef0123456789abcdef"
 func TestReleaseHold(t *testing.T) {
 	sat := nextSaturday(3)
 	mem := newMem()
-	w := serve(mem, http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), ""))
+	w := serve(mem, http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), false, ""))
 	var out struct {
 		HoldID string `json:"holdId"`
 	}
@@ -572,7 +578,7 @@ func TestReleaseHoldErrors(t *testing.T) {
 func TestHoldRecordsTrip(t *testing.T) {
 	sat := nextSaturday(3)
 	mem := newMem()
-	w := serve(mem, http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), ""))
+	w := serve(mem, http.MethodPost, "/api/holds", holdBody(sat, sat.AddDays(1), false, ""))
 	var out struct {
 		HoldID string `json:"holdId"`
 	}

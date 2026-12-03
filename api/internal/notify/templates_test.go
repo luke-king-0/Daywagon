@@ -117,3 +117,11 @@ func TestConfirmationShowsBookedAmountsAndSharedLookup(t *testing.T) {
 		t.Fatal("full payment missing")
 	}
 }
+
+func TestConfirmationShowsFixedMovingReturn(t *testing.T) {
+	b := bookings.Booking{SelfReturn: true, Trip: stock.Trip{DropoffDate: "2026-12-05", PickupDate: "2026-12-12", PickupWindow: "return-1000"}}
+	m := Confirmation(b, Details{})
+	if !strings.Contains(m.Body, "Return: Sat, Dec 12, 10–10:30 am") || strings.Contains(m.Body, "Return by") {
+		t.Fatalf("confirmation = %s", m.Body)
+	}
+}

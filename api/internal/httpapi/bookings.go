@@ -385,7 +385,7 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "terms_changed"})
 			return
 		}
-		if hold.LegacyCheckout() {
+		if hold.LegacyCheckout() || (req.SelfReturn && hold.Trip.PickupWindow != calendar.ReturnWindow(hold.Trip.PickupDate).ID) {
 			// Replay above can return the original Checkout or resume its exact
 			// inputs. A new attempt must select windows backed by a fresh hold.
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "hold_expired"})
@@ -1140,7 +1140,7 @@ func getBooking(cfg config.Config, store bookings.Store, sessions *sms.Service) 
 			DropoffWindowLabel: windowLabel(dropWindows, b.Trip.DropoffWindow),
 			PickupDate:         b.Trip.PickupDate.String(),
 			PickupWindow:       b.Trip.PickupWindow,
-			PickupWindowLabel:  windowLabel(cal.DropoffWindows(isParty(b) && b.SelfReturn), b.Trip.PickupWindow),
+			PickupWindowLabel:  pickupWindowLabel(cal, b),
 			DepositCents:       b.Quote.DepositCents,
 			TotalCents:         b.Quote.TotalCents,
 			BalanceCents:       bookings.BalanceCents(b.Quote),
@@ -1172,7 +1172,7 @@ func getBooking(cfg config.Config, store bookings.Store, sessions *sms.Service) 
 				out.Packs = &packs
 			}
 			out.DeliverySlot = receiptWindow(cal, b.Trip.DropoffDate, b.Trip.DropoffWindow, b.SelfPickup)
-			if !b.SelfReturn || isParty(b) {
+			if !b.SelfReturn || isParty(b) || calendar.IsReturnWindow(b.Trip.PickupWindow) {
 				out.CollectionSlot = receiptWindow(cal, b.Trip.PickupDate, b.Trip.PickupWindow, b.SelfReturn)
 			}
 		}
@@ -1206,4 +1206,14 @@ func getBooking(cfg config.Config, store bookings.Store, sessions *sms.Service) 
 		}
 		writeJSON(w, http.StatusOK, out)
 	}
+}
+
+func pickupWindowLabel(cal calendar.Config, b bookings.Booking) string {
+	if b.SelfReturn && !isParty(b) && !calendar.IsReturnWindow(b.Trip.PickupWindow) {
+		return ""
+	}
+	if w, ok := cal.FindWindow(b.Trip.PickupWindow, b.SelfReturn); ok {
+		return w.Label
+	}
+	return b.Trip.PickupWindow
 }

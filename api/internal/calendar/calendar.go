@@ -139,6 +139,36 @@ var LegacyWindows = []Window{
 	{Weekday: time.Sunday, ID: "pickup-sun-am", Label: "Sun 9–10 AM", StartMinute: 540, EndMinute: 600},
 }
 
+var returnWeekday = Window{ID: "return-1800", Label: "6–6:30 pm", StartMinute: 18 * 60, EndMinute: 18*60 + 30}
+var returnWeekend = Window{ID: "return-1000", Label: "10–10:30 am", StartMinute: 10 * 60, EndMinute: 10*60 + 30}
+
+// ReturnWindow is the fixed Beechmont appointment for the local business date.
+func ReturnWindow(d Date) Window {
+	if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday {
+		return returnWeekend
+	}
+	return returnWeekday
+}
+
+// IsReturnWindow reports whether id identifies a fixed Beechmont return.
+func IsReturnWindow(id string) bool {
+	return id == returnWeekday.ID || id == returnWeekend.ID
+}
+
+// ReturnBlockWindows includes the appointment and any staffed windows that block it.
+func ReturnBlockWindows(d Date, id string) []string {
+	ids := []string{id}
+	ret := ReturnWindow(d)
+	if id == ret.ID {
+		for _, w := range DefaultConfig().WindowsOn(d) {
+			if ret.Overlaps(w) {
+				ids = append(ids, w.ID)
+			}
+		}
+	}
+	return ids
+}
+
 func defaultWindows() []Window {
 	var out []Window
 	for _, wd := range []time.Weekday{time.Monday, time.Tuesday, time.Wednesday, time.Thursday, time.Friday} {
@@ -254,6 +284,9 @@ func (c Config) DropoffWindowsOn(d Date, selfPickup bool) []Window {
 // sorting and policy calculations on both current and historical bookings. It never admits legacy IDs to booking
 // validation.
 func (c Config) FindWindow(id string, selfPickup bool) (Window, bool) {
+	if IsReturnWindow(id) {
+		return LookupWindow(id, []Window{returnWeekday, returnWeekend})
+	}
 	return LookupWindow(id, c.DropoffWindows(selfPickup), c.Windows, c.Handoff.Windows, LegacyWindows)
 }
 
@@ -269,6 +302,13 @@ func LookupWindow(id string, lists ...[]Window) (Window, bool) {
 	return Window{}, false
 }
 
+func validReturnWindow(d Date, id string, staffed []Window, selfReturn bool) bool {
+	if selfReturn {
+		return id == ReturnWindow(d).ID
+	}
+	return hasWindow(staffed, id)
+}
+
 func hasWindow(ws []Window, id string) bool {
 	for _, w := range ws {
 		if w.ID == id {
@@ -281,7 +321,7 @@ func hasWindow(ws []Window, id string) bool {
 // ValidateBooking checks both dates and windows against the rules and the plan length. Checks run in order:
 // dates, windows, plan, lead time, horizon, range.
 func ValidateBooking(cfg Config, now time.Time, dropDate Date, dropWin string, pickDate Date, pickWin string, plan string) error {
-	return ValidateTrip(cfg, now, false, dropDate, dropWin, pickDate, pickWin, plan)
+	return ValidateTrip(cfg, now, false, dropDate, dropWin, pickDate, pickWin, plan, false)
 }
 
 // partyPairValid reports whether dropDate/dropWin and pickDate form an allowed pair around a Fri/Sat/Sun partyDate:
@@ -317,11 +357,11 @@ func InferPartyDate(cfg Config, selfPickup bool, dropDate Date, dropWin string, 
 }
 
 // ValidatePartyTrip checks a party booking's event date, delivery and collection dates and windows.
-func ValidatePartyTrip(cfg Config, now time.Time, selfPickup bool, partyDate, dropDate Date, dropWin string, pickDate Date, pickWin string, plan string) error {
+func ValidatePartyTrip(cfg Config, now time.Time, selfPickup bool, partyDate, dropDate Date, dropWin string, pickDate Date, pickWin string, plan string, selfReturn bool) error {
 	if !partyDate.Valid() || !dropDate.Valid() || !pickDate.Valid() {
 		return ErrInvalidDate
 	}
-	if !hasWindow(cfg.DropoffWindowsOn(dropDate, selfPickup), dropWin) || !hasWindow(cfg.DropoffWindowsOn(pickDate, selfPickup), pickWin) {
+	if !hasWindow(cfg.DropoffWindowsOn(dropDate, selfPickup), dropWin) || !validReturnWindow(pickDate, pickWin, cfg.DropoffWindowsOn(pickDate, selfPickup), selfReturn) {
 		return ErrInvalidWindow
 	}
 	if plan != "party-weekend" {
@@ -341,9 +381,8 @@ func ValidatePartyTrip(cfg Config, now time.Time, selfPickup bool, partyDate, dr
 }
 
 // ValidateTrip is ValidateBooking, except that with selfPickup the first window must be one of the handoff
-// appointment windows instead of a delivery window. For party-weekend self-pickup, the return window is also a
-// handoff appointment window; moving returns always use the delivery schedule.
-func ValidateTrip(cfg Config, now time.Time, selfPickup bool, dropDate Date, dropWin string, pickDate Date, pickWin string, plan string) error {
+// appointment windows instead of a delivery window. New self-returns use the fixed Beechmont appointment.
+func ValidateTrip(cfg Config, now time.Time, selfPickup bool, dropDate Date, dropWin string, pickDate Date, pickWin string, plan string, selfReturn bool) error {
 	if !dropDate.Valid() || !pickDate.Valid() {
 		return ErrInvalidDate
 	}
@@ -351,7 +390,7 @@ func ValidateTrip(cfg Config, now time.Time, selfPickup bool, dropDate Date, dro
 	if plan == "party-weekend" {
 		pickWindows = cfg.DropoffWindowsOn(pickDate, selfPickup)
 	}
-	if !hasWindow(cfg.DropoffWindowsOn(dropDate, selfPickup), dropWin) || !hasWindow(pickWindows, pickWin) {
+	if !hasWindow(cfg.DropoffWindowsOn(dropDate, selfPickup), dropWin) || !validReturnWindow(pickDate, pickWin, pickWindows, selfReturn) {
 		return ErrInvalidWindow
 	}
 	maxDays, ok := cfg.PlanMaxDays[plan]

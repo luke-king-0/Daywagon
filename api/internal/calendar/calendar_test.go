@@ -216,18 +216,18 @@ func TestValidateTripSelfPickupWindows(t *testing.T) {
 	cfg := DefaultConfig()
 	now := ny(t, 2026, time.November, 29, 12, 0)
 	// Self-pickup handoff appointments share the 2-hour windows on both weekends and weekdays.
-	if err := ValidateTrip(cfg, now, true, "2026-12-05", "wke-0800", "2026-12-06", "wke-1400", "1w"); err != nil {
+	if err := ValidateTrip(cfg, now, true, "2026-12-05", "wke-0800", "2026-12-06", "wke-1400", "1w", false); err != nil {
 		t.Errorf("weekend handoff window: %v", err)
 	}
-	if err := ValidateTrip(cfg, now, true, "2026-12-07", "wkd-1700", "2026-12-10", "wkd-1900", "4d"); err != nil {
+	if err := ValidateTrip(cfg, now, true, "2026-12-07", "wkd-1700", "2026-12-10", "wkd-1900", "4d", false); err != nil {
 		t.Errorf("weekday handoff window: %v", err)
 	}
 	// Legacy handoff IDs are rejected for new bookings.
-	if err := ValidateTrip(cfg, now, true, "2026-12-05", "pickup-sat-am", "2026-12-06", "wke-1400", "1w"); !errors.Is(err, ErrInvalidWindow) {
+	if err := ValidateTrip(cfg, now, true, "2026-12-05", "pickup-sat-am", "2026-12-06", "wke-1400", "1w", false); !errors.Is(err, ErrInvalidWindow) {
 		t.Errorf("legacy handoff window: %v", err)
 	}
 	// Weekday window is invalid on a weekend even for self-pickup.
-	if err := ValidateTrip(cfg, now, true, "2026-12-05", "wkd-1700", "2026-12-06", "wke-1400", "1w"); !errors.Is(err, ErrInvalidWindow) {
+	if err := ValidateTrip(cfg, now, true, "2026-12-05", "wkd-1700", "2026-12-06", "wke-1400", "1w", false); !errors.Is(err, ErrInvalidWindow) {
 		t.Errorf("weekday window on sat selfPickup: %v", err)
 	}
 	if cfg.Handoff.Enabled {

@@ -232,7 +232,7 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 		DropoffDate: b.Trip.DropoffDate.String(), DropoffWindow: b.Trip.DropoffWindow,
 		DropoffWindowLabel: windowLabel(cal.DropoffWindows(b.SelfPickup), b.Trip.DropoffWindow),
 		PickupDate:         b.Trip.PickupDate.String(), PickupWindow: b.Trip.PickupWindow,
-		PickupWindowLabel: windowLabel(cal.DropoffWindows(isParty(b) && b.SelfReturn), b.Trip.PickupWindow),
+		PickupWindowLabel: pickupWindowLabel(cal, b),
 		Packs:             packs, AddOns: itemCountsJSON{BigTotes: b.AddOns.BigTotePacks, SmallTotes: b.AddOns.SmallTotePacks, Dollies: b.AddOns.DollyPacks},
 		HeldDays: heldDayStrings(cal, b), SelfPickup: b.SelfPickup, SelfReturn: b.SelfReturn,
 		Reference: bookingReference(b.ID), TotalCents: b.Quote.TotalCents,
@@ -271,7 +271,7 @@ func buildManageView(cfg config.Config, b bookings.Booking, now time.Time) manag
 	}
 	if bookings.BalanceChargeable(b.Status) {
 		out.DeliverySlot = receiptWindow(cal, b.Trip.DropoffDate, b.Trip.DropoffWindow, b.SelfPickup)
-		if !b.SelfReturn || isParty(b) {
+		if !b.SelfReturn || isParty(b) || calendar.IsReturnWindow(b.Trip.PickupWindow) {
 			out.CollectionSlot = receiptWindow(cal, b.Trip.PickupDate, b.Trip.PickupWindow, b.SelfReturn)
 		}
 	}

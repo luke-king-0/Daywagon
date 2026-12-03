@@ -211,6 +211,9 @@ func scheduleStops(ctx context.Context, cal calendar.Config, store bookings.Stor
 			continue
 		}
 		ws := windowsFor(cal, it.Kind)
+		if calendar.IsReturnWindow(it.WindowID) {
+			ws = []calendar.Window{calendar.ReturnWindow(it.Date)}
+		}
 		st := stopJSON{
 			BookingID: it.BookingID, Revision: b.Revision, Kind: it.Kind, WindowID: it.WindowID, WindowLabel: windowLabel(ws, it.WindowID),
 			StartMinute: 24 * 60, Status: b.Status, CustomerName: b.Contact.Name, CustomerPhone: b.Contact.Phone, Packs: packsView(b),
@@ -496,7 +499,7 @@ func adminBooking(cfg config.Config, store bookings.Store) http.HandlerFunc {
 			DropoffDate: b.Trip.DropoffDate.String(), DropoffWindow: b.Trip.DropoffWindow,
 			DropoffWindowLabel: windowLabel(cal.DropoffWindows(b.SelfPickup), b.Trip.DropoffWindow),
 			PickupDate:         b.Trip.PickupDate.String(), PickupWindow: b.Trip.PickupWindow,
-			PickupWindowLabel: windowLabel(cal.DropoffWindows(isParty(b) && b.SelfReturn), b.Trip.PickupWindow),
+			PickupWindowLabel: pickupWindowLabel(cal, b),
 			Contact:           contactAdminJSON{Name: b.Contact.Name, Phone: b.Contact.Phone, Email: b.Contact.Email},
 			Notes:             b.Contact.Notes, SelfPickup: b.SelfPickup, SelfReturn: b.SelfReturn, Packs: packsView(b),
 			Quote: quoteJSON{

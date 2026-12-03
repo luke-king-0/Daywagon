@@ -37,11 +37,10 @@ const SETTLED = [
   'cancelled',
 ];
 
-// The last stop. A self-return has only a return-by day (its window is a placeholder); a doorstep pickup keeps its
-// window. The doorstep stop is always called a collection.
+// Old moving returns without an appointment still show a return-by day.
 function LastStop({ b }: { b: Booking }) {
   if (b.selfReturn) {
-    if (b.product === 'party') {
+    if (b.product === 'party' || b.collectionSlot) {
       return (
         <li class="route-stop">
           Return: {formatDay(b.pickupDate)}, {shortLabel(b.pickupWindowLabel)}

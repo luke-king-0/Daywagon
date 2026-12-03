@@ -283,6 +283,7 @@ export interface AvailabilityDay {
   // Only with selfPickup: the normal delivery windows, used for the collection day, while windows are then the
   // handoff windows. Absent (or empty) means none that day.
   deliveryWindows?: AvailabilityWindow[];
+  returnWindows?: AvailabilityWindow[];
   available: boolean;
   fits: boolean;
   pickupFits: boolean;

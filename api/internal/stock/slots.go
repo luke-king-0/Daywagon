@@ -40,16 +40,15 @@ func ReturnNeedsWindow(plan string, selfReturn bool) bool {
 	return !selfReturn || plan == pricing.PartyPlan
 }
 
-// TripSlots returns the window slots occupied by a trip's owner stops. Drop-off (doorstep delivery or self-pickup
-// handoff appointment) counts as one stop; doorstep collection counts as one stop; party self-return also claims its
-// handoff return window so the owner can count returned items; moving tote self-return needs no owner appointment.
+// TripSlots returns the slots occupied by a trip, including fixed Beechmont returns.
+// Old moving self-returns with a placeholder window did not claim a slot.
 // A zero Trip claims no slots.
 func TripSlots(t Trip) map[Slot]int {
 	out := map[Slot]int{}
 	if t.DropoffDate.Valid() && t.DropoffWindow != "" {
 		out[Slot{Date: t.DropoffDate, WindowID: t.DropoffWindow}]++
 	}
-	if ReturnNeedsWindow(t.Plan, t.SelfReturn) && t.PickupDate.Valid() && t.PickupWindow != "" {
+	if (ReturnNeedsWindow(t.Plan, t.SelfReturn) || calendar.IsReturnWindow(t.PickupWindow)) && t.PickupDate.Valid() && t.PickupWindow != "" {
 		out[Slot{Date: t.PickupDate, WindowID: t.PickupWindow}]++
 	}
 	return out
@@ -107,8 +106,7 @@ func (a *AWS) SetStopsPerWindow(n int) {
 	a.stopsPerWindow = n
 }
 
-// tripBlockWindows includes both stops, even unchanged during reschedule. A moving tote self-return needs an open
-// day only; doorstep collection and party self-return handoff appointments also need the chosen return window open.
+// tripBlockWindows checks both stops, including staffed windows overlapped by a fixed return.
 func tripBlockWindows(t Trip) map[calendar.Date][]string {
 	out := map[calendar.Date][]string{}
 	if t.DropoffDate.Valid() {
@@ -121,8 +119,8 @@ func tripBlockWindows(t Trip) map[calendar.Date][]string {
 		if _, ok := out[t.PickupDate]; !ok {
 			out[t.PickupDate] = nil
 		}
-		if ReturnNeedsWindow(t.Plan, t.SelfReturn) && t.PickupWindow != "" && !slices.Contains(out[t.PickupDate], t.PickupWindow) {
-			out[t.PickupDate] = append(out[t.PickupDate], t.PickupWindow)
+		if (ReturnNeedsWindow(t.Plan, t.SelfReturn) || calendar.IsReturnWindow(t.PickupWindow)) && t.PickupWindow != "" && !slices.Contains(out[t.PickupDate], t.PickupWindow) {
+			out[t.PickupDate] = append(out[t.PickupDate], calendar.ReturnBlockWindows(t.PickupDate, t.PickupWindow)...)
 		}
 	}
 	return out
@@ -238,13 +236,29 @@ func (a *AWS) slotWrites(ctx context.Context, oldSlots, nextSlots map[Slot]int, 
 		}
 		for win, n := range st.delta {
 			next := counts[win] + n
-			if n > 0 && next+legacy[Slot{st.day, win}] > a.StopsPerWindow() {
-				return nil, ErrWindowFull
-			}
 			if next < 0 {
 				return nil, ErrConflict
 			}
 			counts[win] = next
+		}
+		usage := make(map[Slot]int)
+		for win, n := range counts {
+			usage[Slot{st.day, win}] = n
+		}
+		for s, n := range legacy {
+			if s.Date == st.day {
+				usage[s] += n
+			}
+		}
+		for win, n := range st.delta {
+			if n > 0 {
+				slot := Slot{st.day, win}
+				usage[slot]--
+				if WindowFull(usage, slot, a.StopsPerWindow()) {
+					return nil, ErrWindowFull
+				}
+				usage[slot]++
+			}
 		}
 		owners := maps.Clone(covered[st.day])
 		if owners == nil {
@@ -277,6 +291,30 @@ func (a *AWS) slotWrites(ctx context.Context, oldSlots, nextSlots map[Slot]int, 
 		items = append(items, u)
 	}
 	return items, nil
+}
+
+// WindowFull applies the daily return limit and the shared crew overlap in both directions.
+func WindowFull(usage map[Slot]int, s Slot, staffedLimit int) bool {
+	ret := calendar.ReturnWindow(s.Date)
+	if s.WindowID == ret.ID {
+		if usage[s] >= 1 {
+			return true
+		}
+		for _, id := range calendar.ReturnBlockWindows(s.Date, s.WindowID)[1:] {
+			if usage[Slot{s.Date, id}] > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	if usage[s] >= staffedLimit {
+		return true
+	}
+	if usage[Slot{s.Date, ret.ID}] <= 0 {
+		return false
+	}
+	win, ok := calendar.DefaultConfig().FindWindow(s.WindowID, false)
+	return ok && win.Overlaps(ret)
 }
 
 func decodeCounts(row item) (map[string]int, error) {

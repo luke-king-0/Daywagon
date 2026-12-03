@@ -51,6 +51,9 @@ const days = (windows: typeof DELIVERY, deliveryWindows?: typeof DELIVERY) =>
       available: isSat,
       fits: true,
       pickupFits: true,
+      returnWindows: [
+        { id: 'return-1000', label: '10–10:30 am', available: true },
+      ],
     };
   });
 
@@ -519,7 +522,7 @@ describe('self-pickup changed after dates were chosen', () => {
       selfPickup: true,
       selfReturn: true,
       dropoffWindow: 'pickup-sat-am',
-      pickupWindow: 'sat-pm',
+      pickupWindow: 'return-1000',
     });
     await fillContactAndPay();
     await waitFor(() => expect(bookings).toHaveLength(1));

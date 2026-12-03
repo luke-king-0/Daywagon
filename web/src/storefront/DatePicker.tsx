@@ -64,13 +64,12 @@ function hasOpenWindow(day: AvailabilityDay): boolean {
 }
 
 // The days with windows that a booking dropped off on `drop` could be picked up on. A pickup P is feasible when
-// the need fits on every day drop..P-1, pickupFits holds on P (it covers P and the cleaning buffer), and—unless the
-// customer returns the kit themselves—at least one collection window is open on P.
+// the need fits on every day drop..P-1, pickupFits holds on P (including the cleaning buffer),
+// and a collection or return window is open on P.
 export function pickupOptions(
   days: AvailabilityDay[],
   drop: string,
   planDays: number,
-  selfReturn = false,
 ): DayOption[] {
   const byDate = new Map(days.map((d) => [d.date, d]));
   const out: DayOption[] = [];
@@ -79,7 +78,7 @@ export function pickupOptions(
     fitsSoFar = fitsSoFar && byDate.get(addDays(drop, k - 1))?.fits === true;
     const day = byDate.get(addDays(drop, k));
     if (!day || day.windows.length === 0) continue;
-    const windowOpen = selfReturn || hasOpenWindow(day);
+    const windowOpen = hasOpenWindow(day);
     const enabled = fitsSoFar && day.pickupFits && windowOpen;
     if (!enabled && windowOpen && !day.blocked) {
       const limits = { ...day.pickupShortages };
@@ -105,7 +104,6 @@ export function dropoffOptions(
   days: AvailabilityDay[],
   pickDays: AvailabilityDay[],
   planDays: number,
-  selfReturn = false,
 ): DayOption[] {
   return days
     .filter((d) => d.windows.length > 0)
@@ -114,9 +112,7 @@ export function dropoffOptions(
       enabled:
         day.available &&
         hasOpenWindow(day) &&
-        pickupOptions(pickDays, day.date, planDays, selfReturn).some(
-          (o) => o.enabled,
-        ),
+        pickupOptions(pickDays, day.date, planDays).some((o) => o.enabled),
     }));
 }
 
@@ -149,6 +145,16 @@ function windowReasonText(reason?: AvailabilityWindow['reason']): string {
 // from the same response, so no second call is needed.
 export function collectionDays(days: AvailabilityDay[]): AvailabilityDay[] {
   return days.map((d) => ({ ...d, windows: d.deliveryWindows ?? [] }));
+}
+
+function inboundDays(
+  days: AvailabilityDay[],
+  selfPickup: boolean,
+  selfReturn: boolean,
+) {
+  const inbound = selfPickup ? collectionDays(days) : days;
+  if (!selfReturn) return inbound;
+  return inbound.map((d) => ({ ...d, windows: d.returnWindows ?? [] }));
 }
 
 // ---- Party rentals: one party date, then a delivery window and a collection window around it. ----
@@ -187,13 +193,16 @@ export function partyDeliveryDays(
 export function partyCollectionDays(
   days: AvailabilityDay[],
   party: string,
+  selfReturn = false,
 ): AvailabilityDay[] {
   const byDate = new Map(days.map((d) => [d.date, d]));
   const dates = [addDays(party, 1)];
   if (weekdayOf(party) === SAT) dates.push(addDays(party, 2));
   return dates.flatMap((date) => {
     const day = byDate.get(date);
-    return day && day.windows.length > 0 ? [day] : [];
+    if (!day) return [];
+    const windows = selfReturn ? (day.returnWindows ?? []) : day.windows;
+    return windows.length > 0 ? [{ ...day, windows }] : [];
   });
 }
 
@@ -216,22 +225,28 @@ export function partyCollectionsFor(
   days: AvailabilityDay[],
   party: string,
   drop: string,
+  selfReturn = false,
 ): DayOption[] {
-  return partyCollectionDays(days, party).map((day) => ({
+  return partyCollectionDays(days, party, selfReturn).map((day) => ({
     day,
     enabled: partyFeasible(days, drop, day.date) && hasOpenWindow(day),
   }));
 }
 
 // The Friday, Saturday and Sunday party dates, enabled when some delivery window and collection/return window fit.
-export function partyOptions(days: AvailabilityDay[]): DayOption[] {
+export function partyOptions(
+  days: AvailabilityDay[],
+  selfReturn = false,
+): DayOption[] {
   return days
     .filter((d) => [FRI, SAT, SUN].includes(weekdayOf(d.date)))
     .map((day) => {
       const enabled = partyDeliveryDays(days, day.date).some(
         (dd) =>
           dd.windows.some((w) => w.available !== false) &&
-          partyCollectionsFor(days, day.date, dd.date).some((o) => o.enabled),
+          partyCollectionsFor(days, day.date, dd.date, selfReturn).some(
+            (o) => o.enabled,
+          ),
       );
       return { day, enabled };
     });
@@ -576,18 +591,23 @@ const openDay = (options: DayOption[], date: string | null) =>
 function stillOpen(
   choice: Choice | null,
   day: AvailabilityDay | undefined,
-  noAppointment = false,
 ): Choice | null {
   if (!day || !choice) return null;
   const w = day.windows.find(
-    (w) => w.id === choice.windowId && (noAppointment || w.available !== false),
+    (w) => w.id === choice.windowId && w.available !== false,
   );
   return w ? { ...choice, label: shortLabel(w.label) } : null;
 }
 
-function partyDeliveryChoices(days: AvailabilityDay[], partyDate: string) {
+function partyDeliveryChoices(
+  days: AvailabilityDay[],
+  partyDate: string,
+  selfReturn: boolean,
+) {
   return partyDeliveryDays(days, partyDate).filter((d) =>
-    partyCollectionsFor(days, partyDate, d.date).some((o) => o.enabled),
+    partyCollectionsFor(days, partyDate, d.date, selfReturn).some(
+      (o) => o.enabled,
+    ),
   );
 }
 
@@ -602,10 +622,10 @@ function reconcileTrip(
   if (!draft.dropDay && !draft.partyDate) return draft;
   if (isParty) {
     const partyDate = draft.partyDate;
-    if (!partyDate || !openDay(partyOptions(days), partyDate))
+    if (!partyDate || !openDay(partyOptions(days, selfReturn), partyDate))
       return EMPTY_TRIP;
     const date = draft.dropDay;
-    const delivery = partyDeliveryChoices(days, partyDate).find(
+    const delivery = partyDeliveryChoices(days, partyDate, selfReturn).find(
       (d) => d.date === date && hasOpenWindow(d),
     );
     const drop = stillOpen(draft.drop, delivery);
@@ -613,7 +633,7 @@ function reconcileTrip(
       draft.pick,
       delivery &&
         openDay(
-          partyCollectionsFor(days, partyDate, delivery.date),
+          partyCollectionsFor(days, partyDate, delivery.date, selfReturn),
           draft.pickDay,
         ),
     );
@@ -625,17 +645,17 @@ function reconcileTrip(
       pick,
     };
   }
-  const pickDays = selfPickup ? collectionDays(days) : days;
+  const pickDays = inboundDays(days, selfPickup === true, selfReturn);
   const delivery = openDay(
-    dropoffOptions(days, pickDays, planDays, selfReturn),
+    dropoffOptions(days, pickDays, planDays),
     draft.dropDay,
   );
   if (!delivery) return EMPTY_TRIP;
   const collection = openDay(
-    pickupOptions(pickDays, delivery.date, planDays, selfReturn),
+    pickupOptions(pickDays, delivery.date, planDays),
     draft.pickDay,
   );
-  const pick = stillOpen(draft.pick, collection, selfReturn);
+  const pick = stillOpen(draft.pick, collection);
   return {
     partyDate: null,
     dropDay: delivery.date,
@@ -656,38 +676,40 @@ export function useTripChoices(
   // A retained collection is not a complete trip until the replacement delivery time is chosen.
   const pick = drop ? draft.pick : null;
   const pickDays = useMemo(
-    () => (days && selfPickup ? collectionDays(days) : days),
-    [days, selfPickup],
+    () => days && inboundDays(days, selfPickup === true, selfReturn),
+    [days, selfPickup, selfReturn],
   );
   const dropOptions = useMemo(
     () =>
       !isParty && days && pickDays
-        ? dropoffOptions(days, pickDays, planDays, selfReturn)
+        ? dropoffOptions(days, pickDays, planDays)
         : [],
-    [isParty, days, pickDays, planDays, selfReturn],
+    [isParty, days, pickDays, planDays],
   );
   const pickOptions = useMemo(
     () =>
       !isParty && drop && pickDays
-        ? pickupOptions(pickDays, drop.date, planDays, selfReturn)
+        ? pickupOptions(pickDays, drop.date, planDays)
         : [],
-    [isParty, pickDays, drop, planDays, selfReturn],
+    [isParty, pickDays, drop, planDays],
   );
   const partyDayOptions = useMemo(
-    () => (isParty && days ? partyOptions(days) : []),
-    [isParty, days],
+    () => (isParty && days ? partyOptions(days, selfReturn) : []),
+    [isParty, days, selfReturn],
   );
   const partyDeliveries = useMemo(
     () =>
-      isParty && days && partyDate ? partyDeliveryChoices(days, partyDate) : [],
-    [isParty, days, partyDate],
+      isParty && days && partyDate
+        ? partyDeliveryChoices(days, partyDate, selfReturn)
+        : [],
+    [isParty, days, partyDate, selfReturn],
   );
   const partyCollections = useMemo(
     () =>
       isParty && days && partyDate && drop
-        ? partyCollectionsFor(days, partyDate, drop.date)
+        ? partyCollectionsFor(days, partyDate, drop.date, selfReturn)
         : [],
-    [isParty, days, partyDate, drop],
+    [isParty, days, partyDate, drop, selfReturn],
   );
 
   return {
@@ -953,9 +975,7 @@ export function useDateSelection({
     ? `${party && partyDate ? `Party ${formatDay(partyDate)} · ` : ''}${firstStopLabel(selfPickup)} ${formatDay(drop.date)}${selfPickup ? ' · ' : ', '}${drop.label}` +
       (pick
         ? selfReturn
-          ? party
-            ? ` · Return ${formatDay(pick.date)}, ${pick.label}`
-            : ` · Return by ${formatDay(pick.date)}`
+          ? ` · Return ${formatDay(pick.date)}, ${pick.label}`
           : ` · Collection ${formatDay(pick.date)}, ${pick.label}`
         : '')
     : '';
@@ -1106,7 +1126,7 @@ export function DayChoices({
     if (selected) {
       rentalNote = scheduledRental(drop.date, selected, sel.planDays);
     } else {
-      const stop = selfReturn ? 'return-by date' : 'collection';
+      const stop = selfReturn ? 'return date' : 'collection';
       rentalNote = `Suggested ${stop}: ${formatDay(suggested)}. `;
       rentalNote += shorter
         ? `The longest stay available on this start date is ${duration}. Your plan covers up to ${sel.planDays} days. Try a different start date for the full length.`
@@ -1165,7 +1185,7 @@ export function DayChoices({
       {drop && (
         <div class="dp-next">
           <h2 class="dp-step" tabIndex={-1} ref={pickHeadRef}>
-            2. {selfReturn ? 'Return by' : 'Collection day'}
+            2. {selfReturn ? 'Return day' : 'Collection day'}
           </h2>
           {sel.anyPickup ? (
             <>
@@ -1175,7 +1195,7 @@ export function DayChoices({
                 </p>
               )}
               <DayCalendar
-                label={selfReturn ? 'Return-by day' : 'Collection day'}
+                label={selfReturn ? 'Return day' : 'Collection day'}
                 options={sel.pickOptions}
                 selected={pickDay}
                 suggested={suggested}
@@ -1187,7 +1207,7 @@ export function DayChoices({
                   const opt = sel.pickOptions.find((o) => o.day.date === date);
                   if (!opt) return;
                   if (selfReturn) {
-                    // Self-return needs only the day, so the date itself is the choice.
+                    // The chosen date has one fixed return appointment.
                     const w = opt.day.windows[0];
                     sel.choosePick({
                       date,
@@ -1367,13 +1387,11 @@ function Appointments({
           </li>
         )}
         <li>
-          <strong>
-            {selfReturn ? (isParty ? 'Return' : 'Return by') : 'Collection'}
-          </strong>
+          <strong>{selfReturn ? 'Return' : 'Collection'}</strong>
           {pick ? (
             <>
               <time dateTime={pick.date}>{formatLongDay(pick.date)}</time>
-              {(!selfReturn || isParty) && <span>{pick.label}</span>}
+              <span>{pick.label}</span>
             </>
           ) : (
             <span>Not selected yet</span>

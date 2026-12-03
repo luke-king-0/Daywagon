@@ -111,7 +111,7 @@ func Confirmation(b bookings.Booking, d Details) Message {
 	drop := confirmationWindow(d.DropoffWindowLabel, b.Trip.DropoffWindow, b.SelfPickup)
 	pick := confirmationWindow(d.PickupWindowLabel, b.Trip.PickupWindow, b.SelfReturn)
 	if b.SelfReturn {
-		if isParty(b) {
+		if isParty(b) || calendar.IsReturnWindow(b.Trip.PickupWindow) {
 			inbound = "Return"
 		} else {
 			pick = ""
