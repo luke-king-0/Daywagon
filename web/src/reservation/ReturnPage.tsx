@@ -60,13 +60,12 @@ function LastStop({ b }: { b: Booking }) {
       </li>
     );
   }
+  const address =
+    b.collectionAddress ?? (b.product === 'party' ? b.dropAddress : undefined);
   return (
     <li class="route-stop" data-route-tone="pickup">
       Collection: {formatDay(b.pickupDate)}, {shortLabel(b.pickupWindowLabel)}
-      {b.collectionAddress &&
-        !(b.product === 'party' && b.collectionAddress === b.dropAddress) && (
-          <span class="receipt-address">{b.collectionAddress}</span>
-        )}
+      {address && <span class="receipt-address">{address}</span>}
     </li>
   );
 }
@@ -94,7 +93,10 @@ function Trip({ b }: { b: Booking }) {
           <strong>Party date:</strong> {formatDay(b.partyDate)}
         </p>
       )}
-      <ul class="rp-trip route-rail" aria-label="Booking stops">
+      <ul
+        class="rp-trip route-rail handoff-pass-stops"
+        aria-label="Booking stops"
+      >
         <li
           class="route-stop"
           data-route-tone={b.selfPickup ? undefined : 'drop'}
@@ -517,8 +519,8 @@ function BookingView({ b, bookingId }: { b: Booking; bookingId: string }) {
         <Shell title="Booking confirmed" confirmed>
           <Trip b={b} />
           <PartyCard b={b} />
-          <MoneyCard b={b} />
           <CalendarDownload booking={b} />
+          <MoneyCard b={b} />
           <ManageCard bookingId={bookingId} />
           <CrossSell b={b} />
           <Home />

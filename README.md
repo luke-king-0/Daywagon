@@ -66,7 +66,7 @@ or changed email subscription still needs the owner to confirm it.
 
 ### Phone layout smoke check
 
-Build the site and run the headless Chromium check at 360, 390 and 430px. Install Playwright Core in a temporary
+Build the site and run the headless Chromium check at 320, 390, 768 and 1280px. Install Playwright Core in a temporary
 directory and use its matching browser.
 
 ```sh

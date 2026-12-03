@@ -64,7 +64,7 @@ export function Cta(props: {
   party?: boolean;
   onClick: () => void;
   disabled?: boolean;
-  // The id of the text that says why the button is disabled.
+  // The price or the reason dates cannot be selected.
   describedBy?: string;
 }) {
   return (
@@ -72,7 +72,7 @@ export function Cta(props: {
       type="button"
       class="cta"
       disabled={props.disabled}
-      aria-describedby={props.disabled ? props.describedBy : undefined}
+      aria-describedby={props.describedBy}
       onClick={props.onClick}
     >
       {props.addressAction ??
@@ -118,7 +118,11 @@ export function PriceHeadline({
   return (
     <div class="price-hero">
       <p class="price-label">
-        {lastPrice ? 'Last quoted total' : 'Your total, all in'}
+        {lastPrice
+          ? 'Last quoted total'
+          : quote.needsReview
+            ? 'Estimated total, including tax'
+            : 'Your total, all in'}
       </p>
       <div class="price-total">
         {active && (
@@ -126,7 +130,7 @@ export function PriceHeadline({
             {formatMoney(active.from)}
           </span>
         )}
-        <p aria-live="polite" aria-atomic="true">
+        <p id="quote-ticket-total" aria-live="polite" aria-atomic="true">
           <span
             key={total}
             class={active ? 'price-total-incoming' : undefined}
@@ -141,7 +145,9 @@ export function PriceHeadline({
       {quote.needsReview ? (
         <p class="review">
           Over {reviewMiles} road miles. We&apos;ll confirm within a day.
-          Nothing is charged until we confirm.
+          Nothing is charged until we confirm. If confirmed,{' '}
+          {dollars(quote.depositCents)} deposit and{' '}
+          {dollars(quote.dueLaterCents)} balance.
         </p>
       ) : (
         <div class="price-payment">

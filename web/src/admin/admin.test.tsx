@@ -1296,10 +1296,28 @@ describe('more booking and day paths', () => {
       screen.getByText('Customer pick-up', { selector: 'dt' }),
     ).toBeTruthy();
     expect(
-      screen.getByText('Customer return', { selector: 'dt' }),
-    ).toBeTruthy();
+      screen.getByText('Customer return by', { selector: 'dt' })
+        .nextElementSibling?.textContent,
+    ).toBe('Sat Dec 12');
     expect(screen.getByText('Sat Dec 5, 8–11 AM')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Directions' })).toBeNull();
+  });
+
+  it('shows the booked time for a party self-return', async () => {
+    stub(
+      signedIn({
+        'GET /api/admin/bookings/abc': json({
+          ...BOOKING,
+          product: 'party',
+          selfReturn: true,
+        }),
+      }),
+    );
+    open('#/admin/booking/abc');
+    expect(
+      (await screen.findByText('Customer return', { selector: 'dt' }))
+        .nextElementSibling?.textContent,
+    ).toBe('Sat Dec 12, 1–4 PM');
   });
 
   it('pairs customer pickup and doorstep collection with their own appointments', async () => {

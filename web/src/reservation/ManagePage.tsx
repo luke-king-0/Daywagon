@@ -156,30 +156,28 @@ function Trip({ b }: { b: ManageBooking }) {
     <section class="mp-card" aria-labelledby="mp-trip">
       <h2 id="mp-trip">{isParty ? 'Your party rental' : 'Your trip'}</h2>
       <dl>
+        <Row label="Equipment">
+          {isParty ? partyEquipment(b.items ?? {}) : countsText({ ...b.packs })}
+        </Row>
         {isParty && b.partyDate && (
           <Row label="Party date">{formatDay(b.partyDate)}</Row>
         )}
+      </dl>
+      <dl class="handoff-pass-stops">
         <Row label={firstStopLabel(b.selfPickup)}>
           {formatDay(b.dropoffDate)}, {shortLabel(b.dropoffWindowLabel)}
+          {!b.selfPickup && b.dropoffLabel && (
+            <span class="receipt-address">{b.dropoffLabel}</span>
+          )}
         </Row>
-        <Row label={last[0]}>{last[1]}</Row>
-        {isParty ? (
-          <Row label="Items">{partyEquipment(b.items ?? {})}</Row>
-        ) : (
-          <Row label="Kit">{countsText({ ...b.packs })}</Row>
-        )}
-        {isParty ? (
-          b.dropoffLabel && <Row label="Party address">{b.dropoffLabel}</Row>
-        ) : (
-          <>
-            {b.dropoffLabel && (
-              <Row label="Delivery address">{b.dropoffLabel}</Row>
-            )}
-            {b.pickupLabel && (
-              <Row label="Collection address">{b.pickupLabel}</Row>
-            )}
-          </>
-        )}
+        <Row label={last[0]}>
+          {last[1]}
+          {!b.selfReturn && (
+            <span class="receipt-address">
+              {b.pickupLabel ?? (isParty ? b.dropoffLabel : undefined)}
+            </span>
+          )}
+        </Row>
       </dl>
       {(b.selfPickup || b.selfReturn) && b.handoff && (
         <div class="rp-handoff">

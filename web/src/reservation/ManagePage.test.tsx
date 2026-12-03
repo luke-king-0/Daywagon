@@ -1515,13 +1515,17 @@ describe('party rentals', () => {
     },
   ];
 
-  it('shows party items, party date, single party address and 48-hour policy', async () => {
-    stub({ [`GET ${MANAGE}`]: json(partyView()) });
+  it('shows party items, party date, party address at each handoff and 48-hour policy', async () => {
+    stub({ [`GET ${MANAGE}`]: json(partyView({ pickupLabel: undefined })) });
     open();
     await screen.findByText('Your party rental');
     expect(screen.getByText('24 chairs, 4 6 ft tables, 1 cooler')).toBeTruthy();
-    expect(screen.getByText('Party address')).toBeTruthy();
-    expect(screen.getByText('125 Main St, Batavia, OH')).toBeTruthy();
+    for (const label of ['Delivery', 'Collection']) {
+      const row = screen.getByText(label, {
+        selector: 'dt',
+      }).nextElementSibling!;
+      expect(row.textContent).toContain('125 Main St, Batavia, OH');
+    }
     expect(screen.queryByText('Collection address')).toBeNull();
     expect(screen.getByText(/Cancel 48\+ hours before delivery/)).toBeTruthy();
   });
