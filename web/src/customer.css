@@ -75,9 +75,14 @@ button:enabled {
   position: absolute;
   z-index: 8;
   inset: 100% 0 auto;
+  max-height: min(14rem, 42dvh, var(--available-height, 42dvh));
   margin: 2px 0 0;
   background: var(--surface);
   box-shadow: 0 8px 20px rgb(20 32 26 / 14%);
+}
+.address-popover .suggestions-above {
+  inset: auto 0 100%;
+  margin: 0 0 2px;
 }
 .owner-signin {
   width: min(100%, 26rem);

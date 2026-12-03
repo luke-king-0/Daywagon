@@ -55,6 +55,7 @@ export function AddressField({
   const pickSeq = useRef(0);
   const lastSuggestion = useRef<Suggestion | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLUListElement>(null);
   const editor = useRef<HTMLDivElement>(null);
   // The latest callback, so the listener below, added once, never calls a stale one.
   const leave = useRef(onLeave);
@@ -150,6 +151,34 @@ export function AddressField({
   }
 
   const listShown = open && lookup === 'ok';
+
+  // A phone keyboard can shrink or pan the visible viewport without resizing the page.
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport;
+    const menu = list.current;
+    const field = input.current;
+    if (!listShown || !viewport || !menu || !field) return;
+    const placeMenu = () => {
+      const bounds = field.getBoundingClientRect();
+      const above = bounds.top - viewport.offsetTop - 8;
+      const below = viewport.offsetTop + viewport.height - bounds.bottom - 8;
+      const useAbove = below < menu.scrollHeight && above > below;
+      menu.classList.toggle('suggestions-above', useAbove);
+      menu.style.setProperty(
+        '--available-height',
+        Math.max(0, useAbove ? above : below) + 'px',
+      );
+    };
+    placeMenu();
+    viewport.addEventListener('resize', placeMenu);
+    viewport.addEventListener('scroll', placeMenu);
+    window.addEventListener('scroll', placeMenu);
+    return () => {
+      viewport.removeEventListener('resize', placeMenu);
+      viewport.removeEventListener('scroll', placeMenu);
+      window.removeEventListener('scroll', placeMenu);
+    };
+  }, [listShown, suggestions]);
 
   function onKeyDown(e: KeyboardEvent) {
     if (e.key === 'Escape') {
@@ -249,6 +278,7 @@ export function AddressField({
           )}
         </div>
         <ul
+          ref={list}
           id={listId}
           role="listbox"
           aria-label={`${label} suggestions`}

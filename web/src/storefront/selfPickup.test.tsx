@@ -252,6 +252,30 @@ describe('self-pickup on the quote screen', () => {
     return s;
   }
 
+  it('names who handles each trip as the customer changes the two switches independently', async () => {
+    stub(true);
+    render(<App />);
+    const pickup = await screen.findByRole('switch', PICKUP_SWITCH);
+    const end = screen.getByRole('switch', RETURN_SWITCH);
+    const summary = screen.getByText(/^We do both\./);
+    fireEvent.click(end);
+    expect(summary.textContent).toBe(
+      'We deliver to your starting address. You return the kit at Amelia Library lot.',
+    );
+    fireEvent.click(pickup);
+    expect(summary.textContent).toBe(
+      'You pick up and return at Amelia Library lot.',
+    );
+    fireEvent.click(end);
+    expect(summary.textContent).toBe(
+      'You pick up at Amelia Library lot. We collect from your new address.',
+    );
+    fireEvent.click(pickup);
+    expect(summary.textContent).toBe(
+      'We do both. We deliver to your starting address and collect from your new address.',
+    );
+  });
+
   it('offers the choice off by default, with the credit, the avoided mileage and the spot', async () => {
     await quoted();
     const sw = screen.getByRole('switch', PICKUP_SWITCH);

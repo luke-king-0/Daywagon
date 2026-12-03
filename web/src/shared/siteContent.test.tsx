@@ -119,7 +119,9 @@ describe('landing with published content', () => {
     expect(screen.getByText('What if a tote is damaged or lost?')).toBeTruthy();
     expect(screen.getByText('D')).toBeTruthy();
     expect(
-      screen.getByText('Need longer? Message us before your collection day. L'),
+      screen.getByText(
+        'Contact Daywagon before your return date to ask for extra days. We’ll check availability and confirm the price before you decide. L',
+      ),
     ).toBeTruthy();
   });
 

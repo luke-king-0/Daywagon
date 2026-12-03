@@ -138,8 +138,8 @@ async function mock(route) {
             lines: [
               {
                 code: 'chairs',
-                label: '24 × White folding chair',
-                amountCents: 6000,
+                label: '16 × White folding chair',
+                amountCents: 4000,
                 why: 'One weekend',
               },
               {
@@ -168,10 +168,10 @@ async function mock(route) {
               },
             ],
             trips: [{ ...quote.trips[1], kind: 'dropoff' }, quote.trips[1]],
-            subtotalCents: 20400,
-            taxCents: 1377,
-            totalCents: 21777,
-            dueLaterCents: 19277,
+            subtotalCents: 18400,
+            taxCents: 1242,
+            totalCents: 19642,
+            dueLaterCents: 17142,
           },
         });
       }
@@ -214,6 +214,19 @@ async function mock(route) {
       });
     }
     case '/api/places/suggest': {
+      if (url.searchParams.get('q') === 'party test') {
+        return route.fulfill({
+          json: {
+            suggestions: [
+              ...Array.from({ length: 4 }, (_, i) => ({
+                ...drop,
+                label: i + 1 + ' Elm Street',
+              })),
+              pick,
+            ],
+          },
+        });
+      }
       const { label, placeId } =
         url.searchParams.get('q') === 'pickup test' ? pick : drop;
       return route.fulfill({ json: { suggestions: [{ label, placeId }] } });
@@ -449,16 +462,46 @@ async function inspect(browser, width) {
         '$40 flat for delivery and collection, plus $2 per road mile beyond 12 each way.',
       )
       .waitFor();
-    await page.getByRole('button', { name: /^24 guests, / }).click();
+    await page.getByRole('button', { name: /^16 guests, / }).click();
     const partyAddress = page.getByRole('combobox', { name: 'Party address' });
-    await partyAddress.fill('pickup test');
+    if (width < 850) {
+      await page.getByRole('button', { name: 'Enter party address' }).tap();
+      assert.ok(
+        await partyAddress.evaluate((el) => el === document.activeElement),
+      );
+      await page.setViewportSize({ width, height: 400 });
+    }
+    await partyAddress.fill('party test');
+    if (width < 850) {
+      const list = page.getByRole('listbox', {
+        name: 'Party address suggestions',
+      });
+      await list.waitFor();
+      assert.ok(
+        await list.evaluate((el) => {
+          const bounds = el.getBoundingClientRect();
+          const { offsetTop, height } = visualViewport;
+          return (
+            bounds.height >= 44 &&
+            bounds.top >= offsetTop &&
+            bounds.bottom <= offsetTop + height
+          );
+        }),
+        'the party address suggestions fit above the simulated keyboard',
+      );
+    }
     await page.getByRole('option', { name: pick.label }).click();
     await page
       .getByRole('button', { name: 'Edit party address', exact: true })
       .waitFor();
-    await page.getByText('$217.77', { exact: true }).first().waitFor();
+    if (width < 850) await page.setViewportSize({ width, height });
+    await page.getByText('$196.42', { exact: true }).first().waitFor();
     await page.getByText('Price breakdown').click();
-    await page.getByText('$40.00', { exact: true }).waitFor();
+    await page
+      .locator('.line')
+      .filter({ hasText: 'Flat fee for both trips' })
+      .getByText('$40.00', { exact: true })
+      .waitFor();
     await page.getByText('$56.00', { exact: true }).waitFor();
     await page.getByText('View route map').click();
     await map.locator('.map-pill').getByText('Party location').waitFor();
@@ -471,9 +514,11 @@ async function inspect(browser, width) {
       path: join(output, width + '-party.png'),
       fullPage: true,
     });
-    await page.getByRole('button', { name: 'Pick your party date' }).click();
+    await page
+      .getByRole('button', { name: 'Check dates for 16 chairs, 4 6 ft tables' })
+      .click();
     const order = page.getByRole('region', { name: 'Your rental' });
-    await order.getByText('24 chairs, 4 6-foot tables').waitFor();
+    await order.getByText('16 chairs, 4 6 ft tables').waitFor();
     await order.getByText(pick.label).waitFor();
     const hold = page.getByRole('button', { name: 'Hold these dates' });
     assert.ok(await hold.isDisabled());

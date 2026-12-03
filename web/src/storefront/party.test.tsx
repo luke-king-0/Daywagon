@@ -321,7 +321,11 @@ describe('party rentals', () => {
     expect(within(equipment).getByText('$43')).toBeTruthy();
     expect(screen.getByText('$83.00')).toBeTruthy();
     expect(bodies['/api/quote']).toBeUndefined();
+    const summary = screen.getByText(
+      'We do both. We deliver to your event address and collect from the same place.',
+    );
     fireEvent.click(screen.getByRole('switch', { name: /pick up and return/ }));
+    expect(summary.textContent).toMatch(/^You pick up and return at /);
     expect(
       screen.getByText('$35 equipment minimum for pick-up and return.'),
     ).toBeTruthy();

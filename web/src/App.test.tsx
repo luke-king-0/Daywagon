@@ -624,7 +624,9 @@ describe('landing and home-size helper', () => {
       screen.queryByRole('heading', { name: 'Local and owner-run in Amelia' }),
     ).toBeNull();
     expect(
-      screen.getByText('Need longer? Message us before your collection day.'),
+      screen.getByText(
+        'Contact Daywagon before your return date to ask for extra days. We’ll check availability and confirm the price before you decide.',
+      ),
     ).toBeTruthy();
     // FAQ must not refer landing visitors to a hidden "under the map" control before quoting.
     expect(screen.queryByText(/under the map/i)).toBeNull();
@@ -775,6 +777,7 @@ describe('pricing from the API', () => {
     expect(
       await screen.findByText(
         'Save $33 before tax. $15 off plus $18 in collection mileage (9 mi past our free miles).',
+        { exact: false },
       ),
     ).toBeTruthy();
     expect(

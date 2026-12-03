@@ -85,7 +85,7 @@ function faqs(p: Pricing): { q: string; a: string }[] {
       : []),
     {
       q: 'What if I need to keep them longer?',
-      a: `Need longer? Message us before your collection day.${
+      a: `Contact Daywagon before your return date to ask for extra days. We’ll check availability and confirm the price before you decide.${
         lateFeePolicy ? ` ${lateFeePolicy}` : ''
       }`,
     },

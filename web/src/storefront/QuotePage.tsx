@@ -780,6 +780,19 @@ export function QuotePage() {
     if (held) show('details', 'push');
   };
 
+  const handoffSpot = pricing.handoffLabel ?? 'our location';
+  let serviceSummary: string;
+  if (selfPickup && selfReturn) {
+    serviceSummary = `You pick up and return at ${handoffSpot}.`;
+  } else if (selfPickup) {
+    serviceSummary = `You pick up at ${handoffSpot}. We collect from your new address.`;
+  } else if (selfReturn) {
+    serviceSummary = `We deliver to your starting address. You return the kit at ${handoffSpot}.`;
+  } else {
+    serviceSummary = party
+      ? 'We do both. We deliver to your event address and collect from the same place.'
+      : 'We do both. We deliver to your starting address and collect from your new address.';
+  }
   const baseSaving = dollars(pricing.selfReturnDiscountCents);
   let savingText = `Save ${baseSaving} and skip any collection mileage fees.`;
   if (saving) {
@@ -793,19 +806,16 @@ export function QuotePage() {
       label="I'll return it myself"
       checked={selfReturn}
       onToggle={() => setSelfReturn(!selfReturn)}
-      sub={savingText}
+      sub={`Return the kit at ${handoffSpot}. ${savingText}`}
     />
   );
   const basePickupSaving = dollars(pricing.selfPickupDiscountCents);
-  const spotText = pricing.handoffLabel
-    ? `at ${pricing.handoffLabel}`
-    : 'at our spot';
-  let pickupText = `You pick it up ${spotText}. Save ${basePickupSaving} and skip any delivery mileage fees.`;
+  let pickupText = `You pick it up at ${handoffSpot}. Save ${basePickupSaving} and skip any delivery mileage fees.`;
   if (dropSavingNow) {
     pickupText =
       dropSavingNow.feeCents > 0
-        ? `You pick it up ${spotText}. Save ${dollars(pricing.selfPickupDiscountCents + dropSavingNow.feeCents)} before tax. ${basePickupSaving} off plus ${dollars(dropSavingNow.feeCents)} in delivery mileage (${dropSavingNow.billableMiles} mi past our free miles).`
-        : `You pick it up ${spotText}. Save ${basePickupSaving}. No delivery trip.`;
+        ? `You pick it up at ${handoffSpot}. Save ${dollars(pricing.selfPickupDiscountCents + dropSavingNow.feeCents)} before tax. ${basePickupSaving} off plus ${dollars(dropSavingNow.feeCents)} in delivery mileage (${dropSavingNow.billableMiles} mi past our free miles).`
+        : `You pick it up at ${handoffSpot}. Save ${basePickupSaving}. No delivery trip.`;
   }
   const selfPickupSwitch = pickupAvailable ? (
     <ServiceSwitch
@@ -838,7 +848,7 @@ export function QuotePage() {
         if (!selfPickup && editing === 'drop') setEditing(null);
         setPartySelf(!partySelf);
       }}
-      sub={`Pick up and return at ${pricing.handoffLabel ?? 'our spot'}. No delivery fee.`}
+      sub={`Pick up and return at ${handoffSpot}. No delivery fee.`}
     />
   ) : null;
 
@@ -959,11 +969,10 @@ export function QuotePage() {
                   class="addresses storefront-panel"
                   aria-labelledby="addresses-title"
                 >
-                  <h2 id="addresses-title">
-                    {pickupAvailable
-                      ? 'Delivery or pick-up'
-                      : 'Delivery & collection'}
-                  </h2>
+                  <h2 id="addresses-title">How will you get your rental?</h2>
+                  <p class="storefront-hint" aria-live="polite">
+                    {serviceSummary}
+                  </p>
                   {party && partyCfg && !selfPickup && (
                     <p class="storefront-hint">
                       {dollars(partyCfg.deliveryCents)} flat for delivery and
@@ -978,17 +987,6 @@ export function QuotePage() {
                       {selfPickupSwitch}
                       {selfReturnSwitch}
                     </>
-                  )}
-                  {!party && (
-                    <p class="storefront-hint">
-                      {selfPickup && selfReturn
-                        ? 'Pick up and return at our location.'
-                        : selfPickup
-                          ? 'Pick up the kit yourself. We collect it from your new address.'
-                          : selfReturn
-                            ? 'We deliver to your starting address. You return the kit.'
-                            : 'We deliver to your starting address and collect from your new address.'}
-                    </p>
                   )}
                   {/* Separate hidden slots keep moving and party addresses (and typed drafts) independent across mode switches. */}
                   <AddressSlot
