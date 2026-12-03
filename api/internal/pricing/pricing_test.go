@@ -53,10 +53,10 @@ func TestBillableMiles(t *testing.T) {
 		{"zero", 0, 0, 0, 0, 0},
 		{"inside free", 9.2, 10, 0, 0, 9.2},
 		{"exactly 12.0", 12.0, 12, 0, 0, 12},
-		{"12.01 bills 1", 12.01, 13, 1, 200, 12},
-		{"14.0", 14.0, 14, 2, 400, 14},
-		{"20.2 rounds up", 20.2, 21, 9, 1800, 20.2},
-		{"far", 40.5, 41, 29, 5800, 40.5},
+		{"12.01 bills 1", 12.01, 13, 1, 250, 12},
+		{"14.0", 14.0, 14, 2, 500, 14},
+		{"20.2 rounds up", 20.2, 21, 9, 2250, 20.2},
+		{"far", 40.5, 41, 29, 7250, 40.5},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -76,8 +76,8 @@ func TestQuoteDistanceLines(t *testing.T) {
 		fee      int64
 	}{
 		{"12.0 mi", 12, 0, 0},
-		{"12.01 mi", 12.01, 1, 200},
-		{"14 mi", 14, 2, 400},
+		{"12.01 mi", 12.01, 1, 250},
+		{"14 mi", 14, 2, 500},
 		{"9 mi", 9, 0, 0},
 	}
 	for _, tt := range tests {
@@ -104,7 +104,7 @@ func TestPickupWhyAndSubtotal(t *testing.T) {
 		t.Fatal(err)
 	}
 	l, _ := lineByCode(r, "pickup_distance")
-	if l.Label != "Collection distance" || l.Why != "Collection: 21 road mi, 9 mi beyond included mileage" || r.SubtotalCents != 13900+1800 {
+	if l.Label != "Collection distance" || l.Why != "Collection: 21 road mi, 9 mi beyond included mileage" || r.SubtotalCents != 13900+2250 {
 		t.Fatalf("line %+v subtotal %d", l, r.SubtotalCents)
 	}
 	if _, ok := lineByCode(r, "dropoff_distance"); ok {
@@ -125,7 +125,7 @@ func TestNeedsReview(t *testing.T) {
 	}
 	// Review on the drop-off trip alone also counts, and still prices.
 	r, err := Quote(cfg, base(30.01, mi(0)))
-	if err != nil || !r.NeedsReview || r.Trips[0].BilledMiles != 31 || r.Trips[0].FeeCents != 3800 {
+	if err != nil || !r.NeedsReview || r.Trips[0].BilledMiles != 31 || r.Trips[0].FeeCents != 4750 {
 		t.Fatalf("dropoff review: %+v %v", r, err)
 	}
 }
@@ -342,8 +342,8 @@ func TestSelfPickupSkipsDropoffMilesAndReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Only the pickup leg's 9 billable miles are charged: 13900 - 1000 + 1800.
-	if r.NeedsReview || len(r.Trips) != 1 || r.Trips[0].Kind != "pickup" || r.SubtotalCents != 13900-1000+1800 {
+	// Only the pickup leg's 9 billable miles are charged: 13900 - 1000 + 2250.
+	if r.NeedsReview || len(r.Trips) != 1 || r.Trips[0].Kind != "pickup" || r.SubtotalCents != 13900-1000+2250 {
 		t.Fatalf("result: %+v", r)
 	}
 }

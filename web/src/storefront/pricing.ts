@@ -8,7 +8,7 @@ export const TERMS_VERSION = '2026-12-02.preview.1';
 // Shown while /api/pricing loads or if it fails. Keep in step with the API's DefaultConfig.
 export const FALLBACK_PRICING: Pricing = {
   freeRoadMiles: 12,
-  perMileCents: 200,
+  perMileCents: 250,
   reviewRoadMiles: 30,
   baseCents: 13900,
   selfReturnDiscountCents: 2000,

@@ -82,9 +82,9 @@ func TestPartyDistanceAndReview(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Quote: %v", err)
 	}
-	// 20 chairs ($65) + delivery ($40) + 2 trips * (32 - 12 = 20 mi * $2 = $40) = $185.
-	if res.SubtotalCents != 18500 || !res.NeedsReview {
-		t.Errorf("sub=%d review=%v, want 18500 true", res.SubtotalCents, res.NeedsReview)
+	// 20 chairs ($65) + delivery ($40) + 2 trips * (32 - 12 = 20 mi * $2.50 = $50) = $205.
+	if res.SubtotalCents != 20500 || !res.NeedsReview {
+		t.Errorf("sub=%d review=%v, want 20500 true", res.SubtotalCents, res.NeedsReview)
 	}
 }
 
