@@ -36,7 +36,7 @@ When Daywagon handles both ends, each visit costs 90% of its own standard zone f
 - [x] Reproduce and fix the clipped party-address menu with a simulated keyboard at 360, 390 and 430 px widths.
 - [ ] Verify the keyboard fix on a physical phone. Verify code delivery and returning from Messages once AWS is ready. Exercise payment, refund, receipt email and Manage reservation.
 - [x] Explain in the extension FAQ that Daywagon checks availability and confirms the price before the customer decides.
-- [ ] Record the approved extension and replacement charges, availability rule and contact channel. Publish them in the FAQ and terms. Decide when the balance must clear and how to handle a failed charge.
+- [ ] Resolve the remaining extension, replacement-charge procedure, contact and balance decisions in Pilot policy and support sign-off before publishing approved terms.
 - [ ] Get genuine equipment photos and measured cargo dimensions, including loose lids and dolly. Until a kit is physically verified, avoid vehicle-fit guarantees. Confirm stock under Daywagon’s control before promising an instant booking.
 - [ ] For public launch, verify branded domain, mobile payment methods, monitored support, product landing pages, actual cleaning steps, pickup directions, and return buffer. Do not claim pest-free equipment.
 - [ ] Test the offer with movers and flooring installers. For the first 5–10 paid jobs, record trips, hours, contribution, how the customer found us, and whether lost bookings were due to price, stock, fit or location.
@@ -47,6 +47,23 @@ When Daywagon handles both ends, each visit costs 90% of its own standard zone f
 - Storage contents are already insured. Founder confirmed Extra Space is good to go. No additional insurance purchase is part of this batch.
 - Revisit a smaller kit, additional party packages, a weather-reschedule promise, linen/cooler upsells and buying more stock after actual demand.
 - Defer commuter discounts, clean-return rebates, cardboard calculator, additional SMS provider/reminder sequence, automated extensions and referral discounts/QR campaigns until operating evidence supports them.
+
+## Pilot policy and support sign-off
+
+Review the consolidated [pilot draft](/?page=terms&version=2026-12-03.pilot-draft) on the local storefront. It is not linked from checkout and is not the accepted terms version. Keep the existing versioned terms intact. Do not enable live bookings until legal review and founder sign-off, the notices are published under the approved identity, and the checkout acceptance version points to the approved terms.
+
+- [ ] Confirm the public operator name and publishable business contact/address. Keep private contact details and addresses out of storefront copy. Name the person responsible for support coverage and choose an email-first or email-plus-business-text launch. Decide coverage and escalation before making a response-time promise.
+- [ ] Confirm extension increments and price, and whether to decline or manually approve requests against stock and schedule. For late, missed or inaccessible handoffs and weather, choose whether to rebook when available, cancel under the normal terms, or allow a documented exception. Decide when any clock starts and how to handle older return-by bookings. Do not advertise extra fees or weather relief until approved.
+- [ ] Approved replacement amounts are chair $15, table $50, cooler $75, tote $20 and dolly $50. Decide the damage versus normal wear threshold, whether to repair or replace, how to document condition and give notice, and how the customer reviews or disputes a proposed charge. Leave cleaning, games, separate lids and other exceptions unpriced. Review liability and the notice and authorization needed for any extra charge before use.
+- [ ] Decide the balance-clear deadline and failed-payment escalation, including when to ask the customer to use the payment link. Rehearse paid and unpaid-deposit cancellation, in-cutoff and outside-cutoff refunds, provider-pending or failed refund, and operator cancellation. Do not treat a refund request as completed or promise a bank posting date.
+- [ ] Confirm privacy disclosures against the enabled deployment and provider roles. Choose a retention period or deletion trigger for bookings, payment references, verification evidence, quotes, logs, analytics and backups. Decide how customers request access or deletion, how identity is checked without asking for a code, and who resolves requests and recordkeeping exceptions.
+- [ ] Rehearse support without sign-in for lost phones, booking lookup, requested extensions and disputes. Choose what evidence establishes ownership, who can authorize changes, and when to escalate. Test that the help link works without exposing booking details, codes or full card numbers. A verification sender is not a support inbox.
+
+### Staged communications verification (future rehearsal only)
+
+1. Approve the public domain and mailbox, confirmation sender, and monitored destination for customer replies. Check that the actual sender/reply path reaches that inbox. If replies are not monitored, approve a separate support link and make the limitation clear. Use the sandbox/capture delivery path first. Check the booking reference, both handoffs, the Manage link and that a duplicate event does not generate a second confirmation.
+2. Before any authorized live confirmation rehearsal, verify the configured SES identity, sending permissions and domain authentication in the intended account. With a controlled recipient, check delivery, replies, rejection or bounce handling and the owner's follow-up. Do not equate provider acceptance with inbox delivery.
+3. Keep code verification separate from business texting. Follow the [managed verification runbook](sms-registration/README.md) for activation gates and authorized delivery tests. If launching business SMS, first choose a dedicated reply-capable channel, coverage and allowed uses. Verify any required registration and customer disclosures for that channel before activation. With authorized test numbers, check inbound routing, outbound delivery, HELP and opt-out behavior where applicable, and fallback to email. If this is not ready, launch only with an approved monitored email path.
 
 ## Cross-border checkout
 

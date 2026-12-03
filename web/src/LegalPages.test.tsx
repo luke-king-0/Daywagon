@@ -75,6 +75,34 @@ describe('terms page', () => {
   });
 });
 
+describe('pilot policy draft', () => {
+  it('shows approved replacement amounts in an explicitly separate review draft', () => {
+    visit('?page=terms&version=2026-12-03.pilot-draft');
+    expect(screen.getByText(/not approved for live bookings/)).toBeTruthy();
+    for (const item of [
+      'Chair — $15',
+      'Table — $50',
+      'Cooler — $75',
+      'Tote — $20',
+      'Dolly — $50',
+    ]) {
+      expect(screen.getByText(item)).toBeTruthy();
+    }
+    expect(screen.getByText(/assigned return appointment/)).toBeTruthy();
+    expect(screen.getByText(/at least 48 hours for party/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Reservation help' })).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(
+      /cleaning fee|FOUNDER TO CONFIRM|7890/,
+    );
+  });
+
+  it('keeps the draft out of the checkout terms revision', () => {
+    visit(`?page=terms&version=${TERMS_VERSION}`);
+    expect(screen.queryByText('Replacement prices')).toBeNull();
+    expect(screen.queryByText(/not approved for live bookings/)).toBeNull();
+  });
+});
+
 describe('privacy page', () => {
   it('lists what is collected, with the placeholders and the Draft badge', () => {
     visit('?page=privacy');
