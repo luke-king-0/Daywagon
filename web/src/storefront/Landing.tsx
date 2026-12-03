@@ -10,7 +10,7 @@ function partyFaqs(p: Pricing): { q: string; a: string }[] {
   return [
     {
       q: 'How long do I have the items?',
-      a: `For Friday–Sunday parties, choose an available ${outbound} slot the day before or the morning of your party. ${inbound} is the next day, with Monday also an option for Saturday parties.`,
+      a: `For Friday–Sunday parties, choose an available ${outbound} slot the day before or the morning of your party. ${inbound} slots depend on availability the next day, or on Monday for Saturday parties.`,
     },
     {
       q: 'Is there a minimum order?',
@@ -71,7 +71,7 @@ export function Landing({
   const { owner } = SITE_CONTENT;
   const visitFaq = {
     q: 'How much are delivery and collection?',
-    a: `Customer pickup and return have no visit fee. A staffed visit costs ${pricing.deliveryZones.map((zone) => `${dollars(zone.legCents)} up to ${zone.maxRoadMiles} road miles`).join(', ')}. Book both visits for 10% off each base visit fee, even when the addresses are in different zones. Each started mile beyond ${pricing.deliveryZones.at(-1)?.maxRoadMiles} adds ${dollars(pricing.perMileCents)} to that visit.`,
+    a: `${pricing.selfPickupAvailable ? 'Customer pickup and return have no visit fee. ' : ''}A staffed visit costs ${pricing.deliveryZones.map((zone) => `${dollars(zone.legCents)} up to ${zone.maxRoadMiles} road miles`).join(', ')}. Book both visits for 10% off each base visit fee, even when the addresses are in different zones. Each started mile beyond ${pricing.deliveryZones.at(-1)?.maxRoadMiles} adds ${dollars(pricing.perMileCents)} to that visit.`,
   };
   return (
     <div class="landing">
