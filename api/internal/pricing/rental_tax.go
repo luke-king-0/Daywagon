@@ -49,7 +49,7 @@ func PossessionAddress(selfPickup bool, delivery, handoff TaxAddress) (TaxAddres
 	if selfPickup {
 		a = handoff
 	}
-	if a.Street == "" || a.City == "" || (a.State != "OH" && a.State != "KY") ||
+	if strings.TrimSpace(a.Street) == "" || strings.TrimSpace(a.City) == "" || (a.State != "OH" && a.State != "KY") ||
 		len(a.ZIP) != 5 || strings.Trim(a.ZIP, "0123456789") != "" {
 		return TaxAddress{}, ErrTaxUnresolved
 	}
@@ -105,8 +105,9 @@ func LookupOhioTax(ctx context.Context, transport http.RoundTripper, endpoint st
 			}
 		}
 	}
-	data, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
-	if err != nil || json.Unmarshal(data, &out) != nil || ctx.Err() != nil ||
+	const maxResponseBytes = 64 << 10
+	data, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes+1))
+	if err != nil || len(data) > maxResponseBytes || json.Unmarshal(data, &out) != nil || ctx.Err() != nil ||
 		out.ErrorCode != "" || out.ErrorMessage != "" || out.ErrorDescription != "" ||
 		out.AddressStatus != "Found" || out.TaxRates.Date != date || len(out.TaxRates.SalesTaxRateData) != 1 {
 		return TaxSnapshot{}, ErrTaxUnresolved

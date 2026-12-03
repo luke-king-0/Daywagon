@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/luke-king-0/Daywagon/api/internal/bookings"
 	"github.com/luke-king-0/Daywagon/api/internal/pricing"
@@ -42,6 +43,7 @@ func TestFinderRejectsUnresolved(t *testing.T) {
 		{"wrong date", strings.Replace(valid, fixtureDate, "2026-08-12", 1), 200},
 		{"throttled", valid, 429},
 		{"gateway timeout", valid, 504},
+		{"oversized", valid + strings.Repeat(" ", 64<<10) + "!", 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			transport := finderFixture(func(_ *http.Request) (*http.Response, error) {
@@ -57,10 +59,24 @@ func TestFinderRejectsUnresolved(t *testing.T) {
 		if _, ok := r.Context().Deadline(); !ok {
 			t.Fatal("missing deadline")
 		}
-		return nil, context.DeadlineExceeded
+		<-r.Context().Done()
+		return nil, r.Context().Err()
 	})
-	if _, err := pricing.LookupOhioTax(t.Context(), transport, fixtureEndpoint, a, fixtureDate, 5000); !errors.Is(err, pricing.ErrTaxUnresolved) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := pricing.LookupOhioTax(ctx, transport, fixtureEndpoint, a, fixtureDate, 5000); !errors.Is(err, pricing.ErrTaxUnresolved) {
 		t.Fatal(err)
+	}
+}
+
+func TestPossessionRejectsBlankFields(t *testing.T) {
+	for _, a := range []pricing.TaxAddress{
+		{Street: "  ", City: "Cincinnati", State: "OH", ZIP: "45202"},
+		{Street: "10 Example St", City: "  ", State: "OH", ZIP: "45202"},
+	} {
+		if _, err := pricing.PossessionAddress(false, a, pricing.TaxAddress{}); !errors.Is(err, pricing.ErrTaxUnresolved) {
+			t.Fatalf("accepted blank field: %+v", a)
+		}
 	}
 }
 
