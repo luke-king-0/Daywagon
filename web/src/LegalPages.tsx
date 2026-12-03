@@ -1,5 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { TERMS_VERSION } from './storefront/pricing';
+import { SiteBrand } from './shared/SiteHeader';
 import { SupportContact } from './shared/SupportContact';
 
 const UPDATED = '2026-12-01';
@@ -16,9 +17,7 @@ function LegalPage(props: {
     <>
       <header class="site-header">
         <div class="header-inner">
-          <a class="brand-name" href="/">
-            Daywagon
-          </a>
+          <SiteBrand />
         </div>
       </header>
       <main class="page legal">
