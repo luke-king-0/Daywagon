@@ -223,6 +223,16 @@ describe('party rentals', () => {
     expect(
       await screen.findByRole('heading', { name: 'Choose your equipment' }),
     ).toBeTruthy();
+    const guide = screen.getByRole('region', {
+      name: 'Plan your party rental',
+    });
+    expect(within(guide).getByText(/clear a ground-level spot/)).toBeTruthy();
+    expect(within(guide).queryByText(/meet Daywagon at your car/)).toBeNull();
+    expect(
+      screen
+        .getByRole('region', { name: 'Choose your equipment' })
+        .compareDocumentPosition(guide) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     const partyAddress = screen.getByLabelText('Party address');
     expect(partyAddress).toBeTruthy();
     const partyEquipment = screen.getByRole('region', {
@@ -252,6 +262,12 @@ describe('party rentals', () => {
     expect(
       await screen.findByRole('heading', { name: 'Build your moving kit' }),
     ).toBeTruthy();
+    expect(
+      screen.getByRole('heading', { name: 'Pack and move yourself' }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole('region', { name: 'Plan your party rental' }),
+    ).toBeNull();
     expect(window.location.search).toContain('rent=moving');
   });
 
@@ -641,6 +657,11 @@ describe('party rentals', () => {
     );
     window.history.replaceState(null, '', '/?rent=party');
     render(<App />);
+    expect(
+      await screen.findByText(
+        /meet Daywagon at your car at DEV TEST handoff spot/,
+      ),
+    ).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: /^16 guests/ }));
     expect(
       (
