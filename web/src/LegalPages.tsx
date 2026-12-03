@@ -9,6 +9,7 @@ function LegalPage(props: {
   title: string;
   children: ComponentChildren;
   archived?: boolean;
+  reviewDraft?: boolean;
   updated?: string;
 }) {
   return (
@@ -22,9 +23,18 @@ function LegalPage(props: {
       </header>
       <main class="page legal">
         <h1>
-          {props.title} {props.archived && <span class="badge">Draft</span>}
+          {props.title}{' '}
+          {(props.archived || props.reviewDraft) && (
+            <span class="badge">Draft</span>
+          )}
         </h1>
         <p class="legal-updated">Last updated: {props.updated ?? UPDATED}</p>
+        {props.reviewDraft && (
+          <p class="legal-note">
+            For review only. These terms do not apply to existing bookings and
+            are not approved for live bookings.
+          </p>
+        )}
         {props.archived && (
           <p class="legal-note">
             This is a draft and is not final. Items marked {TBC} are not decided
@@ -49,7 +59,118 @@ function Section(props: { title: string; children: ComponentChildren }) {
   );
 }
 
+function PilotPoliciesDraft() {
+  return (
+    <LegalPage
+      title="Pilot rental terms and privacy"
+      updated="2026-12-03"
+      reviewDraft
+    >
+      <Section title="Booking and payment">
+        <p>
+          Verify your booking phone before checkout. Your quote shows the total,
+          deposit and remaining balance. For a booking that needs review, we
+          save your payment method and do not charge the deposit unless the
+          booking is approved. After approval, you may need to follow a link to
+          pay the deposit. We normally attempt to charge the balance after we
+          record delivery or customer pickup. An incomplete party handoff can
+          pause collection. If a charge fails, check Manage reservation for
+          available payment options.
+        </p>
+      </Section>
+      <Section title="Pickup, delivery, return and collection">
+        <p>
+          Check both handoffs in your reservation. Customer pickup and return
+          have no visit fee. For a Beechmont handoff, meet Daywagon at your car
+          at the location and time shown in the reservation. Come during the
+          assigned return appointment if you are returning the equipment
+          yourself. Delivery and collection use the addresses and windows on
+          your booking. Setup and takedown are not included.
+        </p>
+        <p>
+          Return totes empty, clean and dry, with their lids stacked for
+          handoff. Wipe food off party equipment, stack chairs and fold tables.
+          Coolers come empty.
+        </p>
+      </Section>
+      <Section title="Cancel or change dates">
+        <p>
+          Count back from the scheduled start of your delivery window or pickup
+          appointment. Cancel at least 72 hours ahead for moving rentals or at
+          least 48 hours for party rentals for a full refund of the deposit you
+          paid. Inside the cutoff the deposit is kept. If we did not charge a
+          deposit, there is nothing to refund. If Daywagon cannot serve your
+          booking, we will initiate a refund of any paid deposit. Refunds go
+          back to the original payment method.
+        </p>
+        <p>
+          At or before the same cutoff, eligible bookings can change dates up to
+          twice, subject to availability. While your booking is awaiting review,
+          you cannot change its dates in Manage reservation. The cutoff is based
+          on the current booking. Use Manage reservation to see the options for
+          your booking.
+        </p>
+      </Section>
+      <Section title="Replacement prices">
+        <ul>
+          <li>Chair — $15</li>
+          <li>Table — $50</li>
+          <li>Cooler — $75</li>
+          <li>Tote — $20</li>
+          <li>Dolly — $50</li>
+        </ul>
+      </Section>
+      <Section title="Frequently asked questions">
+        <h3>What if I need more time?</h3>
+        <p>
+          Ask before your return appointment. An extension depends on
+          availability and the price agreed with Daywagon. Keep your booked
+          return until a change is confirmed.
+        </p>
+        <h3>Which time should I use for my return?</h3>
+        <p>
+          Use the appointment in your reservation details. The return
+          appointment may differ from your pickup time.
+        </p>
+      </Section>
+      <Section title="Booking data and privacy">
+        <p>
+          We use the contact details, handoff information and rental selections
+          you give us to quote, manage and fulfil your reservation. Our payment
+          processor handles card entry. Daywagon keeps booking and payment
+          references to track charges and refunds.
+        </p>
+        <p>
+          We use the number you enter to send a verification code when you
+          request one at checkout or in Manage reservation. Opening a saved
+          reservation link does not send a code. Message and data rates may
+          apply. These codes are for verification, not marketing. We use your
+          booking email for reservation confirmation.
+        </p>
+        <p>
+          When local storage is available, this browser remembers your choice of
+          moving or party rentals for future visits. We use browser session
+          storage for booking and referral information, and short-lived cookies
+          for verified reservation access. Quote and booking records can include
+          campaign labels and the referring site’s host. We also count steps in
+          the booking flow.
+        </p>
+      </Section>
+      <Section title="Reservation help">
+        <p>
+          Use <a href="/?page=reservation">Manage reservation</a> with your
+          booking phone. If you no longer have access to that number, see{' '}
+          <a href="/?page=reservation-help">Reservation help</a>. Keep your
+          booking reference handy. Never share a sign-in code or full card
+          number.
+        </p>
+      </Section>
+    </LegalPage>
+  );
+}
+
 export function TermsPage({ version }: { version: string | null }) {
+  if (version === '2026-12-03.pilot-draft') return <PilotPoliciesDraft />;
   if (
     !version ||
     version === TERMS_VERSION ||

@@ -29,7 +29,7 @@ function partyFaqs(p: Pricing): { q: string; a: string }[] {
   return [
     {
       q: 'How long do I have the items?',
-      a: 'One price covers the weekend. We deliver the day before or the morning of your party and collect the next day, or Monday for a Saturday party.',
+      a: 'Your reservation shows your pickup or delivery and your return or collection appointments.',
     },
     {
       q: 'Is there a minimum order?',
@@ -37,11 +37,11 @@ function partyFaqs(p: Pricing): { q: string; a: string }[] {
     },
     {
       q: 'Do you set up the tables and chairs?',
-      a: 'Not yet. We leave everything stacked at a ground-level spot within about 50 feet of our vehicle, such as a driveway, garage or gate.',
+      a: 'No. Setup and takedown are not included.',
     },
     {
       q: 'What if it rains?',
-      a: 'Cancel 48 hours or more before delivery for a free reschedule or a full deposit refund. Everything is weatherproof, so stand tables on end or cover them overnight.',
+      a: 'The regular cancellation rule applies. Cancel at least 48 hours before the scheduled start of your delivery window or pickup appointment for a full refund of the deposit you paid, or use Manage reservation to see whether your booking can change dates.',
     },
     {
       q: 'What if something is damaged?',
@@ -91,7 +91,7 @@ function faqs(p: Pricing): { q: string; a: string }[] {
     },
     {
       q: 'Can I cancel?',
-      a: 'Cancel at least 72 hours before delivery for a full deposit refund. Inside 72 hours the deposit is kept.',
+      a: 'Cancel at least 72 hours before the scheduled start of your delivery window or pickup appointment for a full refund of the deposit you paid. Inside 72 hours the deposit is kept.',
     },
 
     {
@@ -100,7 +100,7 @@ function faqs(p: Pricing): { q: string; a: string }[] {
     },
     {
       q: `What if I'm more than ${p.reviewRoadMiles} road miles away?`,
-      a: "You'll still see a price. We'll confirm within a day, and nothing is charged until we do.",
+      a: 'You’ll still see a price. If the booking needs review, we save your payment method but do not charge a deposit unless we approve the booking.',
     },
   ];
 }
