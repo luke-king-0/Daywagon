@@ -148,10 +148,12 @@ function PilotPoliciesDraft() {
           booking email for reservation confirmation.
         </p>
         <p>
-          We use browser session storage for booking and referral information,
-          and short-lived cookies for verified reservation access. Quote and
-          booking records can include campaign labels and the referring site’s
-          host. We also count steps in the booking flow.
+          When local storage is available, this browser remembers your choice of
+          moving or party rentals for future visits. We use browser session
+          storage for booking and referral information, and short-lived cookies
+          for verified reservation access. Quote and booking records can include
+          campaign labels and the referring site’s host. We also count steps in
+          the booking flow.
         </p>
       </Section>
       <Section title="Reservation help">

@@ -79,6 +79,9 @@ describe('pilot policy draft', () => {
   it('shows approved replacement amounts in an explicitly separate review draft', () => {
     visit('?page=terms&version=2026-12-03.pilot-draft');
     expect(screen.getByText('Draft')).toBeTruthy();
+    expect(
+      screen.getByText(/moving or party rentals for future visits/),
+    ).toBeTruthy();
     expect(screen.getByText(/not approved for live bookings/)).toBeTruthy();
     for (const item of [
       'Chair — $15',
