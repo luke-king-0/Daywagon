@@ -103,6 +103,7 @@ export function sha256Hex(text: string): string {
 // (trimmed, the phone as 10 digits, the email lowercased), and no dates, since the hold id fixes them and the server
 // ignores how they are spelled.
 export interface AttemptRequest {
+  acceptedTotalCents?: number;
   holdId: string;
   plan: string;
   selfReturn: boolean;
@@ -135,6 +136,7 @@ export function requestDigest(r: AttemptRequest): string {
     (r.notes ?? '').trim(),
     r.termsVersion,
   ];
+  if (r.acceptedTotalCents !== undefined) canonical.push(r.acceptedTotalCents);
   return sha256Hex(JSON.stringify(canonical));
 }
 

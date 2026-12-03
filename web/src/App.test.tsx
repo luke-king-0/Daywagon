@@ -241,6 +241,7 @@ describe('quote page', () => {
       {
         pricingModel: 'visit-zones',
         dropoff: { lat: 39.07, lng: -84.17 },
+        dropoffPlaceId: 'd1',
         pickup: { lat: 39.02, lng: -83.92 },
         selfReturn: false,
         plan: '1w',
@@ -282,6 +283,7 @@ describe('quote page', () => {
       {
         pricingModel: 'visit-zones',
         dropoff: { lat: 39.07, lng: -84.17 },
+        dropoffPlaceId: 'd1',
         selfReturn: true,
         plan: '1w',
         addOns: { bigTotes: 0, smallTotes: 0, dollies: 0 },

@@ -61,8 +61,9 @@ type contactJSON struct {
 }
 
 type bookingRequest struct {
-	Product string         `json:"product"`
-	Items   map[string]int `json:"items"`
+	AcceptedTotalCents *int64         `json:"acceptedTotalCents"`
+	Product            string         `json:"product"`
+	Items              map[string]int `json:"items"`
 	// SubmissionID is the web client's per-attempt UUID v4, kept across retries of one attempt. A retry is a replay
 	// only when it carries the same id and the same request fingerprint.
 	SubmissionID string `json:"submissionId"`
@@ -118,6 +119,9 @@ func (r bookingRequest) fingerprint(c bookings.Contact, plan string) string {
 		strconv.FormatBool(r.SelfPickup), strconv.FormatBool(r.SelfReturn),
 		drop, pick,
 		c.Name, c.Phone, strings.ToLower(c.Email), c.Notes, r.TermsVersion,
+	}
+	if r.AcceptedTotalCents != nil {
+		fields = append(fields, "accepted-total", strconv.FormatInt(*r.AcceptedTotalCents, 10))
 	}
 	if r.Product == pricing.Party {
 		// These three positional fields are part of existing persisted fingerprints.
@@ -234,7 +238,7 @@ func compactNeed(n stock.Need) stock.Need {
 // createBooking re-prices a held trip on the server, saves the booking, extends the hold past the Checkout
 // session and returns the Checkout URL. It never trusts a client total, and never logs contact details,
 // addresses, ids or coordinates.
-func createBooking(cfg config.Config, provider places.Provider, rp routes.Provider, holdStore stock.Store, pay payments.Checkout, store bookings.Store, blk blocks.Store, phoneVerification *sms.Service) http.HandlerFunc {
+func createBooking(cfg config.Config, provider places.Provider, rp routes.Provider, holdStore stock.Store, pay payments.Checkout, store bookings.Store, blk blocks.Store, phoneVerification *sms.Service, rehearsal *TaxRehearsal) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req bookingRequest
 		if !decodeJSON(w, r, maxBody, &req) {
@@ -440,6 +444,25 @@ func createBooking(cfg config.Config, provider places.Provider, rp routes.Provid
 		if err != nil {
 			writePriceError(r.Context(), w, err)
 			return
+		}
+
+		if rehearsal != nil {
+			if !req.SelfPickup && dropPlace.PlaceID != req.Dropoff.PlaceID {
+				writeQuoteError(r.Context(), w, pricing.ErrTaxUnresolved)
+				return
+			}
+			pr.res, err = rehearsal.apply(r.Context(), pr, dropPlace.PlaceID)
+			if err != nil {
+				writeQuoteError(r.Context(), w, err)
+				return
+			}
+			if req.AcceptedTotalCents == nil || *req.AcceptedTotalCents != pr.res.TotalCents {
+				writeJSON(w, http.StatusConflict, struct {
+					Error string         `json:"error"`
+					Quote pricing.Result `json:"quote"`
+				}{"total_changed", pr.res})
+				return
+			}
 		}
 
 		var items map[string]int

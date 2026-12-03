@@ -2103,3 +2103,26 @@ func TestPartyCountsShortAndClone(t *testing.T) {
 		t.Error("nil Clone is not nil")
 	}
 }
+
+func TestBookingItemRoundTripsRentalTax(t *testing.T) {
+	b := sample()
+	b.Quote = pricing.Result{
+		SubtotalCents: 5555, TaxCents: 389, TotalCents: 5944,
+		DepositCents: 2500, DueLaterCents: 3444,
+		Tax: &pricing.TaxSnapshot{
+			Source: "ohio-finder-rehearsal-fixture", Jurisdiction: "OH/39025", Date: "2026-12-03",
+			RateBasisPoints: 700, TaxableCents: 5555,
+		},
+	}
+	item, err := bookingItem("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", b, time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := decode(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Quote, b.Quote) {
+		t.Fatalf("saved quote = %+v, want %+v", got.Quote, b.Quote)
+	}
+}

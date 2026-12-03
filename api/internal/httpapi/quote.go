@@ -10,6 +10,7 @@ import (
 	"github.com/luke-king-0/Daywagon/api/internal/attribution"
 	"github.com/luke-king-0/Daywagon/api/internal/config"
 	"github.com/luke-king-0/Daywagon/api/internal/demand"
+	"github.com/luke-king-0/Daywagon/api/internal/places"
 	"github.com/luke-king-0/Daywagon/api/internal/pricing"
 	"github.com/luke-king-0/Daywagon/api/internal/routes"
 )
@@ -53,11 +54,12 @@ type quoteResponse struct {
 }
 
 type quoteRequest struct {
-	PricingModel string         `json:"pricingModel"`
-	Product      string         `json:"product"`
-	Items        map[string]int `json:"items"`
-	Dropoff      *pointJSON     `json:"dropoff"`
-	Pickup       *pointJSON     `json:"pickup"`
+	DropoffPlaceID string         `json:"dropoffPlaceId"`
+	PricingModel   string         `json:"pricingModel"`
+	Product        string         `json:"product"`
+	Items          map[string]int `json:"items"`
+	Dropoff        *pointJSON     `json:"dropoff"`
+	Pickup         *pointJSON     `json:"pickup"`
 	// SelfPickup means the customer collects the kit, so no dropoff is needed (one sent is ignored).
 	SelfPickup bool `json:"selfPickup"`
 	// SelfReturn means the customer returns the kit, so no pickup is needed (one sent is ignored).
@@ -76,7 +78,7 @@ type addOnsJSON struct {
 
 // quote prices a request over road miles and logs a demand entry. A nil recorder skips logging.
 // TODO: When rental defaults change, align quote, hold and booking normalization before updating validation.
-func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.HandlerFunc {
+func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder, provider places.Provider, rehearsal *TaxRehearsal) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req quoteRequest
 		if !decodeJSON(w, r, maxBody, &req) {
@@ -92,7 +94,20 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.Hand
 		}
 		// A drop-off sent with selfPickup is ignored, so it is never routed or logged.
 		var dropoff *pricing.Point
-		if !req.SelfPickup {
+		if rehearsal != nil && !req.SelfPickup {
+			if provider == nil || req.DropoffPlaceID == "" || len(req.DropoffPlaceID) > maxPlaceIDLen {
+				writeQuoteError(r.Context(), w, pricing.ErrTaxUnresolved)
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
+			place, err := provider.Resolve(ctx, req.DropoffPlaceID)
+			cancel()
+			if err != nil || place.PlaceID != req.DropoffPlaceID {
+				writeQuoteError(r.Context(), w, pricing.ErrTaxUnresolved)
+				return
+			}
+			dropoff = &pricing.Point{Lat: place.Lat, Lng: place.Lng}
+		} else if !req.SelfPickup {
 			ok := req.Dropoff != nil
 			var d pricing.Point
 			if ok {
@@ -125,7 +140,9 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.Hand
 		}
 		// A pickup sent with selfReturn is ignored, so it is never routed or logged.
 		var pickup *pricing.Point
-		if !req.SelfReturn {
+		if !req.SelfReturn && rehearsal != nil && req.Product == pricing.Party {
+			pickup = dropoff // Party delivery and collection use the same verified location.
+		} else if !req.SelfReturn {
 			if req.Product == pricing.Party {
 				req.Pickup = req.Dropoff
 			}
@@ -154,6 +171,13 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.Hand
 		if err != nil {
 			writePriceError(r.Context(), w, err)
 			return
+		}
+		if rehearsal != nil {
+			pr.res, err = rehearsal.apply(r.Context(), pr, req.DropoffPlaceID)
+			if err != nil {
+				writeQuoteError(r.Context(), w, err)
+				return
+			}
 		}
 		in, res, dropRoute, pickRoute := pr.in, pr.res, pr.dropRoute, pr.pickRoute
 		if rec != nil {
@@ -275,6 +299,10 @@ func onlyNoRoute(err error) bool {
 }
 
 func writeQuoteError(ctx context.Context, w http.ResponseWriter, err error) {
+	if errors.Is(err, pricing.ErrTaxUnresolved) {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "tax_unresolved"})
+		return
+	}
 	codes := []struct {
 		err  error
 		code string

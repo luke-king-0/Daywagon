@@ -160,6 +160,7 @@ export interface QuoteRequest {
   items?: PartyItems;
   // Omitted with selfPickup: no delivery trip, so no drop-off address. A party has this one address only.
   dropoff?: LatLng;
+  dropoffPlaceId?: string;
   pickup?: LatLng;
   // A party sends the same value for both self flags.
   selfReturn: boolean;
@@ -195,6 +196,7 @@ export interface Quote {
   trips: QuoteTrip[];
   subtotalCents: number;
   taxCents: number;
+  tax?: object;
   totalCents: number;
   depositCents: number;
   dueLaterCents: number;
@@ -202,11 +204,25 @@ export interface Quote {
   pricingVersion: string;
 }
 
+export type RevisedPrice = Pick<
+  Quote,
+  | 'lines'
+  | 'subtotalCents'
+  | 'taxCents'
+  | 'tax'
+  | 'totalCents'
+  | 'depositCents'
+  | 'dueLaterCents'
+  | 'needsReview'
+  | 'pricingVersion'
+>;
+
 // RequestError carries the API's snake_case error code (e.g. route_unavailable). The code is '' when the body had none.
 export class RequestError extends ApiError {
   constructor(
     status: number,
     public code: string,
+    public revisedPrice?: RevisedPrice,
   ) {
     super(status);
   }
@@ -214,13 +230,17 @@ export class RequestError extends ApiError {
 
 // Reads the API's {"error": code} body into a RequestError.
 async function failure(res: Response): Promise<RequestError> {
-  let code = '';
   try {
-    code = ((await res.json()) as { error?: string }).error ?? '';
+    const body = (await res.json()) as { error?: string; quote?: RevisedPrice };
+    return new RequestError(
+      res.status,
+      body.error ?? '',
+      body.error === 'total_changed' ? body.quote : undefined,
+    );
   } catch {
     // a non-JSON error body (e.g. a gateway 502) leaves the code empty
   }
-  return new RequestError(res.status, code);
+  return new RequestError(res.status, '');
 }
 
 async function postJSON<T>(
@@ -364,6 +384,7 @@ export function createHold(
 }
 
 export interface BookingRequest {
+  acceptedTotalCents?: number;
   product?: 'party';
   items?: PartyItems;
   // A UUID v4 for this booking attempt, kept across retries of the same request. The server replays a booking only

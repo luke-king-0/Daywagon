@@ -29,4 +29,6 @@ A customer chooses rental equipment and handoff dates in the Preact storefront. 
 
 Use integer cents for money and America/New_York for business dates. Keep DynamoDB transaction conditions with the writes they protect. Record user-visible behavior with regression tests next to the code. Run `make test lint build` and, for stack changes, `make synth STAGE=dev`.
 
+Rental-tax calculation fixtures live with pricing in `api/internal/pricing/rental_tax*.go`. Use the dated address adapter only with server-verified possession and an explicit taxable amount. Pass the resolved snapshot to `QuoteWithRentalTax` and store the resulting quote with the booking. The HTTP flow uses the legacy estimate unless an offline harness supplies `RouterDeps.TaxRehearsal` with a local/dev fake payment provider. Add structured possession and rate fixtures in `api/internal/httpapi/tax_rehearsal_test.go`. New rehearsal checkouts require the accepted total and save the snapshot before payment. Replays use the saved quote.
+
 Beechmont return windows are defined in calendar and stored as the existing trip pickup date and window ID. Stock counts the return separately on the same versioned day row as staffed stops and checks overlap on admission. Older untimed returns retain their existing representation.

@@ -355,6 +355,7 @@ describe('party rentals', () => {
       plan: 'party-weekend',
       selfReturn: false,
       dropoff: { lat: 39.07, lng: -84.17 },
+      dropoffPlaceId: 'd1',
     });
     expect(
       (bodies['/api/quote'][0] as { items: Record<string, number> }).items,
