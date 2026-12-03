@@ -15,6 +15,7 @@ import (
 	"github.com/luke-king-0/Daywagon/api/internal/bookings"
 	"github.com/luke-king-0/Daywagon/api/internal/calendar"
 	"github.com/luke-king-0/Daywagon/api/internal/config"
+	"github.com/luke-king-0/Daywagon/api/internal/payments"
 	"github.com/luke-king-0/Daywagon/api/internal/places"
 	"github.com/luke-king-0/Daywagon/api/internal/pricing"
 	"github.com/luke-king-0/Daywagon/api/internal/stock"
@@ -386,6 +387,31 @@ func TestFourCombinationsEndToEnd(t *testing.T) {
 			if in := e.pay.Inputs(); len(in) != 1 || in[0].AmountCents != q.DepositCents {
 				t.Errorf("session = %+v", in)
 			}
+
+			webhook := webhookEnv{bookingEnv: e}
+			webhook.event("evt_moving_paid", payments.EventCompleted, b.ID)
+			e.pay.ParseEvent.SessionID = b.SessionID
+			e.pay.ParseEvent.PaymentIntentID = "pi_moving_deposit"
+			wantStatus(t, webhook.hook("{}"), http.StatusOK, "")
+			expectConfirmationCapture(t, e.bookings.(*bookings.Memory), b.ID, 1)
+
+			receipt := e.do(http.MethodGet, "/api/bookings/"+b.ID, "")
+			wantStatus(t, receipt, http.StatusOK, "")
+			got := decode(t, receipt)
+			if got["status"] != bookings.StatusConfirmed || got["depositCents"] != float64(q.DepositCents) || got["balanceCents"] != float64(q.DueLaterCents) {
+				t.Fatalf("receipt payment state: %v", got)
+			}
+			token, _, err := e.bookings.ManageToken(context.Background(), b.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manage := e.do(http.MethodGet, "/api/manage/"+token, "")
+			wantStatus(t, manage, http.StatusOK, "")
+			if tt.selfReturn && (got["collectionSlot"] == nil || got["handoffAddress"] != "1 Test St" ||
+				!strings.Contains(manage.Body.String(), "1 Test St")) {
+				t.Fatalf("return appointment or handoff missing: receipt %v, Manage %s", got, manage.Body)
+			}
+
 		})
 	}
 }
