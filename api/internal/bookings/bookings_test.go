@@ -1324,6 +1324,20 @@ func TestSelfPickupRoundTripAndLegacy(t *testing.T) {
 	}
 }
 
+func TestAWSReturnOnlyPreservesDeliveryAndHandoff(t *testing.T) {
+	b := sample()
+	b.SelfReturn, b.Pickup = true, nil
+	b.Handoff = &Handoff{Label: "Return spot", Address: "1 Spot St", Instructions: "Meet at your car"}
+	item, err := bookingItem("test", b, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := decode(item)
+	if err != nil || got.SelfPickup || !got.SelfReturn || got.Handoff == nil || *got.Handoff != *b.Handoff || got.Dropoff != b.Dropoff || got.Pickup != nil {
+		t.Fatalf("return-only booking: %+v, %v", got, err)
+	}
+}
+
 func TestAWSSelfPickupStoresNoDropoff(t *testing.T) {
 	f := &fakeDDB{}
 	b := sample()

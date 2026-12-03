@@ -32,11 +32,20 @@ describe('terms page', () => {
     expect(
       screen.getByText(/within one business day after we drop off/),
     ).toBeTruthy();
+    expect(screen.getByText(/each base visit fee by 10%/)).toBeTruthy();
     expect(screen.getByText(/pending publication/)).toBeTruthy();
     expect(document.body.textContent).not.toContain('[FOUNDER TO CONFIRM]');
     expect(
       screen.getAllByRole('link', { name: 'Manage reservation' }).length,
     ).toBeGreaterThan(0);
+  });
+
+  it('preserves the terms from before zone pricing', () => {
+    visit('?page=terms&version=2026-12-02.preview.1');
+    expect(
+      screen.getByText(/within one business day after we drop off/),
+    ).toBeTruthy();
+    expect(screen.queryByText('Delivery and collection charges')).toBeNull();
   });
 
   it('preserves draft.3 as customers saw it', () => {

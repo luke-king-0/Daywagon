@@ -7,19 +7,19 @@ function partySteps(): { title: string; text: string }[] {
   return [
     {
       title: 'Pick your items',
-      text: 'Tap your guest count or set chairs, tables and a cooler yourself, then enter the party address.',
+      text: 'Choose a guest count or set quantities for chairs, tables and a cooler.',
     },
     {
       title: 'Pick your party date',
-      text: 'Choose the day, then a delivery time the day before or that morning and a collection time after.',
+      text: 'Choose your party date and handoff appointments.',
     },
     {
-      title: 'We drop it off',
-      text: 'We carry everything to a ground-level spot at your place and leave it stacked. You set up.',
+      title: 'Get your equipment',
+      text: 'Pick up at our handoff spot when offered, or book delivery to a ground-level spot at your event. You set up.',
     },
     {
       title: 'Wipe, stack, done',
-      text: 'Wipe off food, stack the chairs and fold the tables. We collect them, or you return them to save the delivery fee.',
+      text: 'Wipe off food, stack the chairs and fold the tables. We collect them, or you can choose free pickup and return.',
     },
   ];
 }
@@ -56,7 +56,7 @@ function partyFaqs(p: Pricing): { q: string; a: string }[] {
   ];
 }
 
-function steps(p: Pricing): { title: string; text: string }[] {
+function steps(): { title: string; text: string }[] {
   return [
     {
       title: 'Get your price',
@@ -64,15 +64,15 @@ function steps(p: Pricing): { title: string; text: string }[] {
     },
     {
       title: 'Pick your dates',
-      text: 'Choose a delivery and collection window.',
+      text: 'Choose dates for your handoffs.',
     },
     {
-      title: 'We deliver the kit',
+      title: 'Get your moving kit',
       text: 'The base kit has 25 large 27-gallon totes with lids, and a dolly.',
     },
     {
-      title: 'We collect them',
-      text: `Stack the empty totes with their lids and we'll collect them, or return them yourself to save ${dollars(p.selfReturnDiscountCents)} and skip any collection mileage fees.`,
+      title: 'Return the totes',
+      text: 'Stack the empty totes with their lids. Return them yourself for free, or book collection from your new address.',
     },
   ];
 }
@@ -115,12 +115,16 @@ export function Landing({
   showWaitlist?: boolean;
 }) {
   const { owner } = SITE_CONTENT;
+  const visitFaq = {
+    q: 'How much are delivery and collection?',
+    a: `Customer pickup and return have no visit fee. A staffed visit costs ${pricing.deliveryZones.map((zone) => `${dollars(zone.legCents)} up to ${zone.maxRoadMiles} road miles`).join(', ')}. Book both visits for 10% off each base visit fee, even when the addresses are in different zones. Each started mile beyond ${pricing.deliveryZones.at(-1)?.maxRoadMiles} adds ${dollars(pricing.perMileCents)} to that visit.`,
+  };
   return (
     <div class="landing">
       <section class="land-section" id="how-it-works" aria-labelledby="how-h">
         <h2 id="how-h">How it works</h2>
         <ol class="steps" role="list">
-          {(party ? partySteps() : steps(pricing)).map((s, i) => (
+          {(party ? partySteps() : steps()).map((s, i) => (
             <li key={s.title} class="step">
               <span class="step-num" aria-hidden="true">
                 {i + 1}
@@ -137,17 +141,19 @@ export function Landing({
       <section class="land-section" id="faq" aria-labelledby="faq-h">
         <h2 id="faq-h">FAQ</h2>
         <div class="faq">
-          {(party ? partyFaqs(pricing) : faqs(pricing)).map((f) => (
-            <details key={f.q}>
-              <summary>{f.q}</summary>
-              <p>
-                {f.a}{' '}
-                {f.q === 'What if I need to keep them longer?' && (
-                  <a href="/?page=reservation-help">Reservation help</a>
-                )}
-              </p>
-            </details>
-          ))}
+          {[visitFaq, ...(party ? partyFaqs(pricing) : faqs(pricing))].map(
+            (f) => (
+              <details key={f.q}>
+                <summary>{f.q}</summary>
+                <p>
+                  {f.a}{' '}
+                  {f.q === 'What if I need to keep them longer?' && (
+                    <a href="/?page=reservation-help">Reservation help</a>
+                  )}
+                </p>
+              </details>
+            ),
+          )}
         </div>
       </section>
 

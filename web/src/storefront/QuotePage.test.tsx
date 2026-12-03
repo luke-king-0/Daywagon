@@ -35,8 +35,8 @@ const QUOTE = {
       billableMiles: 0,
       feeCents: 0,
       needsReview: false,
-      freePath: [],
-      paidPath: [],
+      path: [],
+      zoneMaxRoadMiles: 6,
     },
   ],
   subtotalCents: 13900,
@@ -45,16 +45,23 @@ const QUOTE = {
   depositCents: 2500,
   dueLaterCents: 9000,
   needsReview: false,
+  pricingModel: 'visit-zones',
   pricingVersion: 'v1',
 };
 
 const PRICING = {
   cancelFreeHours: { moving: 72, party: 48 },
-  freeRoadMiles: 15,
+  deliveryZones: [
+    {
+      maxRoadMiles: 12,
+      legCents: 2500,
+      standardPairCents: 4500,
+      flexPairCents: 3800,
+    },
+  ],
   perMileCents: 300,
   reviewRoadMiles: 40,
   baseCents: 12900,
-  selfReturnDiscountCents: 1500,
   depositCents: 2500,
   plans: [
     { code: '4d', name: '4-day rental', extraCents: -3000, days: 4 },
@@ -145,7 +152,7 @@ describe('quote screen, empty state', () => {
     ).toBeTruthy();
     // N comes from the pricing config, not a literal
     expect(
-      await screen.findByText('First 15 road miles each way are free'),
+      await screen.findByRole('radio', { name: '1 week $129' }),
     ).toBeTruthy();
     expect(
       screen.getByText('Full deposit back if you cancel 72 hours ahead'),
@@ -160,7 +167,7 @@ describe('quote screen, empty state', () => {
       screen.getByRole('spinbutton', { name: 'Big tote packs count' }),
     ).toBeTruthy();
     expect(screen.getByRole('button', { name: /3 bedrooms/ })).toBeTruthy();
-    expect(screen.getByText('Rental estimate')).toBeTruthy();
+    expect(screen.getByText('Equipment rental')).toBeTruthy();
     expect(
       screen.getByRole('button', { name: 'Enter delivery address' }),
     ).toHaveProperty('disabled', false);
@@ -202,7 +209,7 @@ describe('quote screen, pricing and revealed', () => {
     await pick(PICK, 'pick rd');
     expect(await screen.findByText('Updating your price…')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: /^Edit / })).toHaveLength(2);
-    expect(screen.getByText('Rental estimate')).toBeTruthy();
+    expect(screen.getByText('Equipment rental')).toBeTruthy();
     expect(
       screen.getByRole('button', { name: 'Pick delivery dates' }),
     ).toHaveProperty('disabled', true);
@@ -258,7 +265,7 @@ describe('quote screen, pricing and revealed', () => {
   it('fills editable pack counts from a priced home-size preset before quoting', async () => {
     stub();
     render(<App />);
-    await screen.findByText('First 15 road miles each way are free');
+    await screen.findByRole('radio', { name: '1 week $129' });
     const preset = screen.getByRole('button', {
       name: /3 bedrooms.*35 large totes.*\+\$40/,
     });
@@ -371,7 +378,7 @@ describe('quote screen, pricing and revealed', () => {
       await screen.findByText('That address is outside our delivery area.'),
     ).toBeTruthy();
     expect(screen.getAllByRole('button', { name: /^Edit / })).toHaveLength(2);
-    expect(screen.getByText('Rental estimate')).toBeTruthy();
+    expect(screen.getByText('Equipment rental')).toBeTruthy();
     // Edit still works to fix the address
     fireEvent.click(
       screen.getByRole('button', { name: 'Edit delivery address' }),
@@ -637,6 +644,43 @@ describe('quote screen, step action and edit focus', () => {
     expect(bodies).toHaveLength(2);
   });
 
+  it('blocks an older quote before exposing a total, map or dates', async () => {
+    stub(() =>
+      json({
+        ...QUOTE,
+        pricingModel: undefined,
+        trips: [{ kind: 'dropoff', freePath: [], paidPath: [] }],
+      }),
+    );
+    render(<App />);
+    await pick(DROP, 'drop st');
+    await pick(PICK, 'pick rd');
+    expect(
+      await screen.findByText(/Reload this page to get a current quote/),
+    ).toBeTruthy();
+    expect(screen.queryByText('Your total, all in')).toBeNull();
+    expect(screen.queryByText('View route map')).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Pick delivery dates' }),
+    ).toHaveProperty('disabled', true);
+  });
+
+  it('shows the fallback when an older server omits delivery zones', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url === '/api/pricing'
+            ? json({ ...PRICING, deliveryZones: undefined })
+            : new Response(null, { status: 204 }),
+        ),
+      ),
+    );
+    render(<App />);
+    expect(await screen.findByText(/couldn't load live pricing/)).toBeTruthy();
+    expect(screen.getByRole('radio', { name: '1 week $65' })).toBeTruthy();
+  });
+
   it('shows an error and Retry button when /api/pricing fails, restoring self-pickup on retry', async () => {
     let pricingFails = true;
     vi.stubGlobal(
@@ -651,7 +695,6 @@ describe('quote screen, step action and edit focus', () => {
             json({
               ...PRICING,
               selfPickupAvailable: true,
-              selfPickupDiscountCents: 1000,
               handoffLabel: 'Amelia lot',
             }),
           );
@@ -679,7 +722,7 @@ describe('quote screen, step action and edit focus', () => {
 
 describe('quote screen, saved snapshot', () => {
   const saved = () => {
-    const raw = sessionStorage.getItem('rb.quote.v1');
+    const raw = sessionStorage.getItem('rb.quote.v2');
     return raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
   };
 
@@ -718,19 +761,19 @@ describe('quote screen, saved snapshot', () => {
         await waitFor(() => expect(saved()?.plan).toBe('4d'));
       }
       const old = { ...saved(), savedAt: Date.now() - 31 * 60 * 1000 };
-      sessionStorage.setItem('rb.quote.v1', JSON.stringify(old));
+      sessionStorage.setItem('rb.quote.v2', JSON.stringify(old));
       first.unmount();
       window.history.replaceState(null, '', '/?step=dates');
       stub();
       render(<App />);
       await screen.findByText(/Your quote stays in the tab where you started/);
       // The expired entry is deleted, not just ignored.
-      expect(sessionStorage.getItem('rb.quote.v1')).toBeNull();
+      expect(sessionStorage.getItem('rb.quote.v2')).toBeNull();
       // A fresh one is restored.
       cleanup();
       window.history.replaceState(null, '', '/?step=dates');
       sessionStorage.setItem(
-        'rb.quote.v1',
+        'rb.quote.v2',
         JSON.stringify({ ...old, savedAt: Date.now() - 5 * 60 * 1000 }),
       );
       render(<App />);
@@ -747,7 +790,7 @@ describe('quote screen, saved snapshot', () => {
     await waitFor(() => expect(saved()).not.toBeNull());
     const quotedAt = Date.now() - 25 * 60 * 1000;
     sessionStorage.setItem(
-      'rb.quote.v1',
+      'rb.quote.v2',
       JSON.stringify({ ...saved(), savedAt: quotedAt }),
     );
     first.unmount();

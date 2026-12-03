@@ -127,13 +127,13 @@ func bookingItem(id string, b Booking, now time.Time) (map[string]types.Attribut
 		nested["source"] = b.Source
 	}
 	if b.SelfPickup {
-		// No doorstep drop-off: store the flag and the handoff snapshot, and no dropoff address.
+		// A self-pickup booking has no doorstep drop-off address.
 		item["selfPickup"] = &types.AttributeValueMemberBOOL{Value: true}
-		if b.Handoff != nil {
-			nested["handoff"] = b.Handoff
-		}
 	} else {
 		nested["dropoff"] = b.Dropoff
+	}
+	if b.Handoff != nil {
+		nested["handoff"] = b.Handoff
 	}
 	if b.Pickup != nil {
 		nested["pickup"] = b.Pickup

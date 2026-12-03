@@ -527,6 +527,28 @@ describe('manage page', () => {
     expect(screen.getByText('Remaining')).toBeTruthy();
   });
 
+  it('shows the hub instructions for delivery followed by customer return', async () => {
+    stub({
+      [`GET ${MANAGE}`]: json(
+        view({
+          selfReturn: true,
+          pickupLabel: undefined,
+          handoff: {
+            label: 'Return hub',
+            address: '1 Hub Way',
+            instructions: 'Enter through the side gate.',
+          },
+        }),
+      ),
+    });
+    open();
+    expect(await screen.findByText('Return hub')).toBeTruthy();
+    expect(screen.getByText('Enter through the side gate.')).toBeTruthy();
+    expect(screen.getByText('1 Hub Way')).toBeTruthy();
+    expect(screen.getByText('10 Drop St, Batavia')).toBeTruthy();
+    expect(screen.getByText('Return by')).toBeTruthy();
+  });
+
   it('returns keyboard focus to the action after closing a booking change', async () => {
     stub({ [`GET ${MANAGE}`]: json(view()) });
     open();

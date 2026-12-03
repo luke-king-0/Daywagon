@@ -137,6 +137,13 @@ func Confirmation(b bookings.Booking, d Details) Message {
 		s.WriteString("We leave everything stacked at a ground-level spot within about 50 feet of our vehicle. Setup and takedown are not included.\n")
 	}
 
+	for _, line := range b.Quote.Lines {
+		switch line.Code {
+		case "dropoff_distance", "pickup_distance", "party_delivery":
+			fmt.Fprintf(&s, "%s: %s\n", line.Label, dollars(line.AmountCents))
+		}
+	}
+
 	deposit := int64(0)
 	if b.DepositPaidAt != "" || b.DepositPaymentIntentID != "" {
 		deposit = b.Quote.DepositCents

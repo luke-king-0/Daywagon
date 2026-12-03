@@ -170,7 +170,7 @@ func DefaultConfig() Config {
 		Handoff: Handoff{
 			Label:        "Extra Space Storage on Beechmont Ave",
 			Address:      "7890 Beechmont Ave, Cincinnati, OH 45255",
-			Instructions: "Meet Daywagon at your car during your scheduled appointment.",
+			Instructions: "Meet Daywagon at your car.",
 			Windows:      defaultWindows(),
 		},
 		LeadDays:       2,

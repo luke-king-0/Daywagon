@@ -50,6 +50,19 @@ func checkoutReceipt(t *testing.T, b bookings.Booking) (*bookings.Memory, string
 	}
 }
 
+func TestReturnOnlyReceiptAndManageHandoff(t *testing.T) {
+	handoff := &bookings.Handoff{Label: "Beechmont", Address: "Return address", Instructions: "Meet at your car"}
+	b := bookings.Booking{Status: bookings.StatusConfirmed, SelfReturn: true, Dropoff: bookings.Address{Label: "Delivery address"}, Handoff: handoff}
+	_, _, read := checkoutReceipt(t, b)
+	if got := read(); got["dropAddress"] != b.Dropoff.Label || got["collectionAddress"] != handoff.Address || got["handoffLabel"] != handoff.Label || got["handoffInstructions"] != handoff.Instructions || got["collectionSlot"] != nil {
+		t.Fatalf("return-only receipt: %+v", got)
+	}
+	manage := buildManageView(config.Config{}, b, time.Now())
+	if manage.DropoffLabel != b.Dropoff.Label || manage.Handoff == nil || manage.Handoff.Address != handoff.Address || manage.Handoff.Instructions != handoff.Instructions {
+		t.Fatalf("return-only manage: %+v", manage)
+	}
+}
+
 func TestReceiptReviewDetailsWaitForCardSaved(t *testing.T) {
 	store, id, read := checkoutReceipt(t, bookings.Booking{
 		Status: bookings.StatusPendingReview, Mode: bookings.ModeSetup, SelfPickup: true,

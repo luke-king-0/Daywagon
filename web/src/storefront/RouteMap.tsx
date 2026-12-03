@@ -15,7 +15,6 @@ export interface QuotedSpots {
 interface Props {
   quote: Quote;
   spots: QuotedSpots;
-  freeMiles: number;
   party?: boolean;
   lastQuoted?: boolean;
 }
@@ -34,17 +33,14 @@ export function summaryText(
   const pick = q.trips.find((t) => t.kind === 'pickup');
   if (party)
     return drop
-      ? `Party location, ${miles(drop)} each way.${q.needsReview ? " We'll confirm your route." : ''}`
+      ? `Party location, ${miles(drop)} each way. Delivery ${formatMoney(drop.feeCents)}${pick ? `, collection ${formatMoney(pick.feeCents)}` : ''}.${q.needsReview ? " We'll confirm your route." : ''}`
       : '';
 
   const parts: string[] = [];
   const part = (name: string, t: QuoteTrip) => {
-    const price = t.needsReview
-      ? "we'll confirm the price"
-      : t.billableMiles === 0
-        ? 'no distance fee'
-        : `plus ${formatMoney(t.feeCents)} in distance fees`;
-    parts.push(`${name} ${miles(t)}, ${price}.`);
+    parts.push(
+      `${name} ${miles(t)}, ${formatMoney(t.feeCents)}${t.needsReview ? ' pending confirmation' : ''}.`,
+    );
   };
   if (drop) part('Delivery', drop);
   else if (selfPickup)
@@ -58,7 +54,6 @@ export function buildTrips(
   q: Quote,
   spots: QuotedSpots,
   hub: LatLng,
-  freeMiles: number,
   party = false,
 ): TripsDraw {
   const drop = q.trips.find((t) => t.kind === 'dropoff');
@@ -67,7 +62,6 @@ export function buildTrips(
     drop: null,
     pickup: null,
     hub,
-    freeMiles,
     needsReview: q.needsReview,
   };
   if (drop && spots.dropoff) {
@@ -75,8 +69,7 @@ export function buildTrips(
     const label = party ? 'Party location' : 'Delivery';
     out.drop = {
       pin: spots.dropoff,
-      freePath: drop.freePath,
-      paidPath: drop.paidPath,
+      path: drop.path,
       pill: review ? `${label} · We'll confirm` : label,
       pinTone: 'drop',
       pillMuted: false,
@@ -86,8 +79,7 @@ export function buildTrips(
   if (pick && spots.pickup) {
     out.pickup = {
       pin: spots.pickup,
-      freePath: pick.freePath,
-      paidPath: pick.paidPath,
+      path: pick.path,
       pill: pick.needsReview ? "Collection · We'll confirm" : 'Collection',
       pinTone: 'pickup',
       pillMuted: false,
@@ -97,7 +89,7 @@ export function buildTrips(
   return out;
 }
 
-function RouteCanvas({ quote, spots, freeMiles, party, lastQuoted }: Props) {
+function RouteCanvas({ quote, spots, party, lastQuoted }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const handle = useRef<MapHandle | null>(null);
   const hubRef = useRef<LatLng | null>(null);
@@ -131,9 +123,9 @@ function RouteCanvas({ quote, spots, freeMiles, party, lastQuoted }: Props) {
     const h = handle.current;
     const hub = hubRef.current;
     if (!ready || !h || !hub) return;
-    h.setTrips(buildTrips(quote, spots, hub, freeMiles, party));
+    h.setTrips(buildTrips(quote, spots, hub, party));
     h.fitToContent();
-  }, [ready, quote, spots, freeMiles, party]);
+  }, [ready, quote, spots, party]);
 
   return (
     <>

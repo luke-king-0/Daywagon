@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	maxBody       = 16 << 10 // JSON request bodies, shared by quote, holds, bookings and waitlist
-	demandTimeout = 500 * time.Millisecond
-	defaultPlan   = "1w"
+	maxBody           = 16 << 10 // JSON request bodies, shared by quote, holds, bookings and waitlist
+	demandTimeout     = 500 * time.Millisecond
+	defaultPlan       = "1w"
+	quotePricingModel = "visit-zones"
 )
 
 type pointJSON struct {
@@ -38,24 +39,25 @@ func validPoint(p pricing.Point) bool {
 	return p.Lat >= -90 && p.Lat <= 90 && p.Lng >= -180 && p.Lng <= 180
 }
 
-// quoteTrip is a priced trip plus its route, split at the free-mile point.
+// quoteTrip is a priced trip plus its full route in longitude/latitude order.
 type quoteTrip struct {
 	pricing.Trip
-	FreePath [][2]float64 `json:"freePath"`
-	PaidPath [][2]float64 `json:"paidPath"`
+	Path [][2]float64 `json:"path"`
 }
 
 // quoteResponse is the pricing result with each trip's route added. Its Trips shadows Result.Trips.
 type quoteResponse struct {
+	PricingModel string `json:"pricingModel"`
 	pricing.Result
 	Trips []quoteTrip `json:"trips"`
 }
 
 type quoteRequest struct {
-	Product string         `json:"product"`
-	Items   map[string]int `json:"items"`
-	Dropoff *pointJSON     `json:"dropoff"`
-	Pickup  *pointJSON     `json:"pickup"`
+	PricingModel string         `json:"pricingModel"`
+	Product      string         `json:"product"`
+	Items        map[string]int `json:"items"`
+	Dropoff      *pointJSON     `json:"dropoff"`
+	Pickup       *pointJSON     `json:"pickup"`
 	// SelfPickup means the customer collects the kit, so no dropoff is needed (one sent is ignored).
 	SelfPickup bool `json:"selfPickup"`
 	// SelfReturn means the customer returns the kit, so no pickup is needed (one sent is ignored).
@@ -78,6 +80,10 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.Hand
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req quoteRequest
 		if !decodeJSON(w, r, maxBody, &req) {
+			return
+		}
+		if req.PricingModel != quotePricingModel {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "pricing_changed", "message": "Reload the page to see current visit prices."})
 			return
 		}
 		if req.SelfPickup && !calendarFor(cfg).Handoff.Enabled {
@@ -154,14 +160,16 @@ func quote(cfg config.Config, rp routes.Provider, rec demand.Recorder) http.Hand
 			recordDemand(r.Context(), rec, in, res, attribution.Sanitize(req.Source))
 		}
 
-		out := quoteResponse{Result: res, Trips: make([]quoteTrip, len(res.Trips))}
+		out := quoteResponse{PricingModel: quotePricingModel, Result: res, Trips: make([]quoteTrip, len(res.Trips))}
 		for i, t := range res.Trips {
-			rt, miles := dropRoute, in.DropoffMiles
+			rt := dropRoute
 			if t.Kind == pricing.KindPickup {
-				rt, miles = pickRoute, *in.PickupMiles
+				rt = pickRoute
 			}
-			out.Trips[i] = quoteTrip{Trip: t}
-			out.Trips[i].FreePath, out.Trips[i].PaidPath = splitPath(rt.Path, miles, float64(pcfg.FreeRoadMilesPerTrip))
+			out.Trips[i] = quoteTrip{Trip: t, Path: make([][2]float64, len(rt.Path))}
+			for j, point := range rt.Path {
+				out.Trips[i].Path[j] = [2]float64{point.Lng, point.Lat}
+			}
 		}
 		writeJSON(w, http.StatusOK, out)
 	}

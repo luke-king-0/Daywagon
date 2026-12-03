@@ -61,9 +61,14 @@ func (f *fakeRoutes) Route(_ context.Context, from, to pricing.Point) (routes.Ro
 	return routes.Route{Meters: m * 1609.344, Path: []pricing.Point{from, mid, to}}, nil
 }
 
+// quoteBody adds the pricing contract sent by the current storefront, including to malformed fixtures.
+func quoteBody(body string) string {
+	return strings.Replace(body, "{", `{"pricingModel":"visit-zones",`, 1)
+}
+
 func postQuoteWith(rp routes.Provider, rec demand.Recorder, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(body))
+	r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(quoteBody(body)))
 	r.Header.Set("Content-Type", "application/json")
 	NewRouter(RouterDeps{
 		Config: config.Config{Hub: testHub, Stage: "dev", SelfPickupEnabled: true},
@@ -85,11 +90,11 @@ func TestQuoteSelfReturn(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", w.Code, w.Body)
 	}
-	var res pricing.Result
+	var res quoteResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Lines) == 0 || len(res.Trips) != 1 || res.TotalCents == 0 || res.DepositCents != 2500 || res.PricingVersion == "" {
+	if res.PricingModel != quotePricingModel || len(res.Lines) == 0 || len(res.Trips) != 1 || res.TotalCents == 0 || res.DepositCents != 2500 || res.PricingVersion == "" {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 	if len(rec.got) != 1 {
@@ -140,8 +145,7 @@ func TestQuoteResponseHasPaths(t *testing.T) {
 			BilledMiles   int          `json:"billedMiles"`
 			BillableMiles int          `json:"billableMiles"`
 			FeeCents      int64        `json:"feeCents"`
-			FreePath      [][2]float64 `json:"freePath"`
-			PaidPath      [][2]float64 `json:"paidPath"`
+			Path          [][2]float64 `json:"path"`
 		} `json:"trips"`
 		Lines []pricing.Line `json:"lines"`
 	}
@@ -152,25 +156,21 @@ func TestQuoteResponseHasPaths(t *testing.T) {
 		t.Fatalf("trips = %+v", res.Trips)
 	}
 	d, p := res.Trips[0], res.Trips[1]
-	// 5 road mi is all free; 20.4 road mi bills 21, 9 past the free 12.
-	if d.RoadMiles != 5 || d.BilledMiles != 5 || d.BillableMiles != 0 || len(d.FreePath) != 3 || len(d.PaidPath) != 0 {
+	if d.RoadMiles != 5 || d.BilledMiles != 5 || d.BillableMiles != 0 || d.FeeCents != 1350 || len(d.Path) != 3 {
 		t.Fatalf("dropoff = %+v", d)
 	}
-	if p.RoadMiles != 20.4 || p.BilledMiles != 21 || p.BillableMiles != 9 || p.FeeCents != 1800 || len(p.FreePath) < 2 || len(p.PaidPath) < 2 {
+	if p.RoadMiles != 20.4 || p.BilledMiles != 21 || p.BillableMiles != 1 || p.FeeCents != 3850 || len(p.Path) != 3 {
 		t.Fatalf("pickup = %+v", p)
 	}
-	if p.FreePath[len(p.FreePath)-1] != p.PaidPath[0] || p.FreePath[0] != [2]float64{testHub.Lng, testHub.Lat} {
-		t.Fatalf("pickup paths do not join at the split: %v / %v", p.FreePath, p.PaidPath)
-	}
-	if !strings.Contains(w.Body.String(), `"paidPath":[]`) {
-		t.Fatalf("empty paidPath must be [], body %s", w.Body)
+	if p.Path[0] != [2]float64{testHub.Lng, testHub.Lat} || p.Path[2] != [2]float64{-84.177, 39.077} {
+		t.Fatalf("pickup path = %v", p.Path)
 	}
 	if len(fr.calls) != 2 || fr.from[0] != testHub || fr.from[1] != testHub {
 		t.Fatalf("route calls = %v from %v", fr.calls, fr.from)
 	}
 	found := false
 	for _, l := range res.Lines {
-		found = found || l.Why == "Collection: 21 road mi, 9 mi beyond included mileage"
+		found = found || l.Why == "21 billed road mi from Beechmont (1 mi beyond the 20 mi zone)"
 	}
 	if !found {
 		t.Fatalf("lines = %+v", res.Lines)
@@ -387,6 +387,20 @@ func TestQuoteOutOfAreaSkipsRoutes(t *testing.T) {
 	}
 }
 
+func TestQuoteRejectsIncompatiblePricingModel(t *testing.T) {
+	for _, body := range []string{selfReturnBody, `{"pricingModel":"other","selfPickup":true,"selfReturn":true}`} {
+		fr := newFakeRoutes()
+		rec := &fakeRecorder{}
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		NewRouter(RouterDeps{Config: config.Config{Hub: testHub}, Routes: fr, Demand: rec}).ServeHTTP(w, r)
+		if w.Code != http.StatusConflict || errCode(t, w) != "pricing_changed" || len(fr.calls) != 0 || len(rec.got) != 0 || strings.Contains(w.Body.String(), `"trips"`) {
+			t.Fatalf("stale client received %d %s", w.Code, w.Body)
+		}
+	}
+}
+
 func TestQuoteRequiresJSONContentType(t *testing.T) {
 	for name, ct := range map[string]string{
 		"none":       "",
@@ -397,7 +411,7 @@ func TestQuoteRequiresJSONContentType(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fr := newFakeRoutes()
 			w := httptest.NewRecorder()
-			r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(selfReturnBody))
+			r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(quoteBody(selfReturnBody)))
 			if ct != "" {
 				r.Header.Set("Content-Type", ct)
 			}
@@ -408,7 +422,7 @@ func TestQuoteRequiresJSONContentType(t *testing.T) {
 		})
 	}
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(selfReturnBody))
+	r := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(quoteBody(selfReturnBody)))
 	r.Header.Set("Content-Type", "Application/JSON; charset=utf-8")
 	NewRouter(RouterDeps{Config: config.Config{Hub: testHub}, Routes: newFakeRoutes()}).ServeHTTP(w, r)
 	if w.Code != http.StatusOK {
@@ -437,8 +451,8 @@ func lineCodes(res quoteResponse) []string {
 }
 
 func TestQuoteIndependentChoices(t *testing.T) {
-	const drop = `"dropoff":{"lat":39.036,"lng":-84.23}` // 5 road mi, within free miles
-	const pick = `"pickup":{"lat":39.077,"lng":-84.177}` // 20.4 road mi, 9 billable
+	const drop = `"dropoff":{"lat":39.036,"lng":-84.23}` // 5 road mi, local zone
+	const pick = `"pickup":{"lat":39.077,"lng":-84.177}` // 20.4 road mi, 1 mile beyond the outer zone
 	tests := []struct {
 		name, body string
 		subtotal   int64
@@ -446,10 +460,10 @@ func TestQuoteIndependentChoices(t *testing.T) {
 		trips      []string
 		calls      int
 	}{
-		{"both doorstep", `{` + drop + `,` + pick + `}`, 13900 + 1800, []string{"base", "pickup_distance"}, []string{"dropoff", "pickup"}, 2},
-		{"self-pickup", `{"selfPickup":true,` + pick + `}`, 12900 + 1800, []string{"base", "pickup_distance", "self_pickup"}, []string{"pickup"}, 1},
-		{"self-return", `{` + drop + `,"selfReturn":true}`, 11900, []string{"base", "self_return"}, []string{"dropoff"}, 1},
-		{"both self-service", `{"selfPickup":true,"selfReturn":true}`, 10900, []string{"base", "self_pickup", "self_return"}, []string{}, 0},
+		{"both doorstep", `{` + drop + `,` + pick + `}`, 11700, []string{"base", "dropoff_distance", "pickup_distance"}, []string{"dropoff", "pickup"}, 2},
+		{"self-pickup", `{"selfPickup":true,` + pick + `}`, 10750, []string{"base", "pickup_distance"}, []string{"pickup"}, 1},
+		{"self-return", `{` + drop + `,"selfReturn":true}`, 8000, []string{"base", "dropoff_distance"}, []string{"dropoff"}, 1},
+		{"both self-service", `{"selfPickup":true,"selfReturn":true}`, 6500, []string{"base"}, []string{}, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -476,8 +490,8 @@ func TestQuoteIndependentChoices(t *testing.T) {
 func TestQuoteBothSelfServiceNeedsNoAddressesOrProvider(t *testing.T) {
 	w := postQuoteWith(nil, nil, `{"selfPickup":true,"selfReturn":true,"plan":"2w"}`)
 	res := quoteRes(t, w)
-	// 13900 + 4000 - 1000 - 2000
-	if res.SubtotalCents != 14900 || len(res.Trips) != 0 {
+	// Two-week pickup rate.
+	if res.SubtotalCents != 9500 || len(res.Trips) != 0 {
 		t.Fatalf("res = %+v", res)
 	}
 }
@@ -518,14 +532,14 @@ func TestQuoteRetainedLegKeepsReviewAndOutOfArea(t *testing.T) {
 	}
 }
 
-func TestQuoteOldShapePricesAsBefore(t *testing.T) {
-	// Pinned: pre-selfPickup requests. 13900 + 1800 distance, tax 6.75%.
+func TestQuoteOmittedFulfillmentFlagsUseDoorstepPrices(t *testing.T) {
+	// Pre-selfPickup requests default to a delivery.
 	res := quoteRes(t, postQuote(nil, `{"dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":39.077,"lng":-84.177},"plan":"1w"}`))
-	if res.SubtotalCents != 15700 || res.TaxCents != 1060 || res.TotalCents != 16760 || res.DueLaterCents != 14260 {
+	if res.SubtotalCents != 11700 || res.TaxCents != 790 || res.TotalCents != 12490 || res.DueLaterCents != 9990 {
 		t.Fatalf("res = %+v", res.Result)
 	}
 	res = quoteRes(t, postQuote(nil, selfReturnBody))
-	if res.SubtotalCents != 11900 || res.TaxCents != 803 || res.TotalCents != 12703 {
+	if res.SubtotalCents != 8000 || res.TaxCents != 540 || res.TotalCents != 8540 {
 		t.Fatalf("self-return res = %+v", res.Result)
 	}
 }

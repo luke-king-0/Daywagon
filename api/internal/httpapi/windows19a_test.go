@@ -267,10 +267,10 @@ func TestSingleWindowBlocksLifecycleAndEnforcement(t *testing.T) {
 }
 
 func TestFourDayPlanEndToEnd(t *testing.T) {
-	// Quote prices 4d at $109 base ($139 - $30).
+	// Quote prices 4d at $55 plus $27 for two local visits.
 	q := quoteRes(t, postQuoteWith(newFakeRoutes(), nil, `{"plan":"4d","dropoff":{"lat":39.036,"lng":-84.23},"pickup":{"lat":39.036,"lng":-84.23}}`))
-	if q.SubtotalCents != 10900 {
-		t.Fatalf("4d quote subtotal = %d, want 10900", q.SubtotalCents)
+	if q.SubtotalCents != 8200 {
+		t.Fatalf("4d quote subtotal = %d, want 8200", q.SubtotalCents)
 	}
 
 	e := newBookingEnv()
@@ -304,7 +304,7 @@ func TestFourDayPlanEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.Trip.Plan != "4d" || b.Quote.SubtotalCents != 10900 {
+	if b.Trip.Plan != "4d" || b.Quote.SubtotalCents != 8200 {
 		t.Errorf("booking = %+v / quote = %+v", b.Trip, b.Quote)
 	}
 }

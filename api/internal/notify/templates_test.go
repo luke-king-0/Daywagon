@@ -95,12 +95,15 @@ func TestPartySelfPickupConfirmationUsesWillCallCopy(t *testing.T) {
 
 func TestConfirmationShowsBookedAmountsAndSharedLookup(t *testing.T) {
 	b := party()
-	b.Quote = pricing.Result{TotalCents: 17827, DepositCents: 2500}
+	b.Quote = pricing.Result{TotalCents: 17827, DepositCents: 2500, Lines: []pricing.Line{
+		{Code: "dropoff_distance", Label: "Delivery (paired rate)", AmountCents: 1350},
+		{Code: "pickup_distance", Label: "Collection (paired rate)", AmountCents: 3850},
+	}}
 	b.DepositPaymentIntentID = "pi_test"
 	b.Trip.DropoffWindow = "wkd-1700"
 	d := Details{SiteURL: "https://daywagon.example/"}
 	m := Confirmation(b, d)
-	for _, want := range []string{"Rental total: $178.27", "Deposit paid: $25.00", "Remaining rental balance: $153.27", "https://daywagon.example/?page=reservation", "5–7 pm"} {
+	for _, want := range []string{"Delivery (paired rate): $13.50", "Collection (paired rate): $38.50", "Rental total: $178.27", "Deposit paid: $25.00", "Remaining rental balance: $153.27", "https://daywagon.example/?page=reservation", "5–7 pm"} {
 		if !strings.Contains(m.Body, want) {
 			t.Errorf("missing %q", want)
 		}

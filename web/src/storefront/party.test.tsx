@@ -25,12 +25,17 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status });
 
 const PARTY_PRICING = {
-  freeRoadMiles: 12,
+  deliveryZones: [
+    {
+      maxRoadMiles: 12,
+      legCents: 2500,
+      standardPairCents: 4500,
+      flexPairCents: 3800,
+    },
+  ],
   perMileCents: 200,
   reviewRoadMiles: 30,
   baseCents: 13900,
-  selfReturnDiscountCents: 2000,
-  selfPickupDiscountCents: 1000,
   selfPickupAvailable: false,
   depositCents: 2500,
   plans: [{ code: '1w', name: '1-week rental', extraCents: 0, days: 7 }],
@@ -41,7 +46,6 @@ const PARTY_PRICING = {
       tables6: { label: '6 ft folding table', priceCents: 1400, max: 8 },
       coolers: { label: 'Large cooler', priceCents: 1500, max: 4 },
     },
-    deliveryCents: 4000,
     minOrderCents: 5000,
     pickupMinimumCents: 3500,
   },
@@ -58,6 +62,7 @@ const QUOTE = {
   depositCents: 2500,
   dueLaterCents: 13299,
   needsReview: false,
+  pricingModel: 'visit-zones',
   pricingVersion: 'v1',
 };
 
@@ -283,7 +288,7 @@ describe('party rentals', () => {
     expect(screen.getByLabelText(/Party start time/)).toBeTruthy();
   });
 
-  it('shows unit prices, editable counts, subtotal and flat delivery before a route quote', async () => {
+  it('shows unit prices, editable counts, equipment subtotal and visit rates before a route quote', async () => {
     const { bodies } = stub({ ...PARTY_PRICING, selfPickupAvailable: true });
     window.history.replaceState(null, '', '/?rent=party');
     render(<App />);
@@ -297,11 +302,8 @@ describe('party rentals', () => {
         name: /Party tables & chairs.*Chairs \$3\.25 each.*Tables \$14 each/,
       }),
     ).toBeTruthy();
-    expect(
-      screen.getByText(
-        '$40 flat for delivery and collection, plus $2 per road mile beyond 12 each way.',
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText('Delivery and collection prices')).toBeTruthy();
+    fireEvent.click(screen.getByRole('switch', { name: /pick up and return/ }));
     expect(
       screen.getByText('$50 equipment minimum for delivery.'),
     ).toBeTruthy();
@@ -319,7 +321,7 @@ describe('party rentals', () => {
       { target: { value: '1' } },
     );
     expect(within(equipment).getByText('$43')).toBeTruthy();
-    expect(screen.getByText('$83.00')).toBeTruthy();
+    expect(screen.getByText('$43.00')).toBeTruthy();
     expect(bodies['/api/quote']).toBeUndefined();
     const summary = screen.getByText(
       'We do both. We deliver to your event address and collect from the same place.',
@@ -433,9 +435,11 @@ describe('party rentals', () => {
     window.history.replaceState(null, '', '/?rent=party');
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: /^16 guests/ }));
-    fireEvent.click(
-      await screen.findByRole('switch', { name: /I'll pick up and return/i }),
-    );
+    expect(
+      (
+        await screen.findByRole('switch', { name: /I'll pick up and return/i })
+      ).getAttribute('aria-checked'),
+    ).toBe('true');
     expect(
       await screen.findByText(
         /normally charged within one business day after you pick up your equipment/,

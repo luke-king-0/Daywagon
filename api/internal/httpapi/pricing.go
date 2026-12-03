@@ -30,20 +30,18 @@ type addOnJSON struct {
 }
 
 type pricingResponse struct {
-	Owned                   stock.Need          `json:"owned,omitempty"`
-	CancelFreeHours         map[string]int      `json:"cancelFreeHours"`
-	Party                   pricing.PartyConfig `json:"party"`
-	FreeRoadMiles           int                 `json:"freeRoadMiles"`
-	PerMileCents            int64               `json:"perMileCents"`
-	ReviewRoadMiles         float64             `json:"reviewRoadMiles"`
-	BaseCents               int64               `json:"baseCents"`
-	SelfReturnDiscountCents int64               `json:"selfReturnDiscountCents"`
-	SelfPickupDiscountCents int64               `json:"selfPickupDiscountCents"`
-	DepositCents            int64               `json:"depositCents"`
-	Plans                   []planJSON          `json:"plans"`
-	AddOns                  []addOnJSON         `json:"addOns"`
-	Version                 string              `json:"version"`
-	TermsVersion            string              `json:"termsVersion"`
+	Owned           stock.Need              `json:"owned,omitempty"`
+	CancelFreeHours map[string]int          `json:"cancelFreeHours"`
+	Party           pricing.PartyConfig     `json:"party"`
+	DeliveryZones   [3]pricing.DeliveryZone `json:"deliveryZones"`
+	PerMileCents    int64                   `json:"perMileCents"`
+	ReviewRoadMiles float64                 `json:"reviewRoadMiles"`
+	BaseCents       int64                   `json:"baseCents"`
+	DepositCents    int64                   `json:"depositCents"`
+	Plans           []planJSON              `json:"plans"`
+	AddOns          []addOnJSON             `json:"addOns"`
+	Version         string                  `json:"version"`
+	TermsVersion    string                  `json:"termsVersion"`
 	// SelfPickupAvailable is true only when self-pickup can be booked, so the site offers it only then.
 	SelfPickupAvailable bool `json:"selfPickupAvailable"`
 	// HandoffLabel names the handoff spot. Sent only while self-pickup is available, never a placeholder.
@@ -91,21 +89,19 @@ func pricingConfig(cfg config.Config, store stock.Store) http.HandlerFunc {
 			}
 		}
 		writeJSON(w, http.StatusOK, pricingResponse{Owned: owned,
-			CancelFreeHours:         map[string]int{"moving": bookings.CancelPolicyFor("").FullRefundHours, pricing.Party: bookings.CancelPolicyFor(pricing.Party).FullRefundHours},
-			Party:                   c.Party,
-			FreeRoadMiles:           c.FreeRoadMilesPerTrip,
-			PerMileCents:            c.PerMileCents,
-			ReviewRoadMiles:         c.ReviewRoadMiles,
-			BaseCents:               c.BaseCents,
-			SelfReturnDiscountCents: c.SelfReturnDiscountCents,
-			SelfPickupDiscountCents: c.SelfPickupDiscountCents,
-			DepositCents:            c.DepositCents,
-			Plans:                   plans,
-			AddOns:                  []addOnJSON{pack("bigTotes", c.BigTotes), pack("dollies", c.Dollies)},
-			Version:                 c.Version,
-			TermsVersion:            c.TermsVersion,
-			SelfPickupAvailable:     cal.Handoff.Enabled,
-			HandoffLabel:            label,
+			CancelFreeHours:     map[string]int{"moving": bookings.CancelPolicyFor("").FullRefundHours, pricing.Party: bookings.CancelPolicyFor(pricing.Party).FullRefundHours},
+			Party:               c.Party,
+			DeliveryZones:       c.DeliveryZones,
+			PerMileCents:        c.PerMileCents,
+			ReviewRoadMiles:     c.ReviewRoadMiles,
+			BaseCents:           c.BaseCents,
+			DepositCents:        c.DepositCents,
+			Plans:               plans,
+			AddOns:              []addOnJSON{pack("bigTotes", c.BigTotes), pack("dollies", c.Dollies)},
+			Version:             c.Version,
+			TermsVersion:        c.TermsVersion,
+			SelfPickupAvailable: cal.Handoff.Enabled,
+			HandoffLabel:        label,
 		})
 	}
 }

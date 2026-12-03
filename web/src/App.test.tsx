@@ -31,15 +31,21 @@ function makeQuote(over: Partial<Quote> = {}): Quote {
     lines: [
       {
         code: 'base',
-        label: 'Starter kit (20 big + 5 small totes, dolly)',
-        amountCents: 13900,
-        why: 'Includes delivery within the free miles',
+        label: 'Starter kit (25 large totes and a dolly)',
+        amountCents: 6500,
+        why: 'One-week kit rental',
+      },
+      {
+        code: 'dropoff_distance',
+        label: 'Delivery (paired rate)',
+        amountCents: 1350,
+        why: '6-mile zone',
       },
       {
         code: 'pickup_distance',
-        label: 'Collection distance',
-        amountCents: 1800,
-        why: 'Collection: 21 road mi, 9 mi past free delivery',
+        label: 'Collection (paired rate)',
+        amountCents: 3850,
+        why: '21 road mi, 1 mi beyond the 20-mile zone',
       },
     ],
     trips: [
@@ -48,28 +54,29 @@ function makeQuote(over: Partial<Quote> = {}): Quote {
         roadMiles: 5.2,
         billedMiles: 6,
         billableMiles: 0,
-        feeCents: 0,
+        feeCents: 1350,
         needsReview: false,
-        freePath: [],
-        paidPath: [],
+        path: [],
+        zoneMaxRoadMiles: 6,
       },
       {
         kind: 'pickup',
         roadMiles: 20.8,
         billedMiles: 21,
-        billableMiles: 9,
-        feeCents: 1800,
+        billableMiles: 1,
+        feeCents: 3850,
         needsReview: false,
-        freePath: [],
-        paidPath: [],
+        path: [],
+        zoneMaxRoadMiles: 20,
       },
     ],
-    subtotalCents: 15700,
-    taxCents: 1060,
-    totalCents: 16760,
+    subtotalCents: 11700,
+    taxCents: 790,
+    totalCents: 12490,
     depositCents: 2500,
-    dueLaterCents: 14260,
+    dueLaterCents: 9990,
     needsReview: false,
+    pricingModel: 'visit-zones',
     pricingVersion: 'v1',
     ...over,
   };
@@ -78,16 +85,19 @@ function makeQuote(over: Partial<Quote> = {}): Quote {
 const selfReturnQuote = () =>
   makeQuote({
     lines: [
-      { code: 'base', label: 'Starter kit', amountCents: 13900, why: 'x' },
+      { code: 'base', label: 'Starter kit', amountCents: 6500, why: 'x' },
       {
-        code: 'self_return',
-        label: 'Return it yourself',
-        amountCents: -2000,
-        why: 'No collection trip',
+        code: 'dropoff_distance',
+        label: 'Delivery visit',
+        amountCents: 1500,
+        why: '6-mile zone',
       },
     ],
-    trips: [makeQuote().trips[0]],
-    totalCents: 12000,
+    trips: [{ ...makeQuote().trips[0], feeCents: 1500 }],
+    subtotalCents: 8000,
+    taxCents: 540,
+    totalCents: 8540,
+    dueLaterCents: 6040,
   });
 
 type QuoteHandler = (
@@ -95,11 +105,17 @@ type QuoteHandler = (
 ) => Response | Promise<Response>;
 
 const PRICING = {
-  freeRoadMiles: 15,
+  deliveryZones: [
+    {
+      maxRoadMiles: 12,
+      legCents: 2500,
+      standardPairCents: 4500,
+      flexPairCents: 3800,
+    },
+  ],
   perMileCents: 300,
   reviewRoadMiles: 40,
   baseCents: 12900,
-  selfReturnDiscountCents: 1500,
   depositCents: 2500,
   plans: [
     { code: '4d', name: '4-day rental', extraCents: -3000, days: 4 },
@@ -220,9 +236,10 @@ describe('quote page', () => {
     expect(document.querySelector('.addr-value')?.textContent).toBe(
       places.d1.label,
     );
-    await within(await findCard()).findByText('$167.60');
+    await within(await findCard()).findByText('$124.90');
     expect(quoteBodies(f)).toEqual([
       {
+        pricingModel: 'visit-zones',
         dropoff: { lat: 39.07, lng: -84.17 },
         pickup: { lat: 39.02, lng: -83.92 },
         selfReturn: false,
@@ -232,10 +249,10 @@ describe('quote page', () => {
     ]);
     const c = card();
     expect(screen.getByText('View route map')).toBeTruthy();
-    expect(c.textContent).toContain('Collection distance');
+    expect(c.textContent).toContain('Collection (paired rate)');
     expect(c.textContent).toContain('$25 deposit today');
     expect(c.textContent).toContain(
-      '$142.60 normally charged within one business day after we deliver',
+      '$99.90 normally charged within one business day after we deliver',
     );
     expect(c.textContent).not.toContain('Booking opens soon');
     expect(
@@ -256,20 +273,21 @@ describe('quote page', () => {
     fireEvent.click(
       screen.getByRole('switch', { name: /I'll return it myself/ }),
     );
-    await within(await findCard()).findByText('$120.00');
+    await within(await findCard()).findByText('$85.40');
     expect(screen.getByLabelText(PICK_LABEL).closest('[hidden]')).toBeTruthy();
     expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe(
       'true',
     );
     expect(quoteBodies(f)).toEqual([
       {
+        pricingModel: 'visit-zones',
         dropoff: { lat: 39.07, lng: -84.17 },
         selfReturn: true,
         plan: '1w',
         addOns: { bigTotes: 0, smallTotes: 0, dollies: 0 },
       },
     ]);
-    expect(card().textContent).toContain('Return it yourself');
+    expect(card().textContent).toContain('Delivery visit');
   });
 
   it('moves the checked plan with the arrow keys and keeps one tab stop', async () => {
@@ -281,10 +299,10 @@ describe('quote page', () => {
     expect(
       within(
         screen.getByRole('complementary', { name: 'Booking summary' }),
-      ).getByText('$167.60'),
+      ).getByText('$124.90'),
     ).toBeTruthy();
-    const one = screen.getByRole('radio', { name: '1 week $139' });
-    const two = screen.getByRole('radio', { name: '2 weeks $179' });
+    const one = screen.getByRole('radio', { name: '1 week $65' });
+    const two = screen.getByRole('radio', { name: '2 weeks $95' });
     expect([one.tabIndex, two.tabIndex]).toEqual([0, -1]);
     one.focus();
     fireEvent.keyDown(one, { key: 'ArrowRight' });
@@ -337,7 +355,7 @@ describe('quote page', () => {
     render(<App />);
     await fillBoth();
     await waitFor(() => expect(quoteBodies(f)).toHaveLength(1));
-    fireEvent.click(screen.getByRole('radio', { name: '2 weeks $179' }));
+    fireEvent.click(screen.getByRole('radio', { name: '2 weeks $95' }));
     await waitFor(() => expect(quoteBodies(f)).toHaveLength(2));
     expect(quoteBodies(f)[1].plan).toBe('2w');
     fireEvent.click(screen.getByRole('button', { name: 'Add 5 big totes' }));
@@ -394,10 +412,10 @@ describe('quote page', () => {
     // the options appear with the first quote
     resolvers[0](json(makeQuote({ totalCents: 11111 })));
     await within(await findCard()).findByText('$111.11');
-    fireEvent.click(screen.getByRole('radio', { name: '2 weeks $179' }));
+    fireEvent.click(screen.getByRole('radio', { name: '2 weeks $95' }));
     await waitFor(() => expect(resolvers).toHaveLength(2));
     // a third request: the newest answers first and the older one lands late
-    fireEvent.click(screen.getByRole('radio', { name: '1 week $139' }));
+    fireEvent.click(screen.getByRole('radio', { name: '1 week $65' }));
     await waitFor(() => expect(resolvers).toHaveLength(3));
     expect(quoteBodies(f)).toHaveLength(3);
     resolvers[2](json(makeQuote({ totalCents: 20000 })));
@@ -443,115 +461,17 @@ describe('quote page', () => {
   });
 });
 
-describe('self-return savings', () => {
-  const switchBtn = () =>
-    screen.getByRole('switch', { name: /I'll return it myself/ });
-  const quoteFor = (b: Record<string, unknown>) =>
-    json(b.selfReturn ? selfReturnQuote() : makeQuote());
-  const withFee = (feeCents: number, billableMiles: number) => {
-    const q = makeQuote();
-    q.trips[1] = { ...q.trips[1], feeCents, billableMiles };
-    return q;
-  };
-
-  it('shows the flat text when the pickup is inside the free miles', async () => {
-    stubFetch(() => json(withFee(0, 0)));
-    render(<App />);
-    await fillBoth();
-    await within(await findCard()).findByText('$167.60');
-    expect(switchBtn().textContent).toContain('Save $20. No collection trip.');
-    expect(switchBtn().textContent).not.toContain('mileage');
-  });
-
-  it('explains that self-return skips mileage fees before a pickup is priced', () => {
+describe('per-visit pricing', () => {
+  it('shows the three prices for each visit and both visits before an address is entered', () => {
     stubFetch();
     render(<App />);
-    expect(switchBtn().textContent).toContain(
-      'Save $20 and skip any collection mileage fees.',
-    );
-  });
-
-  it('keeps the pickup savings after toggling self-return and changing rental length', async () => {
-    const pickupQuote = withFee(2800, 14);
-    pickupQuote.trips[1] = {
-      ...pickupQuote.trips[1],
-      roadMiles: 25.8,
-      billedMiles: 26,
-    };
-    Object.assign(pickupQuote, {
-      subtotalCents: 16700,
-      taxCents: 1127,
-      totalCents: 17827,
-      dueLaterCents: 15327,
-    });
-    pickupQuote.lines[1] = {
-      ...pickupQuote.lines[1],
-      amountCents: 2800,
-      why: 'Collection: 26 road mi, 14 mi past free delivery',
-    };
-    const f = stubFetch((b) => {
-      if (!b.selfReturn) return json(pickupQuote);
-      const [subtotalCents, taxCents] =
-        b.plan === '2w' ? [15900, 1073] : [11900, 803];
-      return json({
-        ...selfReturnQuote(),
-        subtotalCents,
-        taxCents,
-        totalCents: subtotalCents + taxCents,
-        dueLaterCents: subtotalCents + taxCents - 2500,
-      });
-    });
-    render(<App />);
-    await fillBoth();
-    await within(await findCard()).findByText('$178.27');
-    expect(switchBtn().textContent).toMatch(/Save \$48\b/);
-    expect(quoteBodies(f)).toHaveLength(1);
-    fireEvent.click(switchBtn());
-    await within(await findCard()).findByText('$127.03');
-    expect(switchBtn().textContent).toMatch(/Save \$48\b/);
-    expect(quoteBodies(f)).toHaveLength(2);
-    fireEvent.click(screen.getByRole('radio', { name: '2 weeks $179' }));
-    await within(await findCard()).findByText('$169.73');
-    expect(switchBtn().textContent).toMatch(/Save \$48\b/);
-    expect(quoteBodies(f)).toHaveLength(3);
+    const table = within(screen.getByText('Both in zone').closest('table')!);
+    for (const label of ['$15', '$25', '$40', '$27', '$45', '$72'])
+      expect(table.getByText(label)).toBeTruthy();
+    expect(screen.getByText(/add \$2.50 per started road mile/)).toBeTruthy();
     expect(
-      quoteBodies(f)
-        .slice(1)
-        .every((b) => b.selfReturn && !b.pickup),
-    ).toBe(true);
-  });
-
-  it('drops the old pickup savings when the pickup changes until a new quote arrives', async () => {
-    let release: (() => void) | undefined;
-    const f = stubFetch(async (b) => {
-      if (b.selfReturn) return quoteFor(b);
-      const pickupLat = (b.pickup as { lat: number }).lat;
-      if (pickupLat !== 39.02) await new Promise<void>((r) => (release = r));
-      return json(withFee(1400, 7));
-    });
-    render(<App />);
-    await fillBoth();
-    await within(await findCard()).findByText('$167.60');
-    expect(switchBtn().textContent).toContain('Save $34 before tax.');
-    // re-picking resolves a pickup whose coordinates differ
-    places.p1 = { ...places.p1, lat: 39.5 };
-    try {
-      fireEvent.click(
-        screen.getByRole('button', { name: 'Edit collection address' }),
-      );
-      await pickAddress(PICK_LABEL, 'pick again');
-      expect(switchBtn().textContent).toContain(
-        'Save $20 and skip any collection mileage fees.',
-      );
-      await waitFor(() => expect(release).toBeDefined());
-      release!();
-      await waitFor(() =>
-        expect(switchBtn().textContent).toContain('Save $34 before tax.'),
-      );
-      expect(quoteBodies(f).every((b) => !b.selfReturn)).toBe(true);
-    } finally {
-      places.p1 = { ...places.p1, lat: 39.02 };
-    }
+      screen.getByRole('switch', { name: /return it myself/ }).textContent,
+    ).toContain('for free');
   });
 });
 
@@ -707,15 +627,15 @@ describe('quote errors', () => {
     );
     render(<App />);
     await fillBoth();
-    await within(await findCard()).findByText('$167.60');
-    fireEvent.click(screen.getByRole('radio', { name: '2 weeks $179' }));
+    await within(await findCard()).findByText('$124.90');
+    fireEvent.click(screen.getByRole('radio', { name: '2 weeks $95' }));
     expect(await screen.findByText(ROUTE)).toBeTruthy();
-    expect(screen.queryByText('$167.60')).toBeNull();
+    expect(screen.queryByText('$124.90')).toBeNull();
     // the price area holds the error instead of the old total, and the options stay to retry
     expect(within(card()).getByRole('alert').textContent).toContain(
       "couldn't price that route",
     );
-    expect(screen.getByRole('radio', { name: '2 weeks $179' })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: '2 weeks $95' })).toBeTruthy();
   });
 
   it('words the due line as deposit today and the rest on delivery day', async () => {
@@ -725,7 +645,7 @@ describe('quote errors', () => {
     const price = await findCard();
     expect(within(price).getByText('$25 deposit today')).toBeTruthy();
     expect(price.querySelector('.price-payment')?.textContent).toContain(
-      '$142.60 normally charged within one business day after we deliver',
+      '$99.90 normally charged within one business day after we deliver',
     );
   });
 });
@@ -760,7 +680,7 @@ describe('pricing from the API', () => {
     // before any address: the hero price and the trust line come from the config
     expect(await screen.findByText('$129.00')).toBeTruthy();
     expect(
-      screen.getByText('First 15 road miles each way are free'),
+      screen.getByText('Choose delivery and collection separately'),
     ).toBeTruthy();
     await fillBoth();
     expect(
@@ -772,16 +692,6 @@ describe('pricing from the API', () => {
     expect(screen.queryByText('Small tote packs')).toBeNull();
     expect(
       screen.getByRole('button', { name: 'Add 10 big totes' }),
-    ).toBeTruthy();
-    // the quote's pickup fee ($18) joins the $15 discount in the savings text
-    expect(
-      await screen.findByText(
-        'Save $33 before tax. $15 off plus $18 in collection mileage (9 mi past our free miles).',
-        { exact: false },
-      ),
-    ).toBeTruthy();
-    expect(
-      screen.getByText(/save \$15 and skip any collection mileage fees/),
     ).toBeTruthy();
     expect(screen.getByRole('radio', { name: '4 days $99' })).toBeTruthy();
     expect(screen.getByRole('radio', { name: '1 week $129' })).toBeTruthy();
@@ -802,10 +712,10 @@ describe('pricing from the API', () => {
     stubFetch();
     render(<App />);
     expect(
-      await screen.findByText('First 12 road miles each way are free'),
+      await screen.findByText('Choose delivery and collection separately'),
     ).toBeTruthy();
     await fillAndReveal();
-    expect(screen.getByRole('radio', { name: '2 weeks $179' })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: '2 weeks $95' })).toBeTruthy();
     expect(
       screen.getByText('5 per pack · $20 per pack · 25 big totes total'),
     ).toBeTruthy();

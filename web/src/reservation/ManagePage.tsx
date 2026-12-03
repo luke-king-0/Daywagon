@@ -181,7 +181,7 @@ function Trip({ b }: { b: ManageBooking }) {
           </>
         )}
       </dl>
-      {b.selfPickup && b.handoff && (
+      {(b.selfPickup || b.selfReturn) && b.handoff && (
         <div class="rp-handoff">
           <p>
             <strong>{b.handoff.label}</strong>

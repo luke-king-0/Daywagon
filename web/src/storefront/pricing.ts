@@ -2,23 +2,40 @@ import type { Pricing } from '../api';
 import { formatMoney } from '../shared/money';
 
 // Update with the rental terms page and the API's DefaultConfig when the terms change.
-export const TERMS_VERSION = '2026-12-02.preview.1';
+export const TERMS_VERSION = '2026-12-02.preview.2';
 
 // Party rentals are left out on purpose: the site offers them only once the live price list says so.
 // Shown while /api/pricing loads or if it fails. Keep in step with the API's DefaultConfig.
 export const FALLBACK_PRICING: Pricing = {
-  freeRoadMiles: 12,
-  perMileCents: 200,
+  deliveryZones: [
+    {
+      maxRoadMiles: 6,
+      legCents: 1500,
+      standardPairCents: 2700,
+      flexPairCents: 2300,
+    },
+    {
+      maxRoadMiles: 12,
+      legCents: 2500,
+      standardPairCents: 4500,
+      flexPairCents: 3800,
+    },
+    {
+      maxRoadMiles: 20,
+      legCents: 4000,
+      standardPairCents: 7200,
+      flexPairCents: 6500,
+    },
+  ],
+  perMileCents: 250,
   reviewRoadMiles: 30,
-  baseCents: 13900,
-  selfReturnDiscountCents: 2000,
-  selfPickupDiscountCents: 1000,
+  baseCents: 6500,
   selfPickupAvailable: false,
   depositCents: 2500,
   plans: [
-    { code: '4d', name: '4-day rental', extraCents: -3000, days: 4 },
+    { code: '4d', name: '4-day rental', extraCents: -1000, days: 4 },
     { code: '1w', name: '1-week rental', extraCents: 0, days: 7 },
-    { code: '2w', name: '2-week rental', extraCents: 4000, days: 14 },
+    { code: '2w', name: '2-week rental', extraCents: 3000, days: 14 },
   ],
   addOns: [
     { key: 'bigTotes', qty: 5, priceCents: 2000, max: 10 },

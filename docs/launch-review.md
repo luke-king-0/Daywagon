@@ -11,25 +11,26 @@ This combines the strategy review, the walkthrough feedback and the founder’s 
 - [x] Explain why checkout verifies the phone customers will use to manage the reservation. Keep prepayment verification, code autofill and the consent disclosure.
 - [ ] Review, merge, deploy to dev, and verify the map, customer handoff and mobile checkout on the deployed revision.
 
-## Fulfillment wording and proposed zone pricing
+## Fulfillment wording and zone pricing
 
 - [x] Make both ends of the rental explicit. Use “We deliver”, “We collect” and “We do both” where applicable, and identify when the customer picks up or returns at Beechmont.
-- [ ] Price by one-way road distance from the Beechmont hub for both products. Compare the complete transport fee before checkout. The fee schedule below is proposed, separate from the live rates.
+- [x] Price by one-way road distance from the Beechmont hub for both products. Compare the complete transport fee before checkout. The standard fee schedule below applies to moving and party rentals. Flex pricing is reserved for future batched routes.
 
 | Road distance to visit | One visit | Two standard visits | Two flexible visits on a batched route |
 |---|---:|---:|---:|
-| Up to 6 miles | $15 | $32 | $23 |
-| Over 6 through 12 miles | $25 | $50 | $38 |
-| Over 12 through 20 miles | $40 | $82 | $65 |
+| Up to 6 miles | $15 | $27 | $23 |
+| Over 6 through 12 miles | $25 | $45 | $38 |
+| Over 12 through 20 miles | $40 | $72 | $65 |
 
-- [ ] Confirm whether to round standard pairs to $30/$50/$80 so two visits cost the same as two singles. For a mixed-address move, propose pricing each visit in its own zone, using half its zone’s paired rate for each eligible flex visit.
-- [ ] Keep the proposed $2.50 overage. Suggested interpretation pending approval: each band includes its miles; beyond 20, add $2.50 per additional billed road mile for that visit. Decide maximum bookable distance and when a flex window can be guaranteed before enabling the menu.
+When Daywagon handles both ends, each visit costs 90% of its own standard zone fee. For example, delivery 5 miles away and collection 10 miles away cost $13.50 + $22.50 = $36. Beyond 20 miles, add $2.50 per additional started road mile for that visit. The paired discount applies to the zone fees only.
+
+- [ ] Enable flex bookings once the operator has designated actual routes, coverage, dates and spare load/stop capacity for both visits. The current scheduler allows one staffed stop per window.
 
 ## Launch decisions and follow-through
 
 - [ ] Support nearby Kentucky and Ohio by road distance. Do not introduce a county allowlist. Confirm tax registration and address-based tax sourcing for both states before charging real customers. Test mixed trips, pickup, quote, hold, and checkout. The current fixed 6.75% remains a launch issue.
-- [ ] Agree on moving prices for 4 days, 1 week, 2 weeks, and extra packs. Show pickup first, then show delivery and collection charges separately. Verify saved quotes, deposit, receipts, map labels, and public prices together.
-- [ ] Decide on a shared trip fee for both products, the included distance, long-trip price and maximum distance. Keep party merchandise rates and the $35 pickup minimum. Time an actual EV trip including loading, waiting and both drives home.
+- [x] Apply the approved pickup kit rates of $55 for four days, $65 for one week and $95 for two weeks. Show delivery and collection separately. Verify saved quotes, deposit, receipts, map labels, and public prices together.
+- [ ] Confirm the pilot’s maximum bookable distance. Keep party merchandise rates and the $35 pickup minimum. Time an actual EV trip including loading, waiting and both drives home.
 - [x] Reproduce and fix the clipped party-address menu with a simulated keyboard at 360, 390 and 430 px widths.
 - [ ] Verify the keyboard fix on a physical phone. Verify code delivery and returning from Messages once AWS is ready. Exercise payment, refund, receipt email and Manage reservation.
 - [x] Explain in the extension FAQ that Daywagon checks availability and confirms the price before the customer decides.

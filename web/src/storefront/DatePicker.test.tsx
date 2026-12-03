@@ -892,6 +892,7 @@ describe('quote page dates', () => {
     depositCents: 2500,
     dueLaterCents: 12373,
     needsReview,
+    pricingModel: 'visit-zones',
     pricingVersion: 'v1',
   });
 

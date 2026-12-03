@@ -17,7 +17,7 @@ it('carries every catalogue item through the quote, reload and receipt', () => {
     };
     expect(itemsCents(items, pricing)).toBe(700);
     sessionStorage.setItem(
-      'rb.quote.v1',
+      'rb.quote.v2',
       JSON.stringify({
         savedAt: Date.now(),
         plan: '1w',

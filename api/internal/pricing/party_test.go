@@ -17,10 +17,10 @@ func TestPartyQuotesMatchDesignTable(t *testing.T) {
 		deposit  int64
 		dueLater int64
 	}{
-		{"16 guests", map[string]int{"chairs": 16, "tables6": 4}, 14800, 999, 15799, 2500, 13299},
-		{"24 guests", map[string]int{"chairs": 24, "tables6": 4}, 17400, 1175, 18575, 2500, 16075},
-		{"40 guests", map[string]int{"chairs": 40, "tables6": 6}, 25400, 1715, 27115, 2500, 24615},
-		{"with cooler", map[string]int{"chairs": 20, "tables6": 2, "coolers": 1}, 14800, 999, 15799, 2500, 13299},
+		{"16 guests", map[string]int{"chairs": 16, "tables6": 4}, 13500, 911, 14411, 2500, 11911},
+		{"24 guests", map[string]int{"chairs": 24, "tables6": 4}, 16100, 1087, 17187, 2500, 14687},
+		{"40 guests", map[string]int{"chairs": 40, "tables6": 6}, 24100, 1627, 25727, 2500, 23227},
+		{"with cooler", map[string]int{"chairs": 20, "tables6": 2, "coolers": 1}, 13500, 911, 14411, 2500, 11911},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -82,9 +82,9 @@ func TestPartyDistanceAndReview(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Quote: %v", err)
 	}
-	// 20 chairs ($65) + delivery ($40) + 2 trips * (32 - 12 = 20 mi * $2 = $40) = $185.
-	if res.SubtotalCents != 18500 || !res.NeedsReview {
-		t.Errorf("sub=%d review=%v, want 18500 true", res.SubtotalCents, res.NeedsReview)
+	// 20 chairs ($65) + two $36 visits, each with 12 overage miles ($30) = $197.
+	if res.SubtotalCents != 19700 || !res.NeedsReview {
+		t.Errorf("sub=%d review=%v, want 19700 true", res.SubtotalCents, res.NeedsReview)
 	}
 }
 

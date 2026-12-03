@@ -29,6 +29,7 @@ const QUOTE = {
   depositCents: 2500,
   dueLaterCents: 13200,
   needsReview: false,
+  pricingModel: 'visit-zones',
   pricingVersion: 'v1',
 };
 

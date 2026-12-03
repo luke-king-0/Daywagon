@@ -13,7 +13,6 @@ import {
   PriceLines,
   quoteErrorMessage,
 } from './PriceCard';
-import { FALLBACK_PRICING } from './pricing';
 
 const quote: Quote = {
   lines: [
@@ -27,6 +26,7 @@ const quote: Quote = {
   depositCents: 2500,
   dueLaterCents: 13000,
   needsReview: false,
+  pricingModel: 'visit-zones',
   pricingVersion: 'test',
 };
 
@@ -75,43 +75,35 @@ describe('quote feedback', () => {
     );
   });
 
-  it('shows the party delivery fee once and combines additional mileage from both trips', () => {
-    const q: Quote = {
-      ...quote,
-      lines: [
-        {
-          code: 'party_delivery',
-          label: 'Delivery and collection',
-          amountCents: 4000,
-          why: '',
-        },
-        {
-          code: 'dropoff_distance',
-          label: 'Delivery distance',
-          amountCents: 1800,
-          why: '',
-        },
-        {
-          code: 'pickup_distance',
-          label: 'Collection distance',
-          amountCents: 1800,
-          why: '',
-        },
-      ],
-    };
-    render(<PriceLines quote={q} pricing={FALLBACK_PRICING} />);
-    expect(screen.getByText('Flat fee for both trips')).toBeTruthy();
-    expect(screen.getByText('$40.00')).toBeTruthy();
-    expect(screen.getByText('Distance fee')).toBeTruthy();
-    expect(screen.getByText('$36.00')).toBeTruthy();
-    expect(screen.queryByText('Delivery distance')).toBeNull();
-    expect(screen.queryByText('Collection distance')).toBeNull();
+  it('shows both quoted visit fees with their original explanations', () => {
+    render(
+      <PriceLines
+        quote={{
+          ...quote,
+          lines: [
+            {
+              code: 'dropoff_distance',
+              label: 'Delivery',
+              amountCents: 1350,
+              why: '6-mile zone, both visits booked',
+            },
+            {
+              code: 'pickup_distance',
+              label: 'Collection',
+              amountCents: 2250,
+              why: '12-mile zone, both visits booked',
+            },
+          ],
+        }}
+      />,
+    );
+    expect(screen.getByText('$13.50')).toBeTruthy();
+    expect(screen.getByText('$22.50')).toBeTruthy();
+    expect(screen.getByText('12-mile zone, both visits booked')).toBeTruthy();
   });
 
   it('highlights changed quote lines, including a second change on the same line', () => {
-    const price = (value: Quote) => (
-      <PriceLines quote={value} pricing={FALLBACK_PRICING} />
-    );
+    const price = (value: Quote) => <PriceLines quote={value} />;
     const app = render(price(quote));
     expect(app.container.querySelector('.line-changed')).toBeNull();
 
@@ -135,20 +127,8 @@ describe('balance charge day', () => {
       '$130 normally charged within one business day after we deliver',
     );
     cleanup();
-    const selfPickup: Quote = {
-      ...quote,
-      lines: [
-        ...quote.lines,
-        {
-          code: 'self_pickup',
-          label: 'You pick up',
-          amountCents: -1000,
-          why: 'Pick-up',
-        },
-      ],
-    };
     const pickup = render(
-      <PriceHeadline quote={selfPickup} reviewMiles={30} />,
+      <PriceHeadline quote={quote} selfPickup reviewMiles={30} />,
     );
     expect(pickup.container.textContent).not.toContain('delivery day');
     expect(pickup.container.textContent).toMatch(

@@ -55,14 +55,14 @@ func TestPartyQuotePricingAndDemand(t *testing.T) {
 	if err := json.Unmarshal(pw.Body.Bytes(), &pr); err != nil {
 		t.Fatalf("decode pricing: %v", err)
 	}
-	if pr.Party.DeliveryCents != 4000 || pr.Party.MinOrderCents != 5000 || pr.Party.Items["chairs"].Max != 48 {
+	if pr.Party.PickupMinimumCents != 3500 || pr.Party.MinOrderCents != 5000 || pr.Party.Items["chairs"].Max != 48 {
 		t.Fatalf("unexpected party pricing: %+v", pr.Party)
 	}
 
 	// POST /api/quote with one dropoff address (24 guests = 24 chairs + 4 tables, ~5 mi).
 	body := `{"product":"party","items":{"chairs":24,"tables6":4},"dropoff":{"lat":39.036,"lng":-84.23},"plan":"party-weekend"}`
 	qw := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(quoteBody(body)))
 	req.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(qw, req)
 	if qw.Code != http.StatusOK {
@@ -72,8 +72,8 @@ func TestPartyQuotePricingAndDemand(t *testing.T) {
 	if err := json.Unmarshal(qw.Body.Bytes(), &q); err != nil {
 		t.Fatalf("decode quote: %v", err)
 	}
-	if q.TotalCents != 18575 || q.DepositCents != 2500 {
-		t.Errorf("quote total=%d dep=%d, want 18575 2500", q.TotalCents, q.DepositCents)
+	if q.TotalCents != 17187 || q.DepositCents != 2500 {
+		t.Errorf("quote total=%d dep=%d, want 17187 2500", q.TotalCents, q.DepositCents)
 	}
 	if len(rec.got) != 1 || rec.got[0].Product != pricing.Party || rec.got[0].Items["chairs"] != 24 {
 		t.Errorf("demand entry = %+v", rec.got)
@@ -87,7 +87,7 @@ func TestPartyQuotePricingAndDemand(t *testing.T) {
 		{`{"product":"party","items":{"chairs":10},"dropoff":{"lat":39.036,"lng":-84.23}}`, "party_delivery_minimum"},
 	} {
 		w := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(tc.body))
+		req := httptest.NewRequest(http.MethodPost, "/api/quote", strings.NewReader(quoteBody(tc.body)))
 		req.Header.Set("Content-Type", "application/json")
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusBadRequest || errCode(t, w) != tc.code {

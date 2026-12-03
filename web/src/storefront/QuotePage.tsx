@@ -180,9 +180,6 @@ function partyRequestItems(items: PartyItems): PartyItems {
   return Object.fromEntries(Object.entries(items).filter(([, n]) => n > 0));
 }
 
-// A doorstep trip's fee depends on its own address only.
-const spotKey = (a: PickedAddress) => `${a.lat},${a.lng}`;
-
 function quoteInputKey(input: {
   dropoff: PickedAddress | null;
   pickup: PickedAddress | null;
@@ -224,10 +221,10 @@ export function QuotePage() {
     saved?.pickup ?? null,
   );
   const [selfReturnOn, setSelfReturnOn] = useState(
-    saved?.party ? false : (saved?.selfReturn ?? false),
+    saved && !saved.party ? saved.selfReturn : undefined,
   );
   const [selfPickupOn, setSelfPickupOn] = useState(
-    saved?.party ? false : (saved?.selfPickupOn ?? false),
+    saved && !saved.party ? saved.selfPickupOn : true,
   );
   // What is being rented. A saved party quote restores party; the pricing check below can still turn it off.
   const [rent, setRent] = useState<Rent>(() =>
@@ -237,7 +234,7 @@ export function QuotePage() {
     saved?.party?.items ?? EMPTY_PARTY,
   );
   // Party: one switch, "I'll pick up and return", sets both self flags together.
-  const [partySelf, setPartySelf] = useState(saved?.party?.self ?? false);
+  const [partySelf, setPartySelf] = useState(saved?.party?.self ?? true);
   const [plan, setPlan] = useState<Plan>(saved?.plan ?? '1w');
   const [addOns, setAddOns] = useState(
     saved?.addOns ?? {
@@ -269,18 +266,6 @@ export function QuotePage() {
   const quotedAt = useRef(saved?.savedAt ?? 0);
   // Set once the page leaves for checkout: nothing is saved after that.
   const leaving = useRef(false);
-  // The pickup trip's fee from the latest non-self-return quote, tagged with the inputs it was quoted for.
-  const [pickupSaving, setPickupSaving] = useState<{
-    key: string;
-    feeCents: number;
-    billableMiles: number;
-  } | null>(null);
-  // The same for the drop-off trip, from the latest quote that delivered.
-  const [dropSaving, setDropSaving] = useState<{
-    key: string;
-    feeCents: number;
-    billableMiles: number;
-  } | null>(null);
   const [spots, setSpots] = useState<QuotedSpots | null>(saved?.spots ?? null);
   const [status, setStatus] = useState<QuoteStatus>(saved ? 'ready' : 'idle');
   const [errorCode, setErrorCode] = useState<string | null>(null);
@@ -351,7 +336,7 @@ export function QuotePage() {
   }, [party, partyOffered]);
   const selfPickup = pickupAvailable && (party ? partySelf : selfPickupOn);
   // A party has one address and both self flags equal; moving has two addresses.
-  const selfReturn = party ? selfPickup : selfReturnOn;
+  const selfReturn = party ? selfPickup : (selfReturnOn ?? pickupAvailable);
   const setSelfReturn = (v: boolean) => {
     if (v && editing === 'pickup') setEditing(null);
     setSelfReturnOn(v);
@@ -423,30 +408,6 @@ export function QuotePage() {
           quotedAt.current = Date.now();
           setResult(q);
           setResultKey(inputKey);
-          if (!party && !selfReturn && pickup) {
-            const t = q.trips.find((x) => x.kind === 'pickup');
-            setPickupSaving(
-              t
-                ? {
-                    key: spotKey(pickup),
-                    feeCents: t.feeCents,
-                    billableMiles: t.billableMiles,
-                  }
-                : null,
-            );
-          }
-          if (!selfPickup && dropoff) {
-            const t = q.trips.find((x) => x.kind === 'dropoff');
-            setDropSaving(
-              t
-                ? {
-                    key: spotKey(dropoff),
-                    feeCents: t.feeCents,
-                    billableMiles: t.billableMiles,
-                  }
-                : null,
-            );
-          }
           track('quote_shown', party ? 'party' : undefined);
           setSpots({
             dropoff:
@@ -510,8 +471,8 @@ export function QuotePage() {
       {
         dropoff,
         pickup,
-        selfReturn: selfReturnOn,
-        selfPickupOn,
+        selfReturn,
+        selfPickupOn: selfPickup,
         plan,
         addOns: { bigTotes, smallTotes, dollies },
         ...(party ? { party: { items: partyItems, self: partySelf } } : {}),
@@ -526,7 +487,6 @@ export function QuotePage() {
     dropoff,
     pickup,
     selfReturn,
-    selfReturnOn,
     selfPickupOn,
     party,
     partySelf,
@@ -541,12 +501,6 @@ export function QuotePage() {
     resultKey,
     inputKey,
   ]);
-
-  // The pickup fee comes from distance, so changing the rental length does not invalidate it.
-  const saving =
-    pickup && pickupSaving?.key === spotKey(pickup) ? pickupSaving : null;
-  const dropSavingNow =
-    dropoff && dropSaving?.key === spotKey(dropoff) ? dropSaving : null;
 
   const planDays =
     pricing.plans.find((p) => p.code === plan)?.days ??
@@ -793,30 +747,14 @@ export function QuotePage() {
       ? 'We do both. We deliver to your event address and collect from the same place.'
       : 'We do both. We deliver to your starting address and collect from your new address.';
   }
-  const baseSaving = dollars(pricing.selfReturnDiscountCents);
-  let savingText = `Save ${baseSaving} and skip any collection mileage fees.`;
-  if (saving) {
-    savingText =
-      saving.feeCents > 0
-        ? `Save ${dollars(pricing.selfReturnDiscountCents + saving.feeCents)} before tax. ${baseSaving} off plus ${dollars(saving.feeCents)} in collection mileage (${saving.billableMiles} mi past our free miles).`
-        : `Save ${baseSaving}. No collection trip.`;
-  }
   const selfReturnSwitch = (
     <ServiceSwitch
       label="I'll return it myself"
       checked={selfReturn}
       onToggle={() => setSelfReturn(!selfReturn)}
-      sub={`Return the kit at ${handoffSpot}. ${savingText}`}
+      sub={`Return the kit at ${handoffSpot} for free.`}
     />
   );
-  const basePickupSaving = dollars(pricing.selfPickupDiscountCents);
-  let pickupText = `You pick it up at ${handoffSpot}. Save ${basePickupSaving} and skip any delivery mileage fees.`;
-  if (dropSavingNow) {
-    pickupText =
-      dropSavingNow.feeCents > 0
-        ? `You pick it up at ${handoffSpot}. Save ${dollars(pricing.selfPickupDiscountCents + dropSavingNow.feeCents)} before tax. ${basePickupSaving} off plus ${dollars(dropSavingNow.feeCents)} in delivery mileage (${dropSavingNow.billableMiles} mi past our free miles).`
-        : `You pick it up at ${handoffSpot}. Save ${basePickupSaving}. No delivery trip.`;
-  }
   const selfPickupSwitch = pickupAvailable ? (
     <ServiceSwitch
       label="I'll pick it up myself"
@@ -826,7 +764,7 @@ export function QuotePage() {
         if (!selfPickup && editing === 'drop') setEditing(null);
         setSelfPickupOn(!selfPickupOn);
       }}
-      sub={pickupText}
+      sub={`Pick up at ${handoffSpot} for free.`}
     />
   ) : null;
 
@@ -858,12 +796,8 @@ export function QuotePage() {
     !onQuoteStep && step === 'details' && heldId !== undefined;
   const planExtra = pricing.plans.find((p) => p.code === plan)?.extraCents ?? 0;
   const rentalEstimate = party
-    ? partyAmount + (selfPickup ? 0 : (partyCfg?.deliveryCents ?? 0))
-    : pricing.baseCents +
-      planExtra +
-      movingExtrasCents(addOns, pricing) -
-      (selfPickup ? pricing.selfPickupDiscountCents : 0) -
-      (selfReturn ? pricing.selfReturnDiscountCents : 0);
+    ? partyAmount
+    : pricing.baseCents + planExtra + movingExtrasCents(addOns, pricing);
   const equipment = party
     ? partyEquipment(partyItems)
     : movingEquipment(addOns, pricing);
@@ -886,7 +820,7 @@ export function QuotePage() {
       selfReturn ? handoff : pickup?.label,
     );
   }
-  const partyDelivery = party && !!partyCfg && !selfPickup;
+
   const showEstimate = !party || (partyCfg && hasPartyBasics(partyItems));
   const displayResult =
     result && (canPickDates || editing !== null || requoting) ? result : null;
@@ -973,13 +907,41 @@ export function QuotePage() {
                   <p class="storefront-hint" aria-live="polite">
                     {serviceSummary}
                   </p>
-                  {party && partyCfg && !selfPickup && (
-                    <p class="storefront-hint">
-                      {dollars(partyCfg.deliveryCents)} flat for delivery and
-                      collection, plus {dollars(pricing.perMileCents)} per road
-                      mile beyond {pricing.freeRoadMiles} each way.
+                  <details class="zone-pricing">
+                    <summary>Delivery and collection prices</summary>
+                    <p>
+                      Each address is priced by road distance from our hub. Book
+                      both visits for 10% off each zone fee.
                     </p>
-                  )}
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Road distance</th>
+                          <th>One visit</th>
+                          <th>Both in zone</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {pricing.deliveryZones.map((zone, i) => (
+                          <tr key={zone.maxRoadMiles}>
+                            <th scope="row">
+                              {i === 0
+                                ? 'Up to'
+                                : `Over ${pricing.deliveryZones[i - 1].maxRoadMiles} to`}{' '}
+                              {zone.maxRoadMiles} mi
+                            </th>
+                            <td>{dollars(zone.legCents)}</td>
+                            <td>{dollars(zone.standardPairCents)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    <p>
+                      Beyond {pricing.deliveryZones.at(-1)?.maxRoadMiles} miles,
+                      add {dollars(pricing.perMileCents)} per started road mile
+                      for that visit. Extra miles are charged in full.
+                    </p>
+                  </details>
                   {party ? (
                     partySelfSwitch
                   ) : (
@@ -1001,6 +963,7 @@ export function QuotePage() {
                     onChange={(v) => {
                       setMovingDropoff(v);
                       if (v) {
+                        setSelfPickupOn(false);
                         savedEdit.current = null;
                         setEditing(null);
                       }
@@ -1020,6 +983,7 @@ export function QuotePage() {
                     onChange={(v) => {
                       setPickup(v);
                       if (v) {
+                        setSelfReturnOn(false);
                         savedEdit.current = null;
                         setEditing(null);
                       }
@@ -1039,6 +1003,7 @@ export function QuotePage() {
                     onChange={(v) => {
                       setPartyAddress(v);
                       if (v) {
+                        setPartySelf(false);
                         savedEdit.current = null;
                         setEditing(null);
                       }
@@ -1071,7 +1036,7 @@ export function QuotePage() {
                     <Check />
                     {party
                       ? 'One price covers your whole weekend'
-                      : `First ${pricing.freeRoadMiles} road miles each way are free`}
+                      : 'Choose delivery and collection separately'}
                   </li>
                   <li>
                     <Check />
@@ -1098,21 +1063,18 @@ export function QuotePage() {
                   {displayResult ? (
                     <PriceHeadline
                       quote={displayResult}
+                      selfPickup={spots?.selfPickup}
                       reviewMiles={pricing.reviewRoadMiles}
                       lastPrice={!canPickDates}
                     />
                   ) : showEstimate ? (
                     <div class="storefront-estimate" aria-live="polite">
-                      <span>
-                        {partyDelivery
-                          ? 'Equipment + flat delivery'
-                          : 'Rental estimate'}
-                      </span>
+                      <span>Equipment rental</span>
                       <strong>{formatMoney(rentalEstimate)}</strong>
                       <span>
                         {selfPickup && selfReturn
                           ? 'Before tax'
-                          : 'Before any distance fees and tax'}
+                          : 'Before delivery, collection and tax'}
                       </span>
                     </div>
                   ) : (
@@ -1184,7 +1146,7 @@ export function QuotePage() {
                   {displayResult && (
                     <details class="storefront-breakdown">
                       <summary>Price breakdown</summary>
-                      <PriceLines quote={displayResult} pricing={pricing} />
+                      <PriceLines quote={displayResult} />
                     </details>
                   )}
                 </section>
@@ -1193,7 +1155,6 @@ export function QuotePage() {
                 <RouteMap
                   quote={displayResult}
                   spots={spots}
-                  freeMiles={pricing.freeRoadMiles}
                   party={party}
                   lastQuoted={!canPickDates}
                 />

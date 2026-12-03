@@ -226,7 +226,8 @@
 }
 
 .storefront-breakdown summary,
-.storefront-map summary {
+.storefront-map summary,
+.zone-pricing summary {
   display: list-item;
   min-height: 44px;
   padding: var(--space-10) 0;
@@ -234,6 +235,28 @@
   font-size: var(--fs-14);
   font-weight: 700;
   cursor: pointer;
+}
+
+.zone-pricing table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.zone-pricing th,
+.zone-pricing td {
+  padding: var(--space-8) var(--space-4);
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+}
+
+.zone-pricing th:first-child {
+  text-align: left;
+}
+
+.zone-pricing {
+  color: var(--muted);
+  font-size: var(--fs-13);
 }
 
 .storefront-map .map-box {

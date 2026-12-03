@@ -34,79 +34,53 @@ const pick = {
   lat: 39.02,
   lng: -83.92,
 };
-const split = [-84.075, 39.024];
-const quote = {
-  lines: [
-    {
-      code: 'base',
-      label: 'Starter kit',
-      amountCents: 13900,
-      why: '1-week rental',
-    },
-    {
-      code: 'pickup',
-      label: 'Collection mileage',
-      amountCents: 2800,
-      why: '14 paid road miles',
-    },
-  ],
-  trips: [
-    {
-      kind: 'dropoff',
-      roadMiles: 5.2,
-      billedMiles: 6,
-      billableMiles: 0,
-      feeCents: 0,
-      needsReview: false,
-      freePath: [
-        [hub.lng, hub.lat],
-        [drop.lng, drop.lat],
-      ],
-      paidPath: [],
-    },
-    {
-      kind: 'pickup',
-      roadMiles: 25.8,
-      billedMiles: 26,
-      billableMiles: 14,
-      feeCents: 2800,
-      needsReview: false,
-      freePath: [[hub.lng, hub.lat], split],
-      paidPath: [split, [pick.lng, pick.lat]],
-    },
-  ],
-  subtotalCents: 16700,
-  taxCents: 1127,
-  totalCents: 17827,
-  depositCents: 2500,
-  dueLaterCents: 15327,
-  needsReview: false,
-  pricingVersion: 'smoke',
-};
 const pricing = {
-  freeRoadMiles: 12,
-  perMileCents: 200,
+  deliveryZones: [
+    {
+      maxRoadMiles: 6,
+      legCents: 1500,
+      standardPairCents: 2700,
+      flexPairCents: 2300,
+    },
+    {
+      maxRoadMiles: 12,
+      legCents: 2500,
+      standardPairCents: 4500,
+      flexPairCents: 3800,
+    },
+    {
+      maxRoadMiles: 20,
+      legCents: 4000,
+      standardPairCents: 7200,
+      flexPairCents: 6500,
+    },
+  ],
+  perMileCents: 250,
   reviewRoadMiles: 30,
-  baseCents: 13900,
-  selfReturnDiscountCents: 2000,
+  baseCents: 6500,
+  selfPickupAvailable: true,
+  handoffLabel: 'Extra Space Storage on Beechmont Ave',
   depositCents: 2500,
   plans: [
-    { code: '4d', name: '4-day rental', extraCents: -3000, days: 4 },
+    { code: '4d', name: '4-day rental', extraCents: -1000, days: 4 },
     { code: '1w', name: '1-week rental', extraCents: 0, days: 7 },
-    { code: '2w', name: '2-week rental', extraCents: 4000, days: 14 },
+    { code: '2w', name: '2-week rental', extraCents: 3000, days: 14 },
   ],
-  addOns: [{ key: 'bigTotes', qty: 5, priceCents: 2000, max: 10 }],
+  addOns: [
+    { key: 'bigTotes', qty: 5, priceCents: 2000, max: 10 },
+    { key: 'dollies', qty: 1, priceCents: 1000, max: 10 },
+  ],
   party: {
-    deliveryCents: 4000,
+    pickupMinimumCents: 3500,
     minOrderCents: 5000,
     items: {
-      chairs: { label: 'White folding chair', priceCents: 250, max: 48 },
-      tables6: { label: '6 ft folding table', priceCents: 1200, max: 8 },
+      chairs: { label: 'White folding chair', priceCents: 325, max: 48 },
+      tables6: { label: '6 ft folding table', priceCents: 1400, max: 8 },
       coolers: { label: 'Large cooler', priceCents: 1500, max: 4 },
     },
   },
   version: 'smoke',
-  termsVersion: '2026-12-02.preview.1',
+  termsVersion: '2026-12-02.preview.2',
 };
 
 const types = {
@@ -117,6 +91,95 @@ const types = {
   '.svg': 'image/svg+xml',
   '.woff2': 'font/woff2',
 };
+
+function smokeQuote(selection) {
+  assert.equal(selection.pricingModel, 'visit-zones');
+  const party = selection.product === 'party';
+  const paired = !selection.selfPickup && !selection.selfReturn;
+  const lines = [];
+  if (party) {
+    assert.equal(selection.selfPickup, selection.selfReturn);
+    for (const [sku, quantity] of Object.entries(selection.items)) {
+      const item = pricing.party.items[sku];
+      lines.push({
+        code: sku,
+        label: quantity + ' × ' + item.label,
+        amountCents: quantity * item.priceCents,
+        why: 'Weekend rental',
+      });
+    }
+  } else {
+    const plan = pricing.plans.find((p) => p.code === selection.plan);
+    lines.push({
+      code: 'base',
+      label: 'Starter kit',
+      amountCents: pricing.baseCents,
+      why: 'One-week kit rental',
+    });
+    if (plan.extraCents)
+      lines.push({
+        code: 'plan_' + plan.code,
+        label: plan.name,
+        amountCents: plan.extraCents,
+        why: plan.name,
+      });
+  }
+  const trips = [];
+  function visit(kind, label, spot, location) {
+    assert.deepEqual(location, { lat: spot.lat, lng: spot.lng });
+    const near = spot === drop;
+    const zone = near ? pricing.deliveryZones[0] : pricing.deliveryZones[2];
+    const beyondZone = near ? 0 : 6;
+    const zoneFee = paired ? zone.standardPairCents / 2 : zone.legCents;
+    const feeCents = zoneFee + beyondZone * pricing.perMileCents;
+    trips.push({
+      kind,
+      roadMiles: near ? 5.2 : 25.8,
+      billedMiles: near ? 6 : 26,
+      zoneMaxRoadMiles: zone.maxRoadMiles,
+      billableMiles: beyondZone,
+      feeCents,
+      needsReview: false,
+      path: [
+        [hub.lng, hub.lat],
+        [spot.lng, spot.lat],
+      ],
+    });
+    lines.push({
+      code: kind + '_distance',
+      label: label + (paired ? ' (paired rate)' : ''),
+      amountCents: feeCents,
+      why: near
+        ? '6 billed road mi from Beechmont (up to 6 mi zone)'
+        : '26 billed road mi from Beechmont (6 mi beyond the 20 mi zone)',
+    });
+  }
+  if (selection.selfPickup) assert.equal(selection.dropoff, undefined);
+  else visit('dropoff', 'Delivery', party ? pick : drop, selection.dropoff);
+  if (selection.selfReturn || party) assert.equal(selection.pickup, undefined);
+  if (!selection.selfReturn)
+    visit(
+      'pickup',
+      'Collection',
+      pick,
+      party ? selection.dropoff : selection.pickup,
+    );
+  const subtotalCents = lines.reduce((sum, line) => sum + line.amountCents, 0);
+  const taxCents = Math.round((subtotalCents * 675) / 10000);
+  const totalCents = subtotalCents + taxCents;
+  return {
+    lines,
+    trips,
+    subtotalCents,
+    taxCents,
+    totalCents,
+    depositCents: pricing.depositCents,
+    dueLaterCents: totalCents - pricing.depositCents,
+    needsReview: false,
+    pricingVersion: pricing.version,
+    pricingModel: 'visit-zones',
+  };
+}
 
 async function mock(route) {
   const request = route.request();
@@ -129,90 +192,8 @@ async function mock(route) {
       return route.fulfill({ status: 204 });
     case '/api/pricing':
       return route.fulfill({ json: pricing });
-    case '/api/quote': {
-      const selection = request.postDataJSON();
-      if (selection.product === 'party') {
-        return route.fulfill({
-          json: {
-            ...quote,
-            lines: [
-              {
-                code: 'chairs',
-                label: '16 × White folding chair',
-                amountCents: 4000,
-                why: 'One weekend',
-              },
-              {
-                code: 'tables6',
-                label: '4 × 6 ft folding table',
-                amountCents: 4800,
-                why: 'One weekend',
-              },
-              {
-                code: 'party_delivery',
-                label: 'Delivery and collection',
-                amountCents: 4000,
-                why: 'Flat fee',
-              },
-              {
-                code: 'dropoff_distance',
-                label: 'Delivery distance',
-                amountCents: 2800,
-                why: '',
-              },
-              {
-                code: 'pickup_distance',
-                label: 'Collection distance',
-                amountCents: 2800,
-                why: '',
-              },
-            ],
-            trips: [{ ...quote.trips[1], kind: 'dropoff' }, quote.trips[1]],
-            subtotalCents: 18400,
-            taxCents: 1242,
-            totalCents: 19642,
-            dueLaterCents: 17142,
-          },
-        });
-      }
-      const plan = pricing.plans.find((p) => p.code === selection.plan);
-      const subtotalCents =
-        (selection.selfReturn ? 11900 : quote.subtotalCents) + plan.extraCents;
-      const taxCents = Math.round(subtotalCents * 0.0675);
-      const totalCents = subtotalCents + taxCents;
-      return route.fulfill({
-        json: {
-          ...quote,
-          lines: [
-            ...(selection.selfReturn ? [quote.lines[0]] : quote.lines),
-            ...(plan.extraCents
-              ? [
-                  {
-                    code: 'plan',
-                    label: plan.name,
-                    amountCents: plan.extraCents,
-                  },
-                ]
-              : []),
-            ...(selection.selfReturn
-              ? [
-                  {
-                    code: 'self_return',
-                    label: 'Return it yourself',
-                    amountCents: -2000,
-                    why: 'No pickup trip',
-                  },
-                ]
-              : []),
-          ],
-          trips: selection.selfReturn ? quote.trips.slice(0, 1) : quote.trips,
-          subtotalCents,
-          taxCents,
-          totalCents,
-          dueLaterCents: totalCents - quote.depositCents,
-        },
-      });
-    }
+    case '/api/quote':
+      return route.fulfill({ json: smokeQuote(request.postDataJSON()) });
     case '/api/places/suggest': {
       if (url.searchParams.get('q') === 'party test') {
         return route.fulfill({
@@ -358,6 +339,33 @@ async function inspect(browser, width) {
     await page.evaluate(() => document.fonts.ready);
     const entry = page.getByRole('combobox', { name: /delivery address/i });
     const pickup = page.getByRole('combobox', { name: /collection address/i });
+    const hubPickup = page.getByRole('switch', { name: /pick it up myself/i });
+    const hubReturn = page.getByRole('switch', { name: /return it myself/i });
+    await page.getByText('$69.39', { exact: true }).first().waitFor();
+    assert.equal(await hubPickup.getAttribute('aria-checked'), 'true');
+    assert.equal(await hubReturn.getAttribute('aria-checked'), 'true');
+    assert.ok(await entry.isHidden());
+    assert.ok(await pickup.isHidden());
+    await page
+      .getByText('You pick up and return at ' + pricing.handoffLabel + '.')
+      .waitFor();
+    const zones = page.getByText('Delivery and collection prices', {
+      exact: true,
+    });
+    await zones.click();
+    for (const values of [
+      ['$15', '$27'],
+      ['$25', '$45'],
+      ['$40', '$72'],
+    ]) {
+      const row = page.getByRole('row').filter({
+        has: page.getByRole('cell', { name: values[0], exact: true }),
+      });
+      await row.getByRole('cell', { name: values[1], exact: true }).waitFor();
+    }
+    await zones.click();
+    await hubPickup.click();
+    await hubReturn.click();
     for (const input of [entry, pickup]) {
       assert.ok(
         await input.evaluate(
@@ -367,10 +375,10 @@ async function inspect(browser, width) {
       );
     }
     assert.ok(
-      await page.getByRole('radio', { name: '4 days $109' }).isVisible(),
+      await page.getByRole('radio', { name: '4 days $55' }).isVisible(),
     );
     assert.ok(
-      await page.getByRole('radio', { name: '1 week $139' }).isVisible(),
+      await page.getByRole('radio', { name: '1 week $65' }).isVisible(),
     );
     assert.equal(
       await entry.evaluate((el) =>
@@ -386,7 +394,7 @@ async function inspect(browser, width) {
     await page.getByRole('option', { name: drop.label }).click();
     await pickup.fill('pickup test');
     await page.getByRole('option', { name: pick.label }).click();
-    await page.getByText('Your total, all in').waitFor();
+    await page.getByText('$138.24', { exact: true }).first().waitFor();
     const action = page.getByRole('button', { name: 'Pick delivery dates' });
     assert.ok(await action.isEnabled());
     assert.equal(
@@ -433,36 +441,30 @@ async function inspect(browser, width) {
       false,
       'document should fit phone width',
     );
-    const savings = page.getByRole('switch', { name: /return it myself/i });
-    assert.match(
-      await savings.innerText(),
-      /Save \$48 before tax.*\$28 in collection mileage/s,
-    );
-    await savings.click();
-    await page.getByText('$127.03', { exact: true }).first().waitFor();
-    assert.match(await savings.innerText(), /Save \$48 before tax/);
-    await page.getByRole('radio', { name: '2 weeks $179' }).click();
-    await page.getByText('$169.73', { exact: true }).first().waitFor();
-    assert.match(await savings.innerText(), /Save \$48 before tax/);
+    await hubReturn.click();
+    await page.getByText('$85.40', { exact: true }).first().waitFor();
+    assert.ok(await pickup.isHidden());
+    await page.getByRole('radio', { name: '2 weeks $95' }).click();
+    await page.getByText('$117.43', { exact: true }).first().waitFor();
     await page.screenshot({
-      path: join(output, width + '-savings.png'),
+      path: join(output, width + '-hub-return.png'),
       fullPage: true,
     });
     const party = page.getByRole('radio', {
-      name: /party tables & chairs.*chairs \$2\.50/i,
+      name: /party tables & chairs.*chairs \$3\.25/i,
     });
     await party.click();
     await page.getByText('No chairs or tables selected.').waitFor();
-    assert.equal(await page.getByText('$40.00', { exact: true }).count(), 0);
-    assert.ok(
-      await page.getByText(/Party dates run Friday through Sunday/).isVisible(),
-    );
+    await page.getByText(/Party dates run Friday through Sunday/).waitFor();
+    const partyHub = page.getByRole('switch', { name: /pick up and return/i });
+    assert.equal(await partyHub.getAttribute('aria-checked'), 'true');
     await page
-      .getByText(
-        '$40 flat for delivery and collection, plus $2 per road mile beyond 12 each way.',
-      )
+      .getByText('$35 equipment minimum for pick-up and return.')
       .waitFor();
     await page.getByRole('button', { name: /^16 guests, / }).click();
+    await page.getByText('$115.29', { exact: true }).first().waitFor();
+    await partyHub.click();
+    await page.getByText('$50 equipment minimum for delivery.').waitFor();
     const partyAddress = page.getByRole('combobox', { name: 'Party address' });
     if (width < 850) {
       await page.getByRole('button', { name: 'Enter party address' }).tap();
@@ -495,14 +497,15 @@ async function inspect(browser, width) {
       .getByRole('button', { name: 'Edit party address', exact: true })
       .waitFor();
     if (width < 850) await page.setViewportSize({ width, height });
-    await page.getByText('$196.42', { exact: true }).first().waitFor();
+    await page.getByText('$224.18', { exact: true }).first().waitFor();
     await page.getByText('Price breakdown').click();
-    await page
-      .locator('.line')
-      .filter({ hasText: 'Flat fee for both trips' })
-      .getByText('$40.00', { exact: true })
-      .waitFor();
-    await page.getByText('$56.00', { exact: true }).waitFor();
+    for (const stop of ['Delivery', 'Collection']) {
+      const line = page
+        .locator('.line')
+        .filter({ hasText: stop + ' (paired rate)' });
+      await line.getByText('$51.00', { exact: true }).waitFor();
+      await line.getByText(/6 mi beyond the 20 mi zone/).waitFor();
+    }
     await page.getByText('View route map').click();
     await map.locator('.map-pill').getByText('Party location').waitFor();
     assert.equal(
