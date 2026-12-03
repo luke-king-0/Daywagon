@@ -9,6 +9,7 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    isolate: false,
     setupFiles: ['./src/test-setup.ts'],
     // Allow the CSS contract tests to read both source stylesheets with ?raw.
     css: { include: [/(?:styles|responsive)\.css/] },
